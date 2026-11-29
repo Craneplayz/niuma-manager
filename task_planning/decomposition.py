@@ -388,11 +388,12 @@ def _expand_draft(raw, request, passages, origins):
     return validate_model_draft({"status": status, "assessment": assessment, "questions": questions, "plan": plan}, request)
 
 
-def generate_decomposition(request: dict[str, Any], options: dict[str, str]) -> dict[str, Any]:
+def generate_decomposition(request: dict[str, Any], options: dict[str, str], *, client=None) -> dict[str, Any]:
     """Ask only for semantic decisions; derive provenance and public IDs in code."""
     validate_request(request)
     payload, origins = _model_context(request)
     settings = Settings(mode="real", model=options["model"], endpoint=options["endpoint"], timeout_seconds=20,
                         max_retries=0, thinking_mode="disabled" if options["model"].startswith("deepseek/") else None)
-    raw = ChatClient(options["key"]).complete_json(load_instructions(), json.dumps(payload, ensure_ascii=False), settings)
+    client = client if client is not None else ChatClient(options["key"])
+    raw = client.complete_json(load_instructions(), json.dumps(payload, ensure_ascii=False), settings)
     return _expand_draft(json.loads(raw), request, payload["passages"], origins)

@@ -18,6 +18,7 @@ from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR
 from server import operations
 from ddl_text.adapters import AgentError
 from ddl_text.codex_client import live_options
+from server import model_experiment
 from task_planning.decomposition import generate_decomposition, validate_model_draft
 
 TZ = timezone(timedelta(hours=8))
@@ -89,12 +90,15 @@ def generate(task, conversation, ApiError):
         raise ApiError(503, WAIT_ERROR)
     try:
         try:
-            options = live_options(model_env_path(ROOT))
+            options = model_experiment.options(live_options(model_env_path(ROOT)))
             if not options['key'].strip():
                 raise ValueError('missing credential')
         except (OSError, ValueError, TypeError, KeyError):
             raise ApiError(503, 'AI 拆解配置不可用，请检查模型配置与密钥') from None
         try:
+            client = model_experiment.direct_client(options)
+            if client is not None:
+                return generate_decomposition(_request(task, conversation), options, client=client)
             with operations.span('model_call','decomposition.harness'):
                 return generate_decomposition(_request(task, conversation), options)
         except AgentError as error:
@@ -168,7 +172,7 @@ def route(handler, db, user_id, path, body, ApiError):
             raise ApiError(400, '请选择需要执行的任务')
         if task.get('status') in ['completed', 'cancelled']:
             raise ApiError(400, '已完成或已取消的任务无需拆解')
-        result = generate(task, conversation, ApiError)
+        result, exposure = model_experiment.run(db,user_id,'decomposition',generate,task,conversation,ApiError)
         replaces_steps = result['status'] == 'no_split' and any(
             not isinstance(step, dict) or step.get('status') != 'completed'
             for step in task.get('subtasks', []))
@@ -181,6 +185,7 @@ def route(handler, db, user_id, path, body, ApiError):
         response.update(contract_version='0.1', taskId=task_id)
         if 'requestId' in result:
             response['requestId'] = result['requestId']
+        model_experiment.accept(db,exposure,result['status'])
         return handler.reply(200, response) or True
 
     if path == '/api/decomposition/apply' and handler.command == 'POST':

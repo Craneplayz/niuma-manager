@@ -33,7 +33,7 @@ def confirmed_estimates(tasks):
     return estimates
 
 
-def generate(request, options):
+def generate(request, options, *, client=None):
     estimates = confirmed_estimates(request["tasks"])
     unknown = [task for task in request["tasks"] if task["id"] not in estimates]
     if unknown:
@@ -41,7 +41,8 @@ def generate(request, options):
                             timeout_seconds=20, max_retries=0,
                             thinking_mode="disabled" if options["model"].startswith("deepseek/") else None)
         payload = dict(request, tasks=unknown)
-        raw = ChatClient(options["key"]).complete_json(INSTRUCTIONS, json.dumps(payload, ensure_ascii=False), settings)
+        client = client if client is not None else ChatClient(options["key"])
+        raw = client.complete_json(INSTRUCTIONS, json.dumps(payload, ensure_ascii=False), settings)
         result = json.loads(raw)
         predicted = result.get("estimates") if isinstance(result, dict) else None
         if not isinstance(predicted, dict) or set(predicted) != {task["id"] for task in unknown}:
