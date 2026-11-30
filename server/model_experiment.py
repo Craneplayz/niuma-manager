@@ -175,6 +175,15 @@ def _accept(path, receipt, status):
         logging.getLogger(__name__).warning('model_experiment_accept_failed')
 
 
+def rateable_result(db, uid, receipt, cutoff):
+    row = db.execute('''SELECT id,module,status,at,score,ordinal,experiment,actor FROM model_exposures
+        WHERE id=? AND at>=? AND ordinal IS NOT NULL''', (receipt,cutoff)).fetchone()
+    if row:
+        owner = actor(uid,row['experiment'])
+        if owner and hmac.compare_digest(owner,row['actor']):
+            return {key: row[key] for key in ('id','module','status','at','score','ordinal')}
+
+
 def route(handler, business_db, uid, path, body, error):
     if path not in ('/api/usage/model-experiment', '/api/usage/model-experiment/prompt', '/api/admin/model-experiment'):
         return False
@@ -197,7 +206,17 @@ def route(handler, business_db, uid, path, body, error):
             return handler.reply(200, {'rows':[dict(row) for row in rows]}) or True
         if path == '/api/usage/model-experiment' and handler.command == 'GET':
             from urllib.parse import parse_qs, urlsplit
-            before = parse_qs(urlsplit(handler.path).query).get('before', [''])[0]
+            query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+            if 'candidate' in query:
+                candidates = query['candidate']
+                if len(candidates) != 1 or not re.fullmatch(r'[0-9a-f]{32}',candidates[0]):
+                    raise error(400, '识别结果编号无效')
+                candidate = candidates[0]
+                link = business_db.execute('SELECT feedback_receipt FROM recognition_candidates WHERE id=? AND user_id=?',
+                                           (candidate,uid)).fetchone()
+                result = rateable_result(db,uid,link[0],cutoff) if link and link[0] else None
+                return handler.reply(200, {'result':result}) or True
+            before = query.get('before', [''])[0]
             if before and (not before.isascii() or not before.isdecimal() or len(before)>12):
                 raise error(400, '反馈分页编号无效')
             rows = db.execute('''SELECT id,module,status,at,score,ordinal FROM model_exposures
@@ -219,10 +238,10 @@ def route(handler, business_db, uid, path, body, error):
             if (set(body) != {'id', 'score'} or not isinstance(receipt, str)
                     or not re.fullmatch(r'[0-9a-f]{32}',receipt) or type(score) is not int or not 1<=score<=5):
                 raise error(400, '请选择 1–5 分')
-            saved = db.execute('''UPDATE model_exposures SET score=?
-                WHERE id=? AND experiment=? AND actor=? AND at>=? AND ordinal IS NOT NULL''', (score,receipt,name,identity,cutoff))
-            if saved.rowcount != 1:
+            db.execute('BEGIN IMMEDIATE')
+            if not rateable_result(db,uid,receipt,cutoff):
                 raise error(404, '未找到这次模型结果')
+            db.execute('UPDATE model_exposures SET score=? WHERE id=?', (score,receipt))
             db.commit()
             return handler.reply(200, {'saved':True}) or True
     raise error(405, '此操作不支持当前请求方式')

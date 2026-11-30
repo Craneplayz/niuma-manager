@@ -50,7 +50,7 @@ import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
 import { createAccountUI } from "./account-ui.js";
 import { readNavigation, navigationURL } from "./navigation.js";
-import { feedbackBox } from "./usage-feedback.js";
+import { mountCandidateFeedback } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
@@ -221,7 +221,6 @@ const host = {
     ui.importSource = source;
     syncNavigation();
   },
-  feedbackBox: () => demo ? "" : feedbackBox(),
   setState(next) {
     state = next;
     demo = false;
@@ -335,6 +334,7 @@ function openDialog(html) {
     else dialog.setAttribute("aria-label", "操作面板");
   }
   if (!dialog.open) dialog.showModal();
+  if (!demo) void mountCandidateFeedback(dialog.querySelector('[data-candidate-feedback]'));
 }
 function closeDialog() {
   dialog.close();

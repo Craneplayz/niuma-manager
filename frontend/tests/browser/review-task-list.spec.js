@@ -71,6 +71,7 @@ async function openWorkspace(page, { failIgnoreOnce = false, failReadOnce = fals
     } else if (path === '/api/tasks/reconcile') value = { applied: request.postDataJSON().operations.filter(operation => receipts.has(operation.id)).map(operation => operation.id), tasks: { value: tasks, version }, generation: 0, candidates: batches[0].items.map(({ id, state, version, taskId }) => ({ id, state, version, ...(taskId ? { taskId } : {}) })) };
     else if (path === '/api/usage/guest-visit') value = {};
     else if (path === '/api/usage/visit') value = { offerRating: false };
+    else if (path === '/api/usage/model-experiment') value = { result: null };
     else if (path === '/api/version') value = { environment: 'test', revision: 'synthetic' };
     else if (path === '/api/recognition/task-evidence') value = { evidence: [] };
     else if (path === '/api/sources/credentials') value = { configured: false };
