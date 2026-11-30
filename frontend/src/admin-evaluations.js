@@ -73,23 +73,54 @@ export function mountEvaluations(root,request){
    const budget=report.budget;
    panel.querySelector('#eval-version').textContent=`源码 ${report.sourceVersion} · 数据 ${report.datasetHash.slice(0,12)}${report.scoringHash?' · 评分 '+report.scoringHash.slice(0,12):''}${budget?` · 全轮预算 ¥${fmt(budget.limitYuan)}，已知估算 ¥${fmt(budget.knownYuan)}，含未结算预留 ¥${fmt(budget.committedYuan)}`:''}。费用为标准价估算。`;
    for(const filter of panel.querySelectorAll('[data-eval-filter]'))filter.onchange=draw;draw();
-  }catch(e){panel.querySelector('[role="status"]').textContent=e.message;}
+  }catch(e){offline.querySelector('[role="status"]').textContent=e.message;}
  }
+ const online=document.createElement('article');
+ online.innerHTML='<h2>真实使用反馈</h2><p>最近 30 天的线上模型结果评分，按实验组、模型和模块统计。</p><button type="button">刷新反馈</button><div role="status"></div>';
+ const offline=document.createElement('div');
+ panel.append(online,offline);
+ const feedbackStatus=online.querySelector('[role="status"]');
+ const refreshFeedback=online.querySelector('button');
+ const onlineModules={text:'文本识别',teaching:'教学网识别',decomposition:'任务拆解',estimation:'工时估计'};
+ async function loadFeedback(){
+  if(refreshFeedback.disabled)return;
+  refreshFeedback.disabled=true;
+  feedbackStatus.textContent='正在读取线上反馈…';
+  try{
+   const {rows}=await request('/api/admin/model-experiment');
+   const total=rows.reduce((sum,row)=>sum+row.feedback,0);
+   feedbackStatus.textContent='已收到 '+fmt(total)+' 条真实结果评分。';
+   if(rows.length)feedbackStatus.insertAdjacentHTML('beforeend',table(
+    ['实验','组别','模块','实际模型','账号','尝试','契约可用','调用','平均耗时（毫秒）','已知 Token','Token 已测 / 调用','已评分 / 可评分','平均分','1 / 2 / 3 / 4 / 5 分票数'],
+    rows.map(row=>cells([
+     row.experiment,row.arm,onlineModules[row.module]??row.module,row.model,row.accounts,row.attempts,row.usable,
+     row.calls,row.meanMs,fmt(row.tokens),row.measuredCalls+' / '+row.calls,
+     row.feedback+' / '+row.generated,fmt(row.meanScore),
+     [1,2,3,4,5].map(score=>row['score'+score]??0).join(' / '),
+    ].map(esc))).join('')));
+   else feedbackStatus.insertAdjacentHTML('beforeend','<p>当前暂无在线分组记录。</p>');
+  }catch{
+   feedbackStatus.textContent='暂时无法读取真实反馈，请刷新重试。';
+  }finally{refreshFeedback.disabled=false;}
+ }
+ refreshFeedback.onclick=loadFeedback;
  tab.onclick=async()=>{
   for(const button of root.querySelectorAll('[data-admin-view]'))button.setAttribute('aria-pressed',String(button===tab));
   root.querySelector('#usage-panel').hidden=true;root.querySelector('#operations-panel').hidden=true;panel.hidden=false;root.querySelector('#page-title').textContent='模型评测';
+  void loadFeedback();
   if(panel.dataset.loaded)return;
-  panel.innerHTML='<p role="status">正在读取评测…</p>';
+  offline.innerHTML='<p role="status">正在读取离线评测…</p>';
   try{({runs}=await request('/api/admin/evaluations'));panel.dataset.loaded='true';
-   panel.innerHTML=`<p role="status"></p><div class="eval-controls"><label>评测运行<select id="eval-run">${runs.map(r=>`<option value="${esc(r.id)}">${esc(({probe:'接入探测',formal:'完整集评测',diagnostic:'诊断'})[r.phase]||'评测')} · ${esc(r.sourceVersion)} · ${r.id.slice(0,8)}</option>`).join('')}</select></label><label>排序<select id="eval-sort"><option value="contract">契约成功率</option><option value="f1">任务F1</option><option value="p95">P95耗时</option><option value="cost">费用</option></select></label><button id="eval-refresh">刷新运行</button><button id="eval-export">导出当前筛选JSON</button><button id="eval-csv">导出CSV</button></div><p id="eval-version"></p><div id="eval-filters" class="eval-controls"></div><div id="eval-results"></div>`;
+   offline.innerHTML=`<h2>离线评测</h2><p role="status"></p><div class="eval-controls"><label>评测运行<select id="eval-run">${runs.map(r=>`<option value="${esc(r.id)}">${esc(({probe:'接入探测',formal:'完整集评测',diagnostic:'诊断'})[r.phase]||'评测')} · ${esc(r.sourceVersion)} · ${r.id.slice(0,8)}</option>`).join('')}</select></label><label>排序<select id="eval-sort"><option value="contract">契约成功率</option><option value="f1">任务F1</option><option value="p95">P95耗时</option><option value="cost">费用</option></select></label><button id="eval-refresh">刷新运行</button><button id="eval-export">导出当前筛选JSON</button><button id="eval-csv">导出CSV</button></div><p id="eval-version"></p><div id="eval-filters" class="eval-controls"></div><div id="eval-results"></div>`;
    panel.querySelector('#eval-run').onchange=e=>loadRun(e.target.value);panel.querySelector('#eval-sort').onchange=draw;
-   panel.querySelector('#eval-export').onclick=async()=>{const current=report;if(!current)return;const identities=new Set(filtered().map(r=>r.id+'\0'+r.model));let full;try{full=await request('/api/admin/evaluations/'+current.id+'?full=1')}catch(e){panel.querySelector('[role="status"]').textContent='导出失败，请重试。';return;}if(report!==current)return;const {rows,summary,...metadata}=full;const selected=rows.filter(r=>identities.has(r.id+'\0'+r.model));const url=URL.createObjectURL(new Blob([JSON.stringify({...metadata,rows:selected},null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='model-evaluation.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),0)};
+   panel.querySelector('#eval-export').onclick=async()=>{const current=report;if(!current)return;const identities=new Set(filtered().map(r=>r.id+'\0'+r.model));let full;try{full=await request('/api/admin/evaluations/'+current.id+'?full=1')}catch(e){offline.querySelector('[role="status"]').textContent='导出失败，请重试。';return;}if(report!==current)return;const {rows,summary,...metadata}=full;const selected=rows.filter(r=>identities.has(r.id+'\0'+r.model));const url=URL.createObjectURL(new Blob([JSON.stringify({...metadata,rows:selected},null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='model-evaluation.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),0)};
    panel.querySelector('#eval-refresh').onclick=()=>{delete panel.dataset.loaded;void tab.onclick()};
    panel.querySelector('#eval-csv').onclick=()=>{const url=URL.createObjectURL(new Blob(['\uFEFF'+csvRows(filtered())],{type:'text/csv;charset=utf-8'}));const link=document.createElement('a');link.href=url;link.download='model-evaluation.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),0)};
-   if(runs.length){panel.querySelector('#eval-run').value=runs.at(-1).id;await loadRun(runs.at(-1).id);}else panel.querySelector('[role="status"]').textContent='尚未发布真实模型评测结果。';
-  }catch(e){panel.querySelector('[role="status"]').textContent=e.message;}
+   if(runs.length){panel.querySelector('#eval-run').value=runs.at(-1).id;await loadRun(runs.at(-1).id);}else offline.querySelector('[role="status"]').textContent='尚未发布真实模型评测结果。';
+  }catch(e){offline.querySelector('[role="status"]').textContent=e.message;}
  };
  for(const button of root.querySelectorAll('[data-admin-view]'))if(button!==tab)button.addEventListener('click',()=>{panel.hidden=true});
+ if(location.hash==='#evaluations')tab.click();
 }
 
 export function metricRows(rows){
