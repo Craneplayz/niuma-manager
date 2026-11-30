@@ -396,7 +396,7 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 
 ## 在线模型实验
 
-设置 `NIUMA_ENABLE_MODEL_FEEDBACK=1` 并配置 `NIUMA_EXPERIMENT_SALT` 可单独开启日常模型结果评分。未参加 A/B 的账号沿用当前模型，评分在后台标为基线；实验账号优先按实验配置处理。生产与测试应使用各自独立的盐。
+设置 `NIUMA_ENABLE_MODEL_FEEDBACK=1` 并配置 `NIUMA_EXPERIMENT_SALT` 可单独开启日常模型结果评分。未参加 A/B 的账号沿用当前模型，评分在后台标为基线；实验账号优先按实验配置处理。生产与测试应使用各自独立的盐。设置 `NIUMA_EXPERIMENT_ALL_ACCOUNTS=1` 可开放给全部登录账号。通常为 B 组配置专用凭据。同属七牛且端点必须与当前运行配置完全相同时，可显式设置 `NIUMA_EXPERIMENT_USE_BASE_CREDENTIAL=1` 以复用现有凭据。设置 `NIUMA_EXPERIMENT_RANDOMIZE_RESULTS=1` 后，每次生成独立等概率抽取 A 或 B，同一次生成内的模型调用固定使用抽中的组别。
 
 设置 `NIUMA_EXPERIMENT_ID`、至少 32 字符的私有 `NIUMA_EXPERIMENT_SALT`、自愿参加的账号 ID 白名单 `NIUMA_EXPERIMENT_ACCOUNTS`（空格分隔），以及 `NIUMA_EXPERIMENT_B_MODEL=google/gemini-3.1-flash-lite`、`NIUMA_EXPERIMENT_B_ENDPOINT=https://api.modelink.ai/v1`，并注入专用凭据 `NIUMA_EXPERIMENT_B_KEY`（容器通过现有模型 env_file 注入，配置变更后重建 API）。A 使用环境现有直连模型，B 仅使用其专用凭据；缺少 B 的凭据时本轮关闭并沿用原配置；分组由实验 ID 与账号的 HMAC 固定。同一轮实验保持盐、模型、提示词和配置不变；移除实验 ID 或白名单并重启即恢复基线。默认关闭。
 

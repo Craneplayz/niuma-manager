@@ -33,11 +33,16 @@ def assignment(uid):
     name = os.environ.get('NIUMA_EXPERIMENT_ID', '')
     model = os.environ.get('NIUMA_EXPERIMENT_B_MODEL', '')
     endpoint = os.environ.get('NIUMA_EXPERIMENT_B_ENDPOINT', '')
+    dedicated_key = bool(os.environ.get('NIUMA_EXPERIMENT_B_KEY', '').strip())
+    same_endpoint = (os.environ.get('NIUMA_EXPERIMENT_USE_BASE_CREDENTIAL') == '1'
+                     and os.environ.get('DDL_PROVIDER') == 'qiniu'
+                     and endpoint == os.environ.get('DDL_ENDPOINT'))
+    enrolled = (os.environ.get('NIUMA_EXPERIMENT_ALL_ACCOUNTS') == '1'
+                or uid in os.environ.get('NIUMA_EXPERIMENT_ACCOUNTS', '').split())
     if (not re.fullmatch(r'[A-Za-z0-9_-]{1,48}', name)
             or name == BASELINE_FEEDBACK
             or model not in B_MODELS or endpoint not in ENDPOINTS
-            or not os.environ.get('NIUMA_EXPERIMENT_B_KEY', '').strip()
-            or uid not in os.environ.get('NIUMA_EXPERIMENT_ACCOUNTS', '').split()):
+            or not (dedicated_key or same_endpoint) or not enrolled):
         return None
     validate_endpoint(endpoint)
     validate_provider_endpoint('qiniu', endpoint)
@@ -60,7 +65,16 @@ def options(base):
     run = _current.get()
     if not run or base['provider'] != 'qiniu' or not base['key'].strip():
         return base
-    selected = dict(base, **run['alternative'], key=os.environ['NIUMA_EXPERIMENT_B_KEY']) if run['arm'] == 'B' else base
+    selected = base
+    if run['arm'] == 'B':
+        alternative = run['alternative']
+        key = os.environ.get('NIUMA_EXPERIMENT_B_KEY', '').strip()
+        if not key:
+            # The baseline credential may only go to the exact baseline URL.
+            if alternative['endpoint'] != base['endpoint']:
+                return base
+            key = base['key']
+        selected = dict(base, **alternative, key=key)
     run['model'] = selected['model']
     return selected
 
@@ -128,6 +142,8 @@ def run(db, uid, module, function, *args, **kwargs):
     path = path_for(db) if entry and module in MODULES else None
     if not path:
         return function(*args, **kwargs), None
+    if entry['arm'] in ('A', 'B') and os.environ.get('NIUMA_EXPERIMENT_RANDOMIZE_RESULTS') == '1':
+        entry['arm'] = ('A', 'B')[secrets.randbelow(2)]
     entry.update(id=secrets.token_hex(16), module=module)
     token = _current.set(entry)
     started = time.monotonic()
