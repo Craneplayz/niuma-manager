@@ -76,7 +76,7 @@ export function mountEvaluations(root,request){
   }catch(e){offline.querySelector('[role="status"]').textContent=e.message;}
  }
  const online=document.createElement('article');
- online.innerHTML='<h2>真实使用反馈</h2><p>最近 30 天的线上模型结果评分，按实验组、模型和模块统计。</p><button type="button">刷新反馈</button><div role="status"></div>';
+ online.innerHTML='<h2>真实使用反馈</h2><p>最近 30 天的线上模型结果评分，按组别、模型和模块统计。</p><button type="button">刷新反馈</button><div role="status"></div>';
  const offline=document.createElement('div');
  panel.append(online,offline);
  const feedbackStatus=online.querySelector('[role="status"]');
@@ -93,12 +93,12 @@ export function mountEvaluations(root,request){
    if(rows.length)feedbackStatus.insertAdjacentHTML('beforeend',table(
     ['实验','组别','模块','实际模型','账号','尝试','契约可用','调用','平均耗时（毫秒）','已知 Token','Token 已测 / 调用','已评分 / 可评分','平均分','1 / 2 / 3 / 4 / 5 分票数'],
     rows.map(row=>cells([
-     row.experiment,row.arm,onlineModules[row.module]??row.module,row.model,row.accounts,row.attempts,row.usable,
+     row.arm==='baseline'?'日常使用':row.experiment,row.arm==='baseline'?'基线':row.arm,onlineModules[row.module]??row.module,row.model,row.accounts,row.attempts,row.usable,
      row.calls,row.meanMs,fmt(row.tokens),row.measuredCalls+' / '+row.calls,
      row.feedback+' / '+row.generated,fmt(row.meanScore),
      [1,2,3,4,5].map(score=>row['score'+score]??0).join(' / '),
     ].map(esc))).join('')));
-   else feedbackStatus.insertAdjacentHTML('beforeend','<p>当前暂无在线分组记录。</p>');
+   else feedbackStatus.insertAdjacentHTML('beforeend','<p>当前暂无可评分的线上模型结果。</p>');
   }catch{
    feedbackStatus.textContent='暂时无法读取真实反馈，请刷新重试。';
   }finally{refreshFeedback.disabled=false;}

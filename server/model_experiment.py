@@ -18,6 +18,7 @@ MODULES = {'text', 'teaching', 'decomposition', 'estimation'}
 B_MODELS = {'google/gemini-3.1-flash-lite'}
 ENDPOINTS = {'https://api.qnaigc.com/v1', 'https://api.modelink.ai/v1'}
 RETENTION = 30 * 86400
+BASELINE_FEEDBACK = "baseline-feedback"
 GENERATED = ('success', 'no_tasks', 'partial_success', 'ready_to_plan', 'no_split', 'needs_clarification')
 
 
@@ -33,6 +34,7 @@ def assignment(uid):
     model = os.environ.get('NIUMA_EXPERIMENT_B_MODEL', '')
     endpoint = os.environ.get('NIUMA_EXPERIMENT_B_ENDPOINT', '')
     if (not re.fullmatch(r'[A-Za-z0-9_-]{1,48}', name)
+            or name == BASELINE_FEEDBACK
             or model not in B_MODELS or endpoint not in ENDPOINTS
             or not os.environ.get('NIUMA_EXPERIMENT_B_KEY', '').strip()
             or uid not in os.environ.get('NIUMA_EXPERIMENT_ACCOUNTS', '').split()):
@@ -43,6 +45,15 @@ def assignment(uid):
     if identity:
         return dict(experiment=name, actor=identity, arm='A' if int(identity[-1], 16) % 2 == 0 else 'B',
                     alternative=dict(model=model, endpoint=endpoint))
+
+
+def feedback_assignment(uid):
+    entry = assignment(uid)
+    if entry or os.environ.get('NIUMA_ENABLE_MODEL_FEEDBACK') != '1':
+        return entry
+    identity = actor(uid, BASELINE_FEEDBACK)
+    if identity:
+        return dict(experiment=BASELINE_FEEDBACK, actor=identity, arm='baseline')
 
 
 def options(base):
@@ -113,7 +124,7 @@ def persist(path, entry, status, started):
 
 
 def run(db, uid, module, function, *args, **kwargs):
-    entry = assignment(uid)
+    entry = feedback_assignment(uid)
     path = path_for(db) if entry and module in MODULES else None
     if not path:
         return function(*args, **kwargs), None
@@ -151,8 +162,8 @@ def _accept(path, receipt, status):
 def route(handler, business_db, uid, path, body, error):
     if path not in ('/api/usage/model-experiment', '/api/usage/model-experiment/prompt', '/api/admin/model-experiment'):
         return False
-    name = os.environ.get('NIUMA_EXPERIMENT_ID', '')
-    identity = actor(uid, name)
+    entry = feedback_assignment(uid) or {}
+    name, identity = entry.get('experiment'), entry.get('actor')
     cutoff = time.time()-RETENTION
     with operations.connection(path_for(business_db)) as db:
         initialize(db)

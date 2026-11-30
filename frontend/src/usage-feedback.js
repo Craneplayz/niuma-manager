@@ -205,7 +205,7 @@ function showRating(uid) {
 }
 
 export function feedbackBox(){
- return session.user?`<section class="account-feedback"><h3>使用反馈</h3><form id="usage-feedback-form"><label class="field">有什么可以改进？<textarea name="message" maxlength="2000" required rows="3" placeholder="写下你的建议…"></textarea></label><button class="btn" type="submit">发送反馈</button><div role="status" data-feedback-status></div></form><details data-experiment-history ${experimentEnabled?'':'hidden'}><summary>评价已有模型结果</summary><div data-experiment-results></div></details></section>`:'';
+ return session.user?`<section class="account-feedback"><h3>使用反馈</h3><details data-experiment-history ${experimentEnabled?'':'hidden'}><summary>评价已有模型结果</summary><div data-experiment-results></div></details><form id="usage-feedback-form"><label class="field">有什么可以改进？<textarea name="message" maxlength="2000" required rows="3" placeholder="写下你的建议…"></textarea></label><button class="btn" type="submit">发送反馈</button><div role="status" data-feedback-status></div></form></section>`:'';
 }
 export async function usageVisit(){
  if(document.visibilityState==='hidden')return;

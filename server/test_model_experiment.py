@@ -30,7 +30,7 @@ class ModelExperimentTests(TestCase):
         base=dict(provider='qiniu',key='synthetic-not-stored',model='deepseek/deepseek-v4.1-flash',endpoint='https://api.qnaigc.com/v1')
         def evaluate():
             selected=experiment.options(base)
-            expected=os.environ['NIUMA_EXPERIMENT_B_MODEL'] if experiment.assignment(self.uid)['arm']=='B' else base['model']
+            expected=os.environ['NIUMA_EXPERIMENT_B_MODEL'] if experiment.feedback_assignment(self.uid)['arm']=='B' else base['model']
             self.assertEqual(selected['model'],expected)
             self.assertEqual(selected['key'],'synthetic-alt' if expected!=base['model'] else base['key'])
             self.assertEqual(experiment.assignment(self.uid),experiment.assignment(self.uid))
@@ -82,6 +82,24 @@ class ModelExperimentTests(TestCase):
         self.call('/auth/register',{'name':'Other','email':'other@example.test','password':'Usage-Test-2026!'})
         self.assertEqual(self.call('/usage/model-experiment')[1]['results'],[])
         self.assertEqual(self.call('/usage/model-experiment',{'id':receipt,'score':5})[0],404)
+
+    def test_baseline_results_can_be_rated_with_ab_disabled(self):
+        with patch.dict(os.environ, NIUMA_EXPERIMENT_B_KEY='',
+                        NIUMA_ENABLE_MODEL_FEEDBACK='1'):
+            self.assertIsNone(experiment.assignment(self.uid))
+            self.assertTrue(self.call('/usage/visit',{})[1]['modelExperiment'])
+            self.result('text')
+            self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
+            self.result('teaching')
+            self.assertTrue(self.call('/usage/model-experiment')[1]['promptDue'])
+            result=self.call('/usage/model-experiment/prompt',{})[1]['result']
+            self.assertEqual(result['ordinal'],2)
+            self.assertEqual(self.call('/usage/model-experiment',{'id':result['id'],'score':4})[0],200)
+            with patch.dict(os.environ,NIUMA_ADMIN_USER_IDS=self.uid):
+                self.assertEqual(self.call('/admin/auth/login',{'email':'usage@example.test','password':'Usage-Test-2026!'})[0],200)
+                rows=self.call('/admin/model-experiment')[1]['rows']
+            self.assertEqual({r['arm'] for r in rows},{'baseline'})
+            self.assertEqual(sum(r['feedback'] for r in rows),1)
 
     def test_alternative_is_fixed_and_unenrolled_uses_baseline(self):
         with patch.object(experiment,'actor',return_value='1'*64):
