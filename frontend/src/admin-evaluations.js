@@ -17,7 +17,7 @@ export function mountEvaluations(root,request){
  const tab=root.querySelector('[data-admin-view="evaluations"]'),panel=root.querySelector('#evaluations-panel');
  let report=null,runs=[],generation=0;
  const select=(name,values,labels={})=>`<label>${esc(({module:"模块",origin:"样本来源",scenario:"场景",family:"模型系列",repeat_index:"重复轮次"})[name]||name)}<select data-eval-filter="${esc(name)}"><option value="">全部</option>${values.map(v=>`<option value="${esc(v)}">${esc(labels[v]||v)}</option>`).join('')}</select></label>`;
- const table=(headers,body)=>`<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
+ const table=(headers,body,scrollLabel)=>`<div class="table-wrap"${scrollLabel?` tabindex="0" role="region" aria-label="${esc(scrollLabel)}"`:''}><table><thead><tr>${headers.map(h=>`<th scope="col">${esc(h)}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table></div>`;
  const cells=values=>'<tr>'+values.map(v=>`<td>${v}</td>`).join('')+'</tr>';
  function filtered(){return(report?.rows||[]).filter(r=>[...panel.querySelectorAll('[data-eval-filter]')].every(s=>!s.value||String(r[s.dataset.evalFilter])===s.value));}
  function draw(){
@@ -79,13 +79,15 @@ export function mountEvaluations(root,request){
  panel.append(offline);
  const feedbackTab=root.querySelector('[data-admin-view="feedback"]');
  const online=root.querySelector('#feedback-panel');
- online.innerHTML='<article><h2>模型结果评分</h2><p>最近 30 天。同一轮识别生成多项任务时，共用一个分数。重复打分保留最后一次。</p><button type="button">刷新反馈</button><p role="status"></p><div data-feedback-summary></div><div data-feedback-groups></div></article>';
+ online.innerHTML='<article><h2>模型结果评分</h2><p>最近 30 天。同一轮识别生成多项任务时，共用一份评分。各项保留最近一次提交的分数。</p><button type="button">刷新反馈</button><p role="status"></p><div data-feedback-summary></div><div data-feedback-groups></div><section data-feedback-dimensions aria-labelledby="feedback-dimensions-heading"></section></article>';
  const feedbackStatus=online.querySelector('[role="status"]');
  const refreshFeedback=online.querySelector('button');
  const summary=online.querySelector('[data-feedback-summary]');
  const feedbackGroups=online.querySelector('[data-feedback-groups]');
+ const feedbackDimensions=online.querySelector('[data-feedback-dimensions]');
  const onlineModules={text:'文本识别',teaching:'教学网识别',decomposition:'任务拆解',estimation:'工时估计'};
  const arm=group=>group==='baseline'?'基线':group+' 组';
+ const feedbackIdentity=row=>[row.arm==='baseline'?'日常使用':row.experiment,arm(row.arm),onlineModules[row.module]??row.module,row.model];
  const scores=[1,2,3,4,5];
  const stats=rows=>{
   const counts=scores.map(score=>rows.reduce((total,row)=>total+(row['score'+score]??0),0));
@@ -94,12 +96,40 @@ export function mountEvaluations(root,request){
  };
  const shanghaiTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',timeStyle:'medium',hour12:false});
  let feedbackTimer;
+ function drawFeedbackDimensions(rows,definitions){
+  const heading='<h3 id="feedback-dimensions-heading">六维度评分</h3>';
+  if(!definitions.length||!rows.length){
+   feedbackDimensions.innerHTML=heading+'<p class="empty">暂无维度评分数据</p>';
+   return;
+  }
+  const headers=['实验','组别','模块','实际模型',...definitions.map(item=>item.label)];
+  const body=rows.map(row=>{
+   const values=definitions.map(({id})=>{
+    const stat=row.dimensionStats?.[id];
+    const count=stat?.count??0;
+    const mean=count>0&&number(stat?.mean)?`${fmt(stat.mean)} / 5`:'暂无评分';
+    return `<strong>${mean}</strong><small>${fmt(count)} 条有效评分</small>`;
+   });
+   return cells([...feedbackIdentity(row).map(esc),...values]);
+  }).join('');
+  const legend=definitions.map(({label,description})=>`<dt>${esc(label)}</dt><dd>${esc(description)}</dd>`).join('');
+  const previousTable=feedbackDimensions.querySelector('.table-wrap');
+  const previousScroll=previousTable?.scrollLeft??0;
+  const focused=previousTable===document.activeElement;
+  const legendOpen=feedbackDimensions.querySelector('details')?.open;
+  feedbackDimensions.innerHTML=heading+'<p>每项均分按该维度的有效评分计算。同一条反馈可以计入多个维度。</p>'+
+   `<details${legendOpen?' open':''}><summary>评分维度说明</summary><dl>${legend}</dl></details>`+
+   table(headers,body,'按实验、组别、模块和实际模型查看维度评分');
+  const scrollArea=feedbackDimensions.querySelector('.table-wrap');
+  scrollArea.scrollLeft=previousScroll;
+  if(focused)scrollArea.focus({preventScroll:true});
+ }
  async function loadFeedback(){
   if(refreshFeedback.disabled)return;
   refreshFeedback.disabled=true;
   if(!feedbackStatus.textContent)feedbackStatus.textContent='正在读取线上反馈…';
   try{
-   const {rows}=await request('/api/admin/model-experiment');
+   const {rows,dimensionDefinitions=[]}=await request('/api/admin/model-experiment');
    const {rated,generated,points}=stats(rows);
    summary.innerHTML=`<div class="cards feedback-cards">${[
     ['已评分',fmt(rated)],['可评分结果',fmt(generated)],['评分覆盖率',pct(ratio(rated,generated))],['平均分',fmt(ratio(points,rated))]
@@ -113,11 +143,12 @@ export function mountEvaluations(root,request){
    feedbackGroups.innerHTML=rows.length ? '<h3>按模型与模块汇总</h3>'+table(
     ['实验','组别','模块','实际模型','账号','尝试','契约可用','调用','平均耗时（毫秒）','已知 Token','Token 已测 / 调用','已评分 / 可评分','平均分','1 / 2 / 3 / 4 / 5 分票数'],
     rows.map(row=>cells([
-     row.arm==='baseline'?'日常使用':row.experiment,arm(row.arm),onlineModules[row.module]??row.module,row.model,row.accounts,row.attempts,row.usable,
+     ...feedbackIdentity(row),row.accounts,row.attempts,row.usable,
      row.calls,row.meanMs,fmt(row.tokens),row.measuredCalls+' / '+row.calls,
      row.feedback+' / '+row.generated,fmt(row.meanScore),
      scores.map(score=>row['score'+score]??0).join(' / '),
     ].map(esc))).join('')) : '';
+   drawFeedbackDimensions(rows,dimensionDefinitions);
    feedbackStatus.textContent='更新于 '+shanghaiTime.format(new Date())+'（北京时间）';
   }catch(error){
    feedbackStatus.textContent=error.status===401||error.status===403?'请重新登录管理后台，读取实时评分。':'暂时无法刷新评分，请重试。';

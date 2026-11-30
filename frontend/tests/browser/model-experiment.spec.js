@@ -1,5 +1,14 @@
 import {test,expect} from '@playwright/test';
 
+const dimensionDefinitions=[
+ {id:'accuracy',label:'信息准确性',description:'核对日期、课程和提交要求等关键信息。'},
+ {id:'completeness',label:'任务覆盖完整性',description:'看是否漏掉重要待办、通知或限制条件。'},
+ {id:'relevance',label:'结果相关性',description:'看是否混入无关内容或原文未要求的待办。'},
+ {id:'readability',label:'文本可读性',description:'看标题和说明是否清晰、易读。'},
+ {id:'actionability',label:'任务可执行性',description:'看完是否知道要做什么、交什么或下一步怎么做。'},
+ {id:'planning',label:'任务安排合理性',description:'涉及拆解或规划时，判断步骤顺序、优先级和时间安排。'},
+];
+
 test('pending recognition uses inline scoring and no-task results show their outcome',async ({page},info)=>{
  await page.clock.install();
  let ready=1, claimed=0, reads=0;
@@ -7,6 +16,8 @@ test('pending recognition uses inline scoring and no-task results show their out
  const candidate='a'.repeat(32);
  let resolutions=0;
  const results=[1,2].map(ordinal=>({id:String(ordinal).repeat(32),module:'text',at:1795660000+ordinal,ordinal}));
+ results[0].score=4;
+ results[0].dimensions={accuracy:4,planning:null};
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname;
   let json={};
@@ -22,8 +33,8 @@ test('pending recognition uses inline scoring and no-task results show their out
   }];
   if(path.endsWith('/resolve'))resolutions++;
   if(path==='/api/usage/visit')json={offerRating:false,modelExperiment:true};
-  if(path==='/api/usage/model-experiment'&&req.method()==='GET'){if(url.searchParams.get('candidate')===candidate)json={result:results[0]};
-   else{reads++;json={results:results.slice(0,ready).reverse(),promptDue:ready===2&&!claimed};}}
+  if(path==='/api/usage/model-experiment'&&req.method()==='GET'){if(url.searchParams.get('candidate')===candidate)json={result:results[0],dimensionDefinitions};
+   else{reads++;json={results:results.slice(0,ready).reverse(),promptDue:ready===2&&!claimed,dimensionDefinitions};}}
   if(path==='/api/usage/model-experiment/prompt'){claimed++;json={result:{...results[1],preview:[]}};}
   if(path==='/api/usage/model-experiment'&&req.method()==='POST'){votes.push(req.postDataJSON());json={saved:true};}
   await route.fulfill({json});
@@ -38,7 +49,17 @@ test('pending recognition uses inline scoring and no-task results show their out
  await prompt.screenshot({path:info.outputPath('experiment-prompt.png')});
  await expect(prompt.getByText(/没有识别出任务/)).toBeVisible();
  await expect(prompt.getByRole('textbox')).toHaveCount(0);
+ const promptDimensions=prompt.locator('.candidate-feedback-dimensions');
+ await expect(promptDimensions).not.toHaveAttribute('open','');
+ await promptDimensions.locator('summary').click();
+ await expect(promptDimensions.getByRole('combobox')).toHaveCount(6);
+ await promptDimensions.getByRole('combobox',{name:'任务安排合理性'}).selectOption('na');
+ const promptSave=promptDimensions.getByRole('button',{name:'保存分项'});
+ await expect(promptSave).toBeDisabled();
  await prompt.getByRole('button',{name:'2分',exact:true}).click();
+ await expect(prompt.getByText('已评价：2 分')).toBeVisible();
+ await promptSave.click();
+ await expect(promptDimensions.getByText('分项已保存')).toBeVisible();
  await prompt.getByRole('button',{name:'关闭识别结果'}).click();
  await expect(prompt).toHaveCount(0);
  if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
@@ -48,11 +69,26 @@ test('pending recognition uses inline scoring and no-task results show their out
  const score=review.getByRole('group',{name:'给结果打 1 至 5 分'});
  await expect(score.getByRole('button')).toHaveCount(5);
  await review.screenshot({path:info.outputPath('candidate-inline-rating.png')});
+ const reviewDimensions=review.locator('.candidate-feedback-dimensions');
+ await reviewDimensions.locator('summary').click();
+ await expect(reviewDimensions.getByRole('combobox',{name:'信息准确性'})).toHaveValue('4');
+ await expect(reviewDimensions.getByRole('combobox',{name:'任务安排合理性'})).toHaveValue('na');
+ await expect(reviewDimensions.getByRole('combobox',{name:'任务覆盖完整性'})).toHaveValue('');
+ await reviewDimensions.getByRole('combobox',{name:'结果相关性'}).selectOption('3');
+ await reviewDimensions.getByRole('button',{name:'保存分项'}).click();
+ await expect(reviewDimensions.getByText('分项已保存')).toBeVisible();
  await score.getByRole('button',{name:'5分',exact:true}).click();
  await expect(review.getByText('已评价：5 分')).toBeVisible();
+ await expect(reviewDimensions.getByRole('combobox',{name:'信息准确性'})).toHaveValue('4');
+ await expect(reviewDimensions.getByRole('combobox',{name:'结果相关性'})).toHaveValue('3');
  await expect(review.getByRole('button',{name:'确认加入任务'})).toBeEnabled();
  expect(resolutions).toBe(0);
- expect(votes).toEqual([{id:results[1].id,score:2},{id:results[0].id,score:5}]);
+ expect(votes).toEqual([
+  {id:results[1].id,score:2},
+  {id:results[1].id,score:2,dimensions:{planning:null}},
+  {id:results[0].id,score:4,dimensions:{relevance:3}},
+  {id:results[0].id,score:5},
+ ]);
  expect(claimed).toBe(1);
 });
 
@@ -114,6 +150,7 @@ test('automatically added tasks can be rated from their details',async ({page})=
  await page.locator('[data-scope=all]').click();
  await open('auto');
  await expect(drawer.getByText('已评价：4 分')).toBeVisible();
+ await expect(drawer.locator('.candidate-feedback-dimensions')).toHaveCount(0);
  await close();
  await open('legacy');
  await expect(drawer.getByRole('group',{name:'给结果打 1 至 5 分'})).toHaveCount(0);
@@ -125,15 +162,15 @@ test('automatically added tasks can be rated from their details',async ({page})=
 
 test('real feedback is a separate admin tab and updates aggregate statistics live',async ({page})=>{
  await page.clock.install();
- const row=(arm,generated,feedback,counts)=>({experiment:'live-test',arm,module:'text',model:`model-${arm}`,
+ const row=(arm,generated,feedback,counts,dimensionStats={})=>({experiment:'live-test',arm,module:'text',model:`model-${arm}`,
   generated,feedback,accounts:1,attempts:generated,usable:generated,calls:generated,measuredCalls:0,missingCalls:generated,
-  score1:counts[0],score2:counts[1],score3:counts[2],score4:counts[3],score5:counts[4]});
- let rows=[row('A',3,2,[0,0,0,0,2]),row('B',2,1,[0,1,0,0,0])];
+  score1:counts[0],score2:counts[1],score3:counts[2],score4:counts[3],score5:counts[4],dimensionStats});
+ let rows=[row('A',3,2,[0,0,0,0,2],{accuracy:{count:2,mean:4.5}}),row('B',2,1,[0,1,0,0,0])];
  await page.route('**/api/admin/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   const json=path.endsWith('/usage') ? {start:'2026-11-01',end:'2026-11-30',environment:'production',
    activeUsers:0,metrics:[],daily:[],feedback:[],rating:{samples:0,average:null}} :
-   path.endsWith('/model-experiment') ? {rows} : {runs:[]};
+   path.endsWith('/model-experiment') ? {rows,dimensionDefinitions} : {runs:[]};
   await route.fulfill({json});
  });
  await page.goto('/admin.html');
@@ -146,10 +183,20 @@ test('real feedback is a separate admin tab and updates aggregate statistics liv
  await expect(card('已评分')).toHaveText('3');
  await expect(card('评分覆盖率')).toHaveText('60.0%');
  await expect(card('平均分')).toHaveText('4');
- rows=[rows[0],row('B',2,2,[0,1,0,1,0])];
+ const dimensions=feedback.locator('[data-feedback-dimensions]');
+ await expect(dimensions.getByRole('heading',{name:'六维度评分'})).toBeVisible();
+ await expect(dimensions.getByRole('columnheader',{name:'信息准确性'})).toBeVisible();
+ const accuracy=arm=>dimensions.getByRole('row').filter({hasText:'model-'+arm}).getByRole('cell').nth(4);
+ await expect(accuracy('A').locator('strong')).toHaveText('4.5 / 5');
+ await expect(accuracy('A').locator('small')).toHaveText('2 条有效评分');
+ await expect(accuracy('B').locator('strong')).toHaveText('暂无评分');
+ await expect(accuracy('B').locator('small')).toHaveText('0 条有效评分');
+ rows=[rows[0],row('B',2,2,[0,1,0,1,0],{accuracy:{count:1,mean:3}})];
  await page.clock.fastForward(10000);
  await expect(card('已评分')).toHaveText('4');
  await expect(card('评分覆盖率')).toHaveText('80.0%');
+ await expect(accuracy('B').locator('strong')).toHaveText('3 / 5');
+ await expect(accuracy('B').locator('small')).toHaveText('1 条有效评分');
  const groupB=feedback.getByRole('region',{name:'B 组评分分布'});
  await expect(groupB.getByText('2 / 2 已评分')).toBeVisible();
  await expect(groupB.getByRole('listitem').filter({hasText:'4 分'}).locator('b')).toHaveText('1');

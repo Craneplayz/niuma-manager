@@ -27,3 +27,15 @@
 .feedback-bars li div { background: var(--rail); border-radius: 4px; overflow: hidden; }
 .feedback-bars li i { display: block; height: 8px; background: var(--blue); }
 #feedback-panel [role="status"] { min-height: 1.5em; }
+#feedback-panel [data-feedback-dimensions] { margin-top: 28px; }
+#feedback-panel [data-feedback-dimensions] details { margin-bottom: 12px; }
+#feedback-panel [data-feedback-dimensions] summary { color: var(--action-text); cursor: pointer; }
+#feedback-panel [data-feedback-dimensions] dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; }
+#feedback-panel [data-feedback-dimensions] dd { margin: 0; }
+#feedback-panel [data-feedback-dimensions] td strong,
+#feedback-panel [data-feedback-dimensions] td small { display: block; }
+#feedback-panel [data-feedback-dimensions] td small { margin-top: 4px; }
+@media(max-width:480px) {
+  #feedback-panel [data-feedback-dimensions] dl { grid-template-columns: 1fr; }
+  #feedback-panel [data-feedback-dimensions] dd { margin-bottom: 8px; }
+}

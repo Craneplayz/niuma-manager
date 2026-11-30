@@ -1231,6 +1231,45 @@ dialog p {
   min-width: 0;
   padding-inline: 0;
 }
+.candidate-feedback-dimensions {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.candidate-feedback-dimensions summary {
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.candidate-feedback-dimensions summary + p {
+  margin-top: 8px;
+}
+.candidate-feedback-dimension-fields {
+  display: grid;
+  gap: 10px;
+  margin-block: 10px;
+}
+.candidate-feedback-dimension-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  font-size: 14px;
+}
+.candidate-feedback-dimension-field select {
+  min-width: 88px;
+  min-height: 36px;
+  padding-inline: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+.candidate-feedback-dimension-field small {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
 .usage-rating {
   position: fixed;
   right: 16px;

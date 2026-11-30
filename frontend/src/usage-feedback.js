@@ -2,38 +2,113 @@ import { userErrorMarkup } from "./user-errors.js";
 import {api,session,accountVersion} from './team-store.js';
 let offeredFor=null;
 let experimentEnabled=false, experimentBusy=false, experimentTimer;
-const modules={text:'文本识别', teaching:'教学网识别', decomposition:'任务拆解', estimation:'工时估计'};
 const experimentPath='/api/usage/model-experiment';
 const currentAccount=()=>[accountVersion(),session.user?.id];
 const sameAccount=([epoch,uid])=>accountVersion()===epoch&&session.user?.id===uid&&!session.changing;
 
-function evaluationForm(result, account, afterSave, inline = false) {
- const form=document.createElement('div');
- const label=document.createElement('p');
- label.textContent=`${modules[result.module]||'模型结果'} · 第 ${result.ordinal} 条 · ${new Date(result.at*1000).toLocaleString('zh-CN')}`;
- if(inline)label.textContent='给这次识别结果打分（可选）';
- form.append(label);
- form.insertAdjacentHTML('beforeend', '<div class="usage-rating-options" role="group" aria-label="给结果打 1 至 5 分">'+[1,2,3,4,5].map(score=>`<button class="btn" type="button" value="${score}" aria-label="${score}分" aria-pressed="${score===result.score}">${score}</button>`).join('')+'</div><span role="status"></span>');
- const status=form.querySelector('[role=status]');
- if(result.score)status.textContent=`已评价：${result.score} 分`;
- form.onclick=async event=>{
-  const choice=event.target.closest('button');
-  if(!choice||choice.disabled||!sameAccount(account))return;
-  event.stopPropagation();
-  const buttons=[...form.querySelectorAll('button')];
-  buttons.forEach(button=>button.disabled=true);
-  try{
-   const score=Number(choice.value);
-   await api(experimentPath,{id:result.id,score});
-   if(sameAccount(account)&&form.isConnected){
-    status.textContent=`已评价：${score} 分`;
-    buttons.forEach(button=>button.setAttribute('aria-pressed',String(Number(button.value)===score)));
-    afterSave?.();
-   }
-  }catch(error){if(sameAccount(account))status.innerHTML=userErrorMarkup(error,'feedback');}
-  finally{buttons.forEach(button=>button.disabled=false);}
- };
- return form;
+const scoreOptions = [1, 2, 3, 4, 5];
+
+function dimensionEditor(form, definitions, saved) {
+  if (!Array.isArray(definitions) || !definitions.length) return null;
+  const details = document.createElement('details');
+  details.className = 'candidate-feedback-dimensions';
+  details.innerHTML = '<summary>分项评分（可选）</summary><p class="status-note">先给总体分。分项可留空，无法判断时可选“不适用”。</p><div class="candidate-feedback-dimension-fields"></div><button class="btn quiet" type="button">保存分项</button><p class="status-note" role="status"></p>';
+  const fields = details.querySelector('.candidate-feedback-dimension-fields');
+  const controls = new Map();
+  for (const { id, label, description } of definitions) {
+    const field = document.createElement('label');
+    field.className = 'candidate-feedback-dimension-field';
+    const heading = document.createElement('span');
+    heading.textContent = label;
+    const input = document.createElement('select');
+    input.setAttribute('aria-label', label);
+    input.add(new Option('未评价', ''));
+    for (const score of scoreOptions) input.add(new Option(score + ' 分', score));
+    input.add(new Option('不适用', 'na'));
+    if (Object.hasOwn(saved, id)) {
+      input.value = saved[id] === null ? 'na' : String(saved[id]);
+      input.options[0].disabled = true;
+    }
+    const hint = document.createElement('small');
+    hint.textContent = description;
+    field.append(heading, input, hint);
+    fields.append(field);
+    controls.set(id, input);
+  }
+  form.append(details);
+  return { details, controls, save: details.querySelector('button'), status: details.querySelector('[role="status"]') };
+}
+
+function evaluationForm(result, account, definitions) {
+  const form = document.createElement('div');
+  form.innerHTML = '<p>给这次识别结果打分（可选）</p><div class="usage-rating-options" role="group" aria-label="给结果打 1 至 5 分">'+scoreOptions.map(score=>`<button class="btn" type="button" value="${score}" aria-label="${score}分" aria-pressed="${score===result.score}">${score}</button>`).join('')+'</div><span role="status"></span>';
+  const ratings = form.querySelector('.usage-rating-options');
+  const status = form.querySelector('[role="status"]');
+  const buttons = [...ratings.querySelectorAll('button')];
+  const saved = { ...result.dimensions };
+  const editor = dimensionEditor(form, definitions, saved);
+  let selectedScore = result.score ?? null;
+  let saving = false;
+  if (selectedScore) status.textContent = `已评价：${selectedScore} 分`;
+
+  function changes() {
+    const entries = [];
+    for (const [id, input] of editor.controls) {
+      if (!input.value) continue;
+      const value = input.value === 'na' ? null : Number(input.value);
+      if (saved[id] !== value) entries.push([id, value]);
+    }
+    return Object.fromEntries(entries);
+  }
+
+  function updateControls() {
+    for (const button of buttons) button.disabled = saving;
+    if (!editor) return;
+    for (const input of editor.controls.values()) input.disabled = saving;
+    editor.save.disabled = saving || !selectedScore || Object.keys(changes()).length === 0;
+  }
+
+  async function saveFeedback(payload, resultStatus) {
+    if (saving || !sameAccount(account)) return;
+    saving = true;
+    updateControls();
+    try {
+      await api(experimentPath, payload);
+      if (!sameAccount(account) || !form.isConnected) return;
+      status.textContent = `已评价：${payload.score} 分`;
+      for (const button of buttons) button.setAttribute('aria-pressed', String(Number(button.value) === payload.score));
+      if (payload.dimensions) {
+        Object.assign(saved, payload.dimensions);
+        for (const id of Object.keys(payload.dimensions)) editor.controls.get(id).options[0].disabled = true;
+        editor.status.textContent = '分项已保存';
+      }
+    } catch (error) {
+      if (sameAccount(account)) resultStatus.innerHTML = userErrorMarkup(error, 'feedback');
+    } finally {
+      saving = false;
+      updateControls();
+    }
+  }
+
+  ratings.addEventListener('click', event => {
+    const choice = event.target.closest('button');
+    if (!choice || choice.disabled || !sameAccount(account)) return;
+    event.stopPropagation();
+    selectedScore = Number(choice.value);
+    void saveFeedback({ id: result.id, score: selectedScore }, status);
+  });
+  if (editor) {
+    editor.details.addEventListener('change', () => {
+      editor.status.textContent = '';
+      updateControls();
+    });
+    editor.save.addEventListener('click', event => {
+      event.stopPropagation();
+      void saveFeedback({ id: result.id, score: selectedScore, dimensions: changes() }, editor.status);
+    });
+  }
+  updateControls();
+  return form;
 }
 
 const candidateResult = id => api(experimentPath+'?candidate='+encodeURIComponent(id));
@@ -42,9 +117,9 @@ export async function mountCandidateFeedback(slot) {
  if(!slot||!session.user||session.changing)return;
  const account=currentAccount();
  try{
-  const {result}=await candidateResult(slot.dataset.candidateFeedback);
+  const {result,dimensionDefinitions}=await candidateResult(slot.dataset.candidateFeedback);
   if(!result||!slot.isConnected||!sameAccount(account))return;
-  slot.replaceChildren(evaluationForm(result,account,undefined,true));
+  slot.replaceChildren(evaluationForm(result,account,dimensionDefinitions));
   slot.hidden=false;
  }catch{} // Feedback availability must never block task confirmation.
 }
@@ -54,9 +129,9 @@ export async function experimentPrompt(){
  const account=currentAccount();
  experimentBusy=true;
  try{
-  const {promptDue}=await api(experimentPath);
+  const {promptDue,dimensionDefinitions:historyDefinitions}=await api(experimentPath);
   if(!promptDue||!sameAccount(account)||document.querySelector('dialog[open]'))return;
-  const {result}=await api(experimentPath+'/prompt',{});
+  const {result,dimensionDefinitions=historyDefinitions}=await api(experimentPath+'/prompt',{});
   if(!result||!Array.isArray(result.preview)||!sameAccount(account))return;
   const dialog=document.createElement('dialog');
   dialog.id='model-experiment-prompt';dialog.setAttribute('aria-label','识别结果与评分');
@@ -74,7 +149,7 @@ export async function experimentPrompt(){
    if(card.description){const detail=document.createElement('p');detail.textContent=card.description;item.append(detail);}
    list.append(item);
   }
-  dialog.querySelector('.rating-result-score').append(evaluationForm(result,account,undefined,true));
+  dialog.querySelector('.rating-result-score').append(evaluationForm(result,account,dimensionDefinitions));
   dialog.querySelector('button').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);dialog.showModal();

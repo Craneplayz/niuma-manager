@@ -92,9 +92,12 @@ class ModelExperimentTests(TestCase):
             self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
             self.result('teaching',status='no_tasks')
             self.assertTrue(self.call('/usage/model-experiment')[1]['promptDue'])
-            result=self.call('/usage/model-experiment/prompt',{})[1]['result']
-            self.assertEqual(result['ordinal'],2)
-            self.assertEqual(result['preview'],[])
+            prompt = self.call('/usage/model-experiment/prompt', {})[1]
+            result = prompt['result']
+            self.assertEqual(result['ordinal'], 2)
+            self.assertEqual(result['preview'], [])
+            self.assertEqual(result['dimensions'], {})
+            self.assertEqual({d['id'] for d in prompt['dimensionDefinitions']}, experiment.DIMENSION_IDS)
             self.assertEqual(self.call('/usage/model-experiment',{'id':result['id'],'score':4})[0],200)
             with patch.dict(os.environ,NIUMA_ADMIN_USER_IDS=self.uid):
                 self.assertEqual(self.call('/admin/auth/login',{'email':'usage@example.test','password':'Usage-Test-2026!'})[0],200)
@@ -154,10 +157,65 @@ class ModelExperimentTests(TestCase):
             rows=self.call('/admin/model-experiment')[1]['rows']
         self.assertEqual([(r['arm'],r['feedback']) for r in rows],[('A',1),('B',1)])
 
+    def test_optional_dimensions_are_scoped_to_one_result_and_aggregate_separately(self):
+        self.result('teaching')
+        self.result('teaching')
+        payload = self.call('/usage/model-experiment')[1]
+        latest, older = payload['results']
+        receipt = latest['id']
+        self.assertEqual({definition['id'] for definition in payload['dimensionDefinitions']},
+                         experiment.DIMENSION_IDS)
+        self.assertEqual(latest['dimensions'], {})
+        candidate = 'f' * 32
+        with app.connection() as db:
+            db.execute('''INSERT INTO recognition_candidates(id,user_id,request_id,candidate,feedback_receipt)
+                VALUES (?,?,?,?,?)''', (candidate, self.uid, 'trial-source', '{}', receipt))
+
+        route = '/usage/model-experiment'
+        self.assertEqual(self.call(route, {
+            'id': receipt, 'score': 4, 'dimensions': {'accuracy': 5, 'readability': 2, 'planning': None},
+        })[0], 200)
+        self.assertEqual(self.call(route, {
+            'id': receipt, 'score': 3, 'dimensions': {'readability': 4},
+        })[0], 200)
+        self.assertEqual(self.call(route, {'id': receipt, 'score': 5})[0], 200)
+        self.assertEqual(self.call(route, {
+            'id': older['id'], 'score': 2, 'dimensions': {'accuracy': 3, 'completeness': 5, 'readability': None},
+        })[0], 200)
+
+        for invalid in ({'typo': 3}, {'accuracy': True}, {'accuracy': 6},
+                        {'accuracy': '3'}, {'accuracy': 1.5}, ['accuracy'], None):
+            self.assertEqual(self.call(route, {'id': receipt, 'score': 1, 'dimensions': invalid})[0], 400)
+        saved = self.call(route + '?candidate=' + candidate)[1]['result']
+        self.assertEqual(saved['score'], 5)
+        self.assertEqual(saved['dimensions'], {'accuracy': 5, 'readability': 4, 'planning': None})
+        self.assertEqual(self.call(route)[1]['results'][0], saved)
+        with patch.dict(os.environ, NIUMA_ADMIN_USER_IDS=self.uid):
+            self.assertEqual(self.call('/admin/auth/login', {
+                'email': 'usage@example.test', 'password': 'Usage-Test-2026!',
+            })[0], 200)
+            response = self.call('/admin/model-experiment')[1]
+        row, = response['rows']
+        self.assertEqual(response['dimensionDefinitions'], payload['dimensionDefinitions'])
+        self.assertEqual((row['attempts'], row['generated'], row['feedback'], row['meanScore']), (2, 2, 2, 3.5))
+        self.assertEqual(row['dimensionStats'], {
+            'accuracy': {'count': 2, 'mean': 4},
+            'completeness': {'count': 1, 'mean': 5},
+            'relevance': {'count': 0, 'mean': None},
+            'readability': {'count': 1, 'mean': 4},
+            'actionability': {'count': 0, 'mean': None},
+            'planning': {'count': 0, 'mean': None},
+        })
+        self.client = build_opener(HTTPCookieProcessor(CookieJar()))
+        self.call('/auth/register', {'name': 'Other', 'email': 'dimensions-other@example.test', 'password': 'Usage-Test-2026!'})
+        self.assertIsNone(self.call(route + '?candidate=' + candidate)[1]['result'])
+        self.assertEqual(self.call(route, {'id': receipt, 'score': 1, 'dimensions': {'accuracy': 1}})[0], 404)
+
     def test_legacy_exposures_keep_ratings_and_usage_on_upgrade(self):
         with operations.connection(app.DB) as db:
             experiment.initialize(db)
             db.execute('ALTER TABLE model_exposures DROP COLUMN known_calls')
+            db.execute('ALTER TABLE model_exposures DROP COLUMN dimension_scores')
             db.executemany('''INSERT INTO model_exposures VALUES
                 (?, ?, ?, 'A', 'text', 'legacy', strftime('%s','now'), 25,'success',2,?,?,?,0)''',
                 [('1'*32,'test-models',experiment.actor(self.uid,'test-models'),13,5,1),
@@ -167,7 +225,11 @@ class ModelExperimentTests(TestCase):
             row, = self.call('/admin/model-experiment')[1]['rows']
         self.assertEqual((row['tokens'],row['measuredCalls'],row['missingCalls'],row['feedback']),(13,2,2,2))
         self.result('text')
-        self.assertEqual([r['score'] for r in self.call('/usage/model-experiment')[1]['results']],[None,2,5])
+        results = self.call('/usage/model-experiment')[1]['results']
+        self.assertEqual([r['score'] for r in results], [None, 2, 5])
+        self.assertEqual([r['dimensions'] for r in results], [{}, {}, {}])
+        self.assertTrue(all(value == {'count': 0, 'mean': None} for value in row['dimensionStats'].values()))
+        self.assertEqual(self.call('/usage/model-experiment')[1]['results'], results)
 
     def test_planning_commit_and_decomposition_capture_actual_transport_usage(self):
         from ddl_text import chat_client
