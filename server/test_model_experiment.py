@@ -26,7 +26,7 @@ class ModelExperimentTests(TestCase):
         from test_usage import UsageTests
         return UsageTests.call(self,*args,**kwargs)
 
-    def result(self, module, status='success', observed=True, tokens=()):
+    def result(self, module, status='success', observed=True, tokens=(), run_id=None):
         base=dict(provider='qiniu',key='synthetic-not-stored',model='deepseek/deepseek-v4.1-flash',endpoint='https://api.qnaigc.com/v1')
         def evaluate():
             selected=experiment.options(base)
@@ -40,11 +40,38 @@ class ModelExperimentTests(TestCase):
                     stage='model_call',duration_ms=1,result_code='ok',input_tokens=None,
                     output_tokens=None,total_tokens=count)))
             return {'status':status,'private':'not stored'}
-        with app.connection() as db:
-            result, receipt = experiment.run(db,self.uid,module,evaluate)
+        with app.connection() as db, operations.scope(app.DB, run_id=run_id):
+            _, receipt = experiment.run(db,self.uid,module,evaluate)
             if status!='rejected':experiment.accept(db,receipt,status)
             db.commit()
-            return result
+            return receipt
+
+    def teaching_scope(self, marker, *, state='succeeded', trigger='manual', uid=None, age_minutes=0):
+        run_id = marker * 32
+        owner = self.uid if uid is None else uid
+        updated = (app.datetime.now(app.TZ) - app.timedelta(minutes=age_minutes)).isoformat()
+        snapshot = dict(run_id=run_id, user_id=owner, trigger=trigger, state=state,
+                        created_at=updated, updated_at=updated, records=[])
+        with app.connection() as db:
+            db.execute('INSERT INTO source_sync_runs VALUES (?,?,?,?,?,?)',
+                       (owner, run_id, 'operation:'+run_id, 'synthetic', state, json.dumps(snapshot)))
+        return run_id
+
+    def text_scope(self, name, instance, *, state='no_tasks', attempt=2, uid=None):
+        request_id = 'synthetic:'+name
+        now = app.datetime.now(app.TZ).isoformat()
+        with app.connection() as db:
+            db.execute('''INSERT INTO text_import_jobs
+                (user_id,request_id,fingerprint,request,state,attempt,created_at,updated_at,instance_id)
+                VALUES (?,?,?,?,?,?,?,?,?)''',
+                (self.uid if uid is None else uid, request_id, 'synthetic', '{}', state, attempt,
+                 now, now, instance * 32))
+        return request_id
+
+    def prompt(self, body):
+        status, payload = self.call('/usage/model-experiment/prompt', body)
+        self.assertEqual(status, 200, payload)
+        return payload['result']
 
     def test_result_feedback_prompt_and_access(self):
         self.assertTrue(self.call('/usage/visit',{})[1]['modelExperiment'])
@@ -90,9 +117,11 @@ class ModelExperimentTests(TestCase):
             self.assertTrue(self.call('/usage/visit',{})[1]['modelExperiment'])
             self.result('text')
             self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
-            self.result('teaching',status='no_tasks')
-            self.assertTrue(self.call('/usage/model-experiment')[1]['promptDue'])
-            prompt = self.call('/usage/model-experiment/prompt', {})[1]
+            run_id = self.teaching_scope('a')
+            self.result('teaching', status='no_tasks', run_id=run_id)
+            self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
+            self.assertIsNone(self.prompt({}))
+            prompt = self.call('/usage/model-experiment/prompt', {'module':'teaching','id':run_id})[1]
             result = prompt['result']
             self.assertEqual(result['ordinal'], 2)
             self.assertEqual(result['preview'], [])
@@ -104,6 +133,82 @@ class ModelExperimentTests(TestCase):
                 rows=self.call('/admin/model-experiment')[1]['rows']
             self.assertEqual({r['arm'] for r in rows},{'baseline'})
             self.assertEqual(sum(r['feedback'] for r in rows),1)
+
+    def test_teaching_invite_is_once_per_completed_owned_run(self):
+        first_run = self.teaching_scope('a')
+        next_run = self.teaching_scope('b', trigger='retry', state='partial_success')
+        first_receipts = {self.result('teaching', status='no_tasks', run_id=first_run) for _ in range(2)}
+        next_receipt = self.result('teaching', run_id=next_run)
+        with app.connection() as db:
+            db.execute('''INSERT INTO recognition_candidates
+                (id,user_id,request_id,candidate,state,resolution,feedback_receipt)
+                VALUES (?,?,?,?,?,?,?)''',
+                ('1'*32, self.uid, 'synthetic:teaching-card', json.dumps({'title':'本轮任务'}),
+                 'applied', json.dumps({'action':'create','auto_apply':True}), next_receipt))
+        self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
+        self.assertIsNone(self.prompt({}))
+        first = {'module':'teaching','id':first_run}
+        second = {'module':'teaching','id':next_run}
+        result = self.prompt(first)
+        self.assertIn(result['id'], first_receipts)
+        self.assertEqual(result['preview'], [])
+        self.assertIsNone(self.prompt(first))
+        with_preview = self.prompt(second)
+        self.assertEqual(with_preview['id'], next_receipt)
+        self.assertEqual([card['title'] for card in with_preview['preview']], ['本轮任务'])
+        self.assertIsNone(self.prompt(second))
+        self.assertEqual(self.call('/usage/model-experiment', {
+            'id': (first_receipts - {result['id']}).pop(), 'score': 3, 'dimensions': {'accuracy': 4},
+        })[0], 200)
+
+    def test_manual_rating_suppresses_only_its_current_run_invite(self):
+        rated_run = self.teaching_scope('a')
+        next_run = self.teaching_scope('b')
+        rated_receipt = self.result('teaching', status='no_tasks', run_id=rated_run)
+        self.result('teaching', status='no_tasks', run_id=rated_run)
+        next_receipt = self.result('teaching', status='no_tasks', run_id=next_run)
+        self.assertEqual(self.call('/usage/model-experiment', {
+            'id': rated_receipt, 'score': 5, 'dimensions': {'relevance': 4},
+        })[0], 200)
+        self.assertIsNone(self.prompt({'module':'teaching','id':rated_run}))
+        self.assertEqual(self.prompt({'module':'teaching','id':next_run})['id'], next_receipt)
+        scored = next(r for r in self.call('/usage/model-experiment')[1]['results'] if r['id'] == rated_receipt)
+        self.assertEqual((scored['score'], scored['dimensions']), (5, {'relevance': 4}))
+
+    def test_ineligible_teaching_runs_cannot_offer_historical_feedback(self):
+        legacy = self.result('teaching', status='no_tasks')
+        completed = self.teaching_scope('a')
+        scheduled = self.teaching_scope('b', trigger='scheduled')
+        active = self.teaching_scope('c', state='recognizing')
+        foreign = self.teaching_scope('d', uid='other-user')
+        expired = self.teaching_scope('e', age_minutes=11)
+        for run_id in (scheduled, active, foreign, expired):
+            self.result('teaching', status='no_tasks', run_id=run_id)
+        with operations.scope(app.DB, request_id=legacy, run_id=completed):
+            operations.emit('outcome', code='cache_hit')
+        self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
+        self.assertIsNone(self.prompt({}))
+        for run_id in (completed, scheduled, active, foreign, expired):
+            with self.subTest(run=run_id[0]):
+                self.assertIsNone(self.prompt({'module':'teaching','id':run_id}))
+        self.assertEqual(self.call('/usage/model-experiment', {'id':legacy,'score':2})[0], 200)
+
+    def test_text_invite_respects_request_owner_attempt_and_terminal_state(self):
+        request = self.text_scope('current', '1')
+        active = self.text_scope('still-running', '2', state='recognizing')
+        foreign = self.text_scope('foreign', '3', uid='other-user')
+        stale = operations.text_job_scope('1'*32, 1)
+        self.result('text', status='no_tasks', run_id=stale)
+        latest = operations.text_job_scope('1'*32, 2)
+        receipt = self.result('text', status='no_tasks', run_id=latest, observed=False, tokens=(20,))
+        for instance in ('2', '3'):
+            self.result('text', status='no_tasks', run_id=operations.text_job_scope(instance*32, 2))
+        for request_id, attempt in ((request, 1), (active, 2), (foreign, 2)):
+            with self.subTest(request=request_id, attempt=attempt):
+                self.assertIsNone(self.prompt({'module':'text','id':request_id,'attempt':attempt}))
+        current = {'module':'text','id':request,'attempt':2}
+        self.assertEqual(self.prompt(current)['id'], receipt)
+        self.assertIsNone(self.prompt(current))
 
     def test_alternative_is_fixed_and_unenrolled_uses_baseline(self):
         with patch.object(experiment,'actor',return_value='1'*64):

@@ -239,13 +239,12 @@ export function createImportUI(host) {
     if (superseded()) return null;
     acceptBatches(next); loaded = true;
     refresh();
-    void host.onRecognitionResults?.();
     return true;
   }
   const textJobs = createTextImportJobs({
     api, accountVersion, escapeHtml: esc, isDemo: demo,
     isAuthenticated: () => Boolean(session.user && !session.changing),
-    render: refresh, onChanged: refreshResults,
+    render: refresh, onChanged: refreshResults, onRecognitionResults: host.onRecognitionResults,
   });
   const sourceSync = createSourceSyncUI({
     ...host, api, flushStore, accountVersion, isDemo: demo,
@@ -274,7 +273,7 @@ export function createImportUI(host) {
     getProgressLabel: () => sourceSync.progressLabel(),
     canStop: () => sourceSync.canStop(),
     isStopping: () => stopping,
-    start: () => sourceSync.start(),
+    start: offerFeedback => sourceSync.start(offerFeedback),
   });
   const materials = createMaterialsUI({
     ...host, isDemo: demo, isVisible: () => source === "files" && (host.isImportVisible?.() ?? true),

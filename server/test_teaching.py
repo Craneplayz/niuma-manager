@@ -218,8 +218,6 @@ class TeachingIntegrationTests(unittest.TestCase):
             self.assertIsNone(self.call(prompt,{})[1]['result'])
             action='/recognition/candidates/'+candidates[0]['id']+'/resolve'
             self.assertEqual(self.call(action,dict(action='create',auto_apply=True,version=1))[0],200)
-            preview=self.call(prompt,{})[1]['result']
-            self.assertEqual([card['title'] for card in preview['preview']],[candidates[0]['candidate']['title']])
             self.assertIsNone(self.call(prompt,{})[1]['result'])
             receipts=[]
             for candidate,score in zip(candidates,[3,5]):

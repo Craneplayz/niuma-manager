@@ -204,21 +204,55 @@ def rateable_result(db, uid, receipt, cutoff):
             return feedback_result(row)
 
 
-def recognition_prompt(db, business_db, uid, experiment, identity, cutoff):
-    for result in db.execute('''SELECT id,module,status,at,ordinal FROM model_exposures
-        WHERE experiment=? AND actor=? AND at>=? AND ordinal IS NOT NULL
-        AND module IN ('text','teaching') AND prompted=0 AND score IS NULL ORDER BY ordinal''',
-        (experiment,identity,cutoff)):
-        if result['status'] == 'no_tasks':
+def prompt_scope(business_db, uid, body):
+    module, identity = body.get('module'), body.get('id')
+    if not isinstance(identity, str) or not identity or len(identity) > 500:
+        return None
+    if module == 'teaching' and set(body) == {'module', 'id'} and re.fullmatch(r'[0-9a-f]{32}', identity):
+        run = business_db.execute("""
+            SELECT 1 FROM source_sync_runs WHERE user_id=? AND run_id=?
+            AND state IN ('succeeded','partial_success')
+            AND json_extract(snapshot,'$.trigger') IN ('manual','retry')
+            AND julianday(json_extract(snapshot,'$.updated_at'))>=julianday('now','-10 minutes')
+        """, (uid, identity)).fetchone()
+        if run:
+            return module, identity
+    if module == 'text' and set(body) == {'module', 'id', 'attempt'}:
+        attempt = body['attempt']
+        if type(attempt) is not int or not 1 <= attempt < 2**63:
+            return None
+        job = business_db.execute("""
+            SELECT instance_id FROM text_import_jobs WHERE user_id=? AND request_id=? AND attempt=?
+            AND state IN ('success','no_tasks','partial_success')
+            AND julianday(updated_at)>=julianday('now','-10 minutes')
+        """, (uid, identity, attempt)).fetchone()
+        if job:
+            return module, operations.text_job_scope(job['instance_id'], attempt)
+    return None
+
+
+def recognition_prompt(db, business_db, uid, experiment, identity, cutoff, module, run_id):
+    rows = db.execute("""SELECT id,module,status,at,ordinal,score,prompted FROM model_exposures
+        WHERE experiment=? AND actor=? AND module=? AND at>=? AND ordinal IS NOT NULL
+        AND id IN (
+            SELECT request_id FROM events WHERE run_id=? AND stage='model_call'
+            UNION SELECT request_id FROM producer_events WHERE run_id=? AND stage='model_call'
+        ) ORDER BY status='no_tasks', ordinal""", (experiment, identity, module, cutoff, run_id, run_id)).fetchall()
+    if any(row['prompted'] or row['score'] is not None for row in rows):
+        return None
+    for row in rows:
+        result = {key: row[key] for key in ('id','module','status','at','ordinal')}
+        if row['status'] == 'no_tasks':
             return dict(result, preview=[], dimensions={})
-        candidates = business_db.execute('''SELECT candidate,state,resolution FROM recognition_candidates
-            WHERE user_id=? AND feedback_receipt=? ORDER BY rowid''', (uid,result['id'])).fetchall()
+        candidates = business_db.execute("""SELECT candidate,state,resolution FROM recognition_candidates
+            WHERE user_id=? AND feedback_receipt=? ORDER BY rowid""", (uid, row['id'])).fetchall()
         if candidates and all(row['state']=='applied' and json.loads(row['resolution'] or '{}').get('auto_apply') is True
                               for row in candidates):
             return dict(result, preview=[
                 {key: card.get(key) for key in ('title','description','deadline','course_or_project','content_type')}
                 for card in (json.loads(row['candidate']) for row in candidates)
             ], dimensions={})
+    return None
 
 
 def admin_feedback_rows(db, cutoff):
@@ -295,16 +329,18 @@ def route(handler, business_db, uid, path, body, error):
             rows = db.execute('''SELECT id,module,status,at,score,ordinal,dimension_scores FROM model_exposures
                 WHERE experiment=? AND actor=? AND at>=? AND ordinal<?
                 ORDER BY ordinal DESC LIMIT 21''', (name,identity,cutoff,int(before) if before else 10**12)).fetchall()
-            prompt = recognition_prompt(db,business_db,uid,name,identity,cutoff)
             return handler.reply(200, {
                 'results': [feedback_result(row) for row in rows[:20]],
                 'next': rows[19]['ordinal'] if len(rows) > 20 else None,
-                'promptDue': bool(prompt),
+                'promptDue': False,
                 'dimensionDefinitions': DIMENSION_DEFINITIONS,
             }) or True
         if path == '/api/usage/model-experiment/prompt' and handler.command == 'POST':
+            scope = prompt_scope(business_db, uid, body) if identity else None
+            if scope is None:
+                return handler.reply(200, {'result': None, 'dimensionDefinitions': DIMENSION_DEFINITIONS}) or True
             db.execute('BEGIN IMMEDIATE')
-            row = recognition_prompt(db,business_db,uid,name,identity,cutoff)
+            row = recognition_prompt(db, business_db, uid, name, identity, cutoff, *scope)
             if row:
                 db.execute('UPDATE model_exposures SET prompted=1 WHERE id=?', (row['id'],))
             db.commit()

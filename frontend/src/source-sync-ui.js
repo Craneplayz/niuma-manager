@@ -5,6 +5,7 @@ import { importResultStatus, importStatusMarkup, importTypeMarkup, importCategor
 const API = "/api/sources/sync-runs";
 const VERSION = "source-sync/0.1";
 const ACTIVE = new Set(["queued", "crawling", "recognizing"]);
+const RATEABLE = new Set(["succeeded", "partial_success"]);
 const STATES = ["queued", "running", "succeeded", "failed", "incomplete", "cancelled", "interrupted"];
 const LABELS = {
   queued: "等待导入", crawling: "正在采集", recognizing: "正在识别",
@@ -81,7 +82,7 @@ export function createSourceSyncUI(host) {
   let locatedRun = null, linkedRuns = new Map(), locateController = null;
   let recoveryHighlight = null;
   const categories = new Map(), selectedProblems = new Map();
-  let lastCheck = null;
+  let lastCheck = null, feedbackRunId = null;
   const manualRuns = new Set(), announced = new Set();
   const active = () => runs.some((run) => ACTIVE.has(run.state));
   const stamp = () => ({ generation, account: host.accountVersion() });
@@ -120,7 +121,7 @@ export function createSourceSyncUI(host) {
     error = null; pendingOperation = consumed = focusedRun = actionInFlight = null;
     locatedRun = null; linkedRuns.clear();
     showHistory = false; categories.clear(); selectedProblems.clear();
-    lastCheck = null; manualRuns.clear(); announced.clear();
+    lastCheck = feedbackRunId = null; manualRuns.clear(); announced.clear();
   }
   function syncAccount() { if (account !== host.accountVersion()) reset(); }
   function isBusy() { syncAccount(); if (loading) renderedWhileLoading = true; return loading || writing || refreshing || active(); }
@@ -194,6 +195,14 @@ export function createSourceSyncUI(host) {
       }
     }
   }
+  function notifyFeedback() {
+    if (!feedbackRunId) return;
+    const id = feedbackRunId;
+    const state = runs.find(run => run.run_id === id)?.state ?? (lastCheck?.run_id === id ? lastCheck.state : null);
+    if (!state || ACTIVE.has(state)) return;
+    feedbackRunId = null;
+    if (RATEABLE.has(state)) void host.onRecognitionResults?.({ module: "teaching", id });
+  }
   async function changed(valid) {
     const fingerprint = JSON.stringify(runs);
     if (!valid() || fingerprint === consumed) return true;
@@ -232,7 +241,10 @@ export function createSourceSyncUI(host) {
       if (focused && !ACTIVE.has(focused.state) && lastCheck && lastCheck.run_id !== focused.run_id &&
           Date.parse(lastCheck.updated_at) > Date.parse(focused.updated_at)) focusedRun = null;
       const refreshed = await changed(valid);
-      if (valid() && refreshed) notifyQuiet();
+      if (valid() && refreshed) {
+        notifyQuiet();
+        notifyFeedback();
+      }
       return refreshed;
     } catch (cause) {
       if (valid()) error = report(cause, "暂时无法读取导入进度，后台可能仍在运行，请刷新重试。");
@@ -245,7 +257,7 @@ export function createSourceSyncUI(host) {
       }
     }
   }
-  async function act(action, id = null, selection = null) {
+  async function act(action, id = null, selection = null, offerFeedback = true) {
     if (!allowed() || writing) return false;
     if (action !== "stop" && (active() || loading || refreshing || host.isImportBusy())) {
       error = { message: "请先等待当前导入完成，再继续操作。" }; redraw(); return false;
@@ -262,6 +274,7 @@ export function createSourceSyncUI(host) {
         if (!selected.length || selection && selected.length !== selection.length) return false;
       }
     }
+    if (action === "stop") feedbackRunId = null;
     cancelRead();
     const value = stamp(), controller = new AbortController();
     const signature = JSON.stringify([action, id, selected ? [...selected].sort() : null]);
@@ -284,10 +297,16 @@ export function createSourceSyncUI(host) {
       if (!current(value)) return false;
       acceptRun(checkRun(run));
       focusedRun = run.run_id;
-      if (action !== "stop") manualRuns.add(run.run_id);
-      if (action !== "stop") pendingOperation = null;
-      await changed(() => current(value));
-      if (current(value)) notifyQuiet();
+      if (action !== "stop") {
+        manualRuns.add(run.run_id);
+        feedbackRunId = offerFeedback ? run.run_id : null;
+        pendingOperation = null;
+      }
+      const refreshed = await changed(() => current(value));
+      if (current(value)) {
+        notifyQuiet();
+        if (refreshed) notifyFeedback();
+      }
       return current(value);
     } catch (cause) {
       if (current(value)) error = !requested && action !== "stop"
@@ -298,7 +317,7 @@ export function createSourceSyncUI(host) {
       if (current(value)) { writing = false; actionInFlight = null; writeController = null; redraw(); poll(); }
     }
   }
-  const start = () => act("start");
+  const start = (offerFeedback = true) => act("start", null, null, offerFeedback);
   function stop() {
     syncAccount();
     const run = runs.find(run => ACTIVE.has(run.state));

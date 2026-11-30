@@ -10,7 +10,7 @@ test('anonymous sessions cannot request an experiment feedback popup',async()=>{
  session.user=null;
  const calls=[];
  globalThis.fetch=async(url)=>{calls.push(url);throw new Error('unexpected API call');};
- await experimentPrompt();
+ await experimentPrompt({module:'text',id:'synthetic',attempt:1});
  assert.deepEqual(calls,[]);
 });
 test('anonymous visits send no personal fields and do not show rating UI',async()=>{
@@ -20,7 +20,7 @@ test('anonymous visits send no personal fields and do not show rating UI',async(
  assert.deepEqual(calls,[['/api/usage/guest-visit',{}]]);
 });
 test('visit is claimed once per account and uses no task/account contents',async()=>{
- const calls=[];globalThis.fetch=async(url,options)=>{calls.push([url,JSON.parse(options.body)]);return {ok:true,json:async()=>({offerRating:false})};};
+ const calls=[];globalThis.fetch=async(url,options)=>{calls.push([url,JSON.parse(options.body)]);return {ok:true,json:async()=>({offerRating:false,modelExperiment:true})};};
  session.user={id:'visit-synthetic'};await usageVisit();await usageVisit();
  assert.deepEqual(calls,[['/api/usage/visit',{}]]);
 });

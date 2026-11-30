@@ -33,6 +33,10 @@ def identifier(value):
     return value if len(value)==32 and all(c in '0123456789abcdef' for c in value) else hashlib.sha256(value.encode()).hexdigest()[:32] if value else ''
 
 
+def text_job_scope(instance_id, attempt):
+    return identifier(f'text-import:{instance_id}:{attempt}')
+
+
 def database(path):
     return Path(str(path)+'.operations.sqlite3')
 

@@ -1,7 +1,7 @@
 import { userErrorMarkup } from "./user-errors.js";
 import {api,session,accountVersion} from './team-store.js';
 let offeredFor=null;
-let experimentEnabled=false, experimentBusy=false, experimentTimer;
+let experimentBusy=false;
 const experimentPath='/api/usage/model-experiment';
 const currentAccount=()=>[accountVersion(),session.user?.id];
 const sameAccount=([epoch,uid])=>accountVersion()===epoch&&session.user?.id===uid&&!session.changing;
@@ -124,20 +124,18 @@ export async function mountCandidateFeedback(slot) {
  }catch{} // Feedback availability must never block task confirmation.
 }
 
-export async function experimentPrompt(){
- if(!experimentEnabled||experimentBusy||!session.user||session.changing||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
+export async function experimentPrompt(scope){
+ if(!scope||experimentBusy||!session.user||session.changing||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
  const account=currentAccount();
  experimentBusy=true;
  try{
-  const {promptDue,dimensionDefinitions:historyDefinitions}=await api(experimentPath);
-  if(!promptDue||!sameAccount(account)||document.querySelector('dialog[open]'))return;
-  const {result,dimensionDefinitions=historyDefinitions}=await api(experimentPath+'/prompt',{});
-  if(!result||!Array.isArray(result.preview)||!sameAccount(account))return;
+  const {result,dimensionDefinitions}=await api(experimentPath+'/prompt',scope);
+  if(!result||!Array.isArray(result.preview)||!sameAccount(account)||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
   const dialog=document.createElement('dialog');
   dialog.id='model-experiment-prompt';dialog.setAttribute('aria-label','识别结果与评分');
   dialog.innerHTML='<header class="dialog-header"><h2>识别结果</h2><button type="button" class="btn quiet" aria-label="关闭识别结果">关闭</button></header><p class="status-note"></p><div class="rating-result-list"></div><section class="rating-result-score candidate-feedback"></section>';
   const auto=result.preview.length>0;
-  dialog.querySelector('.status-note').textContent=auto ? `已自动加入 ${result.preview.length} 项。核对下面的识别结果后，可以打分。` : '本次没有识别出任务或可加入的通知。如果原文有需要处理的事项，可以给低分。';
+  dialog.querySelector('.status-note').textContent=auto ? `已自动加入 ${result.preview.length} 项。核对下面的识别结果后，可以打分。` : '这条来源没有识别出任务或可加入的通知。如果原文有需要处理的事项，可以给低分。';
   const list=dialog.querySelector('.rating-result-list');
   for(const card of result.preview){
    const item=document.createElement('article');
@@ -299,16 +297,11 @@ export async function usageVisit(){
   }
   const result=await api('/api/usage/visit',{});
   if(session.user?.id!==uid)return;
-  if(result.modelExperiment&&!experimentEnabled){
-   experimentEnabled=true;
-   experimentTimer=setInterval(()=>void experimentPrompt(),12000);
-   void experimentPrompt();
-  }
   if(!result.offerRating)return;
   showRating(uid);
  }catch{if(offeredFor===key)offeredFor=null;} // Analytics failure must not block ordinary use.
 }
-window.addEventListener('niuma:account-reset',()=>{offeredFor=null;experimentEnabled=false;clearInterval(experimentTimer);document.querySelector('#model-experiment-prompt')?.remove();document.querySelector('#usage-rating')?.remove();});
+window.addEventListener('niuma:account-reset',()=>{offeredFor=null;document.querySelector('#model-experiment-prompt')?.remove();document.querySelector('#usage-rating')?.remove();});
 for(const event of ['click','keydown'])document.addEventListener(event,()=>{if(session.user)void usageVisit();});
 window.addEventListener('niuma:session-ready',()=>{void usageVisit();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void usageVisit();});

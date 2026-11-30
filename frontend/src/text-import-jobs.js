@@ -5,6 +5,7 @@ export const TEXT_JOB_LABELS = {
   partial_success: '部分完成', failed: '识别失败', stopped: '已停止', interrupted: '识别已中断',
 };
 const ACTIVE = new Set(['queued', 'recognizing']);
+const RATEABLE = new Set(['success', 'no_tasks', 'partial_success']);
 const RETRY = new Set(['failed', 'partial_success', 'stopped', 'interrupted']);
 const BASE = '/api/recognition/text-jobs';
 
@@ -24,6 +25,7 @@ export function checkTextJobs(value) {
 export function createTextImportJobs(host) {
   let jobs = [], loaded = false, loading = false, writing = false, visible = false;
   let generation = 0, timer = null, controller = null, error = null, pendingResults = false;
+  const feedbackAttempts = new Map();
   const setTimer = host.setTimer || globalThis.setTimeout;
   const clearTimer = host.clearTimer || globalThis.clearTimeout;
   const esc = host.escapeHtml;
@@ -40,6 +42,7 @@ export function createTextImportJobs(host) {
   function reset() {
     generation++; controller?.abort(); controller = null; clearTimer(timer); timer = null;
     jobs = []; loaded = loading = writing = false; error = null; pendingResults = false;
+    feedbackAttempts.clear();
   }
   function accept(value) {
     const next = checkTextJobs(value), changed = JSON.stringify(next) !== JSON.stringify(jobs);
@@ -50,8 +53,17 @@ export function createTextImportJobs(host) {
     if (!pendingResults) return;
     const refreshed = await host.onChanged();
     if (!valid(stamp)) return;
-    if (refreshed === true) pendingResults = false;
-    else if (refreshed === false) throw new Error('导入结果暂时无法读取，请重试读取结果。');
+    if (refreshed === true) {
+      pendingResults = false;
+      for (const job of jobs) {
+        const attempt = feedbackAttempts.get(job.request_id);
+        if (attempt === undefined || job.attempt < attempt || job.attempt === attempt && ACTIVE.has(job.state)) continue;
+        feedbackAttempts.delete(job.request_id);
+        if (job.attempt === attempt && RATEABLE.has(job.state)) {
+          void host.onRecognitionResults?.({ module: 'text', id: job.request_id, attempt });
+        }
+      }
+    } else if (refreshed === false) throw new Error('导入结果暂时无法读取，请重试读取结果。');
   }
   async function load() {
     if (!allowed() || loading || writing) return;
@@ -70,8 +82,10 @@ export function createTextImportJobs(host) {
       if (valid(stamp)) { loading = false; controller = null; poll(); }
     }
   }
-  async function mutate(path, body) {
+  async function mutate(path, body, action, id) {
     if (!allowed() || writing) return false;
+    const previous = jobs.find(job => job.request_id === id);
+    if (action === 'stop') feedbackAttempts.delete(id);
     const stamp = current(); writing = true; error = null;
     controller?.abort();
     // A stale read must not overwrite a just-accepted stop/retry response.
@@ -82,6 +96,10 @@ export function createTextImportJobs(host) {
       const next = await host.api(path, body, 'POST', { signal: requestController.signal });
       if (!valid(stamp)) return false;
       accept(next);
+      const job = jobs.find(job => job.request_id === id);
+      if (action !== 'stop' && job && (!previous || job.attempt > previous.attempt)) {
+        feedbackAttempts.set(id, job.attempt);
+      }
       // A write can return an already-finished job. Its results still need an
       // acknowledged refresh even when every following GET has the same state.
       pendingResults = true;
@@ -113,7 +131,7 @@ export function createTextImportJobs(host) {
     if (!['stop', 'retry'].includes(action) || !jobs.some(job => job.request_id === id)) return;
     let stamp;
     try {
-      if (!await mutate(`${BASE}/${encodeURIComponent(id)}/${action}`, { attempt: Number(attempt) })) return;
+      if (!await mutate(`${BASE}/${encodeURIComponent(id)}/${action}`, { attempt: Number(attempt) }, action, id)) return;
       stamp = current();
       await refreshResults(stamp);
     } catch (reason) {
@@ -125,7 +143,7 @@ export function createTextImportJobs(host) {
   return { load, reset, setVisible, renderProgress, controls, click,
     list: () => jobs, get: id => jobs.find(job => job.request_id === id),
     isActive: active, isWriting: () => writing,
-    start: body => mutate(BASE, body),
-    retry: job => mutate(`${BASE}/${encodeURIComponent(job.request_id)}/retry`, { attempt: job.attempt }),
+    start: body => mutate(BASE, body, 'start', body.request_id),
+    retry: job => mutate(`${BASE}/${encodeURIComponent(job.request_id)}/retry`, { attempt: job.attempt }, 'retry', job.request_id),
   };
 }

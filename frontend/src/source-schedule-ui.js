@@ -94,7 +94,7 @@ export function createSyncScheduleUI(host) {
         if (!await save(!stopping && interval !== null, interval ?? state.interval_minutes, value)) return false;
       }
       if (stopping) { host.toast("定时同步已停止"); return true; }
-      return await host.start();
+      return await host.start(interval === null);
     } catch (cause) {
       if (current(value)) {
         needsReload = cause.status === 409;

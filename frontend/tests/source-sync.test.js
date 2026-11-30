@@ -23,7 +23,7 @@ function fixture(initial = []) {
   let account = 1, authenticated = true, demo = false, otherBusy = false;
   let runs = clone(initial), lastCheck = null, renders = 0, refreshes = 0, flushes = 0, handler = null, changed = null, flush = null;
   let serial = 0, timerId = 0, highlightClears = 0, view = {tasks: [], batches: []};
-  const calls = [], timers = new Map(), locks = [], callbacks = [], messages = [], revealed = [];
+  const calls = [], timers = new Map(), locks = [], callbacks = [], messages = [], revealed = [], prompts = [];
   const remote = {tasks: [], batches: []};
   const defaultAPI = call => {
     if (call.path === '/api/workspace') return {tasks: clone(remote.tasks)};
@@ -59,6 +59,7 @@ function fixture(initial = []) {
   const host = {
     accountVersion: () => account, isAuthenticated: () => authenticated, isDemo: () => demo,
     toast: message => messages.push(message),
+    onRecognitionResults: scope => prompts.push(scope),
     revealImportResult: id => revealed.push(id),
     clearImportResultHighlight: () => highlightClears++,
     isImportBusy: () => otherBusy, render: () => renders++,
@@ -85,7 +86,7 @@ function fixture(initial = []) {
   };
   ui = createSourceSyncUI(host);
   return {
-    ui, host, calls, remote, timers, locks, callbacks, messages, revealed,
+    ui, host, calls, remote, timers, locks, callbacks, messages, revealed, prompts,
     setLastCheck(value) { lastCheck = clone(value); },
     get view() { return view; }, get renders() { return renders; }, get refreshes() { return refreshes; }, get flushes() { return flushes; }, get highlightClears() { return highlightClears; },
     sourceCalls: () => calls.filter(call => call.path.startsWith(API)),
@@ -463,6 +464,7 @@ check('quiet scheduled checks only update last-check status and never create a h
   f.setLastCheck({run_id:'scheduled:quiet',state:'succeeded',updated_at:'2026-10-16T01:30:00Z',trigger:'scheduled',changed:false});
   await f.ui.load();assert.equal(f.ui.renderHistory(),'');assert.match(f.ui.renderProgress(),/上次检查|无新内容/);
   assert.equal(f.messages.length,0);assert.equal(f.refreshes,0);
+  assert.deepEqual(f.prompts,[]);
   f.ui.reset();assert.equal(markup(f.ui),'');
 });
 
@@ -536,7 +538,16 @@ check('a manually requested quiet check gives one temporary notification after i
   f.setRuns([]);f.setLastCheck({run_id:id,state:'succeeded',updated_at:'2026-10-16T01:30:00Z',trigger:'manual',changed:false});
   await f.ui.load();await f.ui.load();
   assert.deepEqual(f.messages,['已检查，没有新内容']);assert.equal(f.ui.renderHistory(),'');
+  assert.deepEqual(f.prompts,[{module:'teaching',id}]);
   assert.doesNotMatch(f.ui.renderProgress(),/导入完成/);
+});
+
+check('starting a recurring schedule suppresses feedback from its initial run', async () => {
+  const f=fixture();
+  await f.ui.start(false);
+  f.setRuns([syncRun({id:'run:1',added:1})]);
+  await f.ui.load();
+  assert.deepEqual(f.prompts,[]);
 });
 
 check('a collection error remains visible even with no created tasks and no records', async () => {

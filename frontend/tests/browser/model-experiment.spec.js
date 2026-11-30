@@ -9,10 +9,10 @@ const dimensionDefinitions=[
  {id:'planning',label:'任务安排合理性',description:'涉及拆解或规划时，判断步骤顺序、优先级和时间安排。'},
 ];
 
-test('pending recognition uses inline scoring and no-task results show their outcome',async ({page},info)=>{
+test('only a new completed text import opens the no-task popup while review ratings remain available',async ({page},info)=>{
  await page.clock.install();
- let ready=1, claimed=0, reads=0;
- const votes=[];
+ let submittedId=null, finished=false, visits=0;
+ const votes=[],claims=[];
  const candidate='a'.repeat(32);
  let resolutions=0;
  const results=[1,2].map(ordinal=>({id:String(ordinal).repeat(32),module:'text',at:1795660000+ordinal,ordinal}));
@@ -32,22 +32,41 @@ test('pending recognition uses inline scoring and no-task results show their out
    }}],
   }];
   if(path.endsWith('/resolve'))resolutions++;
-  if(path==='/api/usage/visit')json={offerRating:false,modelExperiment:true};
+  if(path==='/api/recognition/text-jobs'){
+   if(req.method()==='POST') submittedId=req.postDataJSON().request_id;
+   json={contract_version:'text-import-jobs/0.1',jobs:submittedId?[{
+    request_id:submittedId,attempt:1,state:finished?'no_tasks':'recognizing',
+    created_at:'2026-11-30T08:00:00Z',updated_at:'2026-11-30T08:00:02Z',error:null,
+   }]:[]};
+  }
+  if(path==='/api/usage/visit'){visits++;json={offerRating:false,modelExperiment:true};}
   if(path==='/api/usage/model-experiment'&&req.method()==='GET'){if(url.searchParams.get('candidate')===candidate)json={result:results[0],dimensionDefinitions};
-   else{reads++;json={results:results.slice(0,ready).reverse(),promptDue:ready===2&&!claimed,dimensionDefinitions};}}
-  if(path==='/api/usage/model-experiment/prompt'){claimed++;json={result:{...results[1],preview:[]}};}
+   else json={results,promptDue:true,dimensionDefinitions};}
+  if(path==='/api/usage/model-experiment/prompt'){
+   claims.push(req.postDataJSON());
+   json={result:{...results[1],preview:[]},dimensionDefinitions};
+  }
   if(path==='/api/usage/model-experiment'&&req.method()==='POST'){votes.push(req.postDataJSON());json={saved:true};}
   await route.fulfill({json});
  });
  await page.goto('/');
- await expect.poll(()=>reads).toBeGreaterThan(0);
- await expect(page.locator('#model-experiment-prompt')).toHaveCount(0);
- ready=2;
- await page.clock.fastForward(12000);
  const prompt=page.getByRole('dialog',{name:'识别结果与评分'});
+ await expect.poll(()=>visits).toBeGreaterThan(0);
+ if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
+ await page.getByRole('button',{name:'导入内容',exact:true}).click();
+ await page.clock.fastForward(33000);
+ await expect(prompt).toHaveCount(0);
+ expect(claims).toEqual([]);
+ await page.getByLabel('通知内容',{exact:true}).fill('本轮没有待办');
+ await page.getByRole('button',{name:'识别任务',exact:true}).click();
+ await expect(page.getByText(/正在识别通知/)).toBeVisible();
+ await expect(prompt).toHaveCount(0);
+ expect(claims).toEqual([]);
+ finished=true;
+ await page.clock.fastForward(2500);
  await expect(prompt).toBeVisible();
  await prompt.screenshot({path:info.outputPath('experiment-prompt.png')});
- await expect(prompt.getByText(/没有识别出任务/)).toBeVisible();
+ await expect(prompt.getByText(/这条来源没有识别出任务/)).toBeVisible();
  await expect(prompt.getByRole('textbox')).toHaveCount(0);
  const promptDimensions=prompt.locator('.candidate-feedback-dimensions');
  await expect(promptDimensions).not.toHaveAttribute('open','');
@@ -61,9 +80,8 @@ test('pending recognition uses inline scoring and no-task results show their out
  await promptSave.click();
  await expect(promptDimensions.getByText('分项已保存')).toBeVisible();
  await prompt.getByRole('button',{name:'关闭识别结果'}).click();
+ await page.clock.fastForward(33000);
  await expect(prompt).toHaveCount(0);
- if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
- await page.getByRole('button',{name:'导入内容',exact:true}).click();
  await page.getByRole('button',{name:'核对并加入',exact:true}).click();
  const review=page.locator('form[data-import-form="review"]');
  const score=review.getByRole('group',{name:'给结果打 1 至 5 分'});
@@ -89,13 +107,14 @@ test('pending recognition uses inline scoring and no-task results show their out
   {id:results[0].id,score:4,dimensions:{relevance:3}},
   {id:results[0].id,score:5},
  ]);
- expect(claimed).toBe(1);
+ expect(claims).toEqual([{module:'text',id:submittedId,attempt:1}]);
 });
 
 test('automatically added tasks can be rated from their details',async ({page})=>{
+ await page.clock.install();
  const current='b'.repeat(32), legacy='c'.repeat(32), receipt='d'.repeat(32);
- const votes=[];
- let score, started=false, claimed=false;
+ const votes=[],claims=[];
+ let score, started=false;
  const version='source-sync/0.1';
  const run={contract_version:version,run_id:'synthetic-auto',state:'succeeded',revision:1,skipped:0,
   records:[{request_id:'auto-request',label:'课程通知',state:'succeeded',added:1,
@@ -120,14 +139,14 @@ test('automatically added tasks can be rated from their details',async ({page})=
   }
   if(path==='/api/usage/visit')json={offerRating:false,modelExperiment:true};
   if(path==='/api/usage/model-experiment/prompt'){
-   json={result:started&&!claimed?{id:receipt,preview:[{title:'自动加入的任务',description:'提交实验报告 PDF',deadline:{value:'2026-12-14'}}]}:null};
-   if(json.result)claimed=true;
+   claims.push(request.postDataJSON());
+   json={result:started?{id:receipt,preview:[{title:'自动加入的任务',description:'提交实验报告 PDF',deadline:{value:'2026-12-14'}}]}:null};
   }
   if(path==='/api/usage/model-experiment'){
    const candidate=url.searchParams.get('candidate');
    if(request.method()==='POST'){
     const vote=request.postDataJSON();votes.push(vote);score=vote.score;json={saved:true};
-   }else json={result:candidate===current ? {id:receipt,score} : null,promptDue:started&&!claimed};
+   }else json={result:candidate===current ? {id:receipt,score} : null,promptDue:true};
   }
   await route.fulfill({json});
  });
@@ -142,13 +161,14 @@ test('automatically added tasks can be rated from their details',async ({page})=
  const popup=page.getByRole('dialog',{name:'识别结果与评分'});
  await expect(popup.getByText('提交实验报告 PDF')).toBeVisible();
  await expect(popup.getByText(/2026-12-14/)).toBeVisible();
- await popup.getByRole('button',{name:'4分',exact:true}).click();
- await expect(popup.getByText('已评价：4 分')).toBeVisible();
  await popup.getByRole('button',{name:'关闭识别结果',exact:true}).click();
+ await page.clock.fastForward(33000);
  await expect(popup).toHaveCount(0);
+ expect(claims).toEqual([{module:'teaching',id:run.run_id}]);
  if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
  await page.locator('[data-scope=all]').click();
  await open('auto');
+ await drawer.getByRole('button',{name:'4分',exact:true}).click();
  await expect(drawer.getByText('已评价：4 分')).toBeVisible();
  await expect(drawer.locator('.candidate-feedback-dimensions')).toHaveCount(0);
  await close();

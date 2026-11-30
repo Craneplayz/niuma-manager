@@ -9,11 +9,12 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture(value = example('recognizing')) {
   let account = 1, response = value, updates = 0, renders = 0, timers = [], fail = false;
   let receive = null, refreshResult = true;
-  const calls = [];
+  const calls = [], prompts = [];
   const host = {
     accountVersion: () => account, isAuthenticated: () => true, isDemo: () => false,
     escapeHtml: value => String(value).replaceAll('"', '&quot;'), render: () => renders++,
     onChanged: async () => { updates++; if (refreshResult instanceof Error) throw refreshResult; return refreshResult; },
+    onRecognitionResults: scope => prompts.push(scope),
     setTimer: (fn,ms) => { const timer = {ms,fn: () => { timers = timers.filter(value => value !== timer); return fn(); }}; timers.push(timer); return timer; },
     clearTimer: timer => { timers = timers.filter(value => value !== timer); },
     api: async (path,body,method,options) => {
@@ -23,7 +24,7 @@ function fixture(value = example('recognizing')) {
       return structuredClone(response);
     },
   };
-  return { host,calls,
+  return { host,calls,prompts,
     response: value => { response = value; }, fail: value => { fail = value; },
     defer: promise => { receive = promise; }, account: () => account++,
     refreshResult: value => { refreshResult = value; }, updates: () => updates,
@@ -50,6 +51,7 @@ test('recreated page restores running state, polls completion and stops polling 
   f.response(example('no_tasks'));
   await f.timers().at(-1).fn(); await tick();
   assert.equal(page.list()[0].state,'no_tasks');
+  assert.deepEqual(f.prompts,[]);
   assert.equal(page.isActive(),false);
   assert.equal(f.timers().at(-1).ms,30000);
   page.setVisible(false); assert.equal(f.timers().length,0);
@@ -82,7 +84,36 @@ test('a terminal retry receipt keeps refreshing unchanged state after a failed r
 test('an immediate start completion also reconciles results on the next unchanged poll',async () => {
   const f=fixture(example('success')),page=createTextImportJobs(f.host);
   await page.start({request_id:'synthetic:success'});
+  assert.deepEqual(f.prompts,[]);
   await page.load(); assert.equal(f.updates(),1);
+  await page.start({request_id:'synthetic:success'});
+  await page.load();
+  assert.deepEqual(f.prompts,[{module:'text',id:'synthetic:success',attempt:1}]);
+});
+
+test('only the acknowledged successful retry attempt can request feedback', async () => {
+  const initial=example('failed'), id=initial.jobs[0].request_id;
+  const f=fixture(initial), page=createTextImportJobs(f.host);
+  await page.load();
+  const next=example('no_tasks');
+  Object.assign(next.jobs[0],{request_id:id,attempt:2});
+  f.response(next);
+  await page.retry(initial.jobs[0]);
+  await page.load();
+  await page.load();
+  assert.deepEqual(f.prompts,[{module:'text',id,attempt:2}]);
+});
+
+test('stopping a local attempt suppresses feedback if completion won the race', async () => {
+  const active=example('recognizing'), id=active.jobs[0].request_id;
+  const f=fixture(active), page=createTextImportJobs(f.host);
+  await page.start({request_id:id});
+  const completed=example('success');
+  Object.assign(completed.jobs[0],{request_id:id,attempt:1});
+  f.response(completed);
+  await page.click({dataset:{textJobAction:'stop',textJobId:id,textJobAttempt:'1'}});
+  await page.load();
+  assert.deepEqual(f.prompts,[]);
 });
 
 test('account reset during result refresh cannot show the old attempt failure',async () => {

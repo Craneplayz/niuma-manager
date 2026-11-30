@@ -140,7 +140,8 @@ def process(path, uid, rid, attempt, ApiError, *, instance_id):
             guard(db)
             row = find(db,uid,rid,ApiError)
             request = json.loads(row['request'])
-            with cancel_if(cancelled):
+            run_id = operations.text_job_scope(instance_id, attempt)
+            with cancel_if(cancelled), operations.scope(path, run_id=run_id):
                 result = recognition.process_batch(db,uid,request,ApiError,retry=True,
                                                    before_save=guard,on_admitted=admitted)
             if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
