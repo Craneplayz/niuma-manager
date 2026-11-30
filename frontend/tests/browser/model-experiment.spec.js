@@ -54,3 +54,65 @@ test('every second result opens feedback; both results can be rated independentl
  expect(votes).toEqual([{id:results[1].id,score:2},{id:results[0].id,score:5}]);
  expect(claimed).toBe(1);
 });
+
+test('automatically added tasks can be rated from their details',async ({page})=>{
+ const current='b'.repeat(32), legacy='c'.repeat(32), receipt='d'.repeat(32);
+ const votes=[];
+ let score, started=false;
+ const version='source-sync/0.1';
+ const run={contract_version:version,run_id:'synthetic-auto',state:'succeeded',revision:1,skipped:0,
+  records:[{request_id:'auto-request',label:'课程通知',state:'succeeded',added:1,
+   added_items:[{candidate_id:current,task_id:'auto',label:'自动加入的任务'}]}],
+  counts:{total:1,added:1,skipped:0,queued:0,running:0,succeeded:1,failed:0,incomplete:0,cancelled:0,interrupted:0}};
+ await page.route('**/api/**',async route=>{
+  const request=route.request(), url=new URL(request.url()), path=url.pathname;
+  let json={};
+  const task=(id,title,recognitionHistory=[])=>({id,title,status:'not_started',source:'教学网',recognitionHistory,plans:[],subtasks:[]});
+  if(path==='/api/auth/me')json={user:{id:'experiment-synthetic',name:'合成账号'}};
+  if(path==='/api/workspace')json={tasks:{version:1,value:[
+   task('auto','自动加入的任务',[{storageId:current,action:'create'},{storageId:'e'.repeat(32),action:'update'}]),
+   task('legacy','旧识别任务',[{storageId:legacy,action:'create'}]),
+   task('manual','手工添加的任务'),
+  ]}};
+  if(path==='/api/recognition/batches')json=[];
+  if(path==='/api/sources/credentials')json={configured:true,username:'synthetic'};
+  if(path==='/api/sources/sync-schedule')json={contract_version:version,enabled:false,available:true,interval_minutes:60,revision:1};
+  if(path==='/api/sources/sync-runs'){
+   if(request.method()==='POST'){started=true;json=run;}
+   else json={contract_version:version,runs:started?[run]:[]};
+  }
+  if(path==='/api/usage/visit')json={offerRating:false};
+  if(path==='/api/usage/model-experiment'){
+   const candidate=url.searchParams.get('candidate');
+   if(request.method()==='POST'){
+    const vote=request.postDataJSON();votes.push(vote);score=vote.score;json={saved:true};
+   }else json={result:candidate===current ? {id:receipt,score} : null};
+  }
+  await route.fulfill({json});
+ });
+ await page.goto('/');
+ const drawer=page.locator('#task-drawer');
+ const open=id=>page.locator(`[data-task-open="${id}"]`).click();
+ const close=()=>drawer.getByRole('button',{name:'关闭任务详情'}).click();
+ if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
+ await page.getByRole('button',{name:'导入内容',exact:true}).click();
+ await page.locator('[data-import-source="teaching"]').click();
+ await page.getByRole('button',{name:'开始识别',exact:true}).click();
+ const popup=page.getByRole('dialog',{name:'自动加入结果'});
+ await expect(popup.getByText('任务已自动加入')).toBeVisible();
+ await popup.getByRole('button',{name:'4分',exact:true}).click();
+ await expect(popup.getByText('已评价：4 分')).toBeVisible();
+ await popup.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(popup).toHaveCount(0);
+ if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
+ await page.locator('[data-scope=all]').click();
+ await open('auto');
+ await expect(drawer.getByText('已评价：4 分')).toBeVisible();
+ await close();
+ await open('legacy');
+ await expect(drawer.getByRole('group',{name:'给结果打 1 至 5 分'})).toHaveCount(0);
+ await close();
+ await open('manual');
+ await expect(drawer.getByRole('group',{name:'给结果打 1 至 5 分'})).toHaveCount(0);
+ expect(votes).toEqual([{id:receipt,score:4}]);
+});

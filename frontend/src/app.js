@@ -50,7 +50,7 @@ import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
 import { createAccountUI } from "./account-ui.js";
 import { readNavigation, navigationURL } from "./navigation.js";
-import { mountCandidateFeedback } from "./usage-feedback.js";
+import { mountCandidateFeedback, showAutoAddedFeedback } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
@@ -189,6 +189,7 @@ const host = {
     document.documentElement.style.removeProperty("--recovery-scroll-space");
   },
   openDialog,
+  showAutoAddedFeedback,
   closeDialog,
   isDialogOpen: selector => dialog.open && Boolean(dialog.querySelector(selector)),
   refresh,
@@ -715,11 +716,14 @@ function updateDrawer() {
     escapeHtml: esc,
     icon,
     deadlineLabel,
+    feedbackCandidateId: demo ? undefined : task.recognitionHistory?.find(event => event.action === "create")?.storageId,
+    reuse,
   }).replace('id="task-evidence"', `id="task-evidence"${reuse ? ' data-preserve-content' : ''}`), { reset: !reuse });
   renderedDrawer = identity;
   const actionError = drawer.querySelector("#task-action-error");
   if (actionError) actionError.innerHTML = drawerError ? userErrorMarkup(drawerError.error, drawerError.action) : "";
   if (!reuse && !drawerEditing && task.id) {
+    void mountCandidateFeedback(drawer.querySelector("#task-feedback"));
     const evidence = drawer.querySelector("#task-evidence");
     if (task.reviewCandidateId || task.pendingReviewCandidateId) evidence.innerHTML = imports.reviewEvidence(task.reviewCandidateId || task.pendingReviewCandidateId);
     else if (demo)
@@ -728,7 +732,7 @@ function updateDrawer() {
   }
   if (taskBusy(drawerId))
     drawer.querySelectorAll("button,input,textarea,select").forEach(el => {
-      if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action)) el.disabled = true;
+      if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action) && !el.closest("#task-feedback")) el.disabled = true;
     });
 }
 function closeDrawer() {

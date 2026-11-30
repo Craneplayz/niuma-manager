@@ -1024,7 +1024,7 @@ dialog input[type="checkbox"] {
   width: 16px;
   height: 16px;
 }
-#dialog {
+#dialog, #auto-added-feedback {
   border: 0;
   border-radius: var(--radius-panel);
   width: min(490px, calc(100% - 32px));
@@ -1032,6 +1032,9 @@ dialog input[type="checkbox"] {
   padding: 26px;
   box-shadow: 0 18px 70px #16223022;
   color: var(--ink);
+}
+#auto-added-feedback > button {
+  margin-top: 20px;
 }
 dialog::backdrop {
   background: #17202a36;
@@ -1704,7 +1707,7 @@ dialog p {
   #task-drawer {
     width: min(420px, calc(100vw - 16px));
   }
-  #dialog {
+  #dialog, #auto-added-feedback {
     padding: 22px;
     max-height: calc(100dvh - 28px);
   }

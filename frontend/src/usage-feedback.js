@@ -36,15 +36,47 @@ function evaluationForm(result, account, afterSave, inline = false) {
  return form;
 }
 
+const candidateResult = id => api(experimentPath+'?candidate='+encodeURIComponent(id));
+
 export async function mountCandidateFeedback(slot) {
  if(!slot||!session.user||session.changing)return;
  const account=currentAccount();
  try{
-  const {result}=await api(experimentPath+'?candidate='+encodeURIComponent(slot.dataset.candidateFeedback));
+  const {result}=await candidateResult(slot.dataset.candidateFeedback);
   if(!result||!slot.isConnected||!sameAccount(account))return;
   slot.replaceChildren(evaluationForm(result,account,undefined,true));
   slot.hidden=false;
  }catch{} // Feedback availability must never block task confirmation.
+}
+
+export async function showAutoAddedFeedback(count, items) {
+ if(!session.user||session.changing||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
+ const account=currentAccount();
+ const rated=new Map();
+ for(const item of items){
+  if(!sameAccount(account))return;
+  try{
+   const {result}=await candidateResult(item.candidate_id);
+   if(result&&!rated.has(result.id))rated.set(result.id,{result,label:item.label});
+  }catch{} // A missing rating receipt does not affect the imported tasks.
+ }
+ if(!rated.size||!sameAccount(account)||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
+ const dialog=document.createElement('dialog');
+ dialog.id='auto-added-feedback';dialog.setAttribute('aria-label','自动加入结果');
+ dialog.innerHTML='<h2>任务已自动加入</h2><p></p>';
+ dialog.querySelector('p').textContent=`已加入 ${count} 项，可给识别结果打 1–5 分。`;
+ for(const {result,label} of rated.values()){
+  const section=document.createElement('section');
+  section.className='candidate-feedback';
+  const title=document.createElement('h3');title.textContent=label;
+  section.append(title,evaluationForm(result,account,undefined,true));
+  dialog.append(section);
+ }
+ const close=document.createElement('button');
+ close.type='button';close.className='btn';close.textContent='关闭';close.onclick=()=>dialog.close();
+ dialog.append(close);
+ dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ document.body.append(dialog);dialog.showModal();
 }
 
 async function experimentPrompt(){
@@ -219,7 +251,7 @@ export async function usageVisit(){
   showRating(uid);
  }catch{if(offeredFor===key)offeredFor=null;} // Analytics failure must not block ordinary use.
 }
-window.addEventListener('niuma:account-reset',()=>{offeredFor=null;experimentEnabled=false;clearInterval(experimentTimer);document.querySelector('#model-experiment-prompt')?.remove();document.querySelector('#usage-rating')?.remove();});
+window.addEventListener('niuma:account-reset',()=>{offeredFor=null;experimentEnabled=false;clearInterval(experimentTimer);document.querySelector('#model-experiment-prompt')?.remove();document.querySelector('#auto-added-feedback')?.remove();document.querySelector('#usage-rating')?.remove();});
 document.addEventListener('click',()=>{if(session.user)void usageVisit();});
 window.addEventListener('niuma:session-ready',()=>{void usageVisit();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void usageVisit();});
