@@ -134,6 +134,7 @@ class TextJobsTests(unittest.TestCase):
             text_jobs.wait_for_jobs(app.DB)
             self.assertEqual(self.job()['state'],'success')
             item, = self.call('/recognition/batches')[1][0]['items']
+            self.assertIsNone(self.call('/usage/model-experiment/prompt',{})[1]['result'])
             result, = self.call('/usage/model-experiment')[1]['results']
             self.assertEqual((result['module'],result['ordinal']),('text',1))
             path = '/usage/model-experiment?candidate=' + item['id']

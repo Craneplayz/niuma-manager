@@ -1,6 +1,7 @@
 """Opt-in account-level model comparison. Persist metadata, never task content."""
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -184,6 +185,23 @@ def rateable_result(db, uid, receipt, cutoff):
             return {key: row[key] for key in ('id','module','status','at','score','ordinal')}
 
 
+def recognition_prompt(db, business_db, uid, experiment, identity, cutoff):
+    for result in db.execute('''SELECT id,module,status,at,ordinal FROM model_exposures
+        WHERE experiment=? AND actor=? AND at>=? AND ordinal IS NOT NULL
+        AND module IN ('text','teaching') AND prompted=0 AND score IS NULL ORDER BY ordinal''',
+        (experiment,identity,cutoff)):
+        if result['status'] == 'no_tasks':
+            return dict(result, preview=[])
+        candidates = business_db.execute('''SELECT candidate,state,resolution FROM recognition_candidates
+            WHERE user_id=? AND feedback_receipt=? ORDER BY rowid''', (uid,result['id'])).fetchall()
+        if candidates and all(row['state']=='applied' and json.loads(row['resolution'] or '{}').get('auto_apply') is True
+                              for row in candidates):
+            return dict(result, preview=[
+                {key: card.get(key) for key in ('title','description','deadline','course_or_project','content_type')}
+                for card in (json.loads(row['candidate']) for row in candidates)
+            ])
+
+
 def route(handler, business_db, uid, path, body, error):
     if path not in ('/api/usage/model-experiment', '/api/usage/model-experiment/prompt', '/api/admin/model-experiment'):
         return False
@@ -222,17 +240,15 @@ def route(handler, business_db, uid, path, body, error):
             rows = db.execute('''SELECT id,module,status,at,score,ordinal FROM model_exposures
                 WHERE experiment=? AND actor=? AND at>=? AND ordinal<?
                 ORDER BY ordinal DESC LIMIT 21''', (name,identity,cutoff,int(before) if before else 10**12)).fetchall()
-            prompt = db.execute('''SELECT 1 FROM model_exposures WHERE experiment=? AND actor=? AND at>=?
-                AND ordinal%2=0 AND prompted=0 AND score IS NULL LIMIT 1''', (name,identity,cutoff)).fetchone()
+            prompt = recognition_prompt(db,business_db,uid,name,identity,cutoff)
             return handler.reply(200, {'results':[dict(row) for row in rows[:20]],'next':rows[19]['ordinal'] if len(rows)>20 else None,'promptDue':bool(prompt)}) or True
         if path == '/api/usage/model-experiment/prompt' and handler.command == 'POST':
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('''SELECT id,module,status,at,ordinal FROM model_exposures WHERE experiment=? AND actor=? AND at>=?
-                AND ordinal%2=0 AND prompted=0 AND score IS NULL ORDER BY ordinal LIMIT 1''', (name,identity,cutoff)).fetchone()
+            row = recognition_prompt(db,business_db,uid,name,identity,cutoff)
             if row:
                 db.execute('UPDATE model_exposures SET prompted=1 WHERE id=?', (row['id'],))
             db.commit()
-            return handler.reply(200, {'result':dict(row) if row else None}) or True
+            return handler.reply(200, {'result':row}) or True
         if path == '/api/usage/model-experiment' and handler.command == 'POST':
             receipt, score = body.get('id'), body.get('score')
             if (set(body) != {'id', 'score'} or not isinstance(receipt, str)

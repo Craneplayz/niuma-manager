@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 
-test('every second result opens feedback; both results can be rated independently',async ({page},info)=>{
+test('pending recognition uses inline scoring and no-task results show their outcome',async ({page},info)=>{
  await page.clock.install();
  let ready=1, claimed=0, reads=0;
  const votes=[];
@@ -24,7 +24,7 @@ test('every second result opens feedback; both results can be rated independentl
   if(path==='/api/usage/visit')json={offerRating:false,modelExperiment:true};
   if(path==='/api/usage/model-experiment'&&req.method()==='GET'){if(url.searchParams.get('candidate')===candidate)json={result:results[0]};
    else{reads++;json={results:results.slice(0,ready).reverse(),promptDue:ready===2&&!claimed};}}
-  if(path==='/api/usage/model-experiment/prompt'){claimed++;json={result:results[1]};}
+  if(path==='/api/usage/model-experiment/prompt'){claimed++;json={result:{...results[1],preview:[]}};}
   if(path==='/api/usage/model-experiment'&&req.method()==='POST'){votes.push(req.postDataJSON());json={saved:true};}
   await route.fulfill({json});
  });
@@ -33,12 +33,13 @@ test('every second result opens feedback; both results can be rated independentl
  await expect(page.locator('#model-experiment-prompt')).toHaveCount(0);
  ready=2;
  await page.clock.fastForward(12000);
- const prompt=page.getByRole('dialog',{name:'评价模型结果'});
+ const prompt=page.getByRole('dialog',{name:'识别结果与评分'});
  await expect(prompt).toBeVisible();
  await prompt.screenshot({path:info.outputPath('experiment-prompt.png')});
- await expect(prompt.getByText(/第 2 条/)).toBeVisible();
+ await expect(prompt.getByText(/没有识别出任务/)).toBeVisible();
  await expect(prompt.getByRole('textbox')).toHaveCount(0);
  await prompt.getByRole('button',{name:'2分',exact:true}).click();
+ await prompt.getByRole('button',{name:'关闭识别结果'}).click();
  await expect(prompt).toHaveCount(0);
  if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
  await page.getByRole('button',{name:'导入内容',exact:true}).click();
@@ -58,7 +59,7 @@ test('every second result opens feedback; both results can be rated independentl
 test('automatically added tasks can be rated from their details',async ({page})=>{
  const current='b'.repeat(32), legacy='c'.repeat(32), receipt='d'.repeat(32);
  const votes=[];
- let score, started=false;
+ let score, started=false, claimed=false;
  const version='source-sync/0.1';
  const run={contract_version:version,run_id:'synthetic-auto',state:'succeeded',revision:1,skipped:0,
   records:[{request_id:'auto-request',label:'课程通知',state:'succeeded',added:1,
@@ -81,12 +82,16 @@ test('automatically added tasks can be rated from their details',async ({page})=
    if(request.method()==='POST'){started=true;json=run;}
    else json={contract_version:version,runs:started?[run]:[]};
   }
-  if(path==='/api/usage/visit')json={offerRating:false};
+  if(path==='/api/usage/visit')json={offerRating:false,modelExperiment:true};
+  if(path==='/api/usage/model-experiment/prompt'){
+   json={result:started&&!claimed?{id:receipt,preview:[{title:'自动加入的任务',description:'提交实验报告 PDF',deadline:{value:'2026-12-14'}}]}:null};
+   if(json.result)claimed=true;
+  }
   if(path==='/api/usage/model-experiment'){
    const candidate=url.searchParams.get('candidate');
    if(request.method()==='POST'){
     const vote=request.postDataJSON();votes.push(vote);score=vote.score;json={saved:true};
-   }else json={result:candidate===current ? {id:receipt,score} : null};
+   }else json={result:candidate===current ? {id:receipt,score} : null,promptDue:started&&!claimed};
   }
   await route.fulfill({json});
  });
@@ -98,11 +103,12 @@ test('automatically added tasks can be rated from their details',async ({page})=
  await page.getByRole('button',{name:'导入内容',exact:true}).click();
  await page.locator('[data-import-source="teaching"]').click();
  await page.getByRole('button',{name:'开始识别',exact:true}).click();
- const popup=page.getByRole('dialog',{name:'自动加入结果'});
- await expect(popup.getByText('任务已自动加入')).toBeVisible();
+ const popup=page.getByRole('dialog',{name:'识别结果与评分'});
+ await expect(popup.getByText('提交实验报告 PDF')).toBeVisible();
+ await expect(popup.getByText(/2026-12-14/)).toBeVisible();
  await popup.getByRole('button',{name:'4分',exact:true}).click();
  await expect(popup.getByText('已评价：4 分')).toBeVisible();
- await popup.getByRole('button',{name:'关闭',exact:true}).click();
+ await popup.getByRole('button',{name:'关闭识别结果',exact:true}).click();
  await expect(popup).toHaveCount(0);
  if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
  await page.locator('[data-scope=all]').click();

@@ -50,7 +50,7 @@ import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
 import { createAccountUI } from "./account-ui.js";
 import { readNavigation, navigationURL } from "./navigation.js";
-import { mountCandidateFeedback, showAutoAddedFeedback } from "./usage-feedback.js";
+import { mountCandidateFeedback, experimentPrompt } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
@@ -189,7 +189,7 @@ const host = {
     document.documentElement.style.removeProperty("--recovery-scroll-space");
   },
   openDialog,
-  showAutoAddedFeedback,
+  onRecognitionResults: experimentPrompt,
   closeDialog,
   isDialogOpen: selector => dialog.open && Boolean(dialog.querySelector(selector)),
   refresh,

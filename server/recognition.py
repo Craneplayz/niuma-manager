@@ -121,6 +121,7 @@ def initialize(db):
     ''')
     if not db.execute("SELECT 1 FROM pragma_table_info('recognition_candidates') WHERE name='feedback_receipt'").fetchone():
         db.execute('ALTER TABLE recognition_candidates ADD COLUMN feedback_receipt TEXT')
+    db.execute('CREATE INDEX IF NOT EXISTS recognition_feedback_receipt ON recognition_candidates(user_id,feedback_receipt) WHERE feedback_receipt IS NOT NULL')
     if not db.execute("SELECT 1 FROM pragma_table_info('recognition_batches') WHERE name='attempt_id'").fetchone():
         db.execute('ALTER TABLE recognition_batches ADD COLUMN attempt_id TEXT')
 

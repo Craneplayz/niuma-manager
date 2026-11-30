@@ -1024,7 +1024,7 @@ dialog input[type="checkbox"] {
   width: 16px;
   height: 16px;
 }
-#dialog, #auto-added-feedback {
+#dialog, #model-experiment-prompt {
   border: 0;
   border-radius: var(--radius-panel);
   width: min(490px, calc(100% - 32px));
@@ -1033,9 +1033,12 @@ dialog input[type="checkbox"] {
   box-shadow: 0 18px 70px #16223022;
   color: var(--ink);
 }
-#auto-added-feedback > button {
-  margin-top: 20px;
-}
+.rating-result-list { display: grid; gap: 10px; margin-block: 14px; }
+.rating-result-list article { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); }
+.rating-result-list h3 { margin: 0 0 4px; overflow-wrap: anywhere; }
+.rating-result-list p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rating-result-score { padding-top: 14px; border-top: 1px solid var(--line); }
+#model-experiment-prompt .dialog-header h2 { margin: 0; }
 dialog::backdrop {
   background: #17202a36;
   backdrop-filter: blur(1px);
@@ -1707,7 +1710,7 @@ dialog p {
   #task-drawer {
     width: min(420px, calc(100vw - 16px));
   }
-  #dialog, #auto-added-feedback {
+  #dialog, #model-experiment-prompt {
     padding: 22px;
     max-height: calc(100dvh - 28px);
   }

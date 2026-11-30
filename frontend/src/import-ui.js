@@ -238,7 +238,9 @@ export function createImportUI(host) {
     if (!valid(stamp) || !isCurrent()) return false;
     if (superseded()) return null;
     acceptBatches(next); loaded = true;
-    refresh(); return true;
+    refresh();
+    void host.onRecognitionResults?.();
+    return true;
   }
   const textJobs = createTextImportJobs({
     api, accountVersion, escapeHtml: esc, isDemo: demo,

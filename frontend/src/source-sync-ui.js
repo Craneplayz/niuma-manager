@@ -182,16 +182,12 @@ export function createSourceSyncUI(host) {
     else if (runs[index].revision <= run.revision) runs = runs.map((item, at) => at === index ? run : item);
     loaded = true;
   }
-  function notifyManualResult() {
+  function notifyQuiet() {
     for (const id of manualRuns) {
       const run = runs.find(item => item.run_id === id);
       const quiet = run ? run.state === "succeeded" && !usefulRun(run)
         : lastCheck?.run_id === id && lastCheck.state === "succeeded" && !lastCheck.changed;
-      if (run && !ACTIVE.has(run.state) && run.counts.added > 0 && !announced.has(id)) {
-        const items = run.records.flatMap(record => (record.added_items || []).slice(0, 1));
-        announced.add(id); manualRuns.delete(id);
-        if (items.length) void host.showAutoAddedFeedback?.(run.counts.added, items);
-      } else if (quiet && !announced.has(id)) {
+      if (quiet && !announced.has(id)) {
         announced.add(id); manualRuns.delete(id);
         if (focusedRun === id) focusedRun = null;
         host.toast?.("已检查，没有新内容");
@@ -236,7 +232,7 @@ export function createSourceSyncUI(host) {
       if (focused && !ACTIVE.has(focused.state) && lastCheck && lastCheck.run_id !== focused.run_id &&
           Date.parse(lastCheck.updated_at) > Date.parse(focused.updated_at)) focusedRun = null;
       const refreshed = await changed(valid);
-      if (valid() && refreshed) notifyManualResult();
+      if (valid() && refreshed) notifyQuiet();
       return refreshed;
     } catch (cause) {
       if (valid()) error = report(cause, "暂时无法读取导入进度，后台可能仍在运行，请刷新重试。");
@@ -290,8 +286,8 @@ export function createSourceSyncUI(host) {
       focusedRun = run.run_id;
       if (action !== "stop") manualRuns.add(run.run_id);
       if (action !== "stop") pendingOperation = null;
-      const refreshed = await changed(() => current(value));
-      if (current(value) && refreshed) notifyManualResult();
+      await changed(() => current(value));
+      if (current(value)) notifyQuiet();
       return current(value);
     } catch (cause) {
       if (current(value)) error = !requested && action !== "stop"

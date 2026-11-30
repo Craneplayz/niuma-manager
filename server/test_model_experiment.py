@@ -57,9 +57,9 @@ class ModelExperimentTests(TestCase):
         self.assertFalse(first['promptDue'])
         self.result('decomposition','ready_to_plan')
         second=self.call('/usage/model-experiment')[1]
-        self.assertTrue(second['promptDue'])
+        self.assertFalse(second['promptDue'])
         self.assertEqual([r['ordinal'] for r in second['results']],[2,1])
-        receipt=self.call('/usage/model-experiment/prompt',{})[1]['result']['id']
+        receipt=second['results'][0]['id']
         self.assertIsNone(self.call('/usage/model-experiment/prompt',{})[1]['result'])
         first_id=first['results'][0]['id']
         self.assertEqual(self.call('/usage/model-experiment',{'id':first_id,'score':5})[0],200)
@@ -90,10 +90,11 @@ class ModelExperimentTests(TestCase):
             self.assertTrue(self.call('/usage/visit',{})[1]['modelExperiment'])
             self.result('text')
             self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
-            self.result('teaching')
+            self.result('teaching',status='no_tasks')
             self.assertTrue(self.call('/usage/model-experiment')[1]['promptDue'])
             result=self.call('/usage/model-experiment/prompt',{})[1]['result']
             self.assertEqual(result['ordinal'],2)
+            self.assertEqual(result['preview'],[])
             self.assertEqual(self.call('/usage/model-experiment',{'id':result['id'],'score':4})[0],200)
             with patch.dict(os.environ,NIUMA_ADMIN_USER_IDS=self.uid):
                 self.assertEqual(self.call('/admin/auth/login',{'email':'usage@example.test','password':'Usage-Test-2026!'})[0],200)
@@ -145,7 +146,7 @@ class ModelExperimentTests(TestCase):
                     db.commit()
         result=self.call('/usage/model-experiment')[1]
         self.assertEqual([row['ordinal'] for row in result['results']],[2,1])
-        self.assertTrue(result['promptDue'])
+        self.assertFalse(result['promptDue'])
         for row in result['results']:
             self.assertEqual(self.call('/usage/model-experiment',{'id':row['id'],'score':4})[0],200)
         with patch.dict(os.environ,NIUMA_ADMIN_USER_IDS=self.uid):

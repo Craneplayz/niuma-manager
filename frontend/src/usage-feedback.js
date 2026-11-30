@@ -49,51 +49,33 @@ export async function mountCandidateFeedback(slot) {
  }catch{} // Feedback availability must never block task confirmation.
 }
 
-export async function showAutoAddedFeedback(count, items) {
- if(!session.user||session.changing||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
- const account=currentAccount();
- const rated=new Map();
- for(const item of items){
-  if(!sameAccount(account))return;
-  try{
-   const {result}=await candidateResult(item.candidate_id);
-   if(result&&!rated.has(result.id))rated.set(result.id,{result,label:item.label});
-  }catch{} // A missing rating receipt does not affect the imported tasks.
- }
- if(!rated.size||!sameAccount(account)||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
- const dialog=document.createElement('dialog');
- dialog.id='auto-added-feedback';dialog.setAttribute('aria-label','自动加入结果');
- dialog.innerHTML='<h2>任务已自动加入</h2><p></p>';
- dialog.querySelector('p').textContent=`已加入 ${count} 项，可给识别结果打 1–5 分。`;
- for(const {result,label} of rated.values()){
-  const section=document.createElement('section');
-  section.className='candidate-feedback';
-  const title=document.createElement('h3');title.textContent=label;
-  section.append(title,evaluationForm(result,account,undefined,true));
-  dialog.append(section);
- }
- const close=document.createElement('button');
- close.type='button';close.className='btn';close.textContent='关闭';close.onclick=()=>dialog.close();
- dialog.append(close);
- dialog.addEventListener('close',()=>dialog.remove(),{once:true});
- document.body.append(dialog);dialog.showModal();
-}
-
-async function experimentPrompt(){
+export async function experimentPrompt(){
  if(!experimentEnabled||experimentBusy||!session.user||session.changing||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
  const account=currentAccount();
  experimentBusy=true;
  try{
-  const state=await api(experimentPath);
-  if(!state.promptDue||!sameAccount(account)||document.visibilityState!=='visible'||document.querySelector('dialog[open]'))return;
+  const {promptDue}=await api(experimentPath);
+  if(!promptDue||!sameAccount(account)||document.querySelector('dialog[open]'))return;
   const {result}=await api(experimentPath+'/prompt',{});
-  if(!result||!sameAccount(account))return;
+  if(!result||!Array.isArray(result.preview)||!sameAccount(account))return;
   const dialog=document.createElement('dialog');
-  dialog.id='model-experiment-prompt';dialog.setAttribute('aria-label','评价模型结果');
-  dialog.innerHTML='<h2>这次结果好用吗？</h2><p>每两条生成结果邀请评价一次，也可以在核对识别结果时评分。</p>';
-  const skip=document.createElement('button');skip.type='button';skip.className='btn';skip.textContent='暂不评价';
-  skip.onclick=()=>dialog.close();
-  dialog.append(evaluationForm(result,account,()=>dialog.close()),skip);
+  dialog.id='model-experiment-prompt';dialog.setAttribute('aria-label','识别结果与评分');
+  dialog.innerHTML='<header class="dialog-header"><h2>识别结果</h2><button type="button" class="btn quiet" aria-label="关闭识别结果">关闭</button></header><p class="status-note"></p><div class="rating-result-list"></div><section class="rating-result-score candidate-feedback"></section>';
+  const auto=result.preview.length>0;
+  dialog.querySelector('.status-note').textContent=auto ? `已自动加入 ${result.preview.length} 项。核对下面的识别结果后，可以打分。` : '本次没有识别出任务或可加入的通知。如果原文有需要处理的事项，可以给低分。';
+  const list=dialog.querySelector('.rating-result-list');
+  for(const card of result.preview){
+   const item=document.createElement('article');
+   const title=document.createElement('h3');title.textContent=card.title;
+   const meta=document.createElement('p');meta.className='status-note';
+   const date=card.deadline?.value;
+   meta.textContent=[card.content_type==='notice'?'通知':'任务',card.course_or_project,date ? '时间 '+date : '未注明时间'].filter(Boolean).join(' · ');
+   item.append(title,meta);
+   if(card.description){const detail=document.createElement('p');detail.textContent=card.description;item.append(detail);}
+   list.append(item);
+  }
+  dialog.querySelector('.rating-result-score').append(evaluationForm(result,account,undefined,true));
+  dialog.querySelector('button').onclick=()=>dialog.close();
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   document.body.append(dialog);dialog.showModal();
  }catch{}finally{experimentBusy=false;}
@@ -251,8 +233,8 @@ export async function usageVisit(){
   showRating(uid);
  }catch{if(offeredFor===key)offeredFor=null;} // Analytics failure must not block ordinary use.
 }
-window.addEventListener('niuma:account-reset',()=>{offeredFor=null;experimentEnabled=false;clearInterval(experimentTimer);document.querySelector('#model-experiment-prompt')?.remove();document.querySelector('#auto-added-feedback')?.remove();document.querySelector('#usage-rating')?.remove();});
-document.addEventListener('click',()=>{if(session.user)void usageVisit();});
+window.addEventListener('niuma:account-reset',()=>{offeredFor=null;experimentEnabled=false;clearInterval(experimentTimer);document.querySelector('#model-experiment-prompt')?.remove();document.querySelector('#usage-rating')?.remove();});
+for(const event of ['click','keydown'])document.addEventListener(event,()=>{if(session.user)void usageVisit();});
 window.addEventListener('niuma:session-ready',()=>{void usageVisit();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void usageVisit();});
 window.addEventListener('pageshow',()=>{void usageVisit();});
