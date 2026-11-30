@@ -75,39 +75,71 @@ export function mountEvaluations(root,request){
    for(const filter of panel.querySelectorAll('[data-eval-filter]'))filter.onchange=draw;draw();
   }catch(e){offline.querySelector('[role="status"]').textContent=e.message;}
  }
- const online=document.createElement('article');
- online.innerHTML='<h2>真实使用反馈</h2><p>最近 30 天的线上模型结果评分，按组别、模型和模块统计。</p><button type="button">刷新反馈</button><div role="status"></div>';
  const offline=document.createElement('div');
- panel.append(online,offline);
+ panel.append(offline);
+ const feedbackTab=root.querySelector('[data-admin-view="feedback"]');
+ const online=root.querySelector('#feedback-panel');
+ online.innerHTML='<article><h2>模型结果评分</h2><p>最近 30 天。同一轮识别生成多项任务时，共用一个分数。重复打分保留最后一次。</p><button type="button">刷新反馈</button><p role="status"></p><div data-feedback-summary></div><div data-feedback-groups></div></article>';
  const feedbackStatus=online.querySelector('[role="status"]');
  const refreshFeedback=online.querySelector('button');
+ const summary=online.querySelector('[data-feedback-summary]');
+ const feedbackGroups=online.querySelector('[data-feedback-groups]');
  const onlineModules={text:'文本识别',teaching:'教学网识别',decomposition:'任务拆解',estimation:'工时估计'};
+ const arm=group=>group==='baseline'?'基线':group+' 组';
+ const scores=[1,2,3,4,5];
+ const stats=rows=>{
+  const counts=scores.map(score=>rows.reduce((total,row)=>total+(row['score'+score]??0),0));
+  return {generated:rows.reduce((total,row)=>total+row.generated,0),rated:counts.reduce((total,count)=>total+count,0),
+   points:counts.reduce((total,count,index)=>total+count*scores[index],0),counts};
+ };
+ const shanghaiTime=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',timeStyle:'medium',hour12:false});
+ let feedbackTimer;
  async function loadFeedback(){
   if(refreshFeedback.disabled)return;
   refreshFeedback.disabled=true;
-  feedbackStatus.textContent='正在读取线上反馈…';
+  if(!feedbackStatus.textContent)feedbackStatus.textContent='正在读取线上反馈…';
   try{
    const {rows}=await request('/api/admin/model-experiment');
-   const total=rows.reduce((sum,row)=>sum+row.feedback,0);
-   feedbackStatus.textContent='已收到 '+fmt(total)+' 条真实结果评分。';
-   if(rows.length)feedbackStatus.insertAdjacentHTML('beforeend',table(
+   const {rated,generated,points}=stats(rows);
+   summary.innerHTML=`<div class="cards feedback-cards">${[
+    ['已评分',fmt(rated)],['可评分结果',fmt(generated)],['评分覆盖率',pct(ratio(rated,generated))],['平均分',fmt(ratio(points,rated))]
+   ].map(([label,value])=>`<article><span>${label}</span><strong>${value}</strong></article>`).join('')}</div><h3>各组评分分布</h3><div class="feedback-charts">${[
+    'A','B',...(rows.some(row=>row.arm==='baseline')?['baseline']:[])
+   ].map(group=>{
+    const groupStats=stats(rows.filter(row=>row.arm===group));
+    return `<section aria-label="${arm(group)}评分分布"><h4>${arm(group)}</h4><p>${fmt(groupStats.rated)} / ${fmt(groupStats.generated)} 已评分</p>${groupStats.rated ?
+     `<ul class="feedback-bars">${groupStats.counts.map((count,index)=>`<li><span>${scores[index]} 分</span><div aria-hidden="true"><i style="width:${100*count/groupStats.rated}%"></i></div><b>${fmt(count)}</b></li>`).join('')}</ul>` : '<p>暂无评分</p>'}</section>`;
+   }).join('')}</div>`;
+   feedbackGroups.innerHTML=rows.length ? '<h3>按模型与模块汇总</h3>'+table(
     ['实验','组别','模块','实际模型','账号','尝试','契约可用','调用','平均耗时（毫秒）','已知 Token','Token 已测 / 调用','已评分 / 可评分','平均分','1 / 2 / 3 / 4 / 5 分票数'],
     rows.map(row=>cells([
-     row.arm==='baseline'?'日常使用':row.experiment,row.arm==='baseline'?'基线':row.arm,onlineModules[row.module]??row.module,row.model,row.accounts,row.attempts,row.usable,
+     row.arm==='baseline'?'日常使用':row.experiment,arm(row.arm),onlineModules[row.module]??row.module,row.model,row.accounts,row.attempts,row.usable,
      row.calls,row.meanMs,fmt(row.tokens),row.measuredCalls+' / '+row.calls,
      row.feedback+' / '+row.generated,fmt(row.meanScore),
-     [1,2,3,4,5].map(score=>row['score'+score]??0).join(' / '),
-    ].map(esc))).join('')));
-   else feedbackStatus.insertAdjacentHTML('beforeend','<p>当前暂无可评分的线上模型结果。</p>');
-  }catch{
-   feedbackStatus.textContent='暂时无法读取真实反馈，请刷新重试。';
+     scores.map(score=>row['score'+score]??0).join(' / '),
+    ].map(esc))).join('')) : '';
+   feedbackStatus.textContent='更新于 '+shanghaiTime.format(new Date())+'（北京时间）';
+  }catch(error){
+   feedbackStatus.textContent=error.status===401||error.status===403?'请重新登录管理后台，读取实时评分。':'暂时无法刷新评分，请重试。';
   }finally{refreshFeedback.disabled=false;}
  }
  refreshFeedback.onclick=loadFeedback;
+ feedbackTab.onclick=()=>{
+  for(const button of root.querySelectorAll('[data-admin-view]'))button.setAttribute('aria-pressed',String(button===feedbackTab));
+  root.querySelector('#usage-panel').hidden=true;root.querySelector('#operations-panel').hidden=true;panel.hidden=true;
+  online.hidden=false;root.querySelector('#page-title').textContent='真实反馈';
+  if(location.hash!=='#feedback')history.replaceState(null,'','#feedback');
+  void loadFeedback();
+  feedbackTimer??=setInterval(()=>{
+   if(!online.isConnected){clearInterval(feedbackTimer);return;}
+   if(!online.hidden&&document.visibilityState==='visible')void loadFeedback();
+  },10000);
+ };
+ root.querySelector('[data-model-feedback-link]').onclick=event=>{event.preventDefault();feedbackTab.click();};
  tab.onclick=async()=>{
   for(const button of root.querySelectorAll('[data-admin-view]'))button.setAttribute('aria-pressed',String(button===tab));
   root.querySelector('#usage-panel').hidden=true;root.querySelector('#operations-panel').hidden=true;panel.hidden=false;root.querySelector('#page-title').textContent='模型评测';
-  void loadFeedback();
+  if(location.hash!=='#evaluations')history.replaceState(null,'','#evaluations');
   if(panel.dataset.loaded)return;
   offline.innerHTML='<p role="status">正在读取离线评测…</p>';
   try{({runs}=await request('/api/admin/evaluations'));panel.dataset.loaded='true';
@@ -119,8 +151,14 @@ export function mountEvaluations(root,request){
    if(runs.length){panel.querySelector('#eval-run').value=runs.at(-1).id;await loadRun(runs.at(-1).id);}else offline.querySelector('[role="status"]').textContent='尚未发布真实模型评测结果。';
   }catch(e){offline.querySelector('[role="status"]').textContent=e.message;}
  };
- for(const button of root.querySelectorAll('[data-admin-view]'))if(button!==tab)button.addEventListener('click',()=>{panel.hidden=true});
+ for(const button of root.querySelectorAll('[data-admin-view]'))button.addEventListener('click',()=>{
+  if(button!==tab)panel.hidden=true;
+  if(button!==feedbackTab)online.hidden=true;
+  if(button!==tab&&button!==feedbackTab&&['#evaluations','#feedback'].includes(location.hash))
+   history.replaceState(null,'',location.pathname+location.search);
+ });
  if(location.hash==='#evaluations')tab.click();
+ if(location.hash==='#feedback')feedbackTab.click();
 }
 
 export function metricRows(rows){

@@ -116,3 +116,38 @@ test('automatically added tasks can be rated from their details',async ({page})=
  await expect(drawer.getByRole('group',{name:'给结果打 1 至 5 分'})).toHaveCount(0);
  expect(votes).toEqual([{id:receipt,score:4}]);
 });
+
+test('real feedback is a separate admin tab and updates aggregate statistics live',async ({page})=>{
+ await page.clock.install();
+ const row=(arm,generated,feedback,counts)=>({experiment:'live-test',arm,module:'text',model:`model-${arm}`,
+  generated,feedback,accounts:1,attempts:generated,usable:generated,calls:generated,measuredCalls:0,missingCalls:generated,
+  score1:counts[0],score2:counts[1],score3:counts[2],score4:counts[3],score5:counts[4]});
+ let rows=[row('A',3,2,[0,0,0,0,2]),row('B',2,1,[0,1,0,0,0])];
+ await page.route('**/api/admin/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  const json=path.endsWith('/usage') ? {start:'2026-11-01',end:'2026-11-30',environment:'production',
+   activeUsers:0,metrics:[],daily:[],feedback:[],rating:{samples:0,average:null}} :
+   path.endsWith('/model-experiment') ? {rows} : {runs:[]};
+  await route.fulfill({json});
+ });
+ await page.goto('/admin.html');
+ const feedback=page.locator('#feedback-panel');
+ await page.getByRole('link',{name:'查看模型结果评分'}).click();
+ await expect(page).toHaveURL(/#feedback$/);
+ await expect(page.getByRole('button',{name:'真实反馈',exact:true})).toHaveAttribute('aria-pressed','true');
+ await expect(page.locator('#evaluations-panel')).toBeHidden();
+ const card=label=>feedback.locator('.feedback-cards article').filter({hasText:label}).locator('strong');
+ await expect(card('已评分')).toHaveText('3');
+ await expect(card('评分覆盖率')).toHaveText('60.0%');
+ await expect(card('平均分')).toHaveText('4');
+ rows=[rows[0],row('B',2,2,[0,1,0,1,0])];
+ await page.clock.fastForward(10000);
+ await expect(card('已评分')).toHaveText('4');
+ await expect(card('评分覆盖率')).toHaveText('80.0%');
+ const groupB=feedback.getByRole('region',{name:'B 组评分分布'});
+ await expect(groupB.getByText('2 / 2 已评分')).toBeVisible();
+ await expect(groupB.getByRole('listitem').filter({hasText:'4 分'}).locator('b')).toHaveText('1');
+ await page.getByRole('button',{name:'模型评测',exact:true}).click();
+ await expect(page.locator('#evaluations-panel')).toBeVisible();
+ await expect(feedback).toBeHidden();
+});
