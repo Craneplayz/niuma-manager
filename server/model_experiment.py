@@ -20,7 +20,10 @@ B_MODELS = {'google/gemini-3.1-flash-lite'}
 ENDPOINTS = {'https://api.qnaigc.com/v1', 'https://api.modelink.ai/v1'}
 RETENTION = 30 * 86400
 BASELINE_FEEDBACK = "baseline-feedback"
-GENERATED = ('success', 'no_tasks', 'partial_success', 'ready_to_plan', 'no_split', 'needs_clarification')
+FINAL_RESULTS = ('success', 'no_tasks', 'partial_success', 'failed', 'ready_to_plan', 'no_split', 'needs_clarification')
+RATEABLE = """ordinal IS NOT NULL
+    AND status IN ('success','no_tasks','ready_to_plan','no_split','needs_clarification')
+    AND (module!='teaching' OR status!='no_tasks' OR score IS NOT NULL)"""
 
 
 def actor(uid, name):
@@ -160,7 +163,7 @@ def run(db, uid, module, function, *args, **kwargs):
 
 
 def accept(db, receipt, status):
-    if receipt and status in GENERATED:
+    if receipt and status in FINAL_RESULTS:
         db.on_commit(_accept, path_for(db), receipt, status)
 
 
@@ -168,17 +171,18 @@ def _accept(path, receipt, status):
     try:
         with operations.connection(path) as db:
             db.execute('BEGIN IMMEDIATE')
-            db.execute('''UPDATE model_exposures AS exposure SET status=?, ordinal=(
-                SELECT coalesce(max(ordinal),0)+1 FROM model_exposures
-                WHERE experiment=exposure.experiment AND actor=exposure.actor)
-                WHERE id=? AND ordinal IS NULL''', (status,receipt))
+            db.execute('''UPDATE model_exposures AS exposure SET status=?, ordinal=CASE
+                WHEN ? IN ('failed','partial_success') OR (module='teaching' AND ?='no_tasks') THEN NULL
+                ELSE (SELECT coalesce(max(ordinal),0)+1 FROM model_exposures
+                      WHERE experiment=exposure.experiment AND actor=exposure.actor) END
+                WHERE id=? AND ordinal IS NULL''', (status,status,status,receipt))
     except (OSError, sqlite3.Error):
         logging.getLogger(__name__).warning('model_experiment_accept_failed')
 
 
 def rateable_result(db, uid, receipt, cutoff):
-    row = db.execute('''SELECT id,module,status,at,score,ordinal,experiment,actor FROM model_exposures
-        WHERE id=? AND at>=? AND ordinal IS NOT NULL''', (receipt,cutoff)).fetchone()
+    row = db.execute(f'''SELECT id,module,status,at,score,ordinal,experiment,actor FROM model_exposures
+        WHERE id=? AND at>=? AND {RATEABLE}''', (receipt,cutoff)).fetchone()
     if row:
         owner = actor(uid,row['experiment'])
         if owner and hmac.compare_digest(owner,row['actor']):
@@ -188,7 +192,8 @@ def rateable_result(db, uid, receipt, cutoff):
 def recognition_prompt(db, business_db, uid, experiment, identity, cutoff):
     for result in db.execute('''SELECT id,module,status,at,ordinal FROM model_exposures
         WHERE experiment=? AND actor=? AND at>=? AND ordinal IS NOT NULL
-        AND module IN ('text','teaching') AND prompted=0 AND score IS NULL ORDER BY ordinal''',
+        AND (module IN ('text','teaching') AND status='success' OR module='text' AND status='no_tasks')
+        AND prompted=0 AND score IS NULL ORDER BY ordinal''',
         (experiment,identity,cutoff)):
         if result['status'] == 'no_tasks':
             return dict(result, preview=[])
@@ -211,15 +216,19 @@ def route(handler, business_db, uid, path, body, error):
     with operations.connection(path_for(business_db)) as db:
         initialize(db)
         if path.startswith('/api/admin/') and handler.command == 'GET':
-            rows = db.execute('''SELECT experiment,arm,module,model,count(*) AS attempts,
-                count(DISTINCT actor) AS accounts, count(ordinal) AS generated,
+            rows = db.execute(f'''WITH reportable AS (
+                SELECT *, ({RATEABLE}) AS eligible,
+                    CASE WHEN {RATEABLE} THEN score END AS vote
+                FROM model_exposures WHERE at>=?)
+                SELECT experiment,arm,module,model,count(*) AS attempts,
+                count(DISTINCT actor) AS accounts, sum(eligible) AS generated,
                 sum(status IN ('success','no_tasks','ready_to_plan','no_split','needs_clarification')) AS usable,
                 sum(calls) AS calls, sum(tokens) AS tokens, sum(known_calls) AS measuredCalls, sum(calls-known_calls) AS missingCalls,
-                round(avg(duration_ms)) AS meanMs, count(score) AS feedback,
-                round(avg(score),2) AS meanScore,
-                sum(score=1) AS score1, sum(score=2) AS score2, sum(score=3) AS score3,
-                sum(score=4) AS score4, sum(score=5) AS score5
-                FROM model_exposures WHERE at>=?
+                round(avg(duration_ms)) AS meanMs, count(vote) AS feedback,
+                round(avg(vote),2) AS meanScore,
+                sum(vote=1) AS score1, sum(vote=2) AS score2, sum(vote=3) AS score3,
+                sum(vote=4) AS score4, sum(vote=5) AS score5
+                FROM reportable
                 GROUP BY experiment,arm,module,model ORDER BY experiment,module,arm''', (cutoff,))
             return handler.reply(200, {'rows':[dict(row) for row in rows]}) or True
         if path == '/api/usage/model-experiment' and handler.command == 'GET':
@@ -237,8 +246,8 @@ def route(handler, business_db, uid, path, body, error):
             before = query.get('before', [''])[0]
             if before and (not before.isascii() or not before.isdecimal() or len(before)>12):
                 raise error(400, '反馈分页编号无效')
-            rows = db.execute('''SELECT id,module,status,at,score,ordinal FROM model_exposures
-                WHERE experiment=? AND actor=? AND at>=? AND ordinal<?
+            rows = db.execute(f'''SELECT id,module,status,at,score,ordinal FROM model_exposures
+                WHERE experiment=? AND actor=? AND at>=? AND {RATEABLE} AND ordinal<?
                 ORDER BY ordinal DESC LIMIT 21''', (name,identity,cutoff,int(before) if before else 10**12)).fetchall()
             prompt = recognition_prompt(db,business_db,uid,name,identity,cutoff)
             return handler.reply(200, {'results':[dict(row) for row in rows[:20]],'next':rows[19]['ordinal'] if len(rows)>20 else None,'promptDue':bool(prompt)}) or True

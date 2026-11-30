@@ -91,6 +91,10 @@ class ModelExperimentTests(TestCase):
             self.result('text')
             self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
             self.result('teaching',status='no_tasks')
+            self.result('teaching',status='failed')
+            self.result('teaching',status='partial_success')
+            self.assertIsNone(self.call('/usage/model-experiment/prompt',{})[1]['result'])
+            self.result('text',status='no_tasks')
             self.assertTrue(self.call('/usage/model-experiment')[1]['promptDue'])
             result=self.call('/usage/model-experiment/prompt',{})[1]['result']
             self.assertEqual(result['ordinal'],2)
