@@ -360,6 +360,30 @@ dialog.addEventListener("close", () => {
     account.closed?.();
   }
 });
+let teachingTitleTimer = null, readingTeachingTitles = false;
+function scheduleTeachingTitles(delay = 2200) {
+  if (demo || document.hidden || !session.teachingTitlesPending || session.changing || !session.user) {
+    clearTimeout(teachingTitleTimer);
+    teachingTitleTimer = null;
+    return;
+  }
+  if (teachingTitleTimer !== null || readingTeachingTitles) return;
+  const epoch = accountVersion();
+  teachingTitleTimer = setTimeout(async () => {
+    teachingTitleTimer = null;
+    if (epoch !== accountVersion() || document.hidden) { scheduleTeachingTitles(); return; }
+    readingTeachingTitles = true;
+    let nextDelay = 2200;
+    try {
+      await refresh();
+    } catch {
+      nextDelay = 10000;
+    } finally {
+      readingTeachingTitles = false;
+      scheduleTeachingTitles(nextDelay);
+    }
+  }, delay);
+}
 async function refresh() {
   if (demo) return;
   state = await refreshStore();
@@ -659,6 +683,7 @@ function scheduleDeadlineRefresh(tasks, now) {
   deadlineTimer = setTimeout(update, Math.max(1, next - Date.now()));
 }
 function render() {
+  scheduleTeachingTitles();
   clearTimeout(deadlineTimer);
   calendarDrag.cancel();
   refreshToday();
@@ -1675,6 +1700,7 @@ matchMedia("(max-width: 700px)").addEventListener("change", () => {
   render();
 });
 document.addEventListener("visibilitychange", () => {
+  scheduleTeachingTitles();
   syncToday();
 });
 window.addEventListener("focus", syncToday);

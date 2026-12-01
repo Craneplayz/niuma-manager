@@ -27,12 +27,12 @@ class CourseTitleStyleTests(unittest.TestCase):
     def test_list_titles_use_source_heading_and_keep_separate_events(self):
         entry = dict(source=dict(label='第二次阶段性测试通知'), platform_item=dict(kind='announcement'))
         d = dict(title='考试 · 第二次阶段性测试 · 课程第二次阶段性测试', notice_type='create', content_type='notice')
-        self.assertEqual(teaching_display_title(d, entry, True), '第2次阶段性测试')
+        self.assertEqual(teaching_display_title(d, entry, True), entry['source']['label'])
         d['title'] = '通知 · 考前答疑'
-        self.assertEqual(teaching_display_title(d, entry, False), '考前答疑')
+        self.assertEqual(teaching_display_title(d, entry, False), d['title'])
         d['content_type'] = 'task'
         entry.update(source=dict(label='Lab 3 [2026.10.01-2026.11.01]'), platform_item=dict(kind='native_assignment'))
-        self.assertEqual(teaching_display_title(d, entry, True), '实验 · 第3次')
+        self.assertEqual(teaching_display_title(d, entry, True), entry['source']['label'])
 
     def test_equivalent_explicit_batches_have_one_display(self):
         cases={

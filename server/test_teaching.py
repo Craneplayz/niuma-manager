@@ -44,7 +44,7 @@ class TeachingTitleMigrationTests(unittest.TestCase):
         self.assertEqual(result['status'], 'success', result)
         tasks = []
         with app.connection() as db:
-            db.execute("DELETE FROM teaching_migrations WHERE name='source-display-titles-v1'")
+            db.execute("DELETE FROM teaching_migrations WHERE name='original-platform-title-v2'")
             db.execute('INSERT INTO recognition_batches(user_id,request_id,fingerprint,request,result,demo) VALUES(?,?,?,?,?,0)',
                        ('synthetic', request['request_id'], 'synthetic', json.dumps(request), json.dumps(result)))
             for index, (entry, row) in enumerate(zip(request['records'], result['record_results'])):
@@ -70,21 +70,11 @@ class TeachingTitleMigrationTests(unittest.TestCase):
         app.initialize()
         self.assertEqual(self.stored(), before)
 
-    def test_initialize_migrates_single_record_titles_once(self):
+    def test_historical_model_decisions_without_a_current_platform_binding_keep_their_titles(self):
         self.legacy_batch()
         before = self.stored()
         app.initialize()
-        after = self.stored()
-        self.assertEqual(after['recognition_batches'], before['recognition_batches'])
-        card = json.loads(before['recognition_candidates'][0]['candidate'])
-        card['title'] = '加入课程微信群'
-        self.assertEqual(after['recognition_candidates'],
-                         [dict(before['recognition_candidates'][0], candidate=json.dumps(card))])
-        tasks = json.loads(before['workspace'][0]['value'])
-        tasks[0]['title'] = '加入课程微信群'
-        self.assertEqual(after['workspace'], [dict(before['workspace'][0], value=json.dumps(tasks), version=8)])
-        app.initialize()
-        self.assertEqual(self.stored(), after)
+        self.assertEqual(self.stored(), before)
 
     def test_initialize_preserves_user_edited_titles(self):
         self.legacy_batch(candidate_title='用户确认的标题', task_title='用户编辑的任务标题')
@@ -99,7 +89,7 @@ class TeachingTitleMigrationTests(unittest.TestCase):
         after = self.stored()
         self.assertEqual(after['workspace'], before['workspace'])
         self.assertEqual(after['recognition_batches'], before['recognition_batches'])
-        self.assertEqual(json.loads(after['recognition_candidates'][0]['candidate'])['title'], '加入课程微信群')
+        self.assertEqual(after['recognition_candidates'], before['recognition_candidates'])
 
 
 class TeachingIntegrationTests(unittest.TestCase):
@@ -522,7 +512,7 @@ class TeachingIntegrationTests(unittest.TestCase):
             status, batches = self.call('/recognition/retry', dict(contract_version=teaching.RUN,request_id=view['request_id']))
         self.assertEqual(status,200,batches)
         item, = batches[0]['items']
-        self.assertEqual(item['candidate']['title'],'第4章作业')
+        self.assertEqual(item['candidate']['title'],entry['source']['label'])
         self.assertEqual(item['candidate']['deadline']['value'],entry['platform_item']['due'])
         self.assertEqual(self.call('/recognition/candidates/'+item['id']+'/resolve',dict(action='create',auto_apply=True,version=1))[0],200)
         self.assertEqual(self.sync_native(capture)['requests'],[])
@@ -895,7 +885,7 @@ class TeachingIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200, batches)
         card, = [item['candidate'] for item in batches[0]['items']]
         self.assertEqual((card['title'], card['content_type'], card['description']),
-                         ('分组与提纲', 'notice', entry['record']['text']))
+                         (entry['source']['label'], 'notice', entry['record']['text']))
         self.assertIsNone(card['deadline']['value'])
         self.assertEqual(self.sync_native(capture)['requests'], [])
 

@@ -27,16 +27,16 @@ class TeachingTitleTests(unittest.TestCase):
             db.execute('INSERT INTO source_credentials VALUES(?,?,?)', (self.uid, 'campus', b'dummy'))
             db.execute("INSERT INTO workspace VALUES(?, 'tasks','[]',1)", (self.uid,))
 
-    def published(self, db, cid, title='通知'):
+    def published(self, db, cid, title='通知', course='合成课程'):
         entry = dict(platform_item=dict(kind='announcement'), source=dict(label=title), record=dict(text=title+'\n闭卷考试安排请见教学网'))
-        candidate = dict(title=title)
+        candidate = dict(title=title, candidate_id='platform-announcement')
         draft = dict(title=title, description='original')
         db.execute('INSERT INTO teaching_sources VALUES(?,?,?,?,?,?)',
-                   (self.uid, self.account, cid, 'digest', cid, '{}'))
+                   (self.uid, self.account, cid, 'digest', cid, json.dumps({'records':[entry]})))
         db.execute('INSERT INTO recognition_candidates VALUES(?,?,?,?,?,?,?)',
                    (cid,self.uid,cid,json.dumps(candidate),'applied',2,json.dumps(dict(auto_apply=True,draft=draft))))
         tasks, _ = titles.submission_runtime.workspace(db,self.uid)
-        tasks.append(dict(id=cid, title=title, status='not_started', source='教学网', recognitionHistory=[dict(storageId=cid)]))
+        tasks.append(dict(id=cid, title=title, course=course, status='not_started', source='教学网', recognitionHistory=[dict(storageId=cid)]))
         db.execute("UPDATE workspace SET value=? WHERE user_id=? AND name='tasks'", (json.dumps(tasks),self.uid))
         titles.enqueue(db,self.uid,entry,cid,title)
 
@@ -45,7 +45,7 @@ class TeachingTitleTests(unittest.TestCase):
         def waiting(_):
             entered.set()
             release.wait(5)
-            return '闭卷考试安排'
+            return ['闭卷考试安排']
 
         with source_jobs.connection(self.path) as db:
             self.published(db,'one')
@@ -86,7 +86,7 @@ class TeachingTitleTests(unittest.TestCase):
             task, = titles.submission_runtime.workspace(db,self.uid)[0]
             self.assertEqual(task['title'],heading)
             self.assertEqual(db.execute('SELECT count(*) FROM teaching_title_jobs').fetchone()[0],1)
-        with patch.object(titles,'polish',return_value='本次实验的个别要求'):
+        with patch.object(titles,'polish',return_value=['本次实验的个别要求']):
             self.assertTrue(titles.process_one(self.path))
         with source_jobs.connection(self.path) as db:
             task, = titles.submission_runtime.workspace(db,self.uid)[0]
@@ -101,12 +101,12 @@ class TeachingTitleTests(unittest.TestCase):
             self.published(db,'short','第3章作业')
             tasks, _ = titles.submission_runtime.workspace(db,self.uid)
             self.assertEqual([t['title'] for t in tasks],['通知','通知','第3章作业'])
-        with patch.object(titles,'polish',return_value='闭卷考试安排') as model:
+        with patch.object(titles,'polish',return_value=['闭卷考试安排', '']) as model:
             self.assertTrue(titles.process_one(self.path))
             with source_jobs.connection(self.path) as db:
-                self.published(db,'third')
+                self.published(db,'third',course='另一门课')
                 tasks, _ = titles.submission_runtime.workspace(db,self.uid)
-                self.assertEqual([t['title'] for t in tasks],['闭卷考试安排','闭卷考试安排','第3章作业','闭卷考试安排'])
+                self.assertEqual([t['title'] for t in tasks],['闭卷考试安排','通知','第3章作业','闭卷考试安排'])
                 resolution=json.loads(db.execute("SELECT resolution FROM recognition_candidates WHERE id='first'").fetchone()[0])
                 self.assertEqual(resolution['source_draft']['title'],'闭卷考试安排')
             self.assertFalse(titles.process_one(self.path))
@@ -126,7 +126,7 @@ class TeachingTitleTests(unittest.TestCase):
                 db.execute('INSERT INTO teaching_submission_sources VALUES(?,?,?,?,?,?)',
                            (self.uid,self.account,'review','active','now',1))
                 db.execute("UPDATE workspace SET value=?,version=13 WHERE user_id=? AND name='tasks'", (json.dumps(tasks),self.uid))
-            return '闭卷考试安排'
+            return ['闭卷考试安排']
         with patch.object(titles,'polish',side_effect=concurrent_edit):
             self.assertTrue(titles.process_one(self.path))
         with source_jobs.connection(self.path) as db:
@@ -144,7 +144,7 @@ class TeachingTitleTests(unittest.TestCase):
             tasks, _ = titles.submission_runtime.workspace(db,self.uid)
             self.assertEqual(tasks[0]['title'],'通知')
             db.execute('UPDATE teaching_title_jobs SET available=0')
-        with patch.object(titles,'polish',return_value='闭卷考试安排'):
+        with patch.object(titles,'polish',return_value=['闭卷考试安排']):
             self.assertTrue(titles.process_one(self.path))
         with source_jobs.connection(self.path) as db:
             self.assertEqual(titles.submission_runtime.workspace(db,self.uid)[0][0]['title'],'闭卷考试安排')
@@ -153,11 +153,61 @@ class TeachingTitleTests(unittest.TestCase):
         generic = dict(platform_item=dict(kind='announcement'),source=dict(label='通知'),record=dict(text='通知\n期中考试取消'))
         prompt=titles.title_prompt(generic,'通知')
         self.assertEqual(prompt['excerpt'],'期中考试取消')
-        self.assertIsNone(titles.title_prompt(generic,'期中考试取消'))
+        self.assertEqual(titles.title_prompt(generic,'期中考试取消')['title'], '期中考试取消')
         self.assertIsNone(titles.title_prompt(dict(generic,platform_item={}), '通知'))
         with patch.object(titles,'live_options',return_value=dict(provider='qiniu',key='dummy',model='flash',endpoint='https://api.qnaigc.com/v1')), \
              patch.object(titles.operations,'observe_chat') as chat:
-            for proposed, expected in [('期中考试',''),('新编标题',''),('期中考试取消','期中考试取消')]:
-                chat.return_value.complete_json.return_value=json.dumps(dict(title=proposed))
-                self.assertEqual(titles.polish(prompt),expected)
-                self.assertEqual(chat.return_value.complete_json.call_args.args[2].max_output_tokens,160)
+            for parts, expected in [(['新编标题'], ''), (['期中考试取消'], '期中考试取消'), ([], '')]:
+                chat.return_value.complete_json.return_value=json.dumps(dict(items=[dict(id=0,activity=parts[0] if parts else '',sequence='',topic='',qualifier='')]))
+                self.assertEqual(titles.polish([prompt]),[expected])
+            chat.return_value.complete_json.return_value=json.dumps(dict(items=[dict(id=1,parts=[]),dict(id=1,parts=[])]))
+            self.assertEqual(titles.polish([prompt,prompt]),['',''])
+
+    def test_restore_only_a_current_source_owned_title_then_reuse_the_same_snapshot(self):
+        with source_jobs.connection(self.path) as db:
+            self.published(db,'current','期末汇报说明')
+            self.published(db,'edited','图册第二稿')
+            for cid, label in [('current','期末汇报说明'), ('edited','图册第二稿')]:
+                self.assertTrue(titles.apply(db,self.uid,self.account,cid,label,'生成名'+cid))
+            tasks, version=titles.submission_runtime.workspace(db,self.uid)
+            tasks[1]['title']='我保留的标题'
+            db.execute("UPDATE workspace SET value=?, version=? WHERE user_id=?", (json.dumps(tasks), version+1,self.uid))
+            db.execute("DELETE FROM teaching_migrations WHERE name='original-platform-title-v2'")
+            titles.restore_source_titles(db)
+            tasks, version=titles.submission_runtime.workspace(db,self.uid)
+            self.assertEqual([task['title'] for task in tasks], ['期末汇报说明','我保留的标题'])
+            titles.restore_source_titles(db)
+            self.assertEqual(titles.submission_runtime.workspace(db,self.uid)[1],version)
+
+    def test_numbered_variants_and_unrelated_sources(self):
+        prompt=dict(title='Studio 12B – edition 3',excerpt='Portfolio 2')
+        self.assertEqual(titles.display_title(prompt,['Studio 12B','Portfolio 2']), '')
+        self.assertEqual(titles.display_title(prompt,['Studio 12B','edition 3']), 'Studio 12B · edition 3')
+        self.assertEqual(titles.display_title(prompt,['Invented 12B','edition 3']), '')
+        self.assertEqual(titles.display_title(prompt,['Studio 12','edition 3']), '')
+        self.assertEqual(titles.display_title(dict(title='通知',excerpt='期中考试取消'),['期中考试']), '')
+        self.assertEqual(titles.display_title(dict(title='通知',excerpt='期中考试取消'),['期中考试取消']), '期中考试取消')
+        dated=dict(title='Unit 7 (2026-10-01)',excerpt='Color perception')
+        self.assertEqual(titles.display_title(dated,['Unit 7','Color perception']), 'Unit 7 · Color perception')
+
+    def test_overlaps_preserve_source_spelling_and_do_not_repeat_the_same_identifier(self):
+        prompt = dict(title='Studio A4 - Part Two', excerpt='')
+        self.assertEqual(titles.display_title(prompt, ['Studio', 'Studio A4', 'Part Two']), 'Studio A4 · Part Two')
+
+    def test_unsuccessful_provider_can_recover_on_a_later_import(self):
+        with source_jobs.connection(self.path) as db:
+            self.published(db, 'first')
+        with patch.object(titles,'polish',side_effect=AgentError('agent_unavailable', False)):
+            titles.process_one(self.path)
+        with source_jobs.connection(self.path) as db:
+            result = db.execute('SELECT result,available FROM teaching_title_jobs').fetchone()
+            self.assertEqual(result['result'], '')
+            self.assertGreater(result['available'], time.time())
+            db.execute('UPDATE teaching_title_jobs SET available=?', (time.time()-1,))
+            self.published(db, 'second')
+            self.assertTrue(titles.pending(db,self.uid))
+        with patch.object(titles,'polish',return_value=['闭卷考试安排']):
+            titles.process_one(self.path)
+        with source_jobs.connection(self.path) as db:
+            self.assertFalse(titles.pending(db,self.uid))
+            self.assertEqual(titles.submission_runtime.workspace(db,self.uid)[0][1]['title'],'闭卷考试安排')

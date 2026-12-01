@@ -141,7 +141,6 @@ def assignment(request):
     evidence = source_evidence(entry)
     due = (deadline(item['due'], [dict(part_id='source_metadata', quote=item['due'])])
            if item['due'] else body_deadline(entry))
-    title = re.sub(r'第\s*[零〇一二两三四五六七八九十百0-9]+\s*[章讲周次]', lambda m: course_facts.sequence_display(m[0]), label)
     detail = r['text'].removeprefix(label).strip()
     reasons = []
     relation = 'unknown'
@@ -157,7 +156,7 @@ def assignment(request):
         evidence.append(dict(part_id='body', quote=detail[:2048]))
     filtered = '成绩明细已明确标为已提交。' if item['submitted'] else None
     description = assignment_description(detail) if item['kind'] == 'native_assignment' else detail
-    d = decision(entry, 'platform-assignment', title, description[:4096], evidence,
+    d = decision(entry, 'platform-assignment', label, description[:4096], evidence,
                  due, reasons=reasons, relation=relation, filtered=filtered)
     return result(request, [d])
 

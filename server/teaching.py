@@ -66,52 +66,8 @@ def initialize(db):
     course_context.initialize(db)
     teaching_identity.initialize_gradebook(db)
     teaching_identity.upgrade_pending_candidates(db)
-    upgrade_display_titles(db)
-    course_context.migrate_implicit_dependencies(db)
-
-
-def upgrade_display_titles(db):
-    """Bring untouched generated titles forward without rewriting source or model history."""
-    from recognition import was_auto_applied
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace'").fetchone():
-        return
     db.execute('CREATE TABLE IF NOT EXISTS teaching_migrations(name TEXT PRIMARY KEY)')
-    if not db.execute("INSERT OR IGNORE INTO teaching_migrations VALUES ('source-display-titles-v1')").rowcount:
-        return
-    updates = {}
-    for uid, rid, request, result in db.execute("""SELECT user_id,request_id,request,result FROM recognition_batches
-            WHERE json_extract(request,'$.contract_version')='0.4'"""):
-        entries = json.loads(request)['records']
-        rows = json.loads(result)['record_results']
-        if len(entries) != 1 or len(rows) != 1:
-            continue
-        entry, row = entries[0], rows[0]
-        visible = [d for d in row['decisions'] if d['recommendation'] != 'filtered']
-        decisions = {d['pair']['assessment']['candidate_id']: d for d in visible}
-        for cid, raw, resolution in db.execute('SELECT id,candidate,resolution FROM recognition_candidates WHERE user_id=? AND request_id=?', (uid,rid)):
-            card = json.loads(raw)
-            decision = decisions.get(card['candidate_id'])
-            if not decision or card['title'] != decision['title']:
-                continue
-            title = teaching_display_title(decision, entry, len(visible) == 1)
-            if title == card['title']:
-                continue
-            if was_auto_applied(resolution):
-                updates.setdefault(uid, {})[cid] = (card['title'], title)
-            card['title'] = title
-            db.execute('UPDATE recognition_candidates SET candidate=? WHERE id=? AND user_id=?', (json.dumps(card),cid,uid))
-    for uid, renamed in updates.items():
-        row = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
-        if not row:
-            continue
-        tasks, changed = json.loads(row[0]), False
-        for task in tasks:
-            history = task.get('recognitionHistory', [])
-            change = renamed.get(history[0].get('storageId')) if len(history)==1 else None
-            if change and task.get('source')=='教学网' and task['title']==change[0]:
-                task['title'], changed = change[1], True
-        if changed:
-            db.execute("UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name='tasks'", (json.dumps(tasks),uid))
+    course_context.migrate_implicit_dependencies(db)
 
 
 def refreshed_platform_field(request, card, field, current):
@@ -392,6 +348,7 @@ def register(db, uid, username, requests, *, assets=None):
                 (uid,request['request_id'])).fetchone()
             output = json.loads(stored['result']) if stored else None
             if output and reusable(output,entry):
+                teaching_titles.existing_title(db, uid, account(username), request['request_id'], entry)
                 skipped += 1
             else: pending.append(request_view(request))
     teaching_identity.retire_covered_gradebook(db, uid, account(username))

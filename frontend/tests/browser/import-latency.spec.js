@@ -116,3 +116,26 @@ test('starting another recognition clears the previous completion until the new 
   await expect(toast).toHaveText('已检查，没有新内容');
   expect(sequence).toBe(2);
 });
+
+test('a published teaching item stays readable while its short title is generated and updates on the task list', async ({ page }) => {
+  await mockTeaching(page);
+  const original = '关于设计评图第一阶段需要交付材料的说明';
+  const short = '设计评图 · 第一阶段';
+  let ready = false, reads = 0;
+  await page.route('**/api/workspace', async route => {
+    reads++;
+    const task = {id: 'design-crit', title: ready ? short : original, description: '带一份线稿。',
+      course: '设计基础', source: '教学网', status: 'not_started'};
+    await route.fulfill({json: {tasks: {version: ready ? 2 : 1, value: [task]}, teachingTitlesPending: !ready}});
+  });
+  await page.clock.install({time: new Date('2026-10-16T01:30:00Z')});
+  await page.clock.pauseAt(new Date('2026-10-16T01:30:01Z'));
+  await page.goto('/?page=tasks&scope=all&view=list');
+  await expect(page.getByText(original, {exact: true}).first()).toBeVisible();
+  ready = true;
+  await page.clock.fastForward(2500);
+  await expect(page.getByText(short, {exact: true}).first()).toBeVisible();
+  const completedReads = reads;
+  await page.clock.fastForward(20000);
+  expect(reads).toBe(completedReads);
+});
