@@ -3,6 +3,7 @@ import io
 import re
 import time
 from functools import cached_property
+from itertools import islice
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
@@ -13,7 +14,7 @@ from xandikos.icalendar import CalendarFilter, ICalendarFile
 import phone_calendar as pc
 
 ALLOW = 'OPTIONS, PROPFIND, REPORT, GET, HEAD, PUT'
-ZONE = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Asia/Shanghai\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n'
+ZONE = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Asia/Shanghai\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0800\r\nTZOFFSETTO:+0800\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n'
 
 
 class Assignment(webdav.Resource):
@@ -81,6 +82,7 @@ class Assignments(caldav.Calendar):
         self.db, self.uid = db, uid
         self.prefix = 'urn:niuma:' + state['epoch'] + ':'
         self.version = state['version']
+        self.query_zone = None
 
     def get_displayname(self):
         return pc.NAME
@@ -113,19 +115,27 @@ class Assignments(caldav.Calendar):
         return ()
 
     def calendar_query(self, create_filter):
-        query = create_filter(CalendarFilter)
+        query = create_filter(lambda default_zone: CalendarFilter(self.query_zone or default_zone))
         for name, obj in self.members():
             if query.check(name, ICalendarFile([obj.data], obj.content_type)):
                 yield name, obj
 
-    def iter_differences_since(self, old, new):
-        if not old:
-            return ((name, None, item) for name, item in self.members())
-        suffix = old.removeprefix(self.prefix)
-        if suffix == old or not re.fullmatch(r'[0-9]{1,19}', suffix) or int(suffix) > self.version:
-            raise sync.InvalidToken(old)
-        rows = self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND revision>?', (self.uid, int(suffix)))
-        return ((row['name'] + '.ics', None, Assignment(row) if row['day'] else None) for row in rows)
+    def changed_rows(self, token):
+        params = [self.uid]
+        where = 'day IS NOT NULL'
+        if token:
+            suffix = token.removeprefix(self.prefix)
+            cursor = re.fullmatch(r'(\d{1,19})(?:/([a-f0-9-]{36}))?', suffix)
+            if suffix == token or not cursor or int(cursor[1]) > self.version:
+                raise webdav.PreconditionFailure('{DAV:}valid-sync-token', 'Invalid calendar sync token')
+            if cursor[2]:
+                where = '(revision,name)>(?,?)'
+                params.extend([int(cursor[1]),cursor[2]])
+            else:
+                where = 'revision>?'
+                params.append(int(cursor[1]))
+        return self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND ' + where +
+                               ' ORDER BY revision,name', params)
 
 
 class Privileges(webdav.Property):
@@ -142,6 +152,39 @@ class Privileges(webdav.Property):
 
 class ChangeReport(sync.SyncCollectionReporter):
     resource_type = caldav.CALENDAR_RESOURCE_TYPE
+
+    @webdav.multistatus
+    async def report(self, environ, body, resources, properties, href, book, depth, strict):
+        if body.findtext('{DAV:}sync-level') != '1':
+            raise webdav.BadRequestError('Expected sync-level 1')
+        rows = book.changed_rows(body.findtext('{DAV:}sync-token'))
+        limit = body.find('{DAV:}limit')
+        max_rows = None
+        if limit is not None:
+            value = limit.findtext('{DAV:}nresults') or ''
+            if not re.fullmatch(r'[1-9][0-9]{0,8}', value):
+                raise webdav.BadRequestError('Expected a positive sync limit')
+            max_rows = int(value)
+            rows = islice(rows, max_rows + 1)
+        props = dict(properties)
+        data = caldav.CalendarDataProperty()
+        props[data.name] = data
+        requested = body.findall('{DAV:}prop/*')
+        token = book.get_sync_token()
+        for index, row in enumerate(rows):
+            if index == max_rows:
+                yield webdav.Status(href, '507 Insufficient Storage', error=ET.Element('{DAV:}number-of-matches-within-limits'))
+                token = book.prefix + str(previous['revision']) + '/' + previous['name']
+                break
+            previous = row
+            subhref = href.rstrip('/') + '/' + row['name'] + '.ics'
+            if row['day'] is None:
+                yield webdav.Status(subhref, '404 Not Found')
+            else:
+                item = Assignment(row)
+                selected = [await webdav.get_property_from_element(subhref,item,props,environ,prop) for prop in requested]
+                yield webdav.Status(subhref, propstat=selected)
+        yield sync.SyncToken(token)
 
 
 class Token(sync.SyncTokenProperty):
@@ -242,10 +285,6 @@ def handle(handler, path, connection, origins, error):
                     raise ValueError()
             except (ET.ParseError, ValueError):
                 raise error(400, '日历查询格式无效') from None
-            # Never return an advanced sync-token for a truncated change set.
-            if root.tag == '{DAV:}sync-collection' and root.find('{DAV:}limit') is not None:
-                pc.raw(handler, 507)
-                return True
         uid = key['user_id']
         if method == 'PUT':
             db.execute('BEGIN IMMEDIATE')
@@ -257,6 +296,16 @@ def handle(handler, path, connection, origins, error):
         backend = Backend(db, uid, state)
         resource = backend.get_resource(path) if is_dav else None
         headers = {}
+        if method == 'REPORT' and content and root.tag == '{urn:ietf:params:xml:ns:caldav}calendar-query':
+            zone = root.find('{urn:ietf:params:xml:ns:caldav}timezone')
+            if zone is not None:
+                try:
+                    definition, = pc.Calendar.from_ical(zone.text or '').walk('VTIMEZONE')
+                    backend.book.query_zone = definition.to_tz(lookup_tzid=False)
+                except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
+                    raise error(400, '日历查询的时区定义无效') from None
+                root.remove(zone)
+                content = ET.tostring(root, encoding='utf-8')
         if is_feed:
             tag = '"' + backend.book.get_ctag() + '"'
             headers['ETag'] = tag
@@ -266,7 +315,7 @@ def handle(handler, path, connection, origins, error):
             if not isinstance(resource, Assignment):
                 raise error(403, '请在牛马管理器新增作业')
             match = handler.headers.get('If-Match','')
-            if not match or '*' in match.split(','):
+            if not re.fullmatch(r' *"[^":, ]+"(?: *, *"[^":, ]+")* *', match):
                 raise error(428, '改期前请先读取此作业的版本')
             if not webdav.etag_matches(match, pc.etag(resource.row)):
                 raise error(412, '作业已变化，请重新同步')

@@ -346,6 +346,7 @@ dialog.addEventListener("close", () => {
     trashBulkMode = false;
     trashBulkSelection.clear();
     account.closed?.();
+    if (dialog.querySelector("[data-phone-calendar]")) dialog.replaceChildren();
   }
 });
 async function refresh() {

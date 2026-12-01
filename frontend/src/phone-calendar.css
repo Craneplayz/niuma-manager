@@ -1,4 +1,4 @@
-.phone-calendar { color: var(--text); }
+.phone-calendar { color: var(--ink); }
 .phone-calendar h3 { margin: 0; font-size: 16px; }
 .phone-calendar p, .phone-calendar small { font-size: 13px; line-height: 1.6; }
 .phone-calendar p { margin: 8px 0 12px; }
@@ -6,7 +6,7 @@
 .phone-calendar small { display: block; }
 .phone-calendar .btn { text-decoration: none; }
 .phone-intro, .phone-row, .phone-key, .phone-field, .phone-qr { display: flex; align-items: center; gap: 12px; }
-.phone-intro { padding: 12px; border-radius: var(--radius); background: var(--surface-soft, #fafbfc); }
+.phone-intro { padding: 12px; border-radius: var(--radius); background: var(--rail); }
 .phone-intro > .btn, .phone-row > .btn { margin-inline-start: auto; }
 .phone-calendar-icon { width: 40px; height: 40px; border-radius: var(--radius-small); color: var(--action-text); background: var(--action-soft); display: grid; place-items: center; flex: none; }
 .phone-calendar-icon .icon { width: 22px; height: 22px; }

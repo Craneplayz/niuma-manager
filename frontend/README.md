@@ -310,3 +310,5 @@ npm run build
 清空入口与手机确认界面的合成账号截图：`docs/screenshots/test-account-reset.png`、`docs/screenshots/test-account-reset-mobile.png`。
 
 浏览器回归可用 `NIUMA_BROWSER_TEST_PORT` 指定本任务独立端口；`tests/browser/task-save-queue.spec.js` 用延迟与失败的合成 API 检查不同任务连续处理、排队保存、冲突重读、撤销恢复及未提交草稿保护。
+
+`tests/phone-calendar-browser.mjs` 在独立 test 实例通过真实登录、网页加任务 / 改期、vdirsyncer 同步、iPhone 描述文件交接、订阅、导出和撤销。给 `NIUMA_PHONE_TEST_ACCOUNT` 提供仅本地可读的 JSON（合成账号的 email、password、回环测试地址 mobile），安装 `vdirsyncer==0.21.0` 后可设置 `NIUMA_PHONE_TEST_ORIGIN`、`NIUMA_VDIRSYNCER`、`NIUMA_PHONE_SCREENSHOTS` 后在仓库根执行 `node frontend/tests/phone-calendar-browser.mjs`。依赖 Playwright Chromium 与 vdirsyncer 0.21；每轮保留本轮创建的合成作业供回读。

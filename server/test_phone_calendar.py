@@ -8,6 +8,8 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
+from xml.etree import ElementTree as ET
 from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -51,6 +53,8 @@ class PhoneCalendarTests(unittest.TestCase):
 
     def req(self, path, method='GET', data=None, user='alice', headers=None):
         headers = dict(headers or {})
+        if path.startswith(pc.BASE) and not path.startswith(pc.FEED) and '?' not in path:
+            path += '?owner='+str(user)
         if user:
             headers['Cookie'] = app.runtime_environment.cookie_name()+'='+user
         if isinstance(data, dict):
@@ -144,23 +148,31 @@ class PhoneCalendarTests(unittest.TestCase):
         profile=plistlib.loads(self.req(key['profile'])[1])['PayloadContent'][0]
         self.assertEqual(profile['CalDAVPrincipalURL'],self.origin+pc.principal_path('alice'))
         self.assertNotIn('CalDAVPassword',profile)
-        self.assertEqual(self.req(key['profile'],user='bob')[0],404)
+        self.assertEqual(self.req(key['profile'],user='bob')[0],409)
         self.json(pc.BASE+'/revoke','POST',{'id':key['id']})
         self.assertEqual(self.req(path,user=None,headers=h)[0],401)
 
     def test_multiget_and_sync_scope(self):
         _,h=self.dav()
         book=pc.principal_path('alice')+'assignments/'
-        def sync(token=''):
-            data=f'<D:sync-collection xmlns:D="DAV:"><D:sync-token>{token}</D:sync-token><D:sync-level>1</D:sync-level><D:prop><D:getetag/></D:prop></D:sync-collection>'.encode()
+        def sync(token='', limit=None):
+            requested = f'<D:limit><D:nresults>{limit}</D:nresults></D:limit>' if limit else ''
+            data=f'<D:sync-collection xmlns:D="DAV:"><D:sync-token>{token}</D:sync-token><D:sync-level>1</D:sync-level>{requested}<D:prop><D:getetag/></D:prop></D:sync-collection>'.encode()
             status,body,_=self.req(book,'REPORT',data,None,dict(h,**{'Content-Type':'application/xml','Depth':'1'}))
             self.assertEqual(status,207,body)
-            return pc_xml(body)
-        from xml.etree.ElementTree import fromstring as pc_xml
+            return ET.fromstring(body)
         initial=sync()
         hrefs=[item.text for item in initial.findall('{DAV:}response/{DAV:}href')]
         self.assertEqual(len(hrefs),2)
+        self.assertEqual(len(sync(limit=100).findall('{DAV:}response')),2)
+        page1=sync(limit=1)
+        self.assertEqual(page1.findtext('{DAV:}response/{DAV:}status'),'HTTP/1.1 507 Insufficient Storage')
+        page2=sync(page1.findtext('{DAV:}sync-token'),limit=1)
+        first=page1.findall('{DAV:}response/{DAV:}href')[0].text
+        second=page2.findtext('{DAV:}response/{DAV:}href')
+        self.assertEqual({first,second},set(hrefs))
         token=initial.find('{DAV:}sync-token').text
+        self.assertEqual(len(sync(token,100).findall('{DAV:}response')),0)
         self.assertEqual(len(sync(token).findall('{DAV:}response')),0)
         self.tasks.clear()
         self.write_tasks(1)
@@ -169,6 +181,44 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertTrue(all('404' in e.text for e in changes.findall('{DAV:}response/{DAV:}status')))
         self.assertEqual(self.req(book,'PROPFIND',user=None)[0],401)
         self.assertEqual(self.req(pc.principal_path('bob'),'PROPFIND',user=None,headers=h)[0],404)
+
+    def test_expected_account_transport_and_owner_lifetime(self):
+        self.assertEqual(self.req(pc.BASE+'?owner=alice','POST',{'kind':'dav'},'bob')[0],409)
+        self.assertEqual(self.json(pc.BASE,user='bob')['connections'],[])
+        key,h=self.dav()
+        feed=self.issue('feed')['url'].removeprefix(self.origin)
+        with app.connection() as db:
+            db.execute('DELETE FROM users WHERE id=?', ('alice',))
+        self.assertEqual(self.req(feed,user=None)[0],404)
+        self.assertEqual(self.req(key['server'].removeprefix(self.origin),'PROPFIND',user=None,headers=h)[0],401)
+        host='calendar.example.test'
+        req=SimpleNamespace(connection=None,client_address=('127.0.0.1',1234),headers={'Host':host})
+        origins=['https://'+host,'http://localhost']
+        with patch.dict(os.environ,{'NIUMA_TRUST_PROXY_CLIENT_IP':'1'}):
+            req.headers.update({'X-Niuma-Calendar-Scheme':'http','X-Niuma-Client-IP':'192.0.2.1'})
+            self.assertIsNone(pc.public_origin(req,origins))
+            req.headers['X-Niuma-Calendar-Scheme']='https'
+            self.assertEqual(pc.public_origin(req,origins),origins[0])
+            req.headers.update({'Host':'localhost','X-Niuma-Calendar-Scheme':'http'})
+            self.assertIsNone(pc.public_origin(req,origins))
+
+    def test_strong_version_and_concurrent_updates(self):
+        _,h=self.dav()
+        book=pc.principal_path('alice')+'assignments/'
+        _,xml,_=self.req(book,'PROPFIND',user=None,headers=dict(h,Depth='1'))
+        path=next(el.text for el in ET.fromstring(xml).iter('{DAV:}href') if el.text.endswith('.ics'))
+        _,body,headers=self.req(path,user=None,headers=h)
+        cal=Calendar.from_ical(body)
+        def save(day, match):
+            obj=Calendar.from_ical(cal.to_ical())
+            obj.walk('VEVENT')[0]['DTSTART'].dt=date(2027,2,day)
+            return self.req(path,'PUT',obj.to_ical(),None,dict(h,**{'Content-Type':'text/calendar','If-Match':match}))[0]
+        self.assertEqual(save(14,' "old", * '),428)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(lambda day: save(day,headers['ETag']),[15,16]))
+        self.assertEqual(sorted(results),[204,412])
+        self.assertEqual(self.json('/api/workspace')['tasks']['version'],2)
 
 if __name__ == '__main__':
     unittest.main()

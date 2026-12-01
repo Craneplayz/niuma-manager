@@ -67,3 +67,7 @@ services:
 显式运行 `python server/benchmark_source_capacity.py --real-model --accounts 1 3 5` 才使用当前环境供应商与合成文本，会消耗 API 额度；采集仍为替身，附件仅在另加 `--attachments` 时处理，不称为真实教学网采集，实际调用与用量从生产方观测输出，脚本不增加模型重试。
 
 测试与生产数据卷必须独立；禁止用用户的生产材料做并发压测，发布与回滚沿用 [环境指南](ENVIRONMENTS.md)，保留完整数据备份及既有多来源覆盖配置。
+
+## 手机日历的 HTTPS 入口
+
+直接 TLS 部署由 Caddy 把实际协议传给私有 API。公网 HTTP 演示入口可一次导出，创建或使用持续连接需经 HTTPS。Cloudflare Tunnel 与公开 HTTP 入口共用主机时，让已强制 HTTPS 的 Tunnel 回源到单独的回环端口。在现有私有 Compose 覆盖的 `services.api.ports` 中追加 `127.0.0.1:14333:1333`，将该域名的 Tunnel 服务地址改为 `http://127.0.0.1:14333`，保留原公开演示端口。该回源检查来自 Tunnel 的 HTTPS 协议标记，只向主机回环发布；公网 HTTP 监听始终按明文处理。既有 HTTPS 域名仍须列入 `NIUMA_ALLOWED_ORIGINS`。测试可分别在域名和 IP 的账号设置核对连接可用性。

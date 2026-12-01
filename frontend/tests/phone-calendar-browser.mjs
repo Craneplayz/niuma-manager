@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { chromium, expect } from "@playwright/test";
+
+async function main() {
+  const account = JSON.parse(await fs.readFile(process.env.NIUMA_PHONE_TEST_ACCOUNT, "utf8"));
+  const origin = process.env.NIUMA_PHONE_TEST_ORIGIN || account.mobile;
+  const screenshotDir = process.env.NIUMA_PHONE_SCREENSHOTS;
+  const run = await fs.mkdtemp(path.join(os.tmpdir(), "niuma-calendar-"));
+  const example=JSON.parse(await fs.readFile(new URL("../../contracts/examples/phone-calendar-v01.json",import.meta.url)));
+  const title = example.tasks[0].title + " " + randomUUID().slice(0,8);
+  const browser = await chromium.launch({executablePath:process.env.NIUMA_TEST_BROWSER_PATH || undefined,
+    args:process.env.NIUMA_PHONE_HOST_MAP ? [`--host-resolver-rules=${process.env.NIUMA_PHONE_HOST_MAP}`] : []});
+  const desktop = await browser.newContext({viewport:{width:1440,height:900},ignoreHTTPSErrors:process.env.NIUMA_PHONE_TEST_TLS==="1"});
+  const mobile = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+    userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
+    ignoreHTTPSErrors:process.env.NIUMA_PHONE_TEST_TLS==="1"});
+  const page = await desktop.newPage(), phone = await mobile.newPage();
+  const by = (p, name) => p.getByRole("button",{name,exact:true});
+  async function login(p, handoff=false) {
+    await p.goto(origin+(handoff ? "/?phoneCalendar=1" : "/"));
+    const env = await p.evaluate(() => fetch("/api/version").then(r=>r.json()));
+    assert.equal(env.environment, "test");
+    assert.match(account.email,/\.test$/);
+    if (!handoff) await by(p,"账号与数据").click();
+    const form=p.locator('[data-account-form="login"]');
+    await form.locator('[name="email"]').fill(account.email);
+    await form.locator('[name="password"]').fill(account.password);
+    await form.locator('[type="submit"]').click();
+    await expect(form).toBeHidden();
+  }
+  async function panel() {
+    await by(page,"账号与数据").click();
+    await by(page,"设置日历").click();
+    await expect(by(page,"生成日历专用密码")).toBeEnabled();
+  }
+  async function save(p, day) {
+    const form=p.locator("#task-edit-form");
+    await form.locator('[name="due"]').fill(day);
+    const saved=p.waitForResponse(r=>r.url().endsWith("/api/data/tasks") && r.request().method()==="PUT" && r.ok());
+    await form.locator('[type="submit"]').click();
+    await saved;
+    if (await p.locator("#task-drawer").evaluate(n=>n.open)) await p.locator('[data-action="drawer-close"]').click();
+  }
+  async function shot(p, name) {
+    if (!screenshotDir) return;
+    await fs.mkdir(screenshotDir,{recursive:true});
+    await p.screenshot({path:path.join(screenshotDir,name+".png"),animations:"disabled"});
+  }
+  const config = path.join(run,"config");
+  function vdir(command) {
+    const result=spawnSync(process.env.NIUMA_VDIRSYNCER || "vdirsyncer",["--config",config,command,"phone"],{
+      encoding:"utf8",timeout:45000,input:"",env:{...process.env,NO_PROXY:[process.env.NO_PROXY,"127.0.0.1","localhost",new URL(origin).hostname].filter(Boolean).join(",")}
+    });
+    // Exceptions and client diagnostics can contain private calendar URLs.
+    assert.equal(result.status,0,`vdirsyncer ${command} failed (${result.status})`);
+  }
+  try {
+    await login(page);
+    await by(page,"添加任务").click();
+    await page.locator('#task-edit-form [name="title"]').fill(title);
+    await save(page,"2027-01-19");
+    await panel();
+    await by(page,"安卓").click();
+    await expect(by(page,"安卓")).toBeFocused();
+    await shot(page,"phone-calendar-desktop");
+    await by(page,"手机扫码设置").click();
+    if (!/localhost$|^127\.0\.0\.1$/.test(new URL(origin).hostname)) {
+      await expect(page.locator("[data-phone-qr]")).toBeVisible();
+      await expect.poll(()=>page.locator("[data-phone-qr]").evaluate(c=>c.getContext("2d").getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3 && v>0))).toBe(true);
+      await shot(page,"phone-calendar-qr");
+    }
+    await by(page,"生成日历专用密码").click();
+    const input=field=>page.locator(`[data-phone-value="${field}"]`).inputValue();
+    const server=await input("server"), username=await input("username"), password=await input("password");
+    const dir=path.join(run,"calendars","assignments");
+    await fs.mkdir(dir,{recursive:true});
+    const verify = process.env.NIUMA_CALDAV_CA ? `verify = ${JSON.stringify(process.env.NIUMA_CALDAV_CA)}\n` : "";
+    await fs.writeFile(config,`[general]\nstatus_path = "${run}/status"\n[pair phone]\na = "remote"\nb = "local"\ncollections = [["assignments", "assignments", "assignments"]]\n[storage remote]\ntype = "caldav"\nurl = "${server}"\nusername = "${username}"\npassword = "${password}"\n${verify}[storage local]\ntype = "filesystem"\npath = "${run}/calendars"\nfileext = ".ics"\n`,{mode:0o600});
+    vdir("discover"); vdir("sync");
+    let item;
+    for (const filename of await fs.readdir(dir)) {
+      const file=path.join(dir,filename);
+      if ((await fs.readFile(file,"utf8")).includes(title)) { item=file;break; }
+    }
+    assert.ok(item);
+    assert.match(await fs.readFile(item,"utf8"),/DTSTART;VALUE=DATE:20270119/);
+    await by(page,"关闭").click();
+    await page.locator('[data-task-open]').filter({hasText:title}).first().click();
+    await page.locator('[data-action="drawer-edit"]').click();
+    await save(page,"2027-01-21");
+    vdir("sync");
+    let body=await fs.readFile(item,"utf8");
+    assert.match(body,/DTSTART;VALUE=DATE:20270121/);
+    await fs.writeFile(item,body.replace("DTSTART;VALUE=DATE:20270121","DTSTART:20270123T151500Z"));
+    vdir("sync"); vdir("sync");
+    await page.reload();
+    await page.locator('[data-task-open]').filter({hasText:title}).first().click();
+    await page.locator('[data-action="drawer-edit"]').click();
+    await expect(page.locator('#task-edit-form [name="due"]')).toHaveValue("2027-01-23");
+    await expect(page.locator('#task-edit-form [name="dueTime"]')).toHaveValue("23:15");
+    await page.locator('[data-action="drawer-close"]').click();
+
+    await login(phone,true);
+    await expect(by(phone,"iPhone / iPad")).toHaveAttribute("aria-pressed","true");
+    await shot(phone,"phone-calendar-mobile");
+    await by(phone,"生成日历专用密码").click();
+    const appleUser=await phone.locator('[data-phone-value="username"]').inputValue();
+    const profileDownload = phone.waitForEvent("download");
+    await phone.getByRole("link",{name:"下载日历描述文件"}).click();
+    const profile = await fs.readFile(await (await profileDownload).path(),"utf8");
+    assert.ok(profile.includes("com.apple.caldav.account") && !profile.includes("CalDAVPassword"));
+    await phone.getByText("只读订阅或一次导入",{exact:true}).click();
+    await by(phone,"创建只读订阅").click();
+    const url=await phone.locator('[data-phone-value="url"]').inputValue();
+    const feed=await phone.request.get(url);
+    assert.equal(feed.status(),200);
+    assert.ok((await feed.text()).includes(title));
+    const snapshot=phone.waitForEvent("download");
+    await phone.getByRole("link",{name:"下载 .ics 文件"}).click();
+    assert.ok((await fs.readFile(await (await snapshot).path(),"utf8")).includes(title));
+    const feedRow=phone.locator(".phone-key").filter({hasText:"只读订阅"}).first();
+    await by(feedRow,"撤销").click();
+    await by(feedRow,"确认撤销").click();
+    await expect.poll(async()=>(await phone.request.get(url)).status()).toBe(404);
+    const appleRow=phone.locator(".phone-key").filter({hasText:appleUser.slice(-4)});
+    await by(appleRow,"撤销").click();
+    await by(appleRow,"确认撤销").click();
+    await expect(appleRow).toHaveCount(0);
+    await by(phone,"关闭").click();
+    await expect(phone.locator("[data-phone-value]")).toHaveCount(0);
+    await panel();
+    const row=page.locator(".phone-key").filter({hasText:username.slice(-4)});
+    await by(row,"撤销").click();
+    await by(row,"确认撤销").click();
+    const stale=await page.request.fetch(server,{method:"PROPFIND",headers:{Authorization:"Basic "+Buffer.from(username+":"+password).toString("base64")}});
+    assert.equal(stale.status(),401);
+    console.log("PASS real login, add/edit task, device handoff, vdirsyncer discovery/site→client/client→site, status, profile, feed, export and revocation");
+  } finally {
+    await browser.close();
+    await fs.rm(run,{recursive:true,force:true});
+  }
+}
+
+await main();

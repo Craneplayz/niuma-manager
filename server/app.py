@@ -318,6 +318,7 @@ class Handler(BaseHTTPRequestHandler):
                 salt = secrets.token_hex(16)
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?', (salt, password_hash(new, salt), row['id']))
                 db.execute('DELETE FROM sessions WHERE user_id=?', (row['id'],))
+                db.execute('DELETE FROM phone_calendar_keys WHERE user_id=?', (row['id'],))
                 email_verification.invalidate_account_codes(db, row['id'])
                 return self.reply(200, dict(reset=True))
             if path in ['/api/auth/register','/api/auth/login','/api/admin/auth/login'] and self.command=='POST':
@@ -427,6 +428,7 @@ class Handler(BaseHTTPRequestHandler):
                 salt=secrets.token_hex(16)
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?',(salt,password_hash(new,salt),uid))
                 db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?',(uid,token))
+                db.execute('DELETE FROM phone_calendar_keys WHERE user_id=?', (uid,))
                 email_verification.invalidate_account_codes(db, uid)
                 return self.reply(200,{})
             if path=='/api/tasks/reconcile' and self.command=='POST':
@@ -590,10 +592,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,dict(value=tasks,version=row['version']+1))
             raise ApiError(404,'接口不存在')
 
-    def do_PROPFIND(self): self.handle_request()
-    def do_REPORT(self): self.handle_request()
-    def do_OPTIONS(self): self.handle_request()
-    def do_HEAD(self): self.handle_request()
+    def handle_calendar_method(self):
+        path = self.path.split('?',1)[0]
+        if path == '/.well-known/caldav' or path == phone_calendar.DAV or path.startswith((phone_calendar.DAV+'/', phone_calendar.FEED)):
+            return self.handle_request()
+        self.send_error(501, 'Unsupported method')
+
+    do_PROPFIND = do_REPORT = do_OPTIONS = do_HEAD = handle_calendar_method
     def do_GET(self): self.handle_request()
     def do_POST(self): self.handle_request()
     def do_PUT(self): self.handle_request()

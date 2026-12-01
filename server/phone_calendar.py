@@ -3,13 +3,16 @@ import base64
 import hashlib
 import hmac
 import json
+import ipaddress
+import os
+import ssl
 import plistlib
 import re
 import secrets
 import time
 import uuid
 from datetime import date, datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from icalendar import Calendar, Event
@@ -41,12 +44,21 @@ def sha(value):
 
 
 def public_origin(handler, origins):
-    # Trust the configured web origin, never a forwarded hostname supplied by the caller.
     host = handler.headers.get('Host', '').lower()
+    peer = handler.client_address[0]
+    scheme = 'https' if isinstance(handler.connection, ssl.SSLSocket) else 'http'
+    if os.environ.get('NIUMA_TRUST_PROXY_CLIENT_IP') == '1':
+        # The private API is reachable only from the configured Caddy gateway.
+        scheme = handler.headers.get('X-Niuma-Calendar-Scheme', '')
+        peer = handler.headers.get('X-Niuma-Client-IP', '')
+    try:
+        local = ipaddress.ip_address(peer).is_loopback
+    except ValueError:
+        local = False
     for origin in origins:
         parsed = urlsplit(origin)
-        if parsed.netloc.lower() == host and (parsed.scheme == 'https' or parsed.scheme == 'http' and
-                (parsed.hostname in ('localhost', '127.0.0.1', '::1') or (parsed.hostname or '').endswith('.localhost'))):
+        loopback_host = parsed.hostname in ('localhost', '127.0.0.1', '::1') or (parsed.hostname or '').endswith('.localhost')
+        if parsed.netloc.lower() == host and parsed.scheme == scheme and (scheme == 'https' or local and loopback_host):
             return origin.rstrip('/')
     return None
 
@@ -55,7 +67,7 @@ def credential(db, headers, feed=None):
     if feed is not None:
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}', feed):
             return None
-        return db.execute("SELECT * FROM phone_calendar_keys WHERE kind='feed' AND digest=?", (sha(feed),)).fetchone()
+        return db.execute("SELECT k.* FROM phone_calendar_keys k JOIN users u ON u.id=k.user_id WHERE k.kind='feed' AND k.digest=?", (sha(feed),)).fetchone()
     scheme, _, encoded = headers.get('Authorization', '').partition(' ')
     if scheme.lower() != 'basic' or len(encoded) > 400:
         return None
@@ -63,7 +75,7 @@ def credential(db, headers, feed=None):
         user, password = base64.b64decode(encoded, validate=True).decode('ascii').split(':', 1)
     except (ValueError, UnicodeError):
         return None
-    row = db.execute("SELECT * FROM phone_calendar_keys WHERE kind='dav' AND id=?", (user,)).fetchone()
+    row = db.execute("SELECT k.* FROM phone_calendar_keys k JOIN users u ON u.id=k.user_id WHERE k.kind='dav' AND k.id=?", (user,)).fetchone()
     return row if row and hmac.compare_digest(row['digest'], sha(password)) else None
 
 
@@ -92,6 +104,14 @@ def principal_path(uid):
 def route(handler, db, uid, path, body, origins, error):
     if path != BASE and not path.startswith(BASE + '/'):
         return False
+    expected = parse_qs(urlsplit(handler.path).query).get('owner', [])
+    if expected != [uid]:
+        raise error(409, '账号已切换，请刷新页面后重新打开手机日历')
+    if handler.command == 'POST':
+        db.execute('BEGIN IMMEDIATE')
+        user, _ = handler.user(db)
+        if user['id'] != uid:
+            raise error(409, '账号已切换，请刷新页面')
     origin = public_origin(handler, origins)
     if path == BASE and handler.command == 'GET':
         rows = db.execute('SELECT * FROM phone_calendar_keys WHERE user_id=? ORDER BY created DESC, id', (uid,))
@@ -102,7 +122,6 @@ def route(handler, db, uid, path, body, origins, error):
             raise error(400, '请选择双向连接或只读订阅')
         if not origin:
             raise error(403, '请从本站 HTTPS 地址打开手机日历设置')
-        db.execute('BEGIN IMMEDIATE')
         if db.execute('SELECT count(*) FROM phone_calendar_keys WHERE user_id=?', (uid,)).fetchone()[0] >= 16:
             raise error(409, '已达到 16 个连接，请先撤销不用的连接')
         key, secret = 'nm-' + secrets.token_hex(8), secrets.token_urlsafe(32)
@@ -110,7 +129,7 @@ def route(handler, db, uid, path, body, origins, error):
         db.execute('INSERT INTO phone_calendar_keys VALUES(?,?,?,?,?,NULL)', (key, uid, kind, sha(secret), now))
         result = dict(id=key, kind=kind, created=now, lastRead=None)
         if kind == 'dav':
-            result.update(server=origin + DAV + '/', username=key, password=secret, profile=BASE + '/profile/' + key + '.mobileconfig')
+            result.update(server=origin + DAV + '/', username=key, password=secret, profile=BASE + '/profile/' + key + '.mobileconfig?' + urlencode({'owner':uid}))
         else:
             result['url'] = origin + FEED + secret + '.ics'
         handler.reply(201, result)
@@ -187,7 +206,10 @@ def project(db, uid):
     # Callers that already hold a write lock use refresh_locked directly.
     db.rollback()
     db.execute('BEGIN IMMEDIATE')
-    return refresh_locked(db, uid)
+    refresh_locked(db, uid)
+    db.commit()
+    db.execute('BEGIN')
+    return db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
 
 
 def refresh_locked(db, uid):
