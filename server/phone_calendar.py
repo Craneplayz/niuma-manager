@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from icalendar import Calendar, Event
+from icalendar.parser.ical.component import ComponentIcalParser
 
 BASE = '/api/phone-calendar'
 DAV = '/api/caldav'
@@ -156,6 +157,8 @@ def route(handler, db, uid, path, body, origins, error):
 
 def raw(handler, status, data=b'', mime=None, headers=None):
     handler.ops_status = status
+    if status >= 400:
+        handler.ops_code = f'http_{status}'
     handler.send_response(status)
     handler.send_header('Cache-Control', 'private, no-store')
     handler.send_header('Referrer-Policy', 'no-referrer')
@@ -274,9 +277,49 @@ def etag(row):
     return f'"{row["name"]}-{row["revision"]}"'
 
 
+class RequestCalendarParser(ComponentIcalParser):
+    """Keep incoming VTIMEZONE definitions local to this HTTP request."""
+
+    def handle_end_component(self, name):
+        component = self.component
+        if component is None or component.name != name.upper():
+            raise ValueError('Unbalanced calendar component')
+        # icalendar registers a finished VTIMEZONE globally when it has a TZID.
+        # Keep the ID on the parsed result, without publishing it to that cache.
+        tzid = component.pop('TZID', None) if component.name == 'VTIMEZONE' else None
+        try:
+            super().handle_end_component(name)
+        finally:
+            if tzid is not None:
+                component['TZID'] = tzid
+
+
+def parse_request_calendar(content):
+    parser = RequestCalendarParser(content, Calendar._get_component_factory(), Calendar.types_factory)
+    cal, = parser.parse()
+    if cal.name != 'VCALENDAR':
+        raise ValueError('Expected a calendar')
+    return cal
+
+
+def deadline_datetime(cal, prop):
+    start = prop.dt
+    tzid = prop.params.get('TZID')
+    if not tzid:
+        return start if start.tzinfo else start.replace(tzinfo=BEIJING)
+    zones = [zone for zone in cal.walk('VTIMEZONE') if str(zone.get('TZID')) == tzid]
+    if zones:
+        zone, = zones
+        timezone_info = zone.to_tz(lookup_tzid=False)
+    else:
+        timezone_info = ZoneInfo(tzid)
+    # A custom TZID is meaningful only with the rules embedded by this client.
+    return start.replace(tzinfo=timezone_info)
+
+
 def reschedule(db, uid, row, content, error):
     try:
-        cal = Calendar.from_ical(content)
+        cal = parse_request_calendar(content)
         items = [x for x in cal.subcomponents if x.name != 'VTIMEZONE']
         if cal.name != 'VCALENDAR' or len(items) != 1 or items[0].name != 'VEVENT' or cal.get('METHOD'):
             raise ValueError()
@@ -288,9 +331,9 @@ def reschedule(db, uid, row, content, error):
             raise ValueError()
         start = item['DTSTART'].dt
         if isinstance(start, datetime):
-            if start.second or start.microsecond or start.tzinfo is None and item['DTSTART'].params.get('TZID'):
+            if start.second or start.microsecond:
                 raise ValueError()
-            local = (start if start.tzinfo else start.replace(tzinfo=BEIJING)).astimezone(BEIJING)
+            local = deadline_datetime(cal, item['DTSTART']).astimezone(BEIJING)
             due = dict(date=local.date().isoformat(), precision='datetime', time=local.strftime('%H:%M'))
         elif isinstance(start, date):
             due = dict(date=start.isoformat(), precision='date')

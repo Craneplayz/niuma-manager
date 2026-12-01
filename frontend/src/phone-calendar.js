@@ -22,7 +22,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     return error && errorAt === region ? `<p class="error phone-error" role="alert">${esc(error)}</p>` : "";
   }
   function steps() {
-    if (platform === "apple") return "用 Safari 下载配置描述文件，然后在系统设置中打开「已下载描述文件」。安装时粘贴日历专用密码。";
+    if (platform === "apple") return "用 Safari 下载配置描述文件，然后在系统设置中打开「已下载描述文件」。按系统提示粘贴日历专用密码。";
     if (platform === "mac") return "下载描述文件后，在「系统设置」中搜索「描述文件」并安装，按提示输入日历专用密码。也可以在「日历 → 添加账户」中选择 CalDAV。";
     return "在系统日历的账户设置中寻找 CalDAV。华为鸿蒙 6/7 可从日历添加账户；OPPO、小米和 vivo 的入口随机型和系统版本变化。也可用已安装的 DAVx⁵ 连接。";
   }
@@ -47,8 +47,15 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   function alternatives() {
     let feed = button("feed","创建只读订阅","", state?.secure ? "" : "disabled");
     if (fresh?.kind === "feed") {
-      const webcal = fresh.url.replace(/^https:/, "webcals:").replace(/^http:/, "webcal:");
-      feed = `<a class="btn primary" href="${esc(webcal)}">在日历中订阅</a>${field("url","订阅地址",fresh.url)}<p class="status-note">若系统无法打开安全订阅链接，请复制地址，在日历中选择「从网址订阅」。持有链接即可读取作业。</p>`;
+      let start;
+      if (platform === "android") {
+        const webcal = fresh.url.replace(/^https:/, "webcals:").replace(/^http:/, "webcal:");
+        start = `<a class="btn primary" href="${esc(webcal)}">在支持订阅的日历中打开</a><p>若没有应用响应，请复制地址，在日历中选择「从网址订阅」。</p>`;
+      } else {
+        const menu = platform === "mac" ? "日历 → 文件 → 新建日历订阅" : "日历 → 日历 → 添加日历 → 添加订阅日历";
+        start = `<p>复制地址后，打开「${menu}」，粘贴并确认。</p>`;
+      }
+      feed = `${start}${field("url","订阅地址",fresh.url)}<p class="status-note">持有此地址即可读取作业，请保存在自己的日历中。</p>`;
     }
     return `<details data-phone-fold="alternatives" class="phone-disclosure"><summary>只读订阅或一次导入</summary>
       <p>没有 CalDAV 入口时，可订阅本站更新。手机端修改不会回写，刷新间隔由日历应用决定。</p>${feed}${feedback("feed")}
@@ -110,10 +117,10 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       });
     }
   }
-  async function perform(action, key) {
+  async function perform(action, key, trigger) {
     if (busy) return;
     const attempt = ++serial, epoch = accountVersion();
-    const previousFocus = focusKey(document.activeElement);
+    const previousFocus = focusKey(trigger || document.activeElement);
     busy = true;
     error = errorAt = "";
     paint();
@@ -183,7 +190,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     else if (action === "qr") qr = !qr;
     else if (action === "confirm") confirm = buttonEl.dataset.key;
     else if (action === "cancel") confirm = "";
-    else return perform(action,buttonEl.dataset.key);
+    else return perform(action,buttonEl.dataset.key,buttonEl);
     const focus = focusKey(buttonEl);
     if (action === "confirm") paint({action:"phone-remove", key:confirm});
     else if (action === "cancel") paint({action:"phone-confirm", key:buttonEl.dataset.key});

@@ -253,6 +253,10 @@ def observe_chat(client):
 def operation(path,method):
     path=path.split('?',1)[0]
     if path in ('/api/health','/api/version') or path.startswith('/api/admin/'):return None
+    if path.startswith(('/api/caldav/', '/api/phone-calendar/feed/')):
+        return 'calendar.protocol'
+    if path == '/api/phone-calendar' or path.startswith('/api/phone-calendar/'):
+        return 'calendar.settings'
     if path.startswith('/api/auth/'):
         suffix=path.rsplit('/',1)[-1]
         return 'auth.'+suffix.replace('-','_') if suffix in ('login','register','logout','me','email-code','verify-email','reset-password','password','profile') else 'auth.other'

@@ -202,6 +202,31 @@ class PhoneCalendarTests(unittest.TestCase):
             req.headers.update({'Host':'localhost','X-Niuma-Calendar-Scheme':'http'})
             self.assertIsNone(pc.public_origin(req,origins))
 
+    def test_embedded_timezone_is_scoped_to_each_client_request(self):
+        from icalendar import Event
+        from icalendar.timezone import tzp
+        _,h=self.dav()
+        book=pc.principal_path('alice')+'assignments/'
+        _,xml,_=self.req(book,'PROPFIND',user=None,headers=dict(h,Depth='1'))
+        path=next(el.text for el in ET.fromstring(xml).iter('{DAV:}href') if el.text.endswith('.ics'))
+        zone='Local Client Calendar'
+        for offset,expected in [('+0800','12:00'),('-0700','03:00')]:
+            _,body,headers=self.req(path,user=None,headers=h)
+            original=Calendar.from_ical(body).walk('VEVENT')[0]
+            item=Event()
+            for prop in ('SUMMARY','UID','DTSTAMP'):
+                item[prop]=original[prop]
+            fragment=item.to_ical().replace(b'END:VEVENT',f'DTSTART;TZID="{zone}":20270601T120000\r\nEND:VEVENT'.encode())
+            definition=f'BEGIN:VTIMEZONE\r\nTZID:{zone}\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:{offset}\r\nTZOFFSETTO:{offset}\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n'.encode()
+            doc=b'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n'+fragment+definition+b'END:VCALENDAR\r\n'
+            status,data,_=self.req(path,'PUT',doc,None,dict(h,**{'If-Match':headers['ETag'],'Content-Type':'text/calendar'}))
+            self.assertEqual(status,204,data)
+            date_in_book=Calendar.from_ical(self.req(path,user=None,headers=h)[1]).walk('VEVENT')[0].decoded('DTSTART')
+            local=date_in_book.astimezone(pc.BEIJING)
+            self.assertEqual(local.strftime('%H:%M'),expected)
+            self.assertEqual(local.day,1 if offset=='+0800' else 2)
+            self.assertIsNone(tzp.timezone(zone))
+
     def test_strong_version_and_concurrent_updates(self):
         _,h=self.dav()
         book=pc.principal_path('alice')+'assignments/'

@@ -3,7 +3,7 @@
         format filter {
             wrap json
             fields {
-                request>uri regexp "/api/phone-calendar/feed/[^? ]+" "/api/phone-calendar/feed/redacted"
+                request>uri regexp "^/api/(phone-calendar|caldav)(/|[?]|$).*" "/api/calendar/redacted"
             }
         }
     }

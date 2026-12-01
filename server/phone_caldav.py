@@ -1,5 +1,6 @@
 """Xandikos handles DAV discovery, property selection, calendar filtering and multiget."""
 import io
+import logging
 import re
 import time
 from functools import cached_property
@@ -12,6 +13,12 @@ from xandikos import caldav, sync, webdav
 from xandikos.icalendar import CalendarFilter, ICalendarFile
 
 import phone_calendar as pc
+
+# Xandikos includes resource paths in optional-property diagnostics. Our HTTP
+# metrics use fixed route names and report failures without private identifiers.
+_dav_log = logging.getLogger('xandikos')
+_dav_log.addHandler(logging.NullHandler())
+_dav_log.propagate = False
 
 ALLOW = 'OPTIONS, PROPFIND, REPORT, GET, HEAD, PUT'
 ZONE = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Asia/Shanghai\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0800\r\nTZOFFSETTO:+0800\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n'
@@ -300,7 +307,7 @@ def handle(handler, path, connection, origins, error):
             zone = root.find('{urn:ietf:params:xml:ns:caldav}timezone')
             if zone is not None:
                 try:
-                    definition, = pc.Calendar.from_ical(zone.text or '').walk('VTIMEZONE')
+                    definition, = pc.parse_request_calendar(zone.text or '').walk('VTIMEZONE')
                     backend.book.query_zone = definition.to_tz(lookup_tzid=False)
                 except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
                     raise error(400, '日历查询的时区定义无效') from None
