@@ -2,13 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "System push settings",
   "type": "object", "additionalProperties": false,
-  "required": ["service", "publicKey", "devices", "test"],
+  "required": ["owner", "expired", "service", "publicKey", "devices", "test"],
   "properties": {
+    "owner": {"type": "string"}, "expired": {"type": "boolean"},
     "service": {"enum": ["ready", "unconfigured", "test_account_required"]},
     "publicKey": {"type": ["string", "null"]},
     "devices": {"type": "array", "items": {
-      "type": "object", "additionalProperties": false, "required": ["id","label","current","boundAt"],
-      "properties": {"id":{"type":"string"},"label":{"type":"string"},"current":{"type":"boolean"},"boundAt":{"type":"number"}}
+      "type": "object", "additionalProperties": false, "required": ["id","label","current","boundAt","endpointHash"],
+      "properties": {"id":{"type":"string"},"label":{"type":"string"},"current":{"type":"boolean"},"boundAt":{"type":"number"},"endpointHash":{"type":["string","null"]}}
     }},
     "test": {"oneOf": [{"type": "null"}, {
       "type":"object","additionalProperties":false,"required":["id","state"],

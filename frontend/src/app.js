@@ -1568,17 +1568,31 @@ syncToday();
 async function openReminder() {
   const url = new URL(location.href);
   const id = url.searchParams.get('reminder');
-  if (!id || demo || !session.user) return;
-  url.searchParams.delete('reminder');
-  history.replaceState(null, '', url);
+  if (!id || demo) return;
+  if (!session.user) {
+    if (!loadError) await account.click({ dataset: { accountAction: 'open' } });
+    return;
+  }
+  const clearLink = () => {
+    const current = new URL(location.href);
+    current.searchParams.delete('reminder');
+    history.replaceState(null, '', current);
+  };
   const epoch = accountVersion();
   try {
     const { taskId } = await api('/api/push/open', { id });
     if (epoch !== accountVersion()) return;
+    clearLink();
     if (taskId) host.openTask(taskId);
     else await account.click({ dataset: { accountAction: 'system-push' } });
   } catch (error) {
-    if (epoch === accountVersion()) toast('这条提醒已失效，请在当前账号中查看任务。');
+    if (epoch !== accountVersion()) return;
+    if (error.status === 404) {
+      clearLink();
+      toast('这条提醒已失效，请在当前账号中查看任务。');
+    } else {
+      toast('暂时无法打开提醒，请检查连接后刷新页面。');
+    }
   }
 }
 async function initialize() {

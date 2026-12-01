@@ -322,6 +322,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 DB.parent / 'email-verification.key', credentials=row if eligible else None)
                 salt = secrets.token_hex(16)
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?', (salt, password_hash(new, salt), row['id']))
+                db.execute('DELETE FROM push_expirations WHERE user_id=?', (row['id'],))
                 db.execute('DELETE FROM push_devices WHERE user_id=?', (row['id'],))
                 db.execute('DELETE FROM sessions WHERE user_id=?', (row['id'],))
                 email_verification.invalidate_account_codes(db, row['id'])
@@ -371,7 +372,11 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(401, '邮箱或密码不正确')
                     row = current
                 administrator=path.startswith('/api/admin/')
-                if not administrator: push_reminders.switch_account(db,self,row['id'])
+                if not administrator:
+                    push_reminders.switch_account(db,self,row['id'])
+                    previous=SimpleCookie(self.headers.get('Cookie','')).get(runtime_environment.cookie_name())
+                    if previous:
+                        db.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(previous.value.encode()).hexdigest(),))
                 if administrator and not usage.admin(row['id'],db): raise ApiError(403,'此账号没有后台访问权限')
                 token=secrets.token_urlsafe(32)
                 db.execute('DELETE FROM sessions WHERE expires<?',(time.time(),))

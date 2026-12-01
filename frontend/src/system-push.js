@@ -26,7 +26,7 @@ const permissions = { granted: '已允许', denied: '已拒绝', default: '尚�
 
 export function createPushPanel(host) {
   const esc = host.escapeHtml;
-  let panel, owner, data, registration, subscription, busy, message, failure, revision = 0, timer, lastMarkup;
+  let panel, owner, data, registration, subscription, endpointHash, busy, message, failure, revision = 0, timer, lastMarkup;
   const current = () => Boolean(panel?.isConnected && panel.closest('dialog')?.open && session.user?.id === owner);
   const button = (action, label, primary = false, device = '') =>
     `<button type="button" class="btn ${primary ? 'primary' : 'quiet'}" data-account-action="push-${action}" ${device ? `data-device="${esc(device)}"` : ''} ${busy ? 'disabled' : ''}>${label}</button>`;
@@ -35,10 +35,12 @@ export function createPushPanel(host) {
     const support = browserSupport();
     const here = data?.devices.find(item => item.current);
     const connected = here && subscription && support.permission === 'granted' && data.service === 'ready' &&
-      applicationKey(subscription) === data.publicKey;
+      applicationKey(subscription) === data.publicKey && here.endpointHash === endpointHash;
     const available = data?.service === 'ready' && !support.help && registration;
     const guidance = [support.help, data?.service === 'unconfigured' ? '本站尚未配置推送服务，请联系管理员启用。' :
       data?.service === 'test_account_required' ? '此测试环境只对指定账号发送提醒，请联系测试负责人开通。' : ''].filter(Boolean);
+    if (data?.expired) guidance.push('本机订阅已失效，请重新开启本机提醒。');
+    else if (here && !connected && available) guidance.push('本机的浏览器订阅已变化，请重新连接。');
     const controls = connected ? button('test', busy === 'test' ? '正在请求…' : '发送测试提醒', true) :
       available ? button('enable', busy === 'enable' ? '正在连接…' : here ? '重新连接本机' : '开启本机提醒', true) : '';
     const devices = data?.devices || [];
@@ -49,10 +51,10 @@ export function createPushPanel(host) {
       <p class="${failure ? 'error' : 'status-note'} push-feedback" role="status">${esc(message || (data?.test ? stages[data.test.state] : '') || (!data && !failure ? '正在检查连接…' : ''))}</p></section>
       <section class="push-devices"><h3>已连接设备${data ? ` <span>${devices.length}</span>` : ''}</h3>
       ${devices.length ? `<ul>${devices.map(device => `<li><div><strong>${esc(device.label)}</strong><small>${device.current ? '本机 · ' : ''}${esc(new Date(device.boundAt * 1000).toLocaleDateString('zh-CN'))} 连接</small></div>${device.current ? '' : button('remove', '解绑', false, device.id)}</li>`).join('')}</ul>` :
-        `<p class="status-note">${data ? '此账号尚未连接设备。' : '正在读取设备列表…'}</p>`}</section>`;
+        `<p class="status-note">${data ? '此账号尚未连接设备。' : failure ? '设备列表暂不可用。' : '正在读取设备列表…'}</p>`}</section>`;
     if (markup === lastMarkup) return;
     lastMarkup = markup;
-    const focused = panel.contains(document.activeElement) && document.activeElement;
+    const focused = panel.contains(document.activeElement) ? document.activeElement : null;
     panel.innerHTML = markup;
     if (focused?.dataset.accountAction) {
       const replacement = [...panel.querySelectorAll('button')].find(el =>
@@ -60,16 +62,33 @@ export function createPushPanel(host) {
       replacement?.focus({ preventScroll: true });
     }
   }
+  async function readSettings() {
+    const result = await api('/api/push/settings?owner=' + encodeURIComponent(owner));
+    if (result.owner !== owner) throw Object.assign(new Error('账号已切换，请刷新页面。'), { status: 409 });
+    return result;
+  }
   async function refresh(token, checkBrowser = true) {
     clearTimeout(timer);
-    const result = await api('/api/push/settings');
+    const result = await readSettings();
     if (token !== revision || !current()) return;
+    const previousDevice = data?.devices.find(item => item.current);
     data = result;
+    const here = data.devices.find(item => item.current);
+    if (previousDevice && !here && !data.expired && !message) message = '本机已解绑。';
+    if (checkBrowser && here && browserSupport().permission === 'denied') {
+      await api('/api/push/unbind', { owner, deviceId: here.id });
+      if (token !== revision || !current()) return;
+      data = await readSettings();
+      if (token !== revision || !current()) return;
+      message = '通知权限已撤销，本机已解绑。';
+    }
     if (checkBrowser && data.service === 'ready' && !browserSupport().help) {
-      registration = await navigator.serviceWorker.register('/push-worker.js', { scope: '/' });
-      await navigator.serviceWorker.ready;
+      await navigator.serviceWorker.register('/push-worker.js', { scope: '/' });
+      registration = await navigator.serviceWorker.ready;
       if (token !== revision || !current()) return;
       subscription = await registration.pushManager.getSubscription();
+      endpointHash = subscription ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+        new TextEncoder().encode(subscription.endpoint))), byte => byte.toString(16).padStart(2, '0')).join('') : null;
     }
     if (token !== revision || !current()) return;
     paint();
@@ -123,6 +142,11 @@ export function createPushPanel(host) {
     } catch (error) {
       if (same()) {
         failure = true;
+        if (error.status === 401 || error.status === 409 && action !== 'enable') {
+          data = registration = subscription = null;
+          message = '账号或设备状态已变化，请刷新页面后重新打开提醒设置。';
+          return;
+        }
         message = error.name === 'NotAllowedError' ? '浏览器未允许通知，请检查站点和系统权限。' :
           ['AbortError','InvalidStateError','NotSupportedError','NetworkError'].includes(error.name) ?
             '浏览器未能连接推送服务，请检查网络、浏览器设置后重新检查。' : error.message || '无法读取提醒设置，请重新检查。';
@@ -142,7 +166,7 @@ export function createPushPanel(host) {
     close();
     owner = session.user?.id;
     if (!owner) return;
-    data = registration = subscription = null;
+    data = registration = subscription = endpointHash = null;
     busy = message = lastMarkup = '';
     failure = false;
     host.openDialog(`<header class="dialog-header"><h2>系统通知</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon('close')}</button></header><div data-push-panel></div><div class="dialog-actions"><button type="button" class="btn quiet" data-account-action="summary">返回账号</button></div>`);

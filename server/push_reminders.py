@@ -8,6 +8,7 @@ import threading
 import time
 from datetime import date, datetime, time as day_time, timedelta, timezone
 from http.cookies import SimpleCookie
+from urllib.parse import parse_qs, urlsplit
 
 import runtime_environment
 import web_push
@@ -24,6 +25,8 @@ def initialize(db):
             id TEXT PRIMARY KEY, user_id TEXT NOT NULL, browser_key TEXT NOT NULL UNIQUE,
             endpoint TEXT NOT NULL UNIQUE, subscription TEXT NOT NULL, vapid_key TEXT NOT NULL,
             label TEXT NOT NULL, bound_at REAL NOT NULL, expires REAL);
+        CREATE TABLE IF NOT EXISTS push_expirations(
+            browser_key TEXT PRIMARY KEY, user_id TEXT NOT NULL, ticket TEXT, expired_at REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS push_devices_user ON push_devices(user_id);
         CREATE TABLE IF NOT EXISTS push_deliveries(
             id TEXT PRIMARY KEY, user_id TEXT NOT NULL, device_id TEXT NOT NULL, task_id TEXT,
@@ -50,8 +53,8 @@ def digest(raw):
 def switch_account(db, handler, new_owner=None):
     raw = browser_cookie(handler)
     if raw:
-        db.execute('DELETE FROM push_devices WHERE browser_key=? AND user_id IS NOT ?',
-                   (digest(raw), new_owner))
+        for table in ('push_devices', 'push_expirations'):
+            db.execute(f'DELETE FROM {table} WHERE browser_key=? AND user_id IS NOT ?', (digest(raw), new_owner))
 
 
 def service(uid):
@@ -63,11 +66,13 @@ def service(uid):
 def settings(db, uid, browser, now):
     config = web_push.configuration()
     devices = []
-    test = None
-    for row in db.execute('SELECT id,label,browser_key,bound_at,vapid_key FROM push_devices WHERE user_id=? '
+    lost = db.execute('SELECT ticket FROM push_expirations WHERE browser_key=? AND user_id=?', (browser, uid)).fetchone()
+    test = dict(id=lost[0], state='failed') if lost and lost[0] else None
+    for row in db.execute('SELECT id,label,browser_key,endpoint,bound_at,vapid_key FROM push_devices WHERE user_id=? '
                           'AND (expires IS NULL OR expires>?) ORDER BY bound_at DESC', (uid, now)):
         current = row['browser_key'] == browser
-        devices.append(dict(id=row['id'], label=row['label'], current=current, boundAt=row['bound_at']))
+        devices.append(dict(id=row['id'], label=row['label'], current=current, boundAt=row['bound_at'],
+                            endpointHash=digest(row['endpoint']) if current else None))
         if current:
             receipt = db.execute('SELECT id,state,expires FROM push_deliveries WHERE device_id=? AND task_id IS NULL '
                                  'ORDER BY created DESC LIMIT 1', (row['id'],)).fetchone()
@@ -76,7 +81,7 @@ def settings(db, uid, browser, now):
                 if state not in ('failed', 'displayed') and now >= receipt['expires']:
                     state = 'unconfirmed' if state == 'accepted' else 'failed'
                 test = dict(id=receipt['id'], state=state)
-    return dict(service=service(uid), publicKey=config[1] if config and web_push.allowed(uid) else None,
+    return dict(owner=uid, expired=bool(lost), service=service(uid), publicKey=config[1] if config and web_push.allowed(uid) else None,
                 devices=devices, test=test)
 
 
@@ -158,6 +163,7 @@ def bind(db, handler, uid, body, now, ApiError):
     db.execute('INSERT INTO push_devices VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET '
                'endpoint=excluded.endpoint,subscription=excluded.subscription,expires=excluded.expires,label=excluded.label',
                (device_id, uid, key, endpoint, subscription, config[1], label.strip(), now, expires))
+    db.execute('DELETE FROM push_expirations WHERE browser_key=?', (key,))
     secure = '; Secure' if os.getenv('NIUMA_COOKIE_SECURE') == '1' else ''
     cookie = runtime_environment.cookie_name() + '_push=' + raw + '; HttpOnly; SameSite=Strict; Path=/api; Max-Age=31536000' + secure
     handler.reply(200, dict(id=device_id), cookie)
@@ -169,6 +175,8 @@ def route(handler, db, uid, path, body, ApiError):
     now = time.time()
     browser = digest(browser_cookie(handler))
     if path == '/api/push/settings' and handler.command == 'GET':
+        if parse_qs(urlsplit(handler.path).query).get('owner') != [uid]:
+            raise ApiError(409, '账号已切换，请刷新页面后重新操作')
         handler.reply(200, settings(db, uid, browser, now))
         return True
     if handler.command != 'POST':
@@ -201,8 +209,11 @@ def route(handler, db, uid, path, body, ApiError):
             raise ApiError(409, '本机尚未连接，请重新开启提醒')
         last = db.execute('SELECT id,state,created,expires FROM push_deliveries WHERE device_id=? AND task_id IS NULL '
                           'ORDER BY created DESC LIMIT 1', (device['id'],)).fetchone()
-        if last and (last['created'] > now-30 or (last['state'] in ('sending','queued','accepted') and last['expires'] > now)):
+        if last and last['state'] in ('sending','queued','accepted') and last['expires'] > now:
             result = dict(id=last['id'], state=last['state'])
+        elif last and last['created'] > now-30:
+            handler.retry_after = max(1, int(last['created'] + 30 - now) + 1)
+            raise ApiError(429, f'刚刚已发送测试提醒，请在 {handler.retry_after} 秒后重试')
         else:
             result = dict(id=queue(db, device, now, now+300), state='queued')
         handler.reply(202, result)
@@ -224,6 +235,11 @@ def worker_route(handler, db, path, body, ApiError):
                         (digest(browser_cookie(handler)), now)).fetchone()
     if not device or not config or device['vapid_key'] != config[1] or not web_push.allowed(device['user_id']):
         raise ApiError(404, '本机订阅已失效')
+    regular = SimpleCookie(handler.headers.get('Cookie', '')).get(runtime_environment.cookie_name())
+    if regular:
+        active = db.execute('SELECT user_id FROM sessions WHERE token=? AND expires>?', (digest(regular.value), now)).fetchone()
+        if active and active[0] != device['user_id']:
+            raise ApiError(404, '本机订阅已失效')
     if path == '/api/push/renew':
         if device['endpoint'] != body.get('oldEndpoint'):
             raise ApiError(409, '本机订阅已变化')
@@ -263,23 +279,37 @@ def worker_route(handler, db, path, body, ApiError):
     return True
 
 
+def expire_device(db, device, now):
+    # Keep only enough state to explain the lost subscription to this owner and browser.
+    last = db.execute('SELECT id FROM push_deliveries WHERE device_id=? AND task_id IS NULL '
+                      'ORDER BY created DESC LIMIT 1', (device['id'],)).fetchone()
+    db.execute('INSERT OR REPLACE INTO push_expirations VALUES(?,?,?,?)',
+               (device['browser_key'], device['user_id'], last[0] if last else None, now))
+    db.execute('DELETE FROM push_devices WHERE id=?', (device['id'],))
+
+
 def schedule(path, config, now):
     with connection(path) as db:
-        db.execute('DELETE FROM push_devices WHERE expires<=? OR vapid_key!=?', (now, config[1]))
+        db.execute('BEGIN IMMEDIATE')
+        for device in db.execute('SELECT * FROM push_devices WHERE expires<=? OR vapid_key!=?', (now, config[1])).fetchall():
+            expire_device(db, device, now)
+        db.execute('DELETE FROM push_expirations WHERE expired_at<?', (now - 7*86400,))
         db.execute('DELETE FROM push_deliveries WHERE expires<?', (now - 7*86400,))
         owners = [row[0] for row in db.execute('SELECT DISTINCT user_id FROM push_devices')]
     for uid in owners:
         if not web_push.allowed(uid):
             continue
         with connection(path) as db:
-            devices = db.execute('SELECT id,user_id FROM push_devices WHERE user_id=?', (uid,)).fetchall()
-            for task in tasks(db, uid):
-                timing = window(task)
-                if timing and timing[0] <= now < timing[1]:
-                    for device in devices:
-                        # Recheck the device in the transaction if a logout or unlink raced this scan.
-                        if db.execute('SELECT 1 FROM push_devices WHERE id=?', (device['id'],)).fetchone():
-                            queue(db, device, now, timing[1], task['id'], timing[2])
+            # Parse the workspace without blocking writers. Device ownership and task
+            # deadline are checked again during claiming and before displaying.
+            candidates = [(task['id'], timing) for task in tasks(db, uid)
+                          if (timing := window(task)) and timing[0] <= now < timing[1]]
+            if not candidates:
+                continue
+            db.execute('BEGIN IMMEDIATE')
+            for device in db.execute('SELECT id,user_id FROM push_devices WHERE user_id=?', (uid,)).fetchall():
+                for task_id, timing in candidates:
+                    queue(db, device, now, timing[1], task_id, timing[2])
 
 
 def deliver_one(path, config, now):
@@ -299,9 +329,17 @@ def deliver_one(path, config, now):
     # Network I/O never holds the workspace write lock. Only the opaque ticket leaves this process.
     status = web_push.send(json.loads(row['subscription']), row['id'], max(1, min(3600, int(row['expires']-now))), config)
     with connection(path) as db:
+        db.execute('BEGIN IMMEDIATE')
+        device = db.execute('SELECT * FROM push_devices WHERE id=?', (row['device_id'],)).fetchone()
+        if not device:
+            return True
+        if device['subscription'] != row['subscription'] and not 200 <= status < 300:
+            db.execute("UPDATE push_deliveries SET state='queued',next_try=?,attempts=0 WHERE id=? AND state='sending'",
+                       (now, row['id']))
+            return True
         if status in (404, 410):
-            # Ignore a late failure for a subscription renewed while the request was in flight.
-            db.execute('DELETE FROM push_devices WHERE id=? AND subscription=?', (row['device_id'], row['subscription']))
+            expire_device(db, device, now)
+            return True
         if 200 <= status < 300:
             state = 'accepted'
         elif (status in (408,429) or status >= 500) and row['attempts'] < 3:

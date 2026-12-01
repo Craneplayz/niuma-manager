@@ -1,6 +1,19 @@
 {
+  "owner": "account-id",
+  "expired": false,
   "service": "ready",
   "publicKey": "public-vapid-key",
-  "devices": [{"id": "browser-id", "label": "Chrome · Android", "current": true, "boundAt": 1800000000}],
-  "test": {"id": "receipt-id", "state": "accepted"}
+  "devices": [
+    {
+      "id": "browser-id",
+      "label": "Chrome · Android",
+      "current": true,
+      "boundAt": 1800000000,
+      "endpointHash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "test": {
+    "id": "receipt-id",
+    "state": "accepted"
+  }
 }
