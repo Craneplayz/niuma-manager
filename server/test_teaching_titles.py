@@ -157,11 +157,17 @@ class TeachingTitleTests(unittest.TestCase):
         self.assertIsNone(titles.title_prompt(dict(generic,platform_item={}), '通知'))
         with patch.object(titles,'live_options',return_value=dict(provider='qiniu',key='dummy',model='flash',endpoint='https://api.qnaigc.com/v1')), \
              patch.object(titles.operations,'observe_chat') as chat:
-            for parts, expected in [(['新编标题'], ''), (['期中考试取消'], '期中考试取消'), ([], '')]:
-                chat.return_value.complete_json.return_value=json.dumps(dict(items=[dict(id=0, edit='clarify', parts=parts)]))
+            reply = lambda values: json.dumps({'items':values})
+            for quote, approved, expected in [('别处原文',True,''), ('期中考试取消',False,''),
+                                               ('期中考试取消',True,'期中考试取消')]:
+                call = chat.return_value.complete_json
+                call.reset_mock()
+                call.side_effect = [reply([dict(id=0,title='期中考试取消',quote=quote)]),reply([dict(id=0,approve=approved)])]
                 self.assertEqual(titles.polish([prompt]),[expected])
-            chat.return_value.complete_json.return_value=json.dumps(dict(items=[dict(id=1,parts=[]),dict(id=1,parts=[])]))
+                self.assertEqual(call.call_count, 2 if quote in prompt['excerpt'] else 1)
+            chat.return_value.complete_json.side_effect = [reply([dict(id=1,title='x'),dict(id=1,title='y')])]
             self.assertEqual(titles.polish([prompt,prompt]),['',''])
+
 
     def test_restore_only_a_current_source_owned_title_then_reuse_the_same_snapshot(self):
         with source_jobs.connection(self.path) as db:
@@ -179,32 +185,32 @@ class TeachingTitleTests(unittest.TestCase):
             titles.restore_source_titles(db)
             self.assertEqual(titles.submission_runtime.workspace(db,self.uid)[1],version)
 
-    def test_numbered_variants_and_unrelated_sources(self):
-        prompt=dict(title='Materials and instructions for Studio 12B – edition 3',excerpt='Portfolio 2')
-        self.assertEqual(titles.display_title(prompt,['Studio 12B','Portfolio 2']), '')
-        self.assertEqual(titles.display_title(prompt,['Studio 12B','edition 3']), 'Studio 12B · edition 3')
-        self.assertEqual(titles.display_title(prompt,['Invented 12B','edition 3']), '')
-        self.assertEqual(titles.display_title(prompt,['Studio 12','edition 3']), '')
-        self.assertEqual(titles.display_title(dict(title='通知',excerpt='期中考试取消'),['期中考试'], 'clarify'), '')
-        self.assertEqual(titles.display_title(dict(title='通知',excerpt='期中考试取消'),['期中考试取消'], 'clarify'), '期中考试取消')
-        dated=dict(title='Unit 7 (2026-10-01)',excerpt='Color perception')
-        self.assertEqual(titles.display_title(dated,['Unit 7','Color perception']), '')
-        dated['title'] += ' — Color perception'
-        self.assertEqual(titles.display_title(dated,['Unit 7','Color perception']), 'Unit 7 · Color perception')
+    def test_grounded_proposals_allow_paraphrase_and_protect_source_identifiers(self):
+        prompt = dict(title='Revised studio P12B — final portfolio',excerpt='Deliver a portfolio of five scenes.')
+        def proposal(title, quote='final portfolio'):
+            return titles.grounded_title(prompt, dict(title=title,quote=quote))
+        self.assertEqual(proposal('P12B portfolio revision'), 'P12B portfolio revision')
+        self.assertEqual(proposal('P12A portfolio revision'), '')
+        self.assertEqual(proposal('final portfolio'), '')
+        self.assertEqual(proposal('P12B portfolio 8'), '')
+        self.assertEqual(proposal('P12B portfolio 2028-06-11'), '')
+        self.assertEqual(proposal('P12B portfolio', 'other entry'), '')
+        self.assertEqual(proposal('P12B portfolio', '…'), '')
 
-    def test_overlaps_preserve_source_spelling_and_do_not_repeat_the_same_identifier(self):
-        prompt = dict(title='Studio A4 - Materials and deadlines for Part Two', excerpt='')
-        self.assertEqual(titles.display_title(prompt, ['Studio', 'Studio A4', 'Part Two']), 'Studio A4 · Part Two')
-
-    def test_edits_can_only_shorten_the_heading_or_select_one_complete_body_clause(self):
-        p = dict(title='Chamber ensemble rehearsal', excerpt='Keep the first movement quiet. Bring a pencil.')
-        self.assertEqual(titles.display_title(p, ['Chamber ensemble', 'pencil']), '')
-        self.assertEqual(titles.display_title(p, ['Chamber', 'ensemble rehearsal']), '')
-        p['title'] = 'Please read before signing up: revised chamber ensemble rehearsal'
-        self.assertEqual(titles.display_title(p, ['rehearsal', 'revised chamber ensemble']), 'revised chamber ensemble rehearsal')
-        self.assertEqual(titles.display_title(p, ['first movement'], 'clarify'), '')
-        self.assertEqual(titles.display_title(dict(title='Update', excerpt='Evening studio cancelled…\n…updated program'),
-                                              ['Evening studio cancelled'], 'clarify'), '')
+    def test_review_preserves_row_identity_and_checks_the_entire_source(self):
+        prompts = [dict(kind='task',title='Packet A',excerpt='seven studies, optional sketch'),
+                   dict(kind='task',title='Packet B',excerpt='bookbinding workshop')]
+        editor = dict(items=[dict(id=1,title='Binding workshop',quote='bookbinding workshop'),
+                             dict(id=0,title='Sketch',quote='optional sketch')])
+        review = dict(items=[dict(id=1,approve=True),dict(id=0,approve=False)])
+        with patch.object(titles,'live_options',return_value=dict(key='dummy',model='flash',endpoint='https://example.invalid')), \
+             patch.object(titles.operations,'observe_chat') as chat:
+            call = chat.return_value.complete_json
+            call.side_effect = [json.dumps(editor),json.dumps(review)]
+            self.assertEqual(titles.polish(prompts), ['', 'Binding workshop'])
+            self.assertEqual(json.loads(call.call_args.args[1])[0]['excerpt'], prompts[0]['excerpt'])
+            call.side_effect = [json.dumps(editor),json.dumps(dict(items=[dict(id=0,approve=True)]))]
+            self.assertEqual(titles.polish(prompts), ['', ''])
 
     def test_unsuccessful_provider_can_recover_on_a_later_import(self):
         with source_jobs.connection(self.path) as db:
