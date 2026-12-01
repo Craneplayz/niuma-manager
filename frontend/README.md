@@ -113,6 +113,7 @@ frontend/
 │   ├── app-date.test.js      跨日更新、草稿保留和拖放日期保存
 │   ├── browser/render-latency.spec.js 日历独立读取、后台输入保持与原文复用
 │   ├── phone-calendar-browser.mjs 真实登录、网页与 CalDAV 改期往返及撤销验收
+│   ├── phone-calendar-proxy.test.js 原生日历能力查询与浏览器跨域预检的代理回归
 │   ├── admin-evaluations-browser.mjs 独立后台报告的多视口浏览器检查
 │   ├── admin-evaluations.test.js 评测指标汇总与 CSV 导出检查
 │   ├── browser/import-latency.spec.js 导入读取隔离与下一段草稿保护

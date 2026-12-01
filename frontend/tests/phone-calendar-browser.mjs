@@ -78,6 +78,10 @@ async function main() {
     await by(page,"生成日历专用密码").click();
     const input=field=>page.locator(`[data-phone-value="${field}"]`).inputValue();
     const server=await input("server"), username=await input("username"), password=await input("password");
+    const capabilities=await page.request.fetch(server,{method:"OPTIONS"});
+    assert.equal(capabilities.status(),200);
+    assert.match(capabilities.headers()["dav"] || "",/\bcalendar-access\b/);
+    assert.match(capabilities.headers()["allow"] || "",/\bREPORT\b/);
     const dir=path.join(run,"calendars","assignments");
     await fs.mkdir(dir,{recursive:true});
     const verify = process.env.NIUMA_CALDAV_CA ? `verify = ${JSON.stringify(process.env.NIUMA_CALDAV_CA)}\n` : "";

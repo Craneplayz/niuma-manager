@@ -36,6 +36,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       const deep = scheme + "//" + encodeURIComponent(fresh.username) + "@" + fresh.server.split("//")[1];
       body = `<div class="phone-setup">${field("password","专用密码",fresh.password)}
         <a class="btn primary" href="${esc(apple ? fresh.profile : deep)}">${apple ? "下载日历描述文件" : "用 DAVx⁵ 打开"}</a>
+        ${apple ? "" : "<p>在 DAVx⁵ 输入专用密码并建立账号，再勾选「牛马作业」同步。</p>"}
         <details data-phone-fold="manual" ${apple ? "" : "open"}><summary>手动填写服务器和用户名</summary>
         ${field("server","服务器",fresh.server)}${field("username","用户名",fresh.username)}</details>
         <p class="status-note">密码仅在此处显示一次。设置失败时可继续使用这些信息。</p></div>`;
