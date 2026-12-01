@@ -1573,6 +1573,7 @@ async function initialize() {
     } finally {
       loading = false;
       render();
+      account.openCalendarHandoff();
       if (ui.page === "import") void imports.load();
       else void imports.loadTaskReviews();
     }

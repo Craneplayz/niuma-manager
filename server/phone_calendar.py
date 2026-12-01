@@ -1,0 +1,290 @@
+"""Account-scoped credentials and a versioned projection of dated assignments."""
+import base64
+import hashlib
+import hmac
+import json
+import plistlib
+import re
+import secrets
+import time
+import uuid
+from datetime import date, datetime, timezone
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from icalendar import Calendar, Event
+
+BASE = '/api/phone-calendar'
+DAV = '/api/caldav'
+FEED = BASE + '/feed/'
+NAME = '牛马作业'
+BEIJING = ZoneInfo('Asia/Shanghai')
+
+
+def initialize(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS phone_calendar_keys(
+            id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, digest TEXT NOT NULL UNIQUE,
+            created INTEGER NOT NULL, last_read INTEGER);
+        CREATE INDEX IF NOT EXISTS phone_calendar_owner ON phone_calendar_keys(user_id);
+        CREATE TABLE IF NOT EXISTS phone_calendar_state(
+            user_id TEXT PRIMARY KEY, version INTEGER NOT NULL, epoch TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS phone_calendar_events(
+            user_id TEXT NOT NULL, name TEXT NOT NULL, task_id TEXT, title TEXT, day TEXT, clock TEXT,
+            revision INTEGER NOT NULL, modified INTEGER NOT NULL, PRIMARY KEY(user_id,name));
+        CREATE INDEX IF NOT EXISTS phone_calendar_changes ON phone_calendar_events(user_id,revision);
+    """)
+
+
+def sha(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def public_origin(handler, origins):
+    # Trust the configured web origin, never a forwarded hostname supplied by the caller.
+    host = handler.headers.get('Host', '').lower()
+    for origin in origins:
+        parsed = urlsplit(origin)
+        if parsed.netloc.lower() == host and (parsed.scheme == 'https' or parsed.scheme == 'http' and
+                (parsed.hostname in ('localhost', '127.0.0.1', '::1') or (parsed.hostname or '').endswith('.localhost'))):
+            return origin.rstrip('/')
+    return None
+
+
+def credential(db, headers, feed=None):
+    if feed is not None:
+        if not re.fullmatch(r'[A-Za-z0-9_-]{43}', feed):
+            return None
+        return db.execute("SELECT * FROM phone_calendar_keys WHERE kind='feed' AND digest=?", (sha(feed),)).fetchone()
+    scheme, _, encoded = headers.get('Authorization', '').partition(' ')
+    if scheme.lower() != 'basic' or len(encoded) > 400:
+        return None
+    try:
+        user, password = base64.b64decode(encoded, validate=True).decode('ascii').split(':', 1)
+    except (ValueError, UnicodeError):
+        return None
+    row = db.execute("SELECT * FROM phone_calendar_keys WHERE kind='dav' AND id=?", (user,)).fetchone()
+    return row if row and hmac.compare_digest(row['digest'], sha(password)) else None
+
+
+def visible_key(row):
+    return dict(id=row['id'], kind=row['kind'], created=row['created'], lastRead=row['last_read'])
+
+
+def apple_profile(origin, key, uid):
+    parsed = urlsplit(origin)
+    def payload(kind, suffix):
+        identifier = 'org.niuma.phone-calendar.' + key + suffix
+        return dict(PayloadType=kind, PayloadVersion=1, PayloadIdentifier=identifier,
+                    PayloadUUID=str(uuid.uuid5(uuid.NAMESPACE_URL, identifier)).upper(), PayloadDisplayName=NAME)
+    account = dict(payload('com.apple.caldav.account', '.account'), CalDAVAccountDescription=NAME,
+                   CalDAVHostName=parsed.hostname, CalDAVUsername=key, CalDAVUseSSL=parsed.scheme == 'https',
+                   CalDAVPort=parsed.port or (443 if parsed.scheme == 'https' else 80),
+                   CalDAVPrincipalURL=origin + principal_path(uid))
+    return plistlib.dumps(dict(payload('Configuration', ''), PayloadContent=[account],
+                               PayloadDescription='添加作业日历。安装时请输入此连接的日历专用密码。'))
+
+
+def principal_path(uid):
+    return DAV + '/' + sha('principal:' + uid)[:32] + '/'
+
+
+def route(handler, db, uid, path, body, origins, error):
+    if path != BASE and not path.startswith(BASE + '/'):
+        return False
+    origin = public_origin(handler, origins)
+    if path == BASE and handler.command == 'GET':
+        rows = db.execute('SELECT * FROM phone_calendar_keys WHERE user_id=? ORDER BY created DESC, id', (uid,))
+        handler.reply(200, dict(connections=[visible_key(row) for row in rows], secure=bool(origin)))
+    elif path == BASE and handler.command == 'POST':
+        kind = body.get('kind')
+        if kind not in ('dav', 'feed') or set(body) != {'kind'}:
+            raise error(400, '请选择双向连接或只读订阅')
+        if not origin:
+            raise error(403, '请从本站 HTTPS 地址打开手机日历设置')
+        db.execute('BEGIN IMMEDIATE')
+        if db.execute('SELECT count(*) FROM phone_calendar_keys WHERE user_id=?', (uid,)).fetchone()[0] >= 16:
+            raise error(409, '已达到 16 个连接，请先撤销不用的连接')
+        key, secret = 'nm-' + secrets.token_hex(8), secrets.token_urlsafe(32)
+        now = int(time.time())
+        db.execute('INSERT INTO phone_calendar_keys VALUES(?,?,?,?,?,NULL)', (key, uid, kind, sha(secret), now))
+        result = dict(id=key, kind=kind, created=now, lastRead=None)
+        if kind == 'dav':
+            result.update(server=origin + DAV + '/', username=key, password=secret, profile=BASE + '/profile/' + key + '.mobileconfig')
+        else:
+            result['url'] = origin + FEED + secret + '.ics'
+        handler.reply(201, result)
+    elif path == BASE + '/revoke' and handler.command == 'POST':
+        if not isinstance(body.get('id'), str):
+            raise error(400, '请选择需要撤销的连接')
+        db.execute('DELETE FROM phone_calendar_keys WHERE id=? AND user_id=?', (body['id'], uid))
+        handler.reply(200, dict(revoked=True))
+    elif path == BASE + '/export.ics' and handler.command == 'GET':
+        project(db, uid)
+        data = export(db, uid)
+        db.commit()
+        raw(handler, 200, data, 'text/calendar; charset=utf-8', {'Content-Disposition': 'attachment; filename="assignments.ics"'})
+    elif path.startswith(BASE + '/profile/') and handler.command == 'GET':
+        key = path.rsplit('/', 1)[1].removesuffix('.mobileconfig')
+        if not origin or not db.execute("SELECT 1 FROM phone_calendar_keys WHERE user_id=? AND id=? AND kind='dav'", (uid,key)).fetchone():
+            raise error(404, '此连接已失效，请重新设置')
+        raw(handler, 200, apple_profile(origin, key, uid), 'application/x-apple-aspen-config',
+            {'Content-Disposition': 'attachment; filename="niuma-calendar.mobileconfig"'})
+    else:
+        raise error(404, '日历接口不存在')
+    return True
+
+
+def raw(handler, status, data=b'', mime=None, headers=None):
+    handler.ops_status = status
+    handler.send_response(status)
+    handler.send_header('Cache-Control', 'private, no-store')
+    handler.send_header('Referrer-Policy', 'no-referrer')
+    handler.send_header('X-Content-Type-Options', 'nosniff')
+    if mime:
+        handler.send_header('Content-Type', mime)
+    for key, value in (headers or {}).items():
+        handler.send_header(key, value)
+    if status not in (204, 304):
+        handler.send_header('Content-Length', str(len(data)))
+    handler.end_headers()
+    if data and handler.command != 'HEAD':
+        handler.wfile.write(data)
+
+
+def fields(task):
+    if (not isinstance(task, dict) or not isinstance(task.get('id'), str) or not task['id']
+            or task.get('content_type', 'task') != 'task' or task.get('status') in ('cancelled', 'completed', 'done')
+            or task.get('recycleBin') or not isinstance(task.get('title'), str)):
+        return None
+    due = task.get('due')
+    if not isinstance(due, dict):
+        return None
+    try:
+        day = date.fromisoformat(due['date']).isoformat()
+        clock = due.get('time') or ''
+        if clock:
+            datetime.strptime(clock, '%H:%M')
+            if not re.fullmatch(r'\d\d:\d\d', clock):
+                return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (task['id'], task['title'], day, clock)
+
+
+def version(db, uid):
+    row = db.execute("SELECT version FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
+    return row[0] if row else 0
+
+
+def project(db, uid):
+    """Refresh once per changed workspace. A downgraded read transaction is never upgraded in place."""
+    if not db.in_transaction:
+        db.execute('BEGIN')
+    state = db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
+    if state and state['version'] == version(db, uid):
+        return state
+    # Callers that already hold a write lock use refresh_locked directly.
+    db.rollback()
+    db.execute('BEGIN IMMEDIATE')
+    return refresh_locked(db, uid)
+
+
+def refresh_locked(db, uid):
+    current = version(db, uid)
+    state = db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
+    if state and state['version'] == current:
+        return state
+    data = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
+    active = {row['task_id']: row for row in db.execute(
+        'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL', (uid,))}
+    now = int(time.time())
+    for task in json.loads(data[0]) if data else ():
+        values = fields(task)
+        if values is None:
+            continue
+        tid, title, day, clock = values
+        old = active.pop(tid, None)
+        if old and (old['title'], old['day'], old['clock']) == (title, day, clock):
+            continue
+        name = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, tid])))
+        db.execute('''INSERT INTO phone_calendar_events VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(user_id,name) DO UPDATE SET task_id=excluded.task_id,title=excluded.title,
+            day=excluded.day,clock=excluded.clock,revision=excluded.revision,modified=excluded.modified''',
+                   (uid, name, *values, current, now))
+    db.executemany('''UPDATE phone_calendar_events SET task_id=NULL,title=NULL,day=NULL,clock=NULL,
+                      revision=?,modified=? WHERE user_id=? AND name=?''',
+                   ((current,now,uid,row['name']) for row in active.values()))
+    db.execute('''INSERT INTO phone_calendar_state VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET version=excluded.version''',
+               (uid, current, secrets.token_hex(12)))
+    return db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
+
+
+def event(row):
+    item = Event()
+    item.add('uid', row['name'] + '@tasks.niuma')
+    item.add('summary', row['title'])
+    item.add('sequence', row['revision'])
+    item.add('dtstamp', datetime.fromtimestamp(row['modified'], timezone.utc))
+    start = date.fromisoformat(row['day'])
+    if row['clock']:
+        start = datetime.fromisoformat(row['day'] + 'T' + row['clock']).replace(tzinfo=BEIJING).astimezone(timezone.utc)
+    item.add('dtstart', start)
+    return item
+
+
+def calendar(rows, named=False):
+    cal = Calendar()
+    cal.add('prodid', '-//Niuma Manager//Assignments//ZH')
+    cal.add('version', '2.0')
+    if named:
+        cal.add('x-wr-calname', NAME)
+    for row in rows:
+        cal.add_component(event(row))
+    return cal.to_ical()
+
+
+def export(db, uid):
+    return calendar(db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL ORDER BY name', (uid,)), named=True)
+
+
+def etag(row):
+    return f'"{row["name"]}-{row["revision"]}"'
+
+
+def reschedule(db, uid, row, content, error):
+    try:
+        cal = Calendar.from_ical(content)
+        items = [x for x in cal.subcomponents if x.name != 'VTIMEZONE']
+        if cal.name != 'VCALENDAR' or len(items) != 1 or items[0].name != 'VEVENT' or cal.get('METHOD'):
+            raise ValueError()
+        item = items[0]
+        if (item.errors or str(item.get('UID')) != row['name'] + '@tasks.niuma'
+                or str(item.get('SUMMARY')) != row['title'] or
+                any(key in item for key in ('RRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID', 'ATTENDEE', 'ORGANIZER'))
+                or str(item.get('STATUS', '')).upper() == 'CANCELLED'):
+            raise ValueError()
+        start = item['DTSTART'].dt
+        if isinstance(start, datetime):
+            if start.second or start.microsecond or start.tzinfo is None and item['DTSTART'].params.get('TZID'):
+                raise ValueError()
+            local = (start if start.tzinfo else start.replace(tzinfo=BEIJING)).astimezone(BEIJING)
+            due = dict(date=local.date().isoformat(), precision='datetime', time=local.strftime('%H:%M'))
+        elif isinstance(start, date):
+            due = dict(date=start.isoformat(), precision='date')
+        else:
+            raise ValueError()
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        raise error(409, '仅支持修改现有作业的开始日期或时刻（精确到分钟）') from None
+    if (row['day'], row['clock']) == (due['date'], due.get('time','')):
+        return
+    saved = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
+    tasks = json.loads(saved[0])
+    for task in tasks:
+        if task.get('id') == row['task_id']:
+            task['due'] = due
+            break
+    else:
+        raise error(409, '作业已变化，请重新同步')
+    db.execute("UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name='tasks'", (json.dumps(tasks,ensure_ascii=False),uid))
+    refresh_locked(db, uid)

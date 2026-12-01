@@ -1,5 +1,7 @@
 # 模块交接契约
 
+[手机作业日历](docs/phone-calendar.md)约定账号连接、订阅、文件与 CalDAV 作业写回。
+
 课表上传、学期与单双周展开、账号保存及规划固定占用见 [课表导入](timetable/README.md)。
 
 待核对任务通过普通完成和编辑操作确认的接口约定见 [待核对任务用户操作](docs/review-task-actions.md)，包含可选 `complete`、原子保存及重试规则。

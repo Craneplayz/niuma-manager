@@ -4,6 +4,7 @@
         Referrer-Policy same-origin
         X-Frame-Options DENY
     }
+    redir /.well-known/caldav /api/caldav/ 301
     handle /api/* {
         reverse_proxy api:1332 {
             header_up X-Niuma-Client-IP {remote_host}

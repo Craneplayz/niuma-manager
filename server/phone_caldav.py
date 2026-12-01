@@ -1,0 +1,297 @@
+"""Xandikos handles DAV discovery, property selection, calendar filtering and multiget."""
+import io
+import re
+import time
+from functools import cached_property
+from urllib.parse import urlsplit
+from xml.etree import ElementTree as ET
+
+from defusedxml.ElementTree import fromstring
+from xandikos import caldav, sync, webdav
+from xandikos.icalendar import CalendarFilter, ICalendarFile
+
+import phone_calendar as pc
+
+ALLOW = 'OPTIONS, PROPFIND, REPORT, GET, HEAD, PUT'
+ZONE = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Asia/Shanghai\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n'
+
+
+class Assignment(webdav.Resource):
+    content_type = 'text/calendar'
+
+    def __init__(self, row):
+        self.row = row
+
+    def get_displayname(self):
+        return self.row['title']
+
+    def get_content_type(self):
+        return self.content_type
+
+    @cached_property
+    def data(self):
+        return pc.calendar([self.row])
+
+    async def get_body(self):
+        return [self.data]
+
+    async def get_file(self):
+        return ICalendarFile([self.data], self.content_type)
+
+    async def get_etag(self):
+        return pc.etag(self.row)
+
+
+class Folder(webdav.Collection):
+    def __init__(self, name, children):
+        self.name, self.children = name, children
+
+    def get_displayname(self):
+        return self.name
+
+    def members(self):
+        return self.children.items()
+
+    def get_content_type(self):
+        raise KeyError
+
+    def get_ctag(self):
+        raise KeyError
+
+    async def get_etag(self):
+        raise KeyError
+
+
+class Principal(Folder):
+    resource_types = [webdav.COLLECTION_RESOURCE_TYPE, webdav.PRINCIPAL_RESOURCE_TYPE]
+
+    def __init__(self, path, book):
+        super().__init__(pc.NAME, {'assignments': book})
+        self.path = path
+
+    def get_principal_url(self):
+        return self.path
+
+    def get_calendar_home_set(self):
+        return [self.path]
+
+
+class Assignments(caldav.Calendar):
+    def __init__(self, db, uid, state):
+        self.db, self.uid = db, uid
+        self.prefix = 'urn:niuma:' + state['epoch'] + ':'
+        self.version = state['version']
+
+    def get_displayname(self):
+        return pc.NAME
+
+    def get_content_type(self):
+        raise KeyError
+
+    def get_calendar_timezone(self):
+        return ZONE
+
+    def get_supported_calendar_components(self):
+        return ['VEVENT']
+
+    def get_supported_calendar_data_types(self):
+        return [('text/calendar', '2.0')]
+
+    def get_sync_token(self):
+        return self.prefix + str(self.version)
+
+    get_ctag = get_sync_token
+
+    async def get_etag(self):
+        raise KeyError
+
+    def members(self):
+        for row in self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL', (self.uid,)):
+            yield row['name'] + '.ics', Assignment(row)
+
+    def subcollections(self):
+        return ()
+
+    def calendar_query(self, create_filter):
+        query = create_filter(CalendarFilter)
+        for name, obj in self.members():
+            if query.check(name, ICalendarFile([obj.data], obj.content_type)):
+                yield name, obj
+
+    def iter_differences_since(self, old, new):
+        if not old:
+            return ((name, None, item) for name, item in self.members())
+        suffix = old.removeprefix(self.prefix)
+        if suffix == old or not re.fullmatch(r'[0-9]{1,19}', suffix) or int(suffix) > self.version:
+            raise sync.InvalidToken(old)
+        rows = self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND revision>?', (self.uid, int(suffix)))
+        return ((row['name'] + '.ics', None, Assignment(row) if row['day'] else None) for row in rows)
+
+
+class Privileges(webdav.Property):
+    name = '{DAV:}current-user-privilege-set'
+    in_allprops = False
+
+    async def get_value(self, href, resource, el, environ):
+        names = ['read']
+        if isinstance(resource, (Assignment, Assignments)):
+            names.append('write-content')
+        for name in names:
+            ET.SubElement(ET.SubElement(el, '{DAV:}privilege'), '{DAV:}' + name)
+
+
+class ChangeReport(sync.SyncCollectionReporter):
+    resource_type = caldav.CALENDAR_RESOURCE_TYPE
+
+
+class Token(sync.SyncTokenProperty):
+    resource_type = caldav.CALENDAR_RESOURCE_TYPE
+
+
+class Backend(webdav.Backend):
+    def __init__(self, db, uid, state):
+        self.db, self.uid = db, uid
+        self.book = Assignments(db, uid, state)
+        self.path = pc.principal_path(uid)
+        self.collection = self.path + 'assignments/'
+        self.principal = Principal(self.path, self.book)
+        self.root = Folder(pc.NAME, {self.path.split('/')[-2]: self.principal})
+
+    def get_resource(self, path):
+        slash = path.rstrip('/') + '/'
+        if slash == pc.DAV + '/':
+            return self.root
+        if slash == self.path:
+            return self.principal
+        if slash == self.collection:
+            return self.book
+        if not path.startswith(self.collection):
+            return None
+        filename = path[len(self.collection):]
+        if not re.fullmatch(r'[a-f0-9-]{36}\.ics', filename):
+            return None
+        row = self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND name=? AND day IS NOT NULL',
+                              (self.uid, filename[:-4])).fetchone()
+        return Assignment(row) if row else None
+
+
+def discovery(backend, handler, path, origin, content):
+    app = webdav.WebDAVApp(backend)
+    app.register_reporters([caldav.CalendarMultiGetReporter(), caldav.CalendarQueryReporter(), ChangeReport()])
+    app.register_properties([
+        webdav.ResourceTypeProperty(), webdav.DisplayNameProperty(), webdav.PrincipalURLProperty(),
+        webdav.CurrentUserPrincipalProperty(lambda _: backend.path), webdav.GetETagProperty(),
+        webdav.GetContentTypeProperty(), webdav.SupportedReportSetProperty(app.reporters),
+        webdav.AppleGetCTagProperty(), Token(), Privileges(), caldav.CalendarHomeSetProperty(),
+        caldav.SupportedCalendarComponentSetProperty(), caldav.SupportedCalendarDataProperty(),
+    ])
+    parsed = urlsplit(origin)
+    env = dict(REQUEST_METHOD=handler.command, SCRIPT_NAME='', PATH_INFO=path,
+               SERVER_NAME=parsed.hostname, SERVER_PORT=str(parsed.port or (443 if parsed.scheme=='https' else 80)),
+               HTTP_HOST=parsed.netloc, HTTP_DEPTH=handler.headers.get('Depth', '0' if handler.command=='REPORT' else '1'),
+               CONTENT_LENGTH=str(len(content)))
+    if content:
+        env['CONTENT_TYPE'] = handler.headers.get('Content-Type', 'application/xml')
+    env.update({'wsgi.url_scheme': parsed.scheme, 'wsgi.input': io.BytesIO(content)})
+    result = {}
+    def start(status, headers):
+        result.update(status=int(status.split()[0]), headers=dict(headers))
+    data = b''.join(app.handle_wsgi_request(env, start))
+    return result['status'], data, result['headers'].get('Content-Type', 'application/xml')
+
+
+def handle(handler, path, connection, origins, error):
+    is_dav = path == pc.DAV or path.startswith(pc.DAV + '/')
+    is_feed = path.startswith(pc.FEED)
+    if not is_dav and not is_feed and path != '/.well-known/caldav':
+        return False
+    if path == '/.well-known/caldav':
+        pc.raw(handler, 301, headers={'Location': pc.DAV + '/'})
+        return True
+    method = handler.command
+    origin = pc.public_origin(handler, origins)
+    if not origin:
+        raise error(403, '日历连接需要本站 HTTPS 地址')
+    if method == 'OPTIONS' and is_dav:
+        pc.raw(handler, 200, headers={'Allow': ALLOW, 'DAV': '1, calendar-access, sync-collection'})
+        return True
+    feed = path[len(pc.FEED):].removesuffix('.ics') if is_feed else None
+
+    def authorized(db):
+        key = pc.credential(db, handler.headers, feed)
+        if not key:
+            pc.raw(handler, 404 if is_feed else 401, headers={} if is_feed else {'WWW-Authenticate': 'Basic realm="Niuma Calendar", charset="UTF-8"'})
+        return key
+
+    with connection() as db:
+        key = authorized(db)
+        if not key:
+            return True
+        if (is_feed and method not in ('GET','HEAD')) or (is_dav and method not in ALLOW.split(', ')):
+            pc.raw(handler, 405, headers={'Allow': 'GET, HEAD' if is_feed else ALLOW})
+            return True
+        length = int(handler.headers.get('Content-Length', '0'))
+        if handler.headers.get('Transfer-Encoding') or not 0 <= length <= 262144:
+            handler.close_connection = True
+            raise error(413, '日历请求体过大或缺少确定长度')
+        content = handler.rfile.read(length)
+        if method in ('PROPFIND','REPORT') and content:
+            try:
+                root = fromstring(content)
+                if sum(1 for _ in root.iter()) > 2048:
+                    raise ValueError()
+            except (ET.ParseError, ValueError):
+                raise error(400, '日历查询格式无效') from None
+            # Never return an advanced sync-token for a truncated change set.
+            if root.tag == '{DAV:}sync-collection' and root.find('{DAV:}limit') is not None:
+                pc.raw(handler, 507)
+                return True
+        uid = key['user_id']
+        if method == 'PUT':
+            db.execute('BEGIN IMMEDIATE')
+            state = pc.refresh_locked(db, uid)
+        else:
+            state = pc.project(db, uid)
+        if not authorized(db):
+            return True
+        backend = Backend(db, uid, state)
+        resource = backend.get_resource(path) if is_dav else None
+        headers = {}
+        if is_feed:
+            tag = '"' + backend.book.get_ctag() + '"'
+            headers['ETag'] = tag
+            cached = webdav.etag_matches(handler.headers.get('If-None-Match',''), tag)
+            status, data, mime = (304,b'',None) if cached else (200,pc.export(db,uid),'text/calendar; charset=utf-8')
+        elif method == 'PUT':
+            if not isinstance(resource, Assignment):
+                raise error(403, '请在牛马管理器新增作业')
+            match = handler.headers.get('If-Match','')
+            if not match or '*' in match.split(','):
+                raise error(428, '改期前请先读取此作业的版本')
+            if not webdav.etag_matches(match, pc.etag(resource.row)):
+                raise error(412, '作业已变化，请重新同步')
+            pc.reschedule(db, uid, resource.row, content, error)
+            status, data, mime = 204, b'', None
+        elif resource is None:
+            status, data, mime = 404, b'', None
+        elif method in ('GET','HEAD'):
+            if not isinstance(resource, Assignment):
+                status, data, mime = 405, b'', None
+            else:
+                tag = pc.etag(resource.row)
+                headers['ETag'] = tag
+                cached = webdav.etag_matches(handler.headers.get('If-None-Match',''), tag)
+                status, data, mime = (304,b'',None) if cached else (200,resource.data,'text/calendar; charset=utf-8')
+        else:
+            if handler.headers.get('Depth','1') not in ('0','1','infinity'):
+                raise error(400, '无效的日历查询深度')
+            status, data, mime = discovery(backend, handler, path, origin, content)
+        db.commit()
+        if status < 400 and (is_feed or method != 'PUT' and path.startswith(backend.collection)):
+            now = int(time.time())
+            if key['last_read'] is None or now - key['last_read'] >= 60:
+                db.execute('UPDATE phone_calendar_keys SET last_read=? WHERE id=? AND (last_read IS NULL OR last_read<=?)',
+                           (now,key['id'],now-60))
+                db.commit()
+    pc.raw(handler, status, data, mime, headers)
+    return True

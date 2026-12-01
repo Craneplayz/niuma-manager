@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "connection": {
+      "type":"object", "required":["id","kind","created","lastRead"],
+      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"kind":{"enum":["dav","feed"]},"created":{"type":"integer"},"lastRead":{"type":["integer","null"]}}
+    },
+    "state": {
+      "type":"object", "required":["connections","secure"], "additionalProperties":false,
+      "properties":{"connections":{"type":"array","items":{"$ref":"#/$defs/publicConnection"}},"secure":{"type":"boolean"}}
+    },
+    "publicConnection":{"$ref":"#/$defs/connection","unevaluatedProperties":false},
+    "issue":{"type":"object","properties":{"kind":{"enum":["dav","feed"]}},"required":["kind"],"additionalProperties":false},
+    "issued": {
+      "$ref":"#/$defs/connection","unevaluatedProperties":false,
+      "oneOf":[
+        {"properties":{"kind":{"const":"dav"},"server":{"type":"string","format":"uri"},"username":{"type":"string"},"password":{"type":"string"},"profile":{"type":"string"}},"required":["server","username","password","profile"]},
+        {"properties":{"kind":{"const":"feed"},"url":{"type":"string","format":"uri"}},"required":["url"]}
+      ]
+    }
+  }
+}
