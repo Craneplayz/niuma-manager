@@ -1,6 +1,6 @@
 # 牛马管理器前端
 
-「账号 → 手机日历」可选择安卓、iPhone / iPad 或 Mac，电脑可扫码转到同一设置页。`src/phone-calendar.js` 与 `src/phone-calendar.css` 管理连接界面、设备交接、撤销与本地二维码。[桌面设置](docs/screenshots/2026-12-01-phone-calendar-desktop.png)、[手机设置](docs/screenshots/2026-12-01-phone-calendar-mobile.png)、[扫码交接](docs/screenshots/2026-12-01-phone-calendar-qr.png)均来自隔离测试账号。
+「账号 → 手机日历」可选择安卓、iPhone / iPad 或 Mac，电脑可扫码转到同一设置页。[桌面设置](docs/screenshots/2026-12-01-phone-calendar-desktop.png)、[手机设置](docs/screenshots/2026-12-01-phone-calendar-mobile.png)、[扫码交接](docs/screenshots/2026-12-01-phone-calendar-qr.png)均来自隔离测试账号。
 
 当前网页围绕两件事组织：导入通知，以及查询和处理任务。全部任务标题右侧的双段开关切换清单与日历，不再单设标签栏；导入与任务共用最大宽度 1450px 的页面容器，统一移除顶部浅色辅助标注及独立占位行。桌面标题与日期位于同一行，“添加任务”在日期左侧，二者整体靠右；手机将导航、操作与日期置于首行，正式标题与视图切换置于次行。清单、日历和导入正文共用页面左右边界。临近截止与已完成固定使用清单；账号入口固定在侧栏底部。当前界面规格见 [设计说明](docs/design.md)，模块边界见 [维护指南](docs/maintenance.md)。
 
@@ -67,6 +67,8 @@ frontend/
 │   ├── page-layout.js        共用标题、导航、控件、操作与日期区域渲染器
 │   ├── account-avatar.js     头像选图校验、圆形预览裁切与共用显示
 │   ├── account-ui.js         可选环境账号工具及登录、验证码注册、邮箱补验证、密码找回、昵称、密码及教学网连接管理入口
+│   ├── phone-calendar.js     设备交接、专用密码、订阅、撤销和本地二维码
+│   ├── phone-calendar.css    日历连接表单、状态与窄屏布局
 │   ├── user-errors.js        共用用户报错、反馈入口和提交状态
 │   ├── error-reports-view.js 管理员错误报告列表
 │   ├── usage-feedback.js     账号中的主动反馈与非阻塞评分
@@ -110,6 +112,7 @@ frontend/
 │   ├── browser/task-journal.spec.js  真实 HTTP/SQLite 与浏览器刷新、进程强制退出、回执丢失回归
 │   ├── app-date.test.js      跨日更新、草稿保留和拖放日期保存
 │   ├── browser/render-latency.spec.js 日历独立读取、后台输入保持与原文复用
+│   ├── phone-calendar-browser.mjs 真实登录、网页与 CalDAV 改期往返及撤销验收
 │   ├── admin-evaluations-browser.mjs 独立后台报告的多视口浏览器检查
 │   ├── admin-evaluations.test.js 评测指标汇总与 CSV 导出检查
 │   ├── browser/import-latency.spec.js 导入读取隔离与下一段草稿保护
@@ -157,6 +160,9 @@ frontend/
     ├── design.md             当前产品规格
     ├── maintenance.md        模块职责与验证要求
     ├── screenshots/
+    │   ├── 2026-12-01-phone-calendar-desktop.png 桌面安卓连接设置
+    │   ├── 2026-12-01-phone-calendar-mobile.png 手机设置与上次读取状态
+    │   ├── 2026-12-01-phone-calendar-qr.png 桌面转手机的设置页二维码
     │   ├── task-filters-desktop.png 桌面来源与日期范围筛选
     │   ├── task-bulk-desktop.png 桌面混合批量选择的合成截图
     │   ├── task-bulk-mobile.png 390px 底部批量操作栏

@@ -10,6 +10,9 @@
 
 ```text
 contracts/
+├── docs/phone-calendar.md           # 设备连接、作业字段映射和 CalDAV 改期约定
+├── schemas/phone-calendar-v0.1.schema.json # 账号连接状态、申请和凭证响应格式
+├── examples/phone-calendar-v01.json  # 全天、带时刻及应从日历排除的合成样例
 ├── task_bulk.py                   # 普通任务与待核对新增候选的批量请求、回复及语义校验
 ├── docs/task-bulk-v0.1.md          # 批量完成、改期、回收、恢复与整批撤销约定
 ├── schemas/task-bulk-v0.1.schema.json # 可独立校验的批量操作 Schema
