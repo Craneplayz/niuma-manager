@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "System push settings",
+  "type": "object", "additionalProperties": false,
+  "required": ["service", "publicKey", "devices", "test"],
+  "properties": {
+    "service": {"enum": ["ready", "unconfigured", "test_account_required"]},
+    "publicKey": {"type": ["string", "null"]},
+    "devices": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false, "required": ["id","label","current","boundAt"],
+      "properties": {"id":{"type":"string"},"label":{"type":"string"},"current":{"type":"boolean"},"boundAt":{"type":"number"}}
+    }},
+    "test": {"oneOf": [{"type": "null"}, {
+      "type":"object","additionalProperties":false,"required":["id","state"],
+      "properties":{"id":{"type":"string"},"state":{"enum":["queued","sending","accepted","displayed","failed","unconfirmed"]}}
+    }]}
+  }
+}

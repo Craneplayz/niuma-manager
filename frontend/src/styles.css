@@ -2175,3 +2175,22 @@ dialog p {
   .trash-list > .trash-row { gap: 8px; }
 }
 .candidate-course { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+
+/* Browser grant and account device list share the existing account dialog. */
+.push-local, .push-devices { padding: 14px 0 16px; }
+.push-local { border-bottom: 1px solid var(--line); }
+.push-local h3, .push-devices h3 { margin: 0 0 9px; font-size: 16px; }
+.push-devices h3 span { margin-left: 4px; color: var(--muted); font-size: 14px; font-weight: 500; }
+.push-permission { margin: 0 0 7px; color: var(--ink); font-size: 14px; }
+.push-permission strong { margin-left: 6px; }
+.push-local .status-note, .push-devices p { margin: 0; line-height: 1.65; }
+.push-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.push-actions:empty, .push-feedback:empty { display: none; }
+.push-local .push-feedback:not(:empty) { margin: 10px 0 0; }
+.push-devices ul { margin: 0; padding: 0; list-style: none; }
+.push-devices li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
+.push-devices li + li { border-top: 1px solid var(--line); }
+.push-devices li div { min-width: 0; overflow-wrap: anywhere; }
+.push-devices strong { font-size: 14px; }
+.push-devices small { display: block; margin-top: 3px; color: var(--muted); }
+.push-devices .btn { flex-shrink: 0; }

@@ -1,0 +1,164 @@
+import { api, session } from './team-store.js';
+
+export function browserSupport(env = globalThis) {
+  const ua = env.navigator?.userAgent || '';
+  const ios = /iPad|iPhone|iPod/.test(ua) || /Macintosh/.test(ua) && env.navigator?.maxTouchPoints > 1;
+  const platform = ios ? 'iOS' : /Android/.test(ua) ? 'Android' : /Macintosh|Mac OS X/.test(ua) ? 'macOS' : /Windows/.test(ua) ? 'Windows' : '桌面';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox|FxiOS/.test(ua) ? 'Firefox' : /Chrome|CriOS/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : '浏览器';
+  const permission = env.Notification?.permission || 'unavailable';
+  let help = '';
+  if (!env.isSecureContext) help = '请通过本站的 HTTPS 地址打开；本机开发可使用 localhost。';
+  else if (ios && !(env.navigator.standalone || env.matchMedia?.('(display-mode: standalone)').matches))
+    help = '请在 iOS 或 iPadOS 16.4 及以上版本中，通过分享菜单添加到主屏幕，再从主屏幕图标打开。';
+  else if (!env.navigator?.serviceWorker || !env.PushManager || !env.Notification)
+    help = ios ? '请升级至 iOS 或 iPadOS 16.4 及以上版本，再从主屏幕打开。' : platform === 'Android' ? '请在支持推送的 Android 浏览器中打开，例如 Chrome 或 Firefox。' : '请使用支持 Web Push 的浏览器，例如新版 Chrome、Edge、Firefox 或 Safari。';
+  else if (permission === 'denied')
+    help = ios ? '请在系统「设置 → 通知」中允许牛马管理器发送通知，再返回检查。' : '请在浏览器的本站权限中将「通知」改为允许，再返回检查。';
+  return { label: browser + ' · ' + platform, platform, permission, help };
+}
+
+const stages = {
+  queued: '已排队，正在等待发送。', sending: '正在发送至推送服务。', accepted: '推送服务已接收，正在等待本机回执。',
+  displayed: '本机已调用系统通知并确认展示。', failed: '发送失败，请检查网络和本机连接后重试。',
+  unconfirmed: '推送服务已接收，未收到本机回执。请检查系统通知和勿扰设置，再发送测试。',
+};
+const permissions = { granted: '已允许', denied: '已拒绝', default: '尚未询问', unavailable: '当前不可用' };
+
+export function createPushPanel(host) {
+  const esc = host.escapeHtml;
+  let panel, owner, data, registration, subscription, busy, message, failure, revision = 0, timer, lastMarkup;
+  const current = () => Boolean(panel?.isConnected && panel.closest('dialog')?.open && session.user?.id === owner);
+  const button = (action, label, primary = false, device = '') =>
+    `<button type="button" class="btn ${primary ? 'primary' : 'quiet'}" data-account-action="push-${action}" ${device ? `data-device="${esc(device)}"` : ''} ${busy ? 'disabled' : ''}>${label}</button>`;
+  function paint() {
+    if (!current()) return;
+    const support = browserSupport();
+    const here = data?.devices.find(item => item.current);
+    const connected = here && subscription && support.permission === 'granted' && data.service === 'ready' &&
+      applicationKey(subscription) === data.publicKey;
+    const available = data?.service === 'ready' && !support.help && registration;
+    const guidance = [support.help, data?.service === 'unconfigured' ? '本站尚未配置推送服务，请联系管理员启用。' :
+      data?.service === 'test_account_required' ? '此测试环境只对指定账号发送提醒，请联系测试负责人开通。' : ''].filter(Boolean);
+    const controls = connected ? button('test', busy === 'test' ? '正在请求…' : '发送测试提醒', true) :
+      available ? button('enable', busy === 'enable' ? '正在连接…' : here ? '重新连接本机' : '开启本机提醒', true) : '';
+    const devices = data?.devices || [];
+    const markup = `<section class="push-local"><h3>本机提醒</h3><p class="push-permission">浏览器权限 <strong>${permissions[support.permission]}</strong></p>
+      <p class="status-note">${esc(guidance.join(' ') || (connected ? '已连接，关闭网页后也能收到作业提醒。' : '有截止时刻的待办提前 1 小时提醒，仅有日期的待办在当天 9 点提醒（北京时间）。'))}</p>
+      <div class="push-actions">${controls}${here ? button('remove', '关闭本机提醒', false, here.id) : ''}
+      ${guidance.length || failure || data && !available && !connected ? button('refresh', '重新检查') : ''}</div>
+      <p class="${failure ? 'error' : 'status-note'} push-feedback" role="status">${esc(message || (data?.test ? stages[data.test.state] : '') || (!data && !failure ? '正在检查连接…' : ''))}</p></section>
+      <section class="push-devices"><h3>已连接设备${data ? ` <span>${devices.length}</span>` : ''}</h3>
+      ${devices.length ? `<ul>${devices.map(device => `<li><div><strong>${esc(device.label)}</strong><small>${device.current ? '本机 · ' : ''}${esc(new Date(device.boundAt * 1000).toLocaleDateString('zh-CN'))} 连接</small></div>${device.current ? '' : button('remove', '解绑', false, device.id)}</li>`).join('')}</ul>` :
+        `<p class="status-note">${data ? '此账号尚未连接设备。' : '正在读取设备列表…'}</p>`}</section>`;
+    if (markup === lastMarkup) return;
+    lastMarkup = markup;
+    const focused = panel.contains(document.activeElement) && document.activeElement;
+    panel.innerHTML = markup;
+    if (focused?.dataset.accountAction) {
+      const replacement = [...panel.querySelectorAll('button')].find(el =>
+        el.dataset.accountAction === focused.dataset.accountAction && el.dataset.device === focused.dataset.device);
+      replacement?.focus({ preventScroll: true });
+    }
+  }
+  async function refresh(token, checkBrowser = true) {
+    clearTimeout(timer);
+    const result = await api('/api/push/settings');
+    if (token !== revision || !current()) return;
+    data = result;
+    if (checkBrowser && data.service === 'ready' && !browserSupport().help) {
+      registration = await navigator.serviceWorker.register('/push-worker.js', { scope: '/' });
+      await navigator.serviceWorker.ready;
+      if (token !== revision || !current()) return;
+      subscription = await registration.pushManager.getSubscription();
+    }
+    if (token !== revision || !current()) return;
+    paint();
+    if (['queued','sending','accepted'].includes(data.test?.state)) {
+      timer = setTimeout(() => run('poll'), data.test.state === 'accepted' ? 4000 : 1500);
+    }
+  }
+  async function run(action, deviceId) {
+    if (!current() || (busy && action !== 'poll')) return;
+    if (action === 'poll' && busy) return;
+    const token = ++revision, same = () => token === revision && current();
+    const here = data?.devices.find(item => item.current);
+    if (action !== 'poll') {
+      busy = action;
+      message = '';
+      failure = false;
+      paint();
+    }
+    try {
+      if (action === 'enable') {
+        const permission = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+        if (!same()) return;
+        if (permission !== 'granted') {
+          message = permission === 'denied' ? '浏览器已拒绝本次请求。' : '尚未授权，可再次开启。';
+        } else {
+          let sub = await registration.pushManager.getSubscription();
+          if (!same()) return;
+          if (sub && (!here || applicationKey(sub) !== data.publicKey)) {
+            await sub.unsubscribe();
+            sub = null;
+          }
+          if (!same()) return;
+          sub ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(data.publicKey) });
+          if (!same()) return;
+          await api('/api/push/bind', { owner, label: browserSupport().label, publicKey: data.publicKey, subscription: sub.toJSON() });
+          message = '本机已连接，可以发送测试提醒。';
+        }
+      } else if (action === 'remove') {
+        await api('/api/push/unbind', { owner, deviceId });
+        if (!same()) return;
+        if (deviceId === here?.id) {
+          const existing = await navigator.serviceWorker?.getRegistration('/');
+          await (await existing?.pushManager?.getSubscription())?.unsubscribe().catch(() => {});
+          existing?.active?.postMessage('clear-system-notifications');
+        }
+        message = '设备已解绑。';
+      } else if (action === 'test' && here) {
+        await api('/api/push/test', { owner, deviceId: here.id });
+      }
+      if (same()) await refresh(token, action !== 'poll');
+    } catch (error) {
+      if (same()) {
+        failure = true;
+        message = error.name === 'NotAllowedError' ? '浏览器未允许通知，请检查站点和系统权限。' :
+          ['AbortError','InvalidStateError','NotSupportedError','NetworkError'].includes(error.name) ?
+            '浏览器未能连接推送服务，请检查网络、浏览器设置后重新检查。' : error.message || '无法读取提醒设置，请重新检查。';
+      }
+    } finally {
+      if (same()) { busy = ''; paint(); }
+    }
+  }
+  function close() {
+    revision++;
+    clearTimeout(timer);
+    globalThis.window?.removeEventListener?.('focus', onFocus);
+    panel = null;
+  }
+  const onFocus = () => { if (!busy && current()) void run('refresh'); };
+  function open() {
+    close();
+    owner = session.user?.id;
+    if (!owner) return;
+    data = registration = subscription = null;
+    busy = message = lastMarkup = '';
+    failure = false;
+    host.openDialog(`<header class="dialog-header"><h2>系统通知</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon('close')}</button></header><div data-push-panel></div><div class="dialog-actions"><button type="button" class="btn quiet" data-account-action="summary">返回账号</button></div>`);
+    panel = document.querySelector('[data-push-panel]');
+    window.addEventListener('focus', onFocus);
+    void run('refresh');
+  }
+  return { open, close, click: button => run(button.dataset.accountAction.slice(5), button.dataset.device) };
+}
+
+function bytes(key) {
+  return Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), letter => letter.charCodeAt(0));
+}
+
+function applicationKey(subscription) {
+  const value = subscription?.options?.applicationServerKey;
+  if (!value) return null;
+  return btoa(String.fromCharCode(...new Uint8Array(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}

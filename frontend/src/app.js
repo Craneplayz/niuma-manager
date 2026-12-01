@@ -231,6 +231,7 @@ const host = {
     loadError = "";
     resetAccountUI();
     render();
+    if (new URLSearchParams(location.search).has("reminder")) setTimeout(openReminder, 0);
     if (ui.page === "import") void imports.load();
     else void imports.loadTaskReviews();
   },
@@ -1564,6 +1565,22 @@ window.addEventListener("pageshow", syncToday);
 syncNavigation("replace");
 render();
 syncToday();
+async function openReminder() {
+  const url = new URL(location.href);
+  const id = url.searchParams.get('reminder');
+  if (!id || demo || !session.user) return;
+  url.searchParams.delete('reminder');
+  history.replaceState(null, '', url);
+  const epoch = accountVersion();
+  try {
+    const { taskId } = await api('/api/push/open', { id });
+    if (epoch !== accountVersion()) return;
+    if (taskId) host.openTask(taskId);
+    else await account.click({ dataset: { accountAction: 'system-push' } });
+  } catch (error) {
+    if (epoch === accountVersion()) toast('这条提醒已失效，请在当前账号中查看任务。');
+  }
+}
 async function initialize() {
   if (!demo) {
     try {
@@ -1573,6 +1590,7 @@ async function initialize() {
     } finally {
       loading = false;
       render();
+      void openReminder();
       if (ui.page === "import") void imports.load();
       else void imports.loadTaskReviews();
     }

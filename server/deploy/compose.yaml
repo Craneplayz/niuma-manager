@@ -16,6 +16,8 @@ services:
       # Compose >= 2.24: old deployments may not have mail settings yet.
       - path: ${NIUMA_MAIL_ENV_FILE:-.env.mail}
         required: false
+      - path: ${NIUMA_PUSH_ENV_FILE:-.env.push}
+        required: false
     environment:
       NIUMA_ENVIRONMENT: ${NIUMA_ENVIRONMENT:-production}
       NIUMA_DB: /data/niuma.sqlite3

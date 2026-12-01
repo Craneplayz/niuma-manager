@@ -46,6 +46,9 @@ HTTPS 和 localhost 的普通任务操作先在浏览器按账号加密暂存，
 
 ```text
 frontend/
+├── public/push-worker.js          在后台复核作业、显示系统通知并回执。
+├── public/manifest.webmanifest、push-icon-{192,512}.png  主屏幕应用元数据和品牌图标。
+├── src/system-push.js             账号面板内的权限、设备与测试进度。
 ├── README.md
 ├── CONTRIBUTIONS.md          历史贡献与当前设计来源
 ├── index.html                应用、通用弹窗和任务抽屉
@@ -308,3 +311,5 @@ npm run build
 清空入口与手机确认界面的合成账号截图：`docs/screenshots/test-account-reset.png`、`docs/screenshots/test-account-reset-mobile.png`。
 
 浏览器回归可用 `NIUMA_BROWSER_TEST_PORT` 指定本任务独立端口；`tests/browser/task-save-queue.spec.js` 用延迟与失败的合成 API 检查不同任务连续处理、排队保存、冲突重读、撤销恢复及未提交草稿保护。
+
+账号面板的「系统通知 → 管理提醒」可启用当前浏览器、测试收发并解绑设备。通知设置与侧栏教学通知列表独立。见 [接口与提醒时间](../contracts/docs/system-push.md)。
