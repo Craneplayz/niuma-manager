@@ -27,6 +27,12 @@ class TeachingTitleTests(unittest.TestCase):
             db.execute('INSERT INTO source_credentials VALUES(?,?,?)', (self.uid, 'campus', b'dummy'))
             db.execute("INSERT INTO workspace VALUES(?, 'tasks','[]',1)", (self.uid,))
 
+            db.execute('INSERT INTO teaching_title_preferences VALUES(?,?)', (self.uid,self.account))
+
+    def suggestions(self, db):
+        tasks, _ = titles.submission_runtime.workspace(db,self.uid)
+        return {k:v['title'] for k,v in titles.display_view(db,self.uid,tasks)['titles'].items()}
+
     def published(self, db, cid, title='通知', course='合成课程'):
         entry = dict(platform_item=dict(kind='announcement'), source=dict(label=title), record=dict(text=title+'\n闭卷考试安排请见教学网'))
         candidate = dict(title=title, candidate_id='platform-announcement')
@@ -90,7 +96,8 @@ class TeachingTitleTests(unittest.TestCase):
             self.assertTrue(titles.process_one(self.path))
         with source_jobs.connection(self.path) as db:
             task, = titles.submission_runtime.workspace(db,self.uid)[0]
-            self.assertEqual(task['title'],'本次实验的个别要求')
+            self.assertEqual(task['title'],heading)
+            self.assertEqual(self.suggestions(db),{task['id']:'本次实验的个别要求'})
             self.assertEqual(teaching.register(db,self.uid,'campus',[capture])['requests'],[])
             self.assertIsNotNone(task['due'])
 
@@ -106,9 +113,10 @@ class TeachingTitleTests(unittest.TestCase):
             with source_jobs.connection(self.path) as db:
                 self.published(db,'third',course='另一门课')
                 tasks, _ = titles.submission_runtime.workspace(db,self.uid)
-                self.assertEqual([t['title'] for t in tasks],['闭卷考试安排','通知','第3章作业','闭卷考试安排'])
+                self.assertEqual([t['title'] for t in tasks],['通知','通知','第3章作业','通知'])
+                self.assertEqual(self.suggestions(db), {'third':'闭卷考试安排'})
                 resolution=json.loads(db.execute("SELECT resolution FROM recognition_candidates WHERE id='first'").fetchone()[0])
-                self.assertEqual(resolution['source_draft']['title'],'闭卷考试安排')
+                self.assertEqual(resolution['draft']['title'],'通知')
             self.assertFalse(titles.process_one(self.path))
             model.assert_called_once()
 
@@ -147,7 +155,32 @@ class TeachingTitleTests(unittest.TestCase):
         with patch.object(titles,'polish',return_value=['闭卷考试安排']):
             self.assertTrue(titles.process_one(self.path))
         with source_jobs.connection(self.path) as db:
-            self.assertEqual(titles.submission_runtime.workspace(db,self.uid)[0][0]['title'],'闭卷考试安排')
+            self.assertEqual(self.suggestions(db),{'one':'闭卷考试安排'})
+
+    def test_display_requires_explicit_choice_and_keeps_user_edit_and_source(self):
+        choice = dict(owner=self.uid,account=self.account,short=False)
+        with source_jobs.connection(self.path) as db:
+            titles.set_display(db,self.uid,choice,app.ApiError)
+        with source_jobs.connection(self.path) as db:
+            self.published(db,'one')
+            self.assertFalse(titles.pending(db,self.uid))
+        with source_jobs.connection(self.path) as db:
+            with self.assertRaises(app.ApiError):
+                titles.set_display(db,self.uid,dict(choice,account='other',short=True),app.ApiError)
+        with source_jobs.connection(self.path) as db:
+            titles.set_display(db,self.uid,dict(choice,short=True),app.ApiError)
+        with patch.object(titles,'polish',return_value=['教师的完整说明']):
+            self.assertTrue(titles.process_one(self.path))
+        with source_jobs.connection(self.path) as db:
+            self.assertEqual(self.suggestions(db),{'one':'教师的完整说明'})
+            tasks, _ = titles.submission_runtime.workspace(db,self.uid)
+            self.assertEqual(tasks[0]['title'], '通知')
+            tasks[0]['title']='我给它起的名'
+            db.execute("UPDATE workspace SET value=? WHERE user_id=? AND name='tasks'",(json.dumps(tasks), self.uid))
+            self.assertEqual(self.suggestions(db),{})
+        with source_jobs.connection(self.path) as db:
+            titles.set_display(db,self.uid,choice,app.ApiError)
+            self.assertFalse(titles.enabled(db,self.uid,self.account))
 
     def test_source_fields_limit_model_and_untrusted_response(self):
         generic = dict(platform_item=dict(kind='announcement'),source=dict(label='通知'),record=dict(text='通知\n期中考试取消'))
@@ -174,11 +207,11 @@ class TeachingTitleTests(unittest.TestCase):
             self.published(db,'current','期末汇报说明')
             self.published(db,'edited','图册第二稿')
             for cid, label in [('current','期末汇报说明'), ('edited','图册第二稿')]:
-                self.assertTrue(titles.apply(db,self.uid,self.account,cid,label,'生成名'+cid))
+                self.assertTrue(titles.apply(db,self.uid,self.account,cid,label,'生成名'+cid,restore=True))
             tasks, version=titles.submission_runtime.workspace(db,self.uid)
             tasks[1]['title']='我保留的标题'
             db.execute("UPDATE workspace SET value=?, version=? WHERE user_id=?", (json.dumps(tasks), version+1,self.uid))
-            db.execute("DELETE FROM teaching_migrations WHERE name='original-platform-title-v2'")
+            db.execute("DELETE FROM teaching_migrations WHERE name='teaching-title-display-only-v1'")
             titles.restore_source_titles(db)
             tasks, version=titles.submission_runtime.workspace(db,self.uid)
             self.assertEqual([task['title'] for task in tasks], ['期末汇报说明','我保留的标题'])
@@ -228,4 +261,4 @@ class TeachingTitleTests(unittest.TestCase):
             titles.process_one(self.path)
         with source_jobs.connection(self.path) as db:
             self.assertFalse(titles.pending(db,self.uid))
-            self.assertEqual(titles.submission_runtime.workspace(db,self.uid)[0][1]['title'],'闭卷考试安排')
+            self.assertEqual(self.suggestions(db),{'second':'闭卷考试安排'})

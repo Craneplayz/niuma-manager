@@ -395,9 +395,18 @@ const syncCourseIdentity = () => syncCourseColors([
   scope: demo ? "demo" : session.user?.id ? `account:${session.user.id}` : "anonymous",
 });
 const editableTask = id => state.tasks.find(task => task.id === id);
-const filtered = () => filterTasks(state.tasks, { ...ui, today });
+function listTasks() {
+  const view = session.teachingTitleView;
+  if (!view?.short) return state.tasks;
+  return state.tasks.map(task => {
+    const hint = view.titles[task.id];
+    return hint && task.title === hint.original && task.status !== "done"
+      ? { ...task, originalTitle: task.title, title: hint.title } : task;
+  });
+}
+const filtered = () => filterTasks(listTasks(), { ...ui, today });
 const taskView = () => (ui.scope === "all" ? ui.view : "list");
-const calendarItems = () => filterTasks(state.tasks, { scope: "calendar", today });
+const calendarItems = () => filterTasks(listTasks(), { scope: "calendar", today });
 const headingCount = () => taskView() === "calendar"
   ? filterTasks(state.tasks, { scope: "all", today }).length
   : filtered().length;
@@ -590,11 +599,16 @@ function tasksPage() {
     { all: "全部任务", near: "临近截止", done: "已完成", notices: "通知" }[
       ui.scope
     ] || "全部任务";
+  const showTitles = session.teachingTitleView && state.tasks.some(task => task.source === "教学网");
+  const shortView = session.teachingTitleView;
+  const titleStatus = shortView?.short && (session.teachingTitlesPending || !Object.keys(shortView.titles).length)
+    ? `<span class="field-hint" role="status">${session.teachingTitlesPending ? "正在整理短标题…" : "当前沿用原题"}</span>` : "";
+  const titleControl = showTitles ? `<button type="button" class="btn quiet" data-action="teaching-title-view" aria-pressed="${session.teachingTitleView.short}">${session.teachingTitleView.short ? "切回教学网原题" : "查看 AI 短标题"}</button>` : "";
   const heading = workspaceHeading({
     title: label,
     count: headingCount(),
     countId: "result-count",
-    controls: viewSwitch,
+    controls: viewSwitch + titleControl + titleStatus,
     actions: ui.scope === "notices" ? "" : `<button type="button" class="btn add-task" data-action="task-new" aria-label="添加任务">${icon("plus")}<span>添加任务</span></button>`,
     escapeHtml: esc,
   });
@@ -1190,6 +1204,13 @@ const actions = {
     } else closeDrawer();
   },
   "drawer-trash": trashTask,
+  "teaching-title-view": async () => {
+    const view = session.teachingTitleView;
+    if (!view || !session.user) return;
+    const epoch = accountVersion();
+    await api("/api/teaching/title-display", { owner: session.user.id, account: view.account, short: !view.short }, "POST");
+    if (accountVersion() === epoch) await refresh();
+  },
   "filter-toggle": () => {
     ui.filterOpen = !ui.filterOpen;
     render();

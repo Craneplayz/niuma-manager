@@ -681,21 +681,37 @@ class TeachingIntegrationTests(unittest.TestCase):
                 self.assertEqual(card['candidate']['description'], entry['record']['text'])
                 self.assertIsNone(card['candidate']['deadline']['value'])
 
-    def test_course_content_pages_are_kept_and_screened_without_a_model(self):
+    def test_title_display_http_keeps_the_original_workspace_task(self):
+        capture = json.loads((teaching.ROOT/'contracts/examples/teaching-platform-native.json').read_text())
+        view, = self.sync_native(capture)['requests']
+        status,_=self.call('/recognition/retry',dict(contract_version=teaching.RUN,request_id=view['request_id']))
+        self.assertEqual(status,200)
+        initial=self.call('/workspace')[1]
+        original=initial['tasks']
+        choice=dict(owner=self.uid,account=initial['teachingTitleView']['account'],short=True)
+        self.assertFalse(initial['teachingTitleView']['short'])
+        self.assertNotIn('teachingTitlesPending',initial)
+        self.assertEqual(self.call('/teaching/title-display',dict(choice,account='different'))[0],409)
+        self.assertEqual(self.call('/teaching/title-display',choice)[0],200)
+        self.assertTrue(self.call('/workspace')[1]['teachingTitlesPending'])
+        with patch.object(teaching.teaching_titles,'polish',return_value=['合成短标题']):
+            self.assertTrue(teaching.teaching_titles.process_one(app.DB))
+        after=self.call('/workspace')[1]
+        self.assertEqual(after['tasks'],original)
+        self.assertEqual(after['teachingTitleView']['titles'][original['value'][0]['id']]['title'],'合成短标题')
+        self.assertEqual(self.call('/teaching/title-display',dict(choice,short=False))[0],200)
+        restored=self.call('/workspace')[1]
+        self.assertEqual(restored['tasks'],original)
+        self.assertEqual(restored['teachingTitleView']['titles'],{})
+
+    def test_course_content_pages_retain_the_visible_source_without_creating_list_items(self):
         cases = [
-            ('课程考核方式说明', '期末考试时间为十二月下旬，总评中占 50%。', 'notice'),
-            ('Required reading', 'Read chapters 4 and 5 before class.', 'task'),
-            ('Lab notes', 'Please submit your design notes by Friday.', 'task'),
-            ('Room change', 'Meet in the west building instead.', 'notice'),
-            ('第七讲课件', '本节扩展内容不作考试要求。', None),
-            ('参考讲义', '复习上次考试。\n后半章涉及器件生产要求。', None),
-            ('Optional notes', 'This chapter is not on the exam. Read it at your leisure.', None),
-            ('课程动态', '原定考试取消。其余单元不作考试要求。', 'notice'),
-            ('往年考试参考答案', '只供复习参考。', None),
-            ('Practice exam', 'Worked solutions for revision.', None),
-            ('Lecture slides', 'Slides from the lecture on 2026-10-02.', None),
+            ('课程考核方式说明', '期末考试时间为十二月下旬。'),
+            ('Required reading', 'Read chapters 4 and 5 before class.'),
+            ('课件', '本节扩展内容不作考试要求。'),
+            ('Past exercise solutions', 'See the attached solution.'),
         ]
-        for i, (title, body, expected) in enumerate(cases):
+        for i, (title, body) in enumerate(cases):
             with self.subTest(title=title):
                 capture = self.native_capture('unknown')
                 capture['assignment'] = None
@@ -712,7 +728,7 @@ class TeachingIntegrationTests(unittest.TestCase):
                     status, batches = self.call('/recognition/retry', dict(contract_version=teaching.RUN,request_id=view['request_id']))
                 self.assertEqual(status, 200, batches)
                 batch = next(b for b in batches if b['request']['request_id'] == view['request_id'])
-                self.assertEqual([v['candidate']['content_type'] for v in batch['items']], [expected] if expected else [])
+                self.assertEqual([v['candidate']['content_type'] for v in batch['items']], [])
                 self.assertEqual(batch['request']['records'][0]['text'], record['text'])
                 self.assertEqual(self.sync_native(capture)['requests'], [])
 

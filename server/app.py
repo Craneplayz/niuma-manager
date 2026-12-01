@@ -438,14 +438,20 @@ class Handler(BaseHTTPRequestHandler):
                 result=task_bulk.apply(db,uid,body,ApiError,
                                        include_history=self.headers.get('Prefer') != 'return=minimal')
                 return self.reply(200,result)
+            if path=='/api/teaching/title-display' and self.command=='POST':
+                teaching_titles.set_display(db,uid,body,ApiError)
+                return self.reply(200,dict(saved=True))
             if path=='/api/workspace' and self.command=='GET':
                 if not db.in_transaction: db.execute('BEGIN')
                 rows=db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,)).fetchall()
                 snapshot={r['name']:dict(value=json.loads(r['value']),version=r['version']) for r in rows}
                 snapshot['taskWriteGeneration']=task_operations.generation(db,uid)
                 snapshot['taskWriteOwner']=uid
-                if teaching_titles.pending(db, uid):
-                    snapshot['teachingTitlesPending'] = True
+                view=teaching_titles.display_view(db,uid,snapshot.get('tasks', {}).get('value', []))
+                if view:
+                    snapshot['teachingTitleView'] = view
+                    if view['short'] and teaching_titles.pending(db, uid):
+                        snapshot['teachingTitlesPending'] = True
                 return self.reply(200,snapshot)
             if path=='/api/data/tasks' and self.command=='DELETE':
                 ids=body.get('ids')

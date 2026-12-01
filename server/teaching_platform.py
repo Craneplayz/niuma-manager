@@ -342,60 +342,17 @@ def body_deadline(entry, *, notice=False):
     return next(iter(matches.values())) if len(matches) == 1 else deadline()
 
 
-# Course-content lists mix lecture files with actionable posts. A bare date
-# (often the lecture date) or a keyword inside a filename isn't an action.
-_TASK_TITLE = re.compile(r'作业|必读|必做|必交|\b(?:homework|assignment|problem set|required reading)\b', re.I)
-_ACTION = re.compile(r'(?:务必|必须|须|需要|要求|请)(?:大家|同学们?|各位同学)?[^。；;\n]{0,18}'
-                     r'(?:提交|上交|交回|上传|填写|报名|选题|完成|预习|阅读)|(?:读完|阅读|提交|上交)[^。；;\n]{0,16}(?:必读|必做)|'
-                     r'\b(?:please|must|required to)\s+(?:submit|upload|complete|register|read|fill out|sign up)\b|'
-                     r'\b(?:submit|turn in|upload)\s+(?:by|before)\b', re.I)
-_NOTICE = re.compile(r'考试|测验|闭卷|开卷|答辩|调课|停课|补课|换教室|上课地点|'
-                     r'\b(?:exam(?:ination)?s?|midterms?|finals?|quizzes|quiz|class cancel(?:l?ed|lation)|room change|rescheduled)\b', re.I)
-_SCHEDULE = re.compile(r'安排|说明|时间|地点|教室|须知|要求|调整|规则|将于|占比|\d{1,2}月\d|\d{1,2}:\d{2}|'
-                       r'\b(?:schedule|rules|instructions|held|room|postponed|cancelled|on (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday))\b', re.I)
-_REFERENCE_TITLE = re.compile(r'参考答案|解题|样题|真题|样例|示例|往年|模拟题|复习资料|'
-                              r'\b(?:sample|practice|past|mock)\s+(?:exam|quiz|assignment|paper)|\b(?:solutions?|answer key)\b', re.I)
-
-
-_OPTIONAL = re.compile(
-    r'不(?:作|做|作为|算作|属于|在|列入|计入|纳入|涉及|包括|包含|要求|需要|必|用|考)'
-    r'|无[需须]|不[是作].{0,6}(?:重点|考点)|可选|选读|仅供(?:参考|复习)|'
-    r"\b(?:optional|not examinable|not (?:part of|on|in|required for) (?:the )?(?:exam|test)"
-    r"|won.t be (?:tested|examined)|(?:not|do not|don.t) (?:need to |have to )?(?:submit|upload|read))\b", re.I)
-_CHANGE = re.compile(r'(?:考试|测验|答辩|课程|上课).{0,8}(?:取消|推迟|延期|改期|改至|调整至|暂停)|'
-                     r'(?:取消|暂停|不再举行).{0,8}(?:考试|测验|答辩|课程)|'
-                     r'\b(?:cancelled|canceled|rescheduled|postponed)\b', re.I)
-
-
-def course_content_type(label, text):
-    # An exam mentioned in one lecture paragraph and a requirement in another
-    # do not establish an exam announcement. Check the same teacher statement.
-    body = text.removeprefix(label).strip()
-    statements = [s for s in re.split(r'[。；;！？!?\n]|(?<=\.)\s+', body) if s.strip()]
-    actionable = [s for s in statements if not _OPTIONAL.search(s)]
-    if _REFERENCE_TITLE.search(label):
-        return 'task' if any(_ACTION.search(s) for s in actionable) else None
-    if _NOTICE.search(label) and (not _OPTIONAL.search(label) or _CHANGE.search(label)):
-        return 'notice'
-    if any(_NOTICE.search(s) and (_SCHEDULE.search(s) or _CHANGE.search(s))
-           for s in statements if not _OPTIONAL.search(s) or _CHANGE.search(s)):
-        return 'notice'
-    if (_TASK_TITLE.search(label) and not _OPTIONAL.search(label)) or any(_ACTION.search(s) for s in actionable):
-        return 'task'
-    return None
-
-
 def classify(request):
     entry, = request['records']
     item = entry.get('platform_item')
-    if item and item['kind'] != 'announcement':
+    if not item:
+        # A course-content page is retained as source material. Only platform
+        # records establish a separate assignment or announcement.
+        return result(request, [])
+    if item['kind'] != 'announcement':
         return assignment(request)
     record = entry['record']
     label = entry['source']['label'] or record['text'].strip().split('\n', 1)[0][:512]
-    kind = 'notice' if item else course_content_type(label, record['text'])
-    if not kind:
-        return result(request, [])
-    candidate_id = 'platform-announcement' if item else 'course-content-item'
     description = record['text'].removeprefix(label).strip()
-    return result(request, [decision(entry, candidate_id, label, description[:4096], source_evidence(entry),
-                                     body_deadline(entry, notice=kind == 'notice'), content_type=kind)])
+    return result(request, [decision(entry, 'platform-announcement', label, description[:4096], source_evidence(entry),
+                                     body_deadline(entry, notice=True), content_type='notice')])

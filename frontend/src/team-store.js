@@ -6,6 +6,7 @@ export const session = {
   user: null,
   recoveredDrafts: [],
   teachingTitlesPending: false,
+  teachingTitleView: null,
   sync: "saved",
   error: "",
   failure: null,
@@ -44,6 +45,7 @@ function resetAccount() {
   requests.clear();
   session.user = null;
   session.teachingTitlesPending = false;
+  session.teachingTitleView = null;
   session.recoveredDrafts = [];
   canonicalTasks = [];
   canonicalCandidates = new Map();
@@ -323,6 +325,7 @@ async function loadSession(discardPending = false) {
       acceptStoredTimetable(next.timetable || { value: [], version: 0 });
       if ((next.tasks?.version || 0) >= taskVersion) {
         session.teachingTitlesPending = next.teachingTitlesPending === true;
+        session.teachingTitleView = next.teachingTitleView || null;
         canonicalTasks = clone(next.tasks?.value || []);
         taskVersion = next.tasks?.version || 0;
         taskGeneration = next.taskWriteGeneration || 0;

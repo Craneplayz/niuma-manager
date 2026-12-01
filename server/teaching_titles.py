@@ -1,4 +1,5 @@
 """Optional, account-scoped display titles for already published teaching items."""
+from collections import Counter
 from datetime import date
 import hashlib
 import json
@@ -37,8 +38,66 @@ def initialize(db):
         prompt TEXT NOT NULL, targets TEXT NOT NULL, result TEXT,
         accepted REAL NOT NULL, available REAL NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(user_id,account,digest))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS teaching_title_preferences(
+        user_id TEXT NOT NULL, account TEXT NOT NULL, PRIMARY KEY(user_id,account))""")
     db.execute("""CREATE INDEX IF NOT EXISTS teaching_titles_pending ON teaching_title_jobs(available)
         WHERE result IS NULL""")
+
+
+def enabled(db, uid, account):
+    return db.execute('SELECT 1 FROM teaching_title_preferences WHERE user_id=? AND account=?',
+                      (uid, account)).fetchone() is not None
+
+
+def set_display(db, uid, body, ApiError):
+    if type(body.get('short')) is not bool:
+        raise ApiError(400, '请选择教学网标题的显示方式')
+    db.execute('BEGIN IMMEDIATE')
+    account = submission_runtime.current_account(db, uid)
+    if not account or account != body.get('account') or uid != body.get('owner'):
+        raise ApiError(409, '账号已切换，请重新读取清单')
+    if not body['short']:
+        db.execute('DELETE FROM teaching_title_preferences WHERE user_id=? AND account=?', (uid, account))
+        db.execute('DELETE FROM teaching_title_jobs WHERE user_id=? AND account=? AND result IS NULL', (uid, account))
+        return
+    if not db.execute('INSERT OR IGNORE INTO teaching_title_preferences VALUES(?,?)', (uid, account)).rowcount:
+        return
+    for rid, request in db.execute('SELECT request_id,request FROM teaching_sources WHERE user_id=? AND account=?', (uid, account)):
+        entries = json.loads(request).get('records', [])
+        if len(entries) == 1:
+            existing_title(db, uid, account, rid, entries[0])
+
+
+def display_view(db, uid, tasks):
+    account = submission_runtime.current_account(db, uid)
+    if not account:
+        return None
+    short = enabled(db, uid, account)
+    view = dict(account=account, short=short, titles={})
+    if not short or not tasks:
+        return view
+    proposals = {row['id']: row for row in db.execute("""SELECT c.id,
+        json_extract(c.candidate,'$.title') AS original, json_extract(c.resolution,'$.short_title') AS title
+        FROM recognition_candidates c JOIN teaching_sources s ON s.user_id=c.user_id AND s.request_id=c.request_id
+        LEFT JOIN teaching_submission_sources st ON st.user_id=s.user_id AND st.account=s.account AND st.input_id=s.input_id
+        WHERE c.user_id=? AND s.account=? AND c.state='applied' AND json_extract(c.resolution,'$.short_title') IS NOT NULL
+        AND coalesce(st.review_pending,0)=0 AND coalesce(st.state,'unknown')!='submitted'""", (uid, account))}
+    active = [t for t in tasks if t.get('source') == '教学网' and not t.get('recycleBin')]
+    originals = {(t.get('course'), t.get('title')) for t in active}
+    suggestions = {}
+    groups = Counter()
+    for task in active:
+        history = task.get('recognitionHistory') or []
+        row = proposals.get(history[-1].get('storageId')) if history else None
+        if not row or task.get('title') != row['original'] or task.get('status') in ('completed','cancelled'):
+            continue
+        key = (task.get('course'), row['title'])
+        if key not in originals:
+            suggestions[task['id']] = (key, row['original'])
+            groups[key] += 1
+    view['titles'] = {tid: dict(original=original, title=key[1]) for tid,(key,original) in suggestions.items()
+                      if groups[key] == 1}
+    return view
 
 
 def title_prompt(entry, title):
@@ -57,7 +116,7 @@ def enqueue(db, uid, entry, cid, title):
     if not prompt:
         return
     account = submission_runtime.current_account(db, uid)
-    if not account:
+    if not account or not enabled(db, uid, account):
         return
     payload = json.dumps(prompt, ensure_ascii=False, sort_keys=True)
     digest = hashlib.sha256((POLICY + INSTRUCTIONS + VERIFY + payload).encode()).hexdigest()
@@ -103,10 +162,12 @@ def apply(db, uid, account, cid, original, polished, *, restore=False):
                 or task.get('recycleBin') or task.get('status') in ('cancelled', 'completed')
                 or task.get('title') != original):
             continue
-        if not restore and any(other['id'] != task['id'] and other.get('source') == '教学网'
-               and other.get('course') == task.get('course') and other.get('title') == polished
-               and not other.get('recycleBin') for other in tasks):
-            return False
+        if not restore:
+            if resolution.get('short_title') != polished:
+                resolution['short_title'] = polished
+                db.execute('UPDATE recognition_candidates SET resolution=? WHERE user_id=? AND id=?',
+                           (json.dumps(resolution), uid, cid))
+            return True
         task['title'] = polished
         candidate['title'] = polished
         # Future source updates compare the current title with this source-owned baseline.
@@ -139,7 +200,7 @@ def existing_title(db, uid, account, request_id, entry, *, restore=False):
 
 
 def restore_source_titles(db):
-    if not db.execute("INSERT OR IGNORE INTO teaching_migrations VALUES ('original-platform-title-v2')").rowcount:
+    if not db.execute("INSERT OR IGNORE INTO teaching_migrations VALUES ('teaching-title-display-only-v1')").rowcount:
         return
     # The previous reader's pending requests used a different prompt and output contract.
     db.execute("DELETE FROM teaching_title_jobs WHERE result IS NULL")
@@ -242,10 +303,11 @@ def process_one(path, *, since=0):
         db.executemany("""UPDATE teaching_title_jobs SET available=?,attempts=attempts+1
             WHERE user_id=? AND account=? AND digest=?""", [(lease, uid, account, row['digest']) for row in rows])
         current = submission_runtime.current_account(db, uid)
+        allowed = current == account and enabled(db, uid, account)
     prompts = [json.loads(row['prompt']) for row in rows]
     retry_after = 0
     try:
-        results = polish(prompts) if current == account else [''] * len(rows)
+        results = polish(prompts) if allowed else [''] * len(rows)
     except AgentError as exc:
         retry_after = time.time() + 300
         results = [None if exc.retryable and row['attempts'] < 2 else '' for row in rows]
