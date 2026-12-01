@@ -7,3 +7,5 @@
 5. 在「账号 → 系统通知 → 管理提醒」连接本机并发送测试，按页面显示区分排队、发送、供应商接收及浏览器展示回执。若浏览器已有回执但未看到横幅，检查系统通知、专注模式与后台联网。iOS/iPadOS 16.4+ 请先添加至主屏幕，从主屏幕图标打开后授权。Android 在支持 Web Push 的浏览器里授权即可。
 
 停用时将该环境开关改为 0 并按相同入口重启。部署前备份数据库与对应私钥。旧版忽略新增设备和回执表；回退后恢复时仍需核对原域名、私钥与该环境备份。
+
+Safari / iOS 的 Web Push 要求可见推送。若作业已完成、设备已解绑或账号已换，后台复核会丢弃过时内容；若网络短暂不可用，服务端会在有效期内有限重发同一回执。WebKit 可能因未展示通知撤销权限。此时从系统通知设置重新允许，回到账号面板重新连接并发送测试。[Apple Web Push 说明](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers)

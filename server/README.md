@@ -1,6 +1,7 @@
 ```text
 server/
 ├── push_reminders.py         作业调度、账号设备绑定与展示回执。
+├── test_push_reminders.py    合成账号 HTTP、作业调度、真实加密与权限回归。
 ├── web_push.py               验证订阅与 VAPID 配置，通过浏览器推送商发送加密通知。
 ├── deploy/PUSH.md、.env.push.example  HTTPS、环境独立密钥与测试账号配置。
 ├── task_bulk.py              普通任务与待核对新增候选的原子批量保存、持久撤销及回执。

@@ -19,17 +19,17 @@ export function browserSupport(env = globalThis) {
 
 const stages = {
   queued: '已排队，正在等待发送。', sending: '正在发送至推送服务。', accepted: '推送服务已接收，正在等待本机回执。',
-  displayed: '本机已调用系统通知并确认展示。', failed: '发送失败，请检查网络和本机连接后重试。',
+  displayed: '本机系统已接受提醒。若未看到横幅，请检查系统通知和专注模式。', failed: '发送失败，请检查网络和本机连接后重试。',
   unconfirmed: '推送服务已接收，未收到本机回执。请检查系统通知和勿扰设置，再发送测试。',
 };
 const permissions = { granted: '已允许', denied: '已拒绝', default: '尚未询问', unavailable: '当前不可用' };
 
 export function createPushPanel(host) {
   const esc = host.escapeHtml;
-  let panel, owner, data, registration, subscription, endpointHash, busy, message, failure, revision = 0, timer, lastMarkup;
+  let panel, owner, data, registration, subscription, endpointHash, busy, message, failure, revision = 0, timer, lastMarkup, actionFocus;
   const current = () => Boolean(panel?.isConnected && panel.closest('dialog')?.open && session.user?.id === owner);
-  const button = (action, label, primary = false, device = '') =>
-    `<button type="button" class="btn ${primary ? 'primary' : 'quiet'}" data-account-action="push-${action}" ${device ? `data-device="${esc(device)}"` : ''} ${busy ? 'disabled' : ''}>${label}</button>`;
+  const button = (action, label, primary = false, device = '', accessible = '') =>
+    `<button type="button" class="btn ${primary ? 'primary' : 'quiet'}" data-account-action="push-${action}" ${accessible ? `aria-label="${esc(accessible)}"` : ''} ${device ? `data-device="${esc(device)}"` : ''} ${busy ? 'disabled' : ''}>${label}</button>`;
   function paint() {
     if (!current()) return;
     const support = browserSupport();
@@ -50,17 +50,27 @@ export function createPushPanel(host) {
       ${guidance.length || failure || data && !available && !connected ? button('refresh', '重新检查') : ''}</div>
       <p class="${failure ? 'error' : 'status-note'} push-feedback" role="status">${esc(message || (data?.test ? stages[data.test.state] : '') || (!data && !failure ? '正在检查连接…' : ''))}</p></section>
       <section class="push-devices"><h3>已连接设备${data ? ` <span>${devices.length}</span>` : ''}</h3>
-      ${devices.length ? `<ul>${devices.map(device => `<li><div><strong>${esc(device.label)}</strong><small>${device.current ? '本机 · ' : ''}${esc(new Date(device.boundAt * 1000).toLocaleDateString('zh-CN'))} 连接</small></div>${device.current ? '' : button('remove', '解绑', false, device.id)}</li>`).join('')}</ul>` :
+      ${devices.length ? `<ul>${devices.map(device => `<li><div><strong>${esc(device.label)}</strong><small>${device.current ? '本机 · ' : ''}${esc(new Date(device.boundAt * 1000).toLocaleDateString('zh-CN'))} 连接 · ${esc(device.id.slice(-5))}</small></div>${device.current ? '' : button('remove', '解绑', false, device.id, '解绑 ' + device.label + ' ' + device.id.slice(-5))}</li>`).join('')}</ul>` :
         `<p class="status-note">${data ? '此账号尚未连接设备。' : failure ? '设备列表暂不可用。' : '正在读取设备列表…'}</p>`}</section>`;
     if (markup === lastMarkup) return;
     lastMarkup = markup;
     const focused = panel.contains(document.activeElement) ? document.activeElement : null;
     panel.innerHTML = markup;
-    if (focused?.dataset.accountAction) {
-      const replacement = [...panel.querySelectorAll('button')].find(el =>
-        el.dataset.accountAction === focused.dataset.accountAction && el.dataset.device === focused.dataset.device);
-      replacement?.focus({ preventScroll: true });
+    const restore = focused?.dataset.accountAction ? focused.dataset : actionFocus;
+    if (restore && !busy) {
+      const buttons = [...panel.querySelectorAll('button:not(:disabled)')];
+      const replacement = buttons.find(el => el.dataset.accountAction === restore.accountAction && el.dataset.device === restore.device);
+      (replacement || buttons[0])?.focus({ preventScroll: true });
+      actionFocus = null;
     }
+  }
+  async function browserStep(operation) {
+    let timeout;
+    try {
+      return await Promise.race([operation, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error('浏览器连接推送服务超时，请检查网络后重新检查。')), 12000);
+      })]);
+    } finally { clearTimeout(timeout); }
   }
   async function readSettings() {
     const result = await api('/api/push/settings?owner=' + encodeURIComponent(owner));
@@ -82,13 +92,19 @@ export function createPushPanel(host) {
       if (token !== revision || !current()) return;
       message = '通知权限已撤销，本机已解绑。';
     }
+    paint();
     if (checkBrowser && data.service === 'ready' && !browserSupport().help) {
-      await navigator.serviceWorker.register('/push-worker.js', { scope: '/' });
-      registration = await navigator.serviceWorker.ready;
+      await browserStep(navigator.serviceWorker.register('/push-worker.js', { scope: '/' }));
+      const ready = await browserStep(navigator.serviceWorker.ready);
       if (token !== revision || !current()) return;
-      subscription = await registration.pushManager.getSubscription();
-      endpointHash = subscription ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
-        new TextEncoder().encode(subscription.endpoint))), byte => byte.toString(16).padStart(2, '0')).join('') : null;
+      registration = ready;
+      // WebKit may wait indefinitely for its push daemon before first consent.
+      const sub = Notification.permission === 'granted' ? await browserStep(ready.pushManager.getSubscription()) : null;
+      const hash = sub ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
+        new TextEncoder().encode(sub.endpoint))), byte => byte.toString(16).padStart(2, '0')).join('') : null;
+      if (token !== revision || !current()) return;
+      subscription = sub;
+      endpointHash = hash;
     }
     if (token !== revision || !current()) return;
     paint();
@@ -102,6 +118,8 @@ export function createPushPanel(host) {
     const token = ++revision, same = () => token === revision && current();
     const here = data?.devices.find(item => item.current);
     if (action !== 'poll') {
+      const focused = document.activeElement;
+      actionFocus = panel.contains(focused) && focused.dataset.accountAction ? { ...focused.dataset } : null;
       busy = action;
       message = '';
       failure = false;
@@ -114,14 +132,14 @@ export function createPushPanel(host) {
         if (permission !== 'granted') {
           message = permission === 'denied' ? '浏览器已拒绝本次请求。' : '尚未授权，可再次开启。';
         } else {
-          let sub = await registration.pushManager.getSubscription();
+          let sub = await browserStep(registration.pushManager.getSubscription());
           if (!same()) return;
           if (sub && (!here || applicationKey(sub) !== data.publicKey)) {
-            await sub.unsubscribe();
+            await browserStep(sub.unsubscribe());
             sub = null;
           }
           if (!same()) return;
-          sub ||= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(data.publicKey) });
+          sub ||= await browserStep(registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(data.publicKey) }));
           if (!same()) return;
           await api('/api/push/bind', { owner, label: browserSupport().label, publicKey: data.publicKey, subscription: sub.toJSON() });
           message = '本机已连接，可以发送测试提醒。';
@@ -159,7 +177,7 @@ export function createPushPanel(host) {
     revision++;
     clearTimeout(timer);
     globalThis.window?.removeEventListener?.('focus', onFocus);
-    panel = null;
+    panel = actionFocus = null;
   }
   const onFocus = () => { if (!busy && current()) void run('refresh'); };
   function open() {

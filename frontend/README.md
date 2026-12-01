@@ -48,6 +48,7 @@ HTTPS 和 localhost 的普通任务操作先在浏览器按账号加密暂存，
 frontend/
 ├── public/push-worker.js          在后台复核作业、显示系统通知并回执。
 ├── public/manifest.webmanifest、push-icon-{192,512}.png  主屏幕应用元数据和品牌图标。
+├── tests/system-push.test.js      权限、浏览器设置入口及后台回执去重回归。
 ├── src/system-push.js             账号面板内的权限、设备与测试进度。
 ├── README.md
 ├── CONTRIBUTIONS.md          历史贡献与当前设计来源

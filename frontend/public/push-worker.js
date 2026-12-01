@@ -15,17 +15,39 @@ async function post(path, body) {
   });
 }
 
+// Persist only opaque IDs, across worker restarts, so a lost acknowledgement can
+// be repeated even if the user has already dismissed the system notification.
+async function shownReceipts(id) {
+  const prefix = 'niuma-push-shown-';
+  const day = Math.floor(Date.now() / 86400000);
+  const key = new URL('/.push-receipts/' + id, self.location.origin).href;
+  const names = await caches.keys();
+  let seen = false;
+  for (const name of names.filter(name => name.startsWith(prefix))) {
+    if (name !== prefix + day && name !== prefix + (day - 1)) await caches.delete(name);
+    else if (await (await caches.open(name)).match(key)) seen = true;
+  }
+  return { seen, save: async () => (await caches.open(prefix + day)).put(key, new Response('1')) };
+}
+
 self.addEventListener('push', event => {
   let id;
   try { id = event.data?.json()?.id; } catch { return; }
   if (!receipt(id)) return;
   event.waitUntil(inOrder(async () => {
+    const history = await shownReceipts(id).catch(() => null);
+    const visible = await self.registration.getNotifications?.({ tag: tagPrefix + id }).catch(() => []);
+    if (history?.seen || visible?.length) {
+      await post('receive', { id, stage: 'displayed' });
+      return;
+    }
     const response = await post('receive', { id, stage: 'show' });
     if (response.status !== 200) return;
     const content = await response.json();
     await self.registration.showNotification(content.title, {
       body: content.body, tag: tagPrefix + id, data: { id }, icon: '/push-icon-192.png',
     });
+    await history?.save().catch(() => {});
     await post('receive', { id, stage: 'displayed' });
   }));
 });
@@ -39,7 +61,7 @@ self.addEventListener('notificationclick', event => {
 self.addEventListener('message', event => {
   if (event.data !== 'clear-system-notifications') return;
   event.waitUntil(inOrder(async () => {
-    for (const item of await self.registration.getNotifications()) {
+    for (const item of (await self.registration.getNotifications?.()) || []) {
       if (item.tag.startsWith(tagPrefix)) item.close();
     }
   }));
