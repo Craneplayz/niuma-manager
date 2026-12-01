@@ -403,6 +403,31 @@ class TeachingIntegrationTests(unittest.TestCase):
         self.assertEqual(status,200,result)
         return result
 
+    def test_native_repeat_never_creates_model_experiment_results(self):
+        import os
+        import recognition
+        from server import operations
+        capture = json.loads((Path(__file__).resolve().parents[1] /
+                              'contracts/examples/teaching-platform-native.json').read_text())
+        config = dict(NIUMA_EXPERIMENT_ID='test-native-no-model', NIUMA_EXPERIMENT_SALT='test'*10,
+                      NIUMA_EXPERIMENT_B_MODEL='google/gemini-3.1-flash-lite',
+                      NIUMA_EXPERIMENT_B_ENDPOINT='https://api.modelink.ai/v1',
+                      NIUMA_EXPERIMENT_B_KEY='synthetic-b', NIUMA_EXPERIMENT_ACCOUNTS=self.uid)
+        with patch.dict(os.environ, config), \
+                patch.object(recognition._ACTIVE, 'acquire', side_effect=AssertionError('native path must not use model admission')), \
+                patch.object(teaching, 'live_options', side_effect=AssertionError('native path must not load a model')):
+            view, = self.sync_native(capture)['requests']
+            status, batches = self.call('/recognition/retry', dict(contract_version=teaching.RUN, request_id=view['request_id']))
+            self.assertEqual(status, 200, batches)
+            saved = self.call('/workspace')[1]['tasks']
+            self.assertEqual(len(saved['value']), 1)
+            for _ in range(2):
+                self.assertEqual(self.sync_native(capture)['requests'], [])
+                self.assertEqual(self.call('/workspace')[1]['tasks'], saved)
+                self.assertEqual(self.call('/usage/model-experiment')[1]['results'], [])
+            with operations.connection(app.DB) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM model_exposures').fetchone()[0], 0)
+
     def test_native_assignment_displays_shared_teacher_text_once_and_keeps_raw_evidence(self):
         fixture = Path(__file__).resolve().parents[1] / 'contracts/examples/teaching-platform-native.json'
         request = json.loads(fixture.read_text())['request']

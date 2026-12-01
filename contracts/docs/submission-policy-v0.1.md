@@ -10,6 +10,8 @@ contracts/examples/submission-policy-v01-cases.json # 首次提交、多行动�
 contracts/tests/test_submission_policy.py          # 来源、关联、保留决定和迟到观察反例
 ```
 
+教学网识别在写入清单的同一事务中检查当前账号的作业状态。平台已提交，或提交状态发生变化且尚未确认时，自动识别只保留来源和识别记录。后续同步、重试和启动迁移均不能据此新增未完成待办。
+
 ## 服务端观察对象
 
 `contract_version="submission-policy/0.1"` 的 observation 由服务端从当前账号受控采集记录及已有永久行动映射构造；它不是模型输入，也不是任意导入 JSON 的自动完成 API，不改动 #127 已有 v0.2 hints。

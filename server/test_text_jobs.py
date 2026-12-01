@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -16,10 +17,25 @@ from urllib.request import Request, urlopen
 import app
 import recognition
 import text_jobs
+from server import model_experiment, operations
 
 FIXTURE = json.loads((Path(__file__).resolve().parents[1]/'contracts/text-to-app/text-contract-v0.2.json').read_text())
 CONTRACTS = Path(__file__).resolve().parents[1]/'contracts'
 SCHEMA = Draft202012Validator(json.loads((CONTRACTS/'schemas/text-import-jobs-v0.1.schema.json').read_text()),format_checker=FormatChecker())
+
+
+class ObservedSyntheticDraftClient:
+    def __init__(self, context):
+        self.context = context
+
+    def generate(self, instructions, record_json, settings, attempt):
+        record = json.loads(record_json)
+        with operations.scope(**self.context):
+            operations.emit('model_call')
+        reference = dict(span_id=next(iter(record['evidence_catalog'])))
+        return json.dumps(dict(tasks=[dict(title='交合成报告', description='', prerequisites=[],
+            notice_type='create', target=None, course=None, evidence=[reference], times=[], review_reasons=[],
+            relevance=dict(state='current', reason='当前明确行动', evidence=[]))]))
 
 
 class TextJobsTests(unittest.TestCase):
@@ -277,6 +293,103 @@ class TextJobsTests(unittest.TestCase):
         text_jobs.wait_for_jobs(app.DB)
         self.assertEqual(self.calls,1)
 
+    def test_experiment_scores_only_after_text_job_commits(self):
+        def recognize(request, error, *, on_admitted):
+            on_admitted()
+            model_experiment.options(dict(provider='qiniu',key='synthetic-a',model='synthetic-a',
+                                          endpoint='https://api.qnaigc.com/v1'))
+            operations.emit('model_call')
+            self.started.set()
+            self.assertTrue(self.release.wait(10))
+            return self.outcome(request,task=True)
+
+        config = dict(NIUMA_EXPERIMENT_ID='test-text-job', NIUMA_EXPERIMENT_SALT='test'*10,
+                      NIUMA_EXPERIMENT_B_MODEL='google/gemini-3.1-flash-lite',
+                      NIUMA_EXPERIMENT_B_ENDPOINT='https://api.modelink.ai/v1',
+                      NIUMA_EXPERIMENT_B_KEY='synthetic-b', NIUMA_EXPERIMENT_ACCOUNTS='A')
+        with patch.dict(os.environ,config), patch.object(recognition,'recognize',recognize):
+            self.assertEqual(self.call(body=self.request)[0],200)
+            self.assertTrue(self.started.wait(3))
+            self.assertEqual(self.call('/usage/model-experiment')[1]['results'],[])
+            self.release.set()
+            text_jobs.wait_for_jobs(app.DB)
+            self.assertEqual(self.job()['state'],'success')
+            self.assertEqual(len(self.call('/recognition/batches')[1][0]['items']),1)
+            result, = self.call('/usage/model-experiment')[1]['results']
+            self.assertEqual((result['module'],result['ordinal']),('text',1))
+            self.assertEqual(self.call('/usage/model-experiment',{'id':result['id'],'score':4})[0],200)
+
+    def test_experiment_records_actual_admitted_text_pipeline(self):
+        config = dict(NIUMA_EXPERIMENT_ID='test-admitted-text', NIUMA_EXPERIMENT_SALT='test'*10,
+                      NIUMA_EXPERIMENT_B_MODEL='google/gemini-3.1-flash-lite',
+                      NIUMA_EXPERIMENT_B_ENDPOINT='https://api.modelink.ai/v1',
+                      NIUMA_EXPERIMENT_B_KEY='synthetic-b', NIUMA_EXPERIMENT_ACCOUNTS='A', TEXT_HARNESS_URL='')
+        request = copy.deepcopy(self.request)
+        request['request_id'] = 'quick-add:experiment-admitted'
+        request['records'][0].update(text='交合成报告', published_at=dict(value=None, precision='unknown', basis='unknown'))
+        options = dict(provider='qiniu', key='synthetic-a', model='synthetic-a', endpoint='https://api.qnaigc.com/v1')
+        with patch.dict(os.environ, config), patch.object(recognition, 'live_options', return_value=options), \
+                patch.object(recognition, 'make_client', side_effect=lambda _: ObservedSyntheticDraftClient(operations.captured())):
+            self.assertEqual(self.call(body=request)[0], 200)
+            text_jobs.wait_for_jobs(app.DB)
+            self.assertEqual(self.job()['state'], 'success', self.job())
+            self.assertEqual(len(self.call('/workspace')[1]['tasks']['value']), 1)
+            result, = self.call('/usage/model-experiment')[1]['results']
+            self.assertEqual((result['module'], result['status'], result['ordinal']), ('text', 'success', 1))
+            self.assertEqual(self.call(body=request)[0], 200)
+            text_jobs.wait_for_jobs(app.DB)
+            self.assertEqual(len(self.call('/usage/model-experiment')[1]['results']), 1)
+
+    def test_experiment_excludes_failed_invalid_and_rolled_back_text_results(self):
+        config = dict(NIUMA_EXPERIMENT_ID='test-text-rejection', NIUMA_EXPERIMENT_SALT='test'*10,
+                      NIUMA_EXPERIMENT_B_MODEL='google/gemini-3.1-flash-lite',
+                      NIUMA_EXPERIMENT_B_ENDPOINT='https://api.modelink.ai/v1',
+                      NIUMA_EXPERIMENT_B_KEY='synthetic-b', NIUMA_EXPERIMENT_ACCOUNTS='A')
+        with patch.dict(os.environ, config):
+            accepted = None
+            for mode in ('success', 'invalid', 'failed', 'rollback'):
+                with self.subTest(mode=mode):
+                    request = copy.deepcopy(self.request)
+                    request['request_id'] = 'quick-add:experiment-' + mode
+                    before = self.call('/workspace')[1].get('tasks', dict(value=[]))
+                    def recognize(current, error, *, on_admitted):
+                        on_admitted()
+                        model_experiment.options(dict(provider='qiniu', key='synthetic-a', model='synthetic-a',
+                                                      endpoint='https://api.qnaigc.com/v1'))
+                        operations.emit('model_call')
+                        if mode == 'failed':
+                            raise error(502, '合成模型失败')
+                        result = self.outcome(current, task=True)
+                        if mode == 'invalid':
+                            result['tasks'][0]['title'] = ''
+                        return result
+                    with patch.object(recognition, 'recognize', recognize):
+                        if mode == 'rollback':
+                            with patch.object(recognition, 'publish_results', side_effect=app.ApiError(409, '合成持久化冲突')):
+                                self.assertEqual(self.call(body=request)[0], 200)
+                                text_jobs.wait_for_jobs(app.DB)
+                        else:
+                            self.assertEqual(self.call(body=request)[0], 200)
+                            text_jobs.wait_for_jobs(app.DB)
+                    job = next(item for item in self.call()[1]['jobs'] if item['request_id'] == request['request_id'])
+                    results = self.call('/usage/model-experiment')[1]['results']
+                    if mode == 'success':
+                        self.assertEqual(job['state'], 'success')
+                        self.assertEqual(len(results), 1)
+                        accepted = results[0]['id']
+                        self.assertEqual(self.call(body=request)[0], 200)
+                        text_jobs.wait_for_jobs(app.DB)
+                        self.assertEqual([item['id'] for item in self.call('/usage/model-experiment')[1]['results']], [accepted])
+                    else:
+                        self.assertEqual(job['state'], 'failed')
+                        self.assertEqual(self.call('/workspace')[1].get('tasks', dict(value=[])), before)
+                        self.assertEqual([item['id'] for item in results], [accepted])
+            with operations.connection(app.DB) as db:
+                rejected = [row[0] for row in db.execute('SELECT id FROM model_exposures WHERE ordinal IS NULL')]
+            self.assertEqual(len(rejected), 3)
+            for receipt in rejected:
+                self.assertEqual(self.call('/usage/model-experiment', dict(id=receipt, score=4))[0], 404)
+
     def test_stop_rejects_late_results_and_stale_retry_is_idempotent(self):
         with patch.object(recognition,'recognize',self.recognize):
             self.call(body=self.request); self.assertTrue(self.started.wait(3))
@@ -406,6 +519,22 @@ class TextJobsTests(unittest.TestCase):
         queue.release()
         self.assertTrue(all(j['state'] == 'stopped' for j in self.call()[1]['jobs']))
         self.assertEqual(self.call('/recognition/batches')[1],[])
+
+    def test_dispatch_retries_database_lock_without_another_submission(self):
+        with app.connection() as db:
+            text_jobs.create(db, 'A', self.request, app.ApiError)
+        with patch.object(recognition, 'recognize', self.recognize):
+            with text_jobs.connection(app.DB) as db:
+                db.execute('PRAGMA journal_mode=DELETE')
+                db.execute('BEGIN EXCLUSIVE')
+                text_jobs.dispatch(app.DB, app.ApiError)
+                text_jobs.dispatch(app.DB, app.ApiError)
+                self.assertFalse(self.started.is_set())
+            self.assertTrue(self.started.wait(5))
+            self.release.set()
+            text_jobs.wait_for_jobs(app.DB)
+        self.assertEqual(self.job()['state'], 'success')
+        self.assertEqual(self.calls, 1)
 
     def test_full_windows_accept_fifo_backlog_and_publish_independent_results(self):
         from queue import Queue
