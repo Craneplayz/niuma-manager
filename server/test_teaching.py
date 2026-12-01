@@ -342,9 +342,10 @@ class TeachingIntegrationTests(unittest.TestCase):
         item=self.run_request(result['requests'][0])['items'][0]
         self.assertTrue(item['candidate']['needs_review'])
         self.assertIn('尚未明确对应哪些行动',' '.join(item['candidate']['review_reasons']))
-        self.assertEqual(item['state'], 'applied')
+        self.assertEqual(item['state'], 'pending')
         self.assertEqual(self.sync_native(capture)['requests'],[])
-        self.assertEqual(self.call('/workspace')[1]['tasks']['value'][0]['status'],'not_started')
+        app.initialize(recover=False)
+        self.assertFalse(self.call('/workspace')[1].get('tasks', {}).get('value'))
 
     def test_native_submitted_assignment_filtered_without_cross_source_matching(self):
         capture=self.native_capture('submitted')
@@ -418,7 +419,7 @@ class TeachingIntegrationTests(unittest.TestCase):
         batch=self.run_request(self.sync_native(capture)['requests'][0])
         by_title={i['candidate']['title']:i for i in batch['items']}
         self.assertEqual(by_title['提交第二次作业']['state'],'ignored')
-        self.assertEqual(by_title['阅读补充材料']['state'],'applied')
+        self.assertEqual(by_title['阅读补充材料']['state'],'pending')
         self.assertFalse(by_title['阅读补充材料']['candidate']['needs_review'])
 
     def test_recognized_native_assignment_completes_when_later_submitted(self):
@@ -586,10 +587,13 @@ class TeachingIntegrationTests(unittest.TestCase):
                 self.assertEqual(self.call('/recognition/retry',dict(contract_version=teaching.RUN,request_id=rid))[0],409)
             model.assert_not_called()
             current=self.call('/recognition/batches')[1][0]['items']
-            self.assertEqual([(i['id'],i['state'],i['version']) for i in current],[(i['id'],'applied',2) for i in items])
+            self.assertEqual({i['id'] for i in current},{i['id'] for i in items})
             self.assertTrue(all('来源核对状态尚未明确解除' in ' '.join(i['candidate']['review_reasons']) for i in current))
-            for item in current:
-                self.assertEqual(self.call('/recognition/candidates/'+item['id']+'/resolve',dict(action='create',auto_apply=True,version=1))[0],200)
+            app.initialize(recover=False)
+            self.assertFalse(self.call('/workspace')[1].get('tasks', {}).get('value'))
+            for item in self.call('/recognition/batches')[1][0]['items']:
+                self.assertEqual(item['state'], 'ignored')
+                self.assertEqual(self.call('/recognition/candidates/'+item['id']+'/resolve',dict(action='create',auto_apply=True,version=1))[0],409)
         with app.connection() as db:
             self.assertEqual(db.execute('SELECT review_pending FROM teaching_submission_sources').fetchone()[0],1)
 
@@ -599,8 +603,10 @@ class TeachingIntegrationTests(unittest.TestCase):
         capture=self.native_capture('unknown','2026-10-10T11:00:00+08:00');capture['assignment']=None
         self.assertEqual(self.sync_native(capture)['requests'],[])
         item=self.call('/recognition/batches')[1][0]['items'][0]
-        self.assertEqual(item['state'],'applied')
+        self.assertEqual(item['state'],'pending')
         self.assertTrue(item['candidate']['needs_review'])
+        app.initialize(recover=False)
+        self.assertFalse(self.call('/workspace')[1].get('tasks', {}).get('value'))
         with app.connection() as db:
             row=db.execute('SELECT state,review_pending FROM teaching_submission_sources').fetchone()
             self.assertEqual(tuple(row),('unknown',1))

@@ -387,6 +387,11 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
     """Materialize new items in the recognition transaction, preserving prior decisions."""
     if request.get('contract_version') == '0.4':
         import teaching
+        state = teaching.submission.for_request(db, uid, request['request_id'])
+        # An explicit user reopen is a user decision. Background writes and startup
+        # migrations must respect the live submission latch in this transaction.
+        if candidate_id is None and state and (state['review_pending'] or state['state'] == 'submitted'):
+            return set()
         request = teaching.request_view(request)
     records = {r['input_id']: r for r in request['records']}
     rows = db.execute("""SELECT id,version,candidate FROM recognition_candidates
