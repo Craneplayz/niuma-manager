@@ -15,6 +15,7 @@ from datetime import date, datetime, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
+from server import operations
 from icalendar import Calendar, Event
 from icalendar.parser.ical.component import ComponentIcalParser
 
@@ -158,7 +159,7 @@ def route(handler, db, uid, path, body, origins, error):
 def raw(handler, status, data=b'', mime=None, headers=None):
     handler.ops_status = status
     if status >= 400:
-        handler.ops_code = f'http_{status}'
+        handler.ops_code = operations.http_code(status)
     handler.send_response(status)
     handler.send_header('Cache-Control', 'private, no-store')
     handler.send_header('Referrer-Policy', 'no-referrer')
