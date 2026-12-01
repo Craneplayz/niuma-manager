@@ -160,6 +160,17 @@ class PushTests(unittest.TestCase):
         self.assertEqual(end-start,15*3600)
         self.assertEqual(identity,'2026-12-04')
 
+    def test_date_only_provider_envelope_survives_a_morning_offline(self):
+        morning = datetime(2026, 12, 4, 9, tzinfo=push.TZ)
+        self.set_tasks([dict(id='today', title='Date-only homework', due={'date':'2026-12-04'}, status='not_started')])
+        push.schedule(app.DB,self.config,morning.timestamp())
+        with patch.object(web_push,'send',return_value=201) as send:
+            push.deliver_one(app.DB,self.config,morning.timestamp())
+        self.assertEqual(send.call_args.args[2], 15 * 3600)
+        ticket = send.call_args.args[1]
+        with patch.object(push.time,'time',return_value=morning.timestamp()+2*3600):
+            self.assertEqual(self.receive(ticket)[0],200)
+
     def test_retry_after_acceptance_until_receipt_or_budget(self):
         ticket = self.sample()
         now = time.time()

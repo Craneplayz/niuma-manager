@@ -356,7 +356,7 @@ def deliver_one(path, config, now):
         db.execute('UPDATE push_deliveries SET state=?,attempts=attempts+1,next_try=? WHERE id=?',
                    (sending_state, now + 60, row['id']))
     # Network I/O never holds the workspace write lock. Only the opaque ticket leaves this process.
-    status = web_push.send(json.loads(row['subscription']), row['id'], max(1, min(3600, int(row['expires']-now))), config)
+    status = web_push.send(json.loads(row['subscription']), row['id'], max(1, int(row['expires'] - now)), config)
     with connection(path) as db:
         db.execute('BEGIN IMMEDIATE')
         device = db.execute('SELECT * FROM push_devices WHERE id=?', (row['device_id'],)).fetchone()
