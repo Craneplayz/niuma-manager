@@ -362,6 +362,22 @@ class TextJobsTests(unittest.TestCase):
         self.assertTrue(all(j['state'] == 'stopped' for j in self.call()[1]['jobs']))
         self.assertEqual(self.call('/recognition/batches')[1],[])
 
+    def test_dispatch_retries_database_lock_without_another_submission(self):
+        with app.connection() as db:
+            text_jobs.create(db, 'A', self.request, app.ApiError)
+        with patch.object(recognition, 'recognize', self.recognize):
+            with text_jobs.connection(app.DB) as db:
+                db.execute('PRAGMA journal_mode=DELETE')
+                db.execute('BEGIN EXCLUSIVE')
+                text_jobs.dispatch(app.DB, app.ApiError)
+                text_jobs.dispatch(app.DB, app.ApiError)
+                self.assertFalse(self.started.is_set())
+            self.assertTrue(self.started.wait(5))
+            self.release.set()
+            text_jobs.wait_for_jobs(app.DB)
+        self.assertEqual(self.job()['state'], 'success')
+        self.assertEqual(self.calls, 1)
+
     def test_full_windows_accept_fifo_backlog_and_publish_independent_results(self):
         from queue import Queue
         claimed = Queue()

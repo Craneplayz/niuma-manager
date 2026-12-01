@@ -18,6 +18,7 @@ from server.model_queue import CONCURRENCY, cancel_if
 ACTIVE = ('queued', 'recognizing')
 _lock = threading.Lock()
 _workers = {}
+_dispatch_retries = {}
 
 
 def stamp():
@@ -25,8 +26,8 @@ def stamp():
 
 
 @contextmanager
-def connection(path):
-    db = sqlite3.connect(path, timeout=20, factory=operations.TimedConnection)
+def connection(path, *, timeout=20):
+    db = sqlite3.connect(path, timeout=timeout, factory=operations.TimedConnection)
     db.row_factory = sqlite3.Row
     try:
         with db: yield db
@@ -169,11 +170,32 @@ def dispatch(path, ApiError):
 
 
 def fill_windows(path, ApiError):
+    # Submission, recovery and a finishing worker all enter under _lock.
+    if str(path) in _dispatch_retries:
+        return
+    try:
+        start_waiting_jobs(path, ApiError)
+    except sqlite3.OperationalError as error:
+        if getattr(error, 'sqlite_errorcode', 0) & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
+
+        def retry():
+            with _lock:
+                del _dispatch_retries[str(path)]
+                fill_windows(path, ApiError)
+
+        timer = threading.Timer(0.5, retry)
+        timer.daemon = True
+        _dispatch_retries[str(path)] = timer
+        timer.start()
+
+
+def start_waiting_jobs(path, ApiError):
     # Called under _lock. A worker waiting for shared model admission still has
     # state queued, so skip its exact attempt when selecting the next jobs.
     if len(_workers) >= CONCURRENCY:
         return
-    with connection(path) as db:
+    with connection(path, timeout=0) as db:
         rows = db.execute("""SELECT user_id, request_id, attempt, instance_id FROM text_import_jobs
                              WHERE state='queued' ORDER BY updated_at, rowid LIMIT ?""",
                           (CONCURRENCY,)).fetchall()
@@ -209,7 +231,10 @@ def run_job(path, key, ApiError):
 def wait_for_jobs(path, timeout=30):
     deadline = time.monotonic()+timeout
     while time.monotonic() < deadline:
-        with _lock: workers = [t for key,t in _workers.items() if key[0] == str(path)]
+        with _lock:
+            workers = [t for key,t in _workers.items() if key[0] == str(path)]
+            if str(path) in _dispatch_retries:
+                workers.append(_dispatch_retries[str(path)])
         if not workers: return
         for worker in workers: worker.join(.05)
     raise TimeoutError('text import workers still running')
