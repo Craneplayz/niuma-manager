@@ -49,6 +49,7 @@ async function main() {
   async function shot(p, name) {
     if (!screenshotDir) return;
     await fs.mkdir(screenshotDir,{recursive:true});
+    await expect(p.locator("#toast")).not.toHaveClass(/visible/, {timeout:8000});
     await p.screenshot({path:path.join(screenshotDir,name+".png"),animations:"disabled"});
   }
   const config = path.join(run,"config");
@@ -137,6 +138,7 @@ async function main() {
     const row=page.locator(".phone-key").filter({hasText:username.slice(-4)});
     await by(row,"撤销").click();
     await by(row,"确认撤销").click();
+    await expect(row).toHaveCount(0);
     const stale=await page.request.fetch(server,{method:"PROPFIND",headers:{Authorization:"Basic "+Buffer.from(username+":"+password).toString("base64")}});
     assert.equal(stale.status(),401);
     console.log("PASS real login, add/edit task, device handoff, vdirsyncer discovery/site→client/client→site, status, profile, feed, export and revocation");

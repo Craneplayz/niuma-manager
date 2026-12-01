@@ -33,3 +33,5 @@
   .phone-intro { flex-wrap: wrap; }
   .phone-intro > .btn { display: none; }
 }
+
+.phone-key .phone-error { flex-basis: 100%; margin: 0; }

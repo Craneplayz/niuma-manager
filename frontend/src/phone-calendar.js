@@ -1,6 +1,6 @@
 export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const base = "/api/phone-calendar", esc = host.escapeHtml;
-  let serial = 0, state = null, fresh = null, busy = false, error = "", confirm = "", qr = false, platform = "";
+  let serial = 0, state = null, fresh = null, busy = false, error = "", errorAt = "", stale = false, confirm = "", qr = false, platform = "";
   const same = (attempt, epoch) => attempt === serial && epoch === accountVersion() && host.isDialogOpen("[data-phone-calendar]");
   const owned = path => path + "?owner=" + encodeURIComponent(session.user.id);
   const when = value => new Date(value * 1000).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
@@ -9,13 +9,17 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     serial++;
     state = fresh = null;
     busy = qr = false;
-    confirm = error = "";
+    stale = false;
+    confirm = error = errorAt = "";
   }
   function button(action, label, style = "", extra = "") {
     return `<button type="button" class="btn ${style}" data-account-action="phone-${action}" ${extra} ${busy ? "disabled" : ""}>${label}</button>`;
   }
   function field(key, label, value) {
     return `<div class="phone-field"><label>${label}<input readonly ${key === "password" ? 'type="password" autocomplete="off"' : ''} data-phone-value="${key}" value="${esc(value)}"></label>${button("copy", "复制", "quiet", `data-field="${key}" aria-label="复制${label}"`)}</div>`;
+  }
+  function feedback(region) {
+    return error && errorAt === region ? `<p class="error phone-error" role="alert">${esc(error)}</p>` : "";
   }
   function steps() {
     if (platform === "apple") return "用 Safari 下载配置描述文件，然后在系统设置中打开「已下载描述文件」。安装时粘贴日历专用密码。";
@@ -38,7 +42,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     }
     return `<section class="phone-section"><h3>双向连接</h3><p>本站改期会同步到日历。在日历里移动作业的开始时间，也会更新本站截止时间。</p>
       <div class="phone-platform" role="group" aria-label="选择设备">${tabs}</div>
-      <p class="phone-instruction">${steps()}</p>${body}</section>`;
+      <p class="phone-instruction">${steps()}</p>${body}${feedback("dav")}</section>`;
   }
   function alternatives() {
     let feed = button("feed","创建只读订阅","", state?.secure ? "" : "disabled");
@@ -47,14 +51,14 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       feed = `<a class="btn primary" href="${esc(webcal)}">在日历中订阅</a>${field("url","订阅地址",fresh.url)}<p class="status-note">若系统无法打开安全订阅链接，请复制地址，在日历中选择「从网址订阅」。持有链接即可读取作业。</p>`;
     }
     return `<details data-phone-fold="alternatives" class="phone-disclosure"><summary>只读订阅或一次导入</summary>
-      <p>没有 CalDAV 入口时，可订阅本站更新。手机端修改不会回写，刷新间隔由日历应用决定。</p>${feed}
+      <p>没有 CalDAV 入口时，可订阅本站更新。手机端修改不会回写，刷新间隔由日历应用决定。</p>${feed}${feedback("feed")}
       <div class="phone-download"><a class="btn" href="${esc(owned(base + "/export.ics"))}" download="assignments.ics">下载 .ics 文件</a><small>仅导入当前作业。部分客户端重复导入会产生副本。</small></div></details>`;
   }
   function connections() {
     if (!state?.connections.length) return "";
-    return `<section class="phone-connections"><div class="phone-row"><h3>已有连接</h3>${button("refresh","刷新状态","quiet")}</div>
+    return `<section class="phone-connections"><div class="phone-row"><h3>已有连接</h3>${button("refresh","刷新状态","quiet")}</div>${feedback("list")}
       ${state.connections.map(key => `<div class="phone-key"><div><strong>${key.kind === "dav" ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : "尚未被日历读取"} · 创建于 ${when(key.created)}</small></div>
-      ${confirm === key.id ? `<div>${button("remove","确认撤销","",`data-key="${esc(key.id)}"`)}${button("cancel","取消","quiet",`data-key="${esc(key.id)}"`)}</div>` : button("confirm","撤销","quiet",`data-key="${esc(key.id)}"`)}</div>`).join("")}
+      ${confirm === key.id ? `<div>${button("remove","确认撤销","",`data-key="${esc(key.id)}"`)}${button("cancel","取消","quiet",`data-key="${esc(key.id)}"`)}</div>` : button("confirm","撤销","quiet",`data-key="${esc(key.id)}"`)}${feedback(key.id)}</div>`).join("")}
       ${confirm ? '<p class="status-note">此连接将停止同步。设备上已下载的作业可能仍然可见。</p>' : ""}</section>`;
   }
   function handoff() {
@@ -75,13 +79,13 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   function paint(focus = focusKey(document.activeElement), openFold) {
     const previous = document.querySelector("[data-phone-calendar]");
     const folds = new Map(Array.from(previous?.querySelectorAll("[data-phone-fold]") || [], el => [el.dataset.phoneFold,el.open]));
-    const errorText = error ? `<p class="error" role="alert">${esc(error)}</p>` : "";
-    host.openDialog(`<div class="phone-calendar" data-phone-calendar><header class="dialog-header"><h2>手机日历</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon("close")}</button></header>
+    const errorText = feedback("panel");
+    host.openDialog(`<div class="phone-calendar" data-phone-calendar><header class="dialog-header"><h2 tabindex="-1">手机日历</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon("close")}</button></header>
       <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步有截止时间的待办作业</small></div>${button("qr","手机扫码设置","quiet")}</div>${handoff()}
       ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}${connectionForm()}${alternatives()}${connections()}
         <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>仅发布标题和截止时间。全天作业保留日期，有时刻的作业按北京时间换算。完成、撤销或移入回收站后，下次同步会移除。通知和无日期事项不进入日历。</p>
         <p>请在本站新增、改名或删除作业；日历端删除会被拒绝。只写回开始日期或时刻，时长、备注和提醒不写入本站。遇到版本冲突，请先重新同步再改期。</p></details>`
-        : busy ? '<p class="status-note" role="status">正在读取日历连接…</p>' : button("refresh","重新读取")}
+        : busy ? '<p class="status-note" role="status">正在读取日历连接…</p>' : stale ? button("reload","刷新页面") : button("refresh","重新读取")}
       <span data-phone-status class="status-note" role="status"></span></div>`);
     const panel = document.querySelector("[data-phone-calendar]");
     for (const details of panel.querySelectorAll("[data-phone-fold]")) {
@@ -93,7 +97,9 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         Array.from(panel.querySelectorAll("button:not(:disabled)")).find(el => el.dataset.accountAction === focus.action &&
           (!focus.platform || el.dataset.platform === focus.platform) && (!focus.key || el.dataset.key === focus.key) &&
           (!focus.field || el.dataset.field === focus.field));
-      control?.focus({preventScroll:true});
+      (control || panel.querySelector("h2")).focus({preventScroll:true});
+    } else if (!panel.contains(document.activeElement)) {
+      panel.querySelector("h2").focus({preventScroll:true});
     }
     const canvas = document.querySelector("[data-phone-qr]");
     if (canvas) {
@@ -109,7 +115,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     const attempt = ++serial, epoch = accountVersion();
     const previousFocus = focusKey(document.activeElement);
     busy = true;
-    error = "";
+    error = errorAt = "";
     paint();
     try {
       if (action === "refresh") {
@@ -136,9 +142,11 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       if (same(attempt,epoch)) {
         if (e.status === 401 || e.status === 409 && e.message.includes("账号")) {
           fresh = state = null;
+          stale = true;
           confirm = "";
         }
         error = e.message || "连接失败，请重试。";
+        errorAt = !state ? "panel" : action === "remove" ? key : action === "refresh" ? "list" : action;
       }
     } finally {
       if (same(attempt,epoch)) {
@@ -160,6 +168,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   async function click(buttonEl) {
     const action = buttonEl.dataset.accountAction.slice("phone-".length);
     if (action === "open") return open();
+    if (action === "reload") return location.reload();
     if (busy) return;
     if (action === "copy") {
       const input = document.querySelector(`[data-phone-value="${buttonEl.dataset.field}"]`);

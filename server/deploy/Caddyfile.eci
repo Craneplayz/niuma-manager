@@ -38,6 +38,8 @@
 # Only publish this ingress on host loopback, for an HTTPS-enforcing tunnel.
 :1333 {
     @cleartext not header X-Forwarded-Proto https
-    respond @cleartext 403
-    import niuma_http_origin https
+    route {
+        respond @cleartext 403
+        import niuma_http_origin https
+    }
 }
