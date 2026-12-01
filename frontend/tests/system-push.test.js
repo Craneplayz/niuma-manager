@@ -51,6 +51,7 @@ test('a real initial focus outside the panel renders shared settings; pre-consen
   assert.equal(path, '/api/push/settings?owner=' + settings.owner);
   assert.match(panel.innerHTML, /开启本机提醒/);
   assert.match(panel.innerHTML, /此账号尚未连接设备/);
+  assert.match(panel.innerHTML, /尚未决定/);
   assert.equal(subscriptionReads, 0);
 });
 

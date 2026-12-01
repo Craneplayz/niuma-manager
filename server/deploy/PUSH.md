@@ -8,4 +8,4 @@
 
 停用时将该环境开关改为 0 并按相同入口重启。部署前备份数据库与对应私钥。旧版忽略新增设备和回执表；回退后恢复时仍需核对原域名、私钥与该环境备份。
 
-Safari / iOS 的 Web Push 要求可见推送。若作业已完成、设备已解绑或账号已换，后台复核会丢弃过时内容；若网络短暂不可用，服务端会在有效期内有限重发同一回执。WebKit 可能因未展示通知撤销权限。此时从系统通知设置重新允许，回到账号面板重新连接并发送测试。[Apple Web Push 说明](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers)
+Safari / iOS 的 Web Push 要求可见推送。若作业已完成、设备已解绑或账号已换，后台复核会丢弃过时内容；若网络短暂不可用，服务端会在有效期内有限重发同一回执。WebKit 可能因未展示通知撤销权限。Chromium 也可能自行显示通用后台更新提示。这些情况下后台不会披露旧账号或旧任务的正文。权限被撤销时，从系统通知设置重新允许，回到账号面板重新连接并发送测试。[Apple Web Push 说明](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers)

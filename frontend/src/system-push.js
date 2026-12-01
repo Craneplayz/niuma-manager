@@ -22,7 +22,7 @@ const stages = {
   displayed: '本机系统已接受提醒。若未看到横幅，请检查系统通知和专注模式。', failed: '发送失败，请检查网络和本机连接后重试。',
   unconfirmed: '推送服务已接收，未收到本机回执。请检查系统通知和勿扰设置，再发送测试。',
 };
-const permissions = { granted: '已允许', denied: '已拒绝', default: '尚未询问', unavailable: '当前不可用' };
+const permissions = { granted: '已允许', denied: '已拒绝', default: '尚未决定', unavailable: '当前不可用' };
 
 export function createPushPanel(host) {
   const esc = host.escapeHtml;
@@ -34,8 +34,9 @@ export function createPushPanel(host) {
     if (!current()) return;
     const support = browserSupport();
     const here = data?.devices.find(item => item.current);
+    const localKey = applicationKey(subscription);
     const connected = here && subscription && support.permission === 'granted' && data.service === 'ready' &&
-      applicationKey(subscription) === data.publicKey && here.endpointHash === endpointHash;
+      (!localKey || localKey === data.publicKey) && here.endpointHash === endpointHash;
     const available = data?.service === 'ready' && !support.help && registration;
     const guidance = [support.help, data?.service === 'unconfigured' ? '本站尚未配置推送服务，请联系管理员启用。' :
       data?.service === 'test_account_required' ? '此测试环境只对指定账号发送提醒，请联系测试负责人开通。' : ''].filter(Boolean);
