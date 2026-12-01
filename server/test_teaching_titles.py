@@ -158,7 +158,7 @@ class TeachingTitleTests(unittest.TestCase):
         with patch.object(titles,'live_options',return_value=dict(provider='qiniu',key='dummy',model='flash',endpoint='https://api.qnaigc.com/v1')), \
              patch.object(titles.operations,'observe_chat') as chat:
             for parts, expected in [(['新编标题'], ''), (['期中考试取消'], '期中考试取消'), ([], '')]:
-                chat.return_value.complete_json.return_value=json.dumps(dict(items=[dict(id=0,activity=parts[0] if parts else '',sequence='',topic='',qualifier='')]))
+                chat.return_value.complete_json.return_value=json.dumps(dict(items=[dict(id=0, edit='clarify', parts=parts)]))
                 self.assertEqual(titles.polish([prompt]),[expected])
             chat.return_value.complete_json.return_value=json.dumps(dict(items=[dict(id=1,parts=[]),dict(id=1,parts=[])]))
             self.assertEqual(titles.polish([prompt,prompt]),['',''])
@@ -180,19 +180,31 @@ class TeachingTitleTests(unittest.TestCase):
             self.assertEqual(titles.submission_runtime.workspace(db,self.uid)[1],version)
 
     def test_numbered_variants_and_unrelated_sources(self):
-        prompt=dict(title='Studio 12B – edition 3',excerpt='Portfolio 2')
+        prompt=dict(title='Materials and instructions for Studio 12B – edition 3',excerpt='Portfolio 2')
         self.assertEqual(titles.display_title(prompt,['Studio 12B','Portfolio 2']), '')
         self.assertEqual(titles.display_title(prompt,['Studio 12B','edition 3']), 'Studio 12B · edition 3')
         self.assertEqual(titles.display_title(prompt,['Invented 12B','edition 3']), '')
         self.assertEqual(titles.display_title(prompt,['Studio 12','edition 3']), '')
-        self.assertEqual(titles.display_title(dict(title='通知',excerpt='期中考试取消'),['期中考试']), '')
-        self.assertEqual(titles.display_title(dict(title='通知',excerpt='期中考试取消'),['期中考试取消']), '期中考试取消')
+        self.assertEqual(titles.display_title(dict(title='通知',excerpt='期中考试取消'),['期中考试'], 'clarify'), '')
+        self.assertEqual(titles.display_title(dict(title='通知',excerpt='期中考试取消'),['期中考试取消'], 'clarify'), '期中考试取消')
         dated=dict(title='Unit 7 (2026-10-01)',excerpt='Color perception')
+        self.assertEqual(titles.display_title(dated,['Unit 7','Color perception']), '')
+        dated['title'] += ' — Color perception'
         self.assertEqual(titles.display_title(dated,['Unit 7','Color perception']), 'Unit 7 · Color perception')
 
     def test_overlaps_preserve_source_spelling_and_do_not_repeat_the_same_identifier(self):
-        prompt = dict(title='Studio A4 - Part Two', excerpt='')
+        prompt = dict(title='Studio A4 - Materials and deadlines for Part Two', excerpt='')
         self.assertEqual(titles.display_title(prompt, ['Studio', 'Studio A4', 'Part Two']), 'Studio A4 · Part Two')
+
+    def test_edits_can_only_shorten_the_heading_or_select_one_complete_body_clause(self):
+        p = dict(title='Chamber ensemble rehearsal', excerpt='Keep the first movement quiet. Bring a pencil.')
+        self.assertEqual(titles.display_title(p, ['Chamber ensemble', 'pencil']), '')
+        self.assertEqual(titles.display_title(p, ['Chamber', 'ensemble rehearsal']), '')
+        p['title'] = 'Please read before signing up: revised chamber ensemble rehearsal'
+        self.assertEqual(titles.display_title(p, ['rehearsal', 'revised chamber ensemble']), 'revised chamber ensemble rehearsal')
+        self.assertEqual(titles.display_title(p, ['first movement'], 'clarify'), '')
+        self.assertEqual(titles.display_title(dict(title='Update', excerpt='Evening studio cancelled…\n…updated program'),
+                                              ['Evening studio cancelled'], 'clarify'), '')
 
     def test_unsuccessful_provider_can_recover_on_a_later_import(self):
         with source_jobs.connection(self.path) as db:
