@@ -1,6 +1,8 @@
 export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const base = "/api/phone-calendar", esc = host.escapeHtml;
   let serial = 0, state = null, fresh = null, busy = false, error = "", errorAt = "", stale = false, confirm = "", qr = false, platform = "";
+  let syncDeletions = false, editingDeletion = "", editedSyncDeletions = false;
+  let originalSyncDeletions = false;
   const same = (attempt, epoch) => attempt === serial && epoch === accountVersion() && host.isDialogOpen("[data-phone-calendar]");
   const owned = path => path + "?owner=" + encodeURIComponent(session.user.id);
   const when = value => new Date(value * 1000).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
@@ -12,6 +14,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     busy = qr = false;
     stale = false;
     confirm = error = errorAt = "";
+    syncDeletions = editedSyncDeletions = originalSyncDeletions = false;
+    editingDeletion = "";
   }
   function button(action, label, style = "", extra = "") {
     return `<button type="button" class="btn ${style}" data-account-action="phone-${action}" ${extra} ${busy ? "disabled" : ""}>${label}</button>`;
@@ -26,6 +30,15 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     if (platform === "apple") return "用 Safari 下载配置描述文件，然后在系统设置中打开「已下载描述文件」。按系统提示粘贴日历专用密码。";
     if (platform === "mac") return "下载描述文件后，在「系统设置」中搜索「描述文件」并安装，按提示输入日历专用密码。也可以在「日历 → 添加账户」中选择 CalDAV。";
     return "在系统日历的账户设置中寻找 CalDAV。华为鸿蒙 6/7 可从日历添加账户；OPPO、小米和 vivo 的入口随机型和系统版本变化。也可用已安装的 DAVx⁵ 连接。";
+  }
+  function deletionOptions(name, enabled, disabled, legend = "从设备日历删除作业时") {
+    return `<fieldset class="phone-deletion" ${disabled || busy ? "disabled" : ""}>
+      <legend>${legend}</legend>
+      <label><input type="radio" name="${name}" value="keep" ${enabled ? "" : "checked"}>
+        <span>保留站内作业<small>删除不会同步，后续同步时日历可能再次显示这项作业。</small></span></label>
+      <label><input type="radio" name="${name}" value="trash" ${enabled ? "checked" : ""}>
+        <span>移到站内回收站<small>删除会同步到网站，可以在网站的回收站恢复。</small></span></label>
+    </fieldset>`;
   }
   function connectionForm() {
     const platforms = [["android","安卓"],["apple","iPhone / iPad"],["mac","Mac"]];
@@ -45,9 +58,11 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     const setup = appleNeedsHttps()
       ? '<p class="status-note">Apple 日历需要 HTTPS 才会发送登录凭据。请从本站的 HTTPS 地址设置双向连接。当前可以下载 .ics 导入。</p>'
       : `<p class="phone-instruction">${steps()}</p>${body}${feedback("dav")}`;
+    const choices = fresh?.kind === "dav" ? "" :
+      deletionOptions("phone-create-deletion", syncDeletions, !state?.secure || appleNeedsHttps());
     return `<section class="phone-section"><h3>双向连接</h3><p>本站改期会同步到日历。在日历里移动作业的开始时间，也会更新本站截止时间。</p>
       <div class="phone-platform" role="group" aria-label="选择设备">${tabs}</div>
-      ${setup}</section>`;
+      ${choices}${setup}</section>`;
   }
   function alternatives() {
     let feed = button("feed","创建只读订阅","", state?.secure ? "" : "disabled");
@@ -69,8 +84,19 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   function connections() {
     if (!state?.connections.length) return "";
     return `<section class="phone-connections"><div class="phone-row"><h3>已有连接</h3>${button("refresh","刷新状态","quiet")}</div>${feedback("list")}
-      ${state.connections.map(key => `<div class="phone-key"><div><strong>${key.kind === "dav" ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : "尚未被日历读取"} · 创建于 ${when(key.created)}</small></div>
-      ${confirm === key.id ? `<div>${button("remove","确认撤销","",`data-key="${esc(key.id)}"`)}${button("cancel","取消","quiet",`data-key="${esc(key.id)}"`)}</div>` : button("confirm","撤销","quiet",`data-key="${esc(key.id)}"`)}${feedback(key.id)}</div>`).join("")}
+      ${state.connections.map(key => {
+        const attrs = `data-key="${esc(key.id)}"`;
+        const isDav = key.kind === "dav";
+        const editing = editingDeletion === key.id;
+        const label = key.syncDeletions ? "日历删除会移到站内回收站" : "日历删除时保留站内作业";
+        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : "尚未被日历读取"} · 创建于 ${when(key.created)}</small>${isDav ? `<small>${label}</small>` : ""}</div>
+          <div class="phone-key-actions">${confirm === key.id ?
+            button("remove","确认撤销","",attrs) + button("cancel","取消","quiet",attrs) :
+            (isDav && !editing ? button("edit-deletion","更改删除行为","quiet",attrs + (state.secure ? "" : " disabled")) : "") + button("confirm","撤销","quiet",attrs)}</div>
+          ${editing ? `<div class="phone-key-deletion">${deletionOptions("phone-edit-deletion", editedSyncDeletions, !state.secure, "此连接的删除行为")}
+            ${button("save-deletion","保存删除设置","primary",attrs)}${button("cancel-deletion","取消","quiet",attrs)}</div>` : ""}
+          ${feedback(key.id)}</div>`;
+      }).join("")}
       ${confirm ? '<p class="status-note">此连接将停止同步。设备上已下载的作业可能仍然可见。</p>' : ""}</section>`;
   }
   function handoff() {
@@ -96,10 +122,14 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步有截止时间的待办作业</small></div>${button("qr","手机扫码设置","quiet")}</div>${handoff()}
       ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}${connectionForm()}${alternatives()}${connections()}
         <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>仅发布标题和截止时间。全天作业保留日期，有时刻的作业按北京时间换算。完成、撤销或移入回收站后，下次同步会移除。通知和无日期事项不进入日历。</p>
-        <p>请在本站新增、改名或删除作业；日历端删除会被拒绝。只写回开始日期或时刻，时长、备注和提醒不写入本站。遇到版本冲突，请先重新同步再改期。</p></details>`
+        <p>请在本站新增或改名。日历可写回开始日期或时刻。开启删除同步后，从日历删除会将作业移到站内回收站。遇到版本冲突，请先重新同步再操作。</p></details>`
         : busy ? '<p class="status-note" role="status">正在读取日历连接…</p>' : stale ? button("reload","刷新页面") : button("refresh","重新读取")}
       <span data-phone-status class="status-note" role="status"></span></div>`);
     const panel = document.querySelector("[data-phone-calendar]");
+    panel.addEventListener("change", ({target}) => {
+      if (target.name === "phone-create-deletion") syncDeletions = target.value === "trash";
+      if (target.name === "phone-edit-deletion") editedSyncDeletions = target.value === "trash";
+    });
     for (const details of panel.querySelectorAll("[data-phone-fold]")) {
       if (details.dataset.phoneFold === openFold) details.open = true;
       else if (folds.has(details.dataset.phoneFold)) details.open = folds.get(details.dataset.phoneFold);
@@ -135,6 +165,14 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         if (same(attempt,epoch)) {
           state = result;
           if (fresh && !result.connections.some(item => item.id === fresh.id)) fresh = null;
+          if (editingDeletion) {
+            const updated = result.connections.find(item => item.id === editingDeletion);
+            if (updated && Boolean(updated.syncDeletions) !== originalSyncDeletions) {
+              error = "删除设置已变化，请重新打开后选择。";
+              errorAt = editingDeletion;
+            }
+            if (!updated || error) editingDeletion = "";
+          }
         }
       } else if (action === "remove") {
         await api(owned(base + "/revoke"), {id:key});
@@ -143,11 +181,20 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           if (fresh?.id === key) fresh = null;
           confirm = "";
         }
+      } else if (action === "save-deletion") {
+        const updated = await api(owned(base + "/deletion-policy"), {
+          id:key, syncDeletions:editedSyncDeletions, expectedSyncDeletions:originalSyncDeletions,
+        });
+        if (same(attempt,epoch)) {
+          state.connections = state.connections.map(item => item.id === key ? updated : item);
+          editingDeletion = "";
+        }
       } else {
-        const result = await api(owned(base),{kind:action});
+        const result = await api(owned(base),action === "dav" ? {kind:action, syncDeletions} : {kind:action});
         if (same(attempt,epoch)) {
           fresh = result;
           state.connections.unshift(result);
+          if (action === "dav") syncDeletions = false;
         }
       }
     } catch (e) {
@@ -155,17 +202,18 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         if (e.status === 401 || e.status === 409 && e.message.includes("账号")) {
           fresh = state = null;
           stale = true;
-          confirm = "";
+          confirm = editingDeletion = "";
         }
         error = e.message || "连接失败，请重试。";
-        errorAt = !state ? "panel" : action === "remove" ? key : action === "refresh" ? "list" : action;
+        errorAt = !state ? "panel" : key || (action === "refresh" ? "list" : action);
       }
     } finally {
       if (same(attempt,epoch)) {
         busy = false;
         const focus = error ? previousFocus : action === "dav" || action === "feed" ?
           {action:"phone-copy", field:action === "dav" ? "password" : "url"} :
-          action === "remove" ? {action:"phone-refresh"} : previousFocus;
+          action === "remove" ? {action:"phone-refresh"} :
+          action === "save-deletion" ? {action:"phone-edit-deletion", key} : previousFocus;
         paint(focus, action === "feed" ? "alternatives" : null);
       }
     }
@@ -193,12 +241,30 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     }
     if (action === "platform") platform = buttonEl.dataset.platform;
     else if (action === "qr") qr = !qr;
-    else if (action === "confirm") confirm = buttonEl.dataset.key;
+    else if (action === "edit-deletion") {
+      editingDeletion = buttonEl.dataset.key;
+      editedSyncDeletions = originalSyncDeletions = Boolean(state.connections.find(item => item.id === editingDeletion)?.syncDeletions);
+      if (errorAt === editingDeletion) error = errorAt = "";
+      confirm = "";
+    }
+    else if (action === "cancel-deletion") {
+      if (errorAt === editingDeletion) error = errorAt = "";
+      editingDeletion = "";
+    }
+    else if (action === "confirm") {
+      confirm = buttonEl.dataset.key;
+      editingDeletion = "";
+    }
     else if (action === "cancel") confirm = "";
     else return perform(action,buttonEl.dataset.key,buttonEl);
     const focus = focusKey(buttonEl);
     if (action === "confirm") paint({action:"phone-remove", key:confirm});
     else if (action === "cancel") paint({action:"phone-confirm", key:buttonEl.dataset.key});
+    else if (action === "edit-deletion") {
+      paint();
+      document.querySelector('[name="phone-edit-deletion"]:checked')?.focus();
+    }
+    else if (action === "cancel-deletion") paint({action:"phone-edit-deletion", key:buttonEl.dataset.key});
     else paint(focus);
   }
   return {open, click, reset};

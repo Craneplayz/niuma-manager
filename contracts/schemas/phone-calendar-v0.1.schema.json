@@ -3,14 +3,24 @@
   "$defs": {
     "connection": {
       "type":"object", "required":["id","kind","created","lastRead"],
-      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"kind":{"enum":["dav","feed"]},"created":{"type":"integer"},"lastRead":{"type":["integer","null"]}}
+      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"kind":{"enum":["dav","feed"]},"created":{"type":"integer"},"lastRead":{"type":["integer","null"]}},
+      "if":{"properties":{"kind":{"const":"dav"}}},
+      "then":{"properties":{"syncDeletions":{"type":"boolean"}},"required":["syncDeletions"]}
     },
     "state": {
       "type":"object", "required":["connections","secure"], "additionalProperties":false,
       "properties":{"connections":{"type":"array","items":{"$ref":"#/$defs/publicConnection"}},"secure":{"type":"boolean"}}
     },
     "publicConnection":{"$ref":"#/$defs/connection","unevaluatedProperties":false},
-    "issue":{"type":"object","properties":{"kind":{"enum":["dav","feed"]}},"required":["kind"],"additionalProperties":false},
+    "issue": {
+      "type":"object","properties":{"kind":{"enum":["dav","feed"]}},"required":["kind"],
+      "if":{"properties":{"kind":{"const":"dav"}}},
+      "then":{"properties":{"syncDeletions":{"type":"boolean"}}},"unevaluatedProperties":false
+    },
+    "deletionPolicy": {
+      "type":"object","required":["id","syncDeletions","expectedSyncDeletions"],"additionalProperties":false,
+      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"syncDeletions":{"type":"boolean"},"expectedSyncDeletions":{"type":"boolean"}}
+    },
     "issued": {
       "$ref":"#/$defs/connection","unevaluatedProperties":false,
       "oneOf":[

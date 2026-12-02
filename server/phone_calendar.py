@@ -39,6 +39,11 @@ def initialize(db):
             revision INTEGER NOT NULL, modified INTEGER NOT NULL, PRIMARY KEY(user_id,name));
         CREATE INDEX IF NOT EXISTS phone_calendar_changes ON phone_calendar_events(user_id,revision);
     """)
+    # Account provisioning also initializes the schema, so serialize this one-time upgrade.
+    db.execute('BEGIN IMMEDIATE')
+    if 'sync_deletions' not in {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_keys)')}:
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN sync_deletions INTEGER NOT NULL DEFAULT 0')
+    db.commit()
 
 
 def sha(value):
@@ -82,7 +87,10 @@ def credential(db, headers, feed=None):
 
 
 def visible_key(row):
-    return dict(id=row['id'], kind=row['kind'], created=row['created'], lastRead=row['last_read'])
+    value = dict(id=row['id'], kind=row['kind'], created=row['created'], lastRead=row['last_read'])
+    if row['kind'] == 'dav':
+        value['syncDeletions'] = bool(row['sync_deletions'])
+    return value
 
 
 def apple_profile(origin, key, uid):
@@ -120,7 +128,9 @@ def route(handler, db, uid, path, body, origins, error):
         handler.reply(200, dict(connections=[visible_key(row) for row in rows], secure=bool(origin)))
     elif path == BASE and handler.command == 'POST':
         kind = body.get('kind')
-        if kind not in ('dav', 'feed') or set(body) != {'kind'}:
+        sync_deletions = body.get('syncDeletions', False)
+        fields = {'kind', 'syncDeletions'} if kind == 'dav' else {'kind'}
+        if kind not in ('dav', 'feed') or set(body) - fields or type(sync_deletions) is not bool:
             raise error(400, '请选择双向连接或只读订阅')
         if not origin:
             raise error(403, '请从本站 HTTPS 地址打开手机日历设置')
@@ -128,10 +138,13 @@ def route(handler, db, uid, path, body, origins, error):
             raise error(409, '已达到 16 个连接，请先撤销不用的连接')
         key, secret = 'nm-' + secrets.token_hex(8), secrets.token_urlsafe(32)
         now = int(time.time())
-        db.execute('INSERT INTO phone_calendar_keys VALUES(?,?,?,?,?,NULL)', (key, uid, kind, sha(secret), now))
+        db.execute('''INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created,sync_deletions)
+                      VALUES(?,?,?,?,?,?)''', (key, uid, kind, sha(secret), now, sync_deletions))
         result = dict(id=key, kind=kind, created=now, lastRead=None)
         if kind == 'dav':
-            result.update(server=origin + DAV + '/', username=key, password=secret, profile=BASE + '/profile/' + key + '.mobileconfig?' + urlencode({'owner':uid}))
+            result.update(server=origin + DAV + '/', username=key, password=secret,
+                          profile=BASE + '/profile/' + key + '.mobileconfig?' + urlencode({'owner':uid}),
+                          syncDeletions=sync_deletions)
         else:
             result['url'] = origin + FEED + secret + '.ics'
         handler.reply(201, result)
@@ -140,6 +153,25 @@ def route(handler, db, uid, path, body, origins, error):
             raise error(400, '请选择需要撤销的连接')
         db.execute('DELETE FROM phone_calendar_keys WHERE id=? AND user_id=?', (body['id'], uid))
         handler.reply(200, dict(revoked=True))
+    elif path == BASE + '/deletion-policy' and handler.command == 'POST':
+        key, choice = body.get('id'), body.get('syncDeletions')
+        expected = body.get('expectedSyncDeletions')
+        if (set(body) != {'id', 'syncDeletions', 'expectedSyncDeletions'} or not isinstance(key, str)
+                or not re.fullmatch(r'nm-[0-9a-f]{16}', key) or type(choice) is not bool or type(expected) is not bool):
+            raise error(400, '请选择此连接的删除行为')
+        if not origin:
+            raise error(403, '请从本站 HTTPS 地址更改日历连接')
+        row = db.execute("SELECT * FROM phone_calendar_keys WHERE user_id=? AND id=? AND kind='dav'",
+                         (uid, key)).fetchone()
+        if row is None:
+            raise error(404, '此日历连接已失效，请刷新连接列表')
+        current = visible_key(row)
+        if current['syncDeletions'] != choice:
+            if current['syncDeletions'] != expected:
+                raise error(409, '此连接的删除设置已变化，请刷新状态后重新选择')
+            db.execute('UPDATE phone_calendar_keys SET sync_deletions=? WHERE user_id=? AND id=?',
+                       (choice, uid, key))
+        handler.reply(200, dict(current, syncDeletions=choice))
     elif path == BASE + '/export.ics' and handler.command == 'GET':
         project(db, uid)
         data = export(db, uid)
@@ -223,6 +255,9 @@ def refresh_locked(db, uid):
     state = db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
     if state and state['version'] == current:
         return state
+    # A task may have been removed and restored between two projections.
+    # Expire old versions when the intermediate workspace state was not observed.
+    skipped_versions = state and current > state['version'] + 1
     data = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
     active = {row['task_id']: row for row in db.execute(
         'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL', (uid,))}
@@ -233,7 +268,7 @@ def refresh_locked(db, uid):
             continue
         tid, title, day, clock = values
         old = active.pop(tid, None)
-        if old and (old['title'], old['day'], old['clock']) == (title, day, clock):
+        if old and not skipped_versions and (old['title'], old['day'], old['clock']) == (title, day, clock):
             continue
         name = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, tid])))
         db.execute('''INSERT INTO phone_calendar_events VALUES(?,?,?,?,?,?,?,?)
@@ -355,4 +390,17 @@ def reschedule(db, uid, row, content, error):
     else:
         raise error(409, '作业已变化，请重新同步')
     db.execute("UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name='tasks'", (json.dumps(tasks,ensure_ascii=False),uid))
+    refresh_locked(db, uid)
+
+
+def trash_assignment(db, uid, row, error):
+    saved = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
+    tasks = json.loads(saved['value']) if saved else []
+    task = next((item for item in tasks if isinstance(item, dict) and item.get('id') == row['task_id']), None)
+    if fields(task) is None:
+        raise error(409, '作业已变化，请重新同步')
+    task['recycleBin'] = dict(deletedAt=datetime.now(timezone.utc).isoformat(), status=task.get('status', 'not_started'))
+    task['status'] = 'cancelled'
+    db.execute("UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name='tasks'",
+               (json.dumps(tasks, ensure_ascii=False), uid))
     refresh_locked(db, uid)

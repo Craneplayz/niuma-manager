@@ -75,18 +75,20 @@ class PhoneCalendarTests(unittest.TestCase):
     def check_schema(self, definition, value):
         Draft202012Validator(dict(SCHEMA, **{'$ref':'#/$defs/'+definition})).validate(value)
 
-    def issue(self, kind):
-        key = self.json(pc.BASE,'POST',{'kind':kind})
+    def issue(self, kind, user='alice', **settings):
+        body = {'kind':kind, **settings}
+        self.check_schema('issue', body)
+        key = self.json(pc.BASE,'POST',body,user=user)
         self.check_schema('issued', key)
         return key
 
-    def dav(self):
-        key = self.issue('dav')
+    def dav(self, user='alice', **settings):
+        key = self.issue('dav', user=user, **settings)
         h = {'Authorization':'Basic '+base64.b64encode((key['username']+':'+key['password']).encode()).decode()}
         return key,h
 
     def test_subscription_snapshot_and_revocation(self):
-        for name in ('state','issued','issue'):
+        for name in ('state','issued','issue','deletionPolicy'):
             self.check_schema(name,EXAMPLE[name])
         self.assertEqual(self.req(pc.BASE,user=None)[0],401)
         key=self.issue('feed')
@@ -178,6 +180,67 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertTrue(all('404' in e.text for e in changes.findall('{DAV:}response/{DAV:}status')))
         self.assertEqual(self.req(book,'PROPFIND',user=None)[0],401)
         self.assertEqual(self.req(pc.principal_path('bob'),'PROPFIND',user=None,headers=h)[0],404)
+
+    def test_opt_in_deletion_moves_only_the_current_assignment_to_trash(self):
+        keep, safe = self.dav()
+        opted, opt_in = self.dav(syncDeletions=True)
+        _, unrelated = self.dav(user='bob', syncDeletions=True)
+        self.assertIs(keep['syncDeletions'], False)
+        self.assertIs(opted['syncDeletions'], True)
+        policy = pc.BASE + '/deletion-policy'
+        self.assertEqual(self.req(policy, 'POST', {'id':opted['id'], 'syncDeletions':False, 'expectedSyncDeletions':True}, user='bob')[0],404)
+        feed = self.issue('feed')
+        self.assertEqual(self.req(policy, 'POST', {'id':feed['id'], 'syncDeletions':True, 'expectedSyncDeletions':False})[0],404)
+        self.assertEqual(self.req(policy, 'POST', {'id':keep['id'], 'syncDeletions':'true', 'expectedSyncDeletions':False})[0],400)
+        self.assertEqual(self.req(pc.BASE, 'POST', {'kind':'feed', 'syncDeletions':True})[0],400)
+        book = pc.principal_path('alice') + 'assignments/'
+        _, xml, _ = self.req(book, 'PROPFIND', user=None, headers=dict(safe, Depth='1'))
+        href = next(el.text for el in ET.fromstring(xml).iter('{DAV:}href') if el.text.endswith('.ics'))
+        _, original, headers = self.req(href, user=None, headers=safe)
+        exported = Calendar.from_ical(original).walk('VEVENT')[0]
+        task = next(t for t in self.tasks if t['title'] == str(exported['SUMMARY']))
+        etag = headers['ETag']
+
+        def delete(auth, match=None, path=href):
+            headers = dict(auth, **({'If-Match':match} if match is not None else {}))
+            return self.req(path, 'DELETE', user=None, headers=headers)[0]
+
+        self.assertEqual(delete(safe, etag),405)
+        self.assertEqual(delete(opt_in, etag, book),405)
+        self.assertEqual(delete(opt_in),428)
+        self.assertEqual(delete(opt_in, '"stale"'),412)
+        self.assertEqual(delete(unrelated, etag),404)
+        self.assertEqual(self.json('/api/workspace')['tasks']['version'],1)
+        self.assertIs(self.json(policy, 'POST', {'id':opted['id'], 'syncDeletions':False, 'expectedSyncDeletions':True})['syncDeletions'], False)
+        self.assertEqual(delete(opt_in, etag),405)
+        outdated = {'id':opted['id'], 'syncDeletions':True, 'expectedSyncDeletions':True}
+        self.assertEqual(self.req(policy, 'POST', outdated)[0],409)
+        self.assertEqual(delete(opt_in, etag),405)
+        self.assertIs(self.json(policy, 'POST', {'id':keep['id'], 'syncDeletions':True, 'expectedSyncDeletions':False})['syncDeletions'], True)
+        self.assertEqual(delete(safe, etag),204)
+        self.assertEqual(delete(safe, etag),404)
+        gone = self.json('/api/workspace')['tasks']
+        self.assertEqual(gone['version'],2)
+        trashed = next(t for t in gone['value'] if t['id'] == task['id'])
+        self.assertEqual(trashed['status'],'cancelled')
+        self.assertEqual(trashed['recycleBin']['status'],task['status'])
+        self.assertEqual({**trashed, 'status':trashed['recycleBin']['status'], 'recycleBin':None},
+                         dict(task, recycleBin=None))
+        self.assertEqual(self.req(href, user=None, headers=safe)[0],404)
+        snapshot = self.req(feed['url'].removeprefix(self.origin), user=None)[1]
+        self.assertNotIn(str(exported['UID']), {str(event['UID']) for event in Calendar.from_ical(snapshot).walk('VEVENT')})
+        self.write_tasks(2)
+        self.assertEqual(self.req(href, user=None, headers=safe)[0],200)
+        self.assertEqual(delete(safe, etag),412)
+        self.assertEqual(self.json('/api/workspace')['tasks']['version'],3)
+        _, _, current = self.req(href, user=None, headers=safe)
+        from_web = [{**item, 'status':'cancelled', 'recycleBin':trashed['recycleBin']}
+                    if item['id'] == task['id'] else item for item in self.tasks]
+        self.json('/api/data/tasks', 'PUT', {'version':3, 'value':from_web})
+        self.write_tasks(4)
+        self.assertEqual(delete(safe, current['ETag']),412)
+        self.assertEqual(self.json('/api/workspace')['tasks']['version'],5)
+        self.assertEqual(self.req(href, user=None, headers=safe)[0],200)
 
     def test_expected_account_transport_and_owner_lifetime(self):
         self.assertEqual(self.req(pc.BASE+'?owner=alice','POST',{'kind':'dav'},'bob')[0],409)

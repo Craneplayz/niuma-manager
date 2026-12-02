@@ -66,8 +66,14 @@ async function main() {
     await by(page,"添加任务").click();
     await page.locator('#task-edit-form [name="title"]').fill(title);
     await save(page,"2027-01-19");
+    // Keep another event in the local collection while removing the selected one.
+    await by(page,"添加任务").click();
+    await page.locator('#task-edit-form [name="title"]').fill("保留的验收作业");
+    await save(page,"2027-01-20");
     await panel();
     await expect(by(page,"安卓")).toBeFocused();
+    const deletion = page.getByRole("group",{name:"从设备日历删除作业时"});
+    await expect(deletion.getByRole("radio",{name:/保留站内作业/})).toBeChecked();
     await shot(page,"phone-calendar-desktop");
     await by(page,"手机扫码设置").click();
     if (!/localhost$|^127\.0\.0\.1$/.test(new URL(origin).hostname)) {
@@ -87,11 +93,13 @@ async function main() {
     const verify = process.env.NIUMA_CALDAV_CA ? `verify = ${JSON.stringify(process.env.NIUMA_CALDAV_CA)}\n` : "";
     await fs.writeFile(config,`[general]\nstatus_path = "${run}/status"\n[pair phone]\na = "remote"\nb = "local"\ncollections = [["assignments", "assignments", "assignments"]]\n[storage remote]\ntype = "caldav"\nurl = "${server}"\nusername = "${username}"\npassword = "${password}"\n${verify}[storage local]\ntype = "filesystem"\npath = "${run}/calendars"\nfileext = ".ics"\n`,{mode:0o600});
     vdir("discover"); vdir("sync");
-    let item;
-    for (const filename of await fs.readdir(dir)) {
-      const file=path.join(dir,filename);
-      if ((await fs.readFile(file,"utf8")).includes(title)) { item=file;break; }
+    async function localEvent() {
+      for (const filename of await fs.readdir(dir)) {
+        const file=path.join(dir,filename);
+        if ((await fs.readFile(file,"utf8")).includes(title)) return file;
+      }
     }
+    const item=await localEvent();
     assert.ok(item);
     assert.match(await fs.readFile(item,"utf8"),/DTSTART;VALUE=DATE:20270119/);
     await by(page,"关闭").click();
@@ -110,10 +118,34 @@ async function main() {
     await expect(page.locator('#task-edit-form [name="dueTime"]')).toHaveValue("23:15");
     await page.locator('[data-action="drawer-close"]').click();
 
+    await panel();
+    const syncedRow=page.locator(".phone-key").filter({hasText:username.slice(-4)});
+    await expect(syncedRow).toContainText("日历删除时保留站内作业");
+    await by(syncedRow,"更改删除行为").click();
+    await syncedRow.getByRole("radio",{name:/移到站内回收站/}).check();
+    await by(syncedRow,"保存删除设置").click();
+    await expect(syncedRow).toContainText("日历删除会移到站内回收站");
+    await by(page,"关闭").click();
+    await fs.unlink(item);
+    vdir("sync");
+    await page.reload();
+    await page.locator('[data-action="open-trash"]').click();
+    const trashed=page.locator(".trash-row").filter({hasText:title});
+    await expect(trashed).toBeVisible();
+    const restored=page.waitForResponse(r=>r.url().endsWith("/api/data/tasks") && r.request().method()==="PUT" && r.ok());
+    await by(trashed,"恢复").click();
+    await restored;
+    await page.keyboard.press("Escape");
+    vdir("sync");
+    const restoredFile=await localEvent();
+    assert.ok(restoredFile, "restored assignment is visible again in the synced device calendar");
+    assert.match(await fs.readFile(restoredFile,"utf8"),/DTSTART:20270123T151500Z/);
+
     await login(phone,true);
     await expect(by(phone,"iPhone / iPad")).toHaveAttribute("aria-pressed","true");
     await shot(phone,"phone-calendar-mobile");
     if (new URL(origin).protocol === "https:") {
+      await phone.getByRole("radio",{name:/移到站内回收站/}).check();
       await by(phone,"生成日历专用密码").click();
       const appleUser=await phone.locator('[data-phone-value="username"]').inputValue();
       const profileDownload = phone.waitForEvent("download");
@@ -121,6 +153,7 @@ async function main() {
       const profile = await fs.readFile(await (await profileDownload).path(),"utf8");
       assert.ok(profile.includes("com.apple.caldav.account") && !profile.includes("CalDAVPassword"));
       const appleRow=phone.locator(".phone-key").filter({hasText:appleUser.slice(-4)});
+      await expect(appleRow).toContainText("日历删除会移到站内回收站");
       await by(appleRow,"撤销").click();
       await by(appleRow,"确认撤销").click();
       await expect(appleRow).toHaveCount(0);
@@ -154,7 +187,7 @@ async function main() {
     await expect(row).toHaveCount(0);
     const stale=await page.request.fetch(server,{method:"PROPFIND",headers:{Authorization:"Basic "+Buffer.from(username+":"+password).toString("base64")}});
     assert.equal(stale.status(),401);
-    console.log("PASS real login, add/edit task, device handoff, vdirsyncer discovery/site→client/client→site, status, profile, feed, export and revocation");
+    console.log("PASS real login, bidirectional rescheduling, opt-in vdirsyncer deletion, website restore, Apple setup, feed, export and revocation");
   } finally {
     await browser.close();
     await fs.rm(run,{recursive:true,force:true});

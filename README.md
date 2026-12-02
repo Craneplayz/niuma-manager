@@ -1,6 +1,6 @@
 # 牛马管理器
 
-账号内的「手机日历」支持待办作业的 CalDAV 改期、只读订阅和一次导出，手机系统按自己的刷新设置读取。阿里云宿主 Nginx 的 HTTPS 转发和日志配置见[部署说明](server/deploy/OPERATIONS.md#手机日历的-https-入口)。同步字段见[手机日历接口](contracts/docs/phone-calendar.md)。
+账号内的「手机日历」支持待办作业的 CalDAV 改期、可选的同步删除到回收站、只读订阅和一次导出，手机系统按自己的刷新设置读取。阿里云宿主 Nginx 的 HTTPS 转发和日志配置见[部署说明](server/deploy/OPERATIONS.md#手机日历的-https-入口)。同步字段见[手机日历接口](contracts/docs/phone-calendar.md)。
 
 任务首页的「作业提醒」可开启本机通知、选择多个默认提醒时间，并预览每次提醒的日期和时刻，例如截止前 3 天和 5 小时各提醒一次。只有日期的作业可以单独选择提前天数和北京时间。已授权的浏览器关闭页面后仍可接收，点通知可回到相关作业。服务启用方式见 [Web Push 部署](server/deploy/PUSH.md)。
 

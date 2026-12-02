@@ -15,6 +15,14 @@
 .phone-platform .btn { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 7px 11px; }
 .phone-platform [aria-pressed="true"] { border-color: var(--action-text); color: var(--action-text); }
 .phone-section .phone-instruction { margin: 12px 0; }
+.phone-deletion { border: 0; margin: 0 0 12px; padding: 0; min-inline-size: 0; }
+.phone-deletion legend { font-size: 14px; font-weight: 600; padding: 0; margin-bottom: 4px; }
+.phone-deletion label { display: flex; align-items: start; gap: 8px; padding: 8px 0; font-size: 14px; cursor: pointer; }
+.phone-deletion label:has(:disabled) { cursor: default; }
+.phone-deletion input { flex: none; margin: 3px 0 0; accent-color: var(--action-text); }
+.phone-deletion input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.phone-key-actions { display: flex; gap: 4px; margin-inline-start: auto; flex-wrap: wrap; }
+.phone-key-deletion { flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 10px; }
 .phone-setup details { margin-top: 14px; }
 .phone-calendar summary { cursor: pointer; font-size: 14px; font-weight: 600; padding: 10px 0; }
 .phone-calendar summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

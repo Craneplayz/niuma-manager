@@ -85,8 +85,9 @@ class Principal(Folder):
 
 
 class Assignments(caldav.Calendar):
-    def __init__(self, db, uid, state):
+    def __init__(self, db, uid, state, sync_deletions):
         self.db, self.uid = db, uid
+        self.sync_deletions = sync_deletions
         self.prefix = 'urn:niuma:' + state['epoch'] + ':'
         self.version = state['version']
         self.query_zone = None
@@ -153,6 +154,8 @@ class Privileges(webdav.Property):
         names = ['read']
         if isinstance(resource, (Assignment, Assignments)):
             names.append('write-content')
+        if isinstance(resource, Assignments) and resource.sync_deletions:
+            names.append('unbind')
         for name in names:
             ET.SubElement(ET.SubElement(el, '{DAV:}privilege'), '{DAV:}' + name)
 
@@ -199,9 +202,9 @@ class Token(sync.SyncTokenProperty):
 
 
 class Backend(webdav.Backend):
-    def __init__(self, db, uid, state):
+    def __init__(self, db, uid, state, sync_deletions=False):
         self.db, self.uid = db, uid
-        self.book = Assignments(db, uid, state)
+        self.book = Assignments(db, uid, state, sync_deletions)
         self.path = pc.principal_path(uid)
         self.collection = self.path + 'assignments/'
         self.principal = Principal(self.path, self.book)
@@ -250,6 +253,13 @@ def discovery(backend, handler, path, origin, content):
     return result['status'], data, result['headers'].get('Content-Type', 'application/xml')
 
 
+def require_current_version(match, resource, error):
+    if not re.fullmatch(r' *"[^":, ]+"(?: *, *"[^":, ]+")* *', match):
+        raise error(428, '请先读取此作业的当前版本')
+    if not webdav.etag_matches(match, pc.etag(resource.row)):
+        raise error(412, '作业已变化，请重新同步')
+
+
 def handle(handler, path, connection, origins, error):
     is_dav = path == pc.DAV or path.startswith(pc.DAV + '/')
     is_feed = path.startswith(pc.FEED)
@@ -263,7 +273,13 @@ def handle(handler, path, connection, origins, error):
     if not origin:
         raise error(403, '日历连接需要本站 HTTPS 地址')
     if method == 'OPTIONS' and is_dav:
-        pc.raw(handler, 200, headers={'Allow': ALLOW, 'DAV': '1, calendar-access, sync-collection'})
+        allow = ALLOW
+        if path.endswith('.ics') and handler.headers.get('Authorization'):
+            with connection() as db:
+                key = pc.credential(db, handler.headers)
+                if key and key['sync_deletions'] and path.startswith(pc.principal_path(key['user_id']) + 'assignments/'):
+                    allow += ', DELETE'
+        pc.raw(handler, 200, headers={'Allow': allow, 'DAV': '1, calendar-access, sync-collection'})
         return True
     feed = path[len(pc.FEED):].removesuffix('.ics') if is_feed else None
 
@@ -277,7 +293,7 @@ def handle(handler, path, connection, origins, error):
         key = authorized(db)
         if not key:
             return True
-        if (is_feed and method not in ('GET','HEAD')) or (is_dav and method not in ALLOW.split(', ')):
+        if (is_feed and method not in ('GET','HEAD')) or (is_dav and method not in (*ALLOW.split(', '), 'DELETE')):
             pc.raw(handler, 405, headers={'Allow': 'GET, HEAD' if is_feed else ALLOW})
             return True
         length = int(handler.headers.get('Content-Length', '0'))
@@ -293,14 +309,15 @@ def handle(handler, path, connection, origins, error):
             except (ET.ParseError, ValueError):
                 raise error(400, '日历查询格式无效') from None
         uid = key['user_id']
-        if method == 'PUT':
+        if method in ('PUT', 'DELETE'):
             db.execute('BEGIN IMMEDIATE')
             state = pc.refresh_locked(db, uid)
         else:
             state = pc.project(db, uid)
-        if not authorized(db):
+        key = authorized(db)
+        if not key:
             return True
-        backend = Backend(db, uid, state)
+        backend = Backend(db, uid, state, bool(key['sync_deletions']))
         resource = backend.get_resource(path) if is_dav else None
         headers = {}
         if method == 'REPORT' and content and root.tag == '{urn:ietf:params:xml:ns:caldav}calendar-query':
@@ -321,12 +338,18 @@ def handle(handler, path, connection, origins, error):
         elif method == 'PUT':
             if not isinstance(resource, Assignment):
                 raise error(403, '请在牛马管理器新增作业')
-            match = handler.headers.get('If-Match','')
-            if not re.fullmatch(r' *"[^":, ]+"(?: *, *"[^":, ]+")* *', match):
-                raise error(428, '改期前请先读取此作业的版本')
-            if not webdav.etag_matches(match, pc.etag(resource.row)):
-                raise error(412, '作业已变化，请重新同步')
+            require_current_version(handler.headers.get('If-Match', ''), resource, error)
             pc.reschedule(db, uid, resource.row, content, error)
+            status, data, mime = 204, b'', None
+        elif method == 'DELETE':
+            if not key['sync_deletions'] or resource is not None and not isinstance(resource, Assignment):
+                pc.raw(handler, 405, headers={'Allow': ALLOW})
+                return True
+            if resource is None:
+                pc.raw(handler, 404)
+                return True
+            require_current_version(handler.headers.get('If-Match', ''), resource, error)
+            pc.trash_assignment(db, uid, resource.row, error)
             status, data, mime = 204, b'', None
         elif resource is None:
             status, data, mime = 404, b'', None
@@ -343,7 +366,7 @@ def handle(handler, path, connection, origins, error):
                 raise error(400, '无效的日历查询深度')
             status, data, mime = discovery(backend, handler, path, origin, content)
         db.commit()
-        if status < 400 and (is_feed or method != 'PUT' and path.startswith(backend.collection)):
+        if status < 400 and (is_feed or method not in ('PUT', 'DELETE') and path.startswith(backend.collection)):
             now = int(time.time())
             if key['last_read'] is None or now - key['last_read'] >= 60:
                 db.execute('UPDATE phone_calendar_keys SET last_read=? WHERE id=? AND (last_read IS NULL OR last_read<=?)',
