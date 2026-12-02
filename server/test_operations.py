@@ -218,6 +218,17 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(row['code'],'internal_error')
         self.assertNotIn('PRIVATE',json.dumps(self.events()))
 
+    def test_attachment_failures_keep_bounded_diagnostic_codes(self):
+        from ddl_text.adapters import AgentError
+        with ops.scope(app.DB,operation='sync.record'):
+            for code in ('file_read_failed','reader_unsupported','limit_exceeded','SYNTHETIC-PRIVATE'):
+                with self.assertRaises(AgentError),ops.span('attachment_read'):
+                    raise AgentError(code)
+        events=[event for event in self.events() if event['stage']=='attachment_read']
+        self.assertEqual([(event['result'],event['code']) for event in events],
+            [('failed',code) for code in ('file_read_failed','reader_unsupported','limit_exceeded','internal_error')])
+        self.assertNotIn('SYNTHETIC-PRIVATE',json.dumps(events))
+
     def test_provider_rate_limit_is_observed_before_runner_sanitizes_it(self):
         from ddl_text.adapters import AgentError
         try:

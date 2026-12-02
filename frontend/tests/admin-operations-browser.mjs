@@ -20,7 +20,7 @@ const dataQuality={baselineStart:'2026-10-10',recentStart:'2026-10-17',endExclus
  {stage:'collection',baseline:{total:0,failed:0,failureRate:null},recent:{total:6,failed:1,failureRate:16.67},changePoints:null,status:'insufficient'}]};
 const synthetic={dataQuality,environment:'test',revision:'synthetic-189',generatedAt:'2026-10-20T08:00:00Z',start:'2026-10-19T08:00:00Z',end:'2026-10-20T08:00:00Z',retentionDays:14,
  requests:[{operation:'recognition.post',count:20,success:18,failures:2,p50Ms:125,p95Ms:1800,errors:[{code:'agent_timeout',count:2}]},{operation:'auth.login',count:10,success:10,failures:0,p50Ms:80,p95Ms:400,errors:[]}],
- stages:[{stage:'collection',count:12,success:12,failures:0,p50Ms:50,p95Ms:120},{stage:'model_call',count:20,success:18,failures:2,p50Ms:120,p95Ms:1700}],
+ stages:[{stage:'collection',count:12,success:12,failures:0,p50Ms:50,p95Ms:120},{stage:'attachment_read',count:20,success:15,failures:5,p50Ms:34,p95Ms:90,errors:[{code:'attachment_metadata_mismatch',count:5}]},{stage:'model_call',count:20,success:18,failures:2,p50Ms:120,p95Ms:1700}],
  queue:{queued:2,running:1,oldestWaitSeconds:12,modelQueued:1,modelRunning:1,modelOldestWaitSeconds:8},runs:{succeeded:12,partial_success:2,failed:1,stopped:1,interrupted:0,no_tasks:3,filtered:2},outcomes:[{code:'no_tasks',count:3}],
  providerUsage:{observedCalls:20,input_tokens:{value:9000,known:18,unknown:2},output_tokens:{value:2100,known:19,unknown:1},total_tokens:{value:10800,known:18,unknown:2}},
  resources:{available:true,observedAt,cpuPercent:12.5,memoryUsedBytes:1024**3,memoryTotalBytes:4*1024**3,diskUsedBytes:10*1024**3,diskTotalBytes:40*1024**3,restarts:0},
@@ -60,6 +60,7 @@ try{
   assert.ok(await page.getByRole('heading',{name:'教学网数据质量趋势'}).isVisible());
   assert.ok(await page.getByRole('cell',{name:'需排查',exact:true}).isVisible());
   assert.ok(await page.getByRole('cell',{name:'样本不足',exact:true}).isVisible());
+  assert.ok(await page.getByRole('cell',{name:'附件格式或元数据不符 / 5',exact:true}).isVisible());
   if(process.env.NIUMA_DATA_QUALITY_SCREENSHOTS)await page.locator('article').filter({has:page.getByRole('heading',{name:'教学网数据质量趋势'})}).screenshot({path:join(process.env.NIUMA_DATA_QUALITY_SCREENSHOTS,`data-quality-${name}.png`)});
   assert.ok(await page.getByRole('cell',{name:'已恢复',exact:true}).isVisible());
   assert.ok(await page.getByRole('cell',{name:'待恢复通知',exact:true}).isVisible());

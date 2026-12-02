@@ -27,7 +27,8 @@ CODES = {'ok','http_400','unauthorized','forbidden','not_found','conflict','too_
          'queue_unavailable','model_configuration','agent_timeout','agent_unavailable','invalid_agent_output',
          'collection_failed','source_changed','source_incomplete','save_failed','database_busy',
          'cache_hit','cache_miss','retry','no_tasks','filtered','succeeded','partial_success','failed',
-         'stopped','interrupted','upstream_error','internal_error','cancelled','output_truncated','queued','running'}
+         'stopped','interrupted','upstream_error','internal_error','cancelled','output_truncated','queued','running',
+         'file_read_failed','reader_unsupported','limit_exceeded','attachment_metadata_mismatch'}
 
 
 def identifier(value):
