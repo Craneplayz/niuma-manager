@@ -174,8 +174,10 @@ test('a notice submitted with all twenty windows busy survives reload and starts
   }
   const waiting = await start(page, '排队样例');
   expect(waiting.state).toBe('queued');
+  const queued = page.getByText('已收到，正在排队等待识别…', { exact: true });
+  await expect(queued).toBeVisible();
   await reloadProgress(page);
-  await expect(page.getByText('已收到，正在排队等待识别…')).toBeVisible();
+  await expect(queued).toBeVisible();
   await finish(request,blockers.pop(),'empty');
   await expect(page.getByText('正在识别，完成后将自动加入清单…')).toBeVisible();
   await finish(request,waiting,'success');
