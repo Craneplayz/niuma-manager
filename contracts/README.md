@@ -13,6 +13,9 @@ contracts/
 ├── docs/phone-calendar.md           # 设备连接、作业字段映射和 CalDAV 改期约定
 ├── schemas/phone-calendar-v0.1.schema.json # 账号连接状态、申请和凭证响应格式
 ├── examples/phone-calendar-v01.json  # 全天、带时刻及应从日历排除的合成样例
+├── docs/system-push.md             作业系统通知、设备绑定和接收回执约定
+├── schemas/system-push.schema.json # 账号提醒规则、设备列表与当前测试状态结构
+├── examples/system-push.json       # 服务已接收且浏览器尚未回执的设置示例
 ├── task_bulk.py                   # 普通任务与待核对新增候选的批量请求、回复及语义校验
 ├── docs/task-bulk-v0.1.md          # 批量完成、改期、回收、恢复与整批撤销约定
 ├── schemas/task-bulk-v0.1.schema.json # 可独立校验的批量操作 Schema

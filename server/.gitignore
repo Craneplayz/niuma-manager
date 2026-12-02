@@ -7,3 +7,5 @@ deploy/environments/
 # Evaluation receipts and raw provider outputs stay private.
 model_evaluation/results*/
 model_evaluation/*.jsonl
+
+!deploy/.env.push.example

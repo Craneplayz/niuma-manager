@@ -5,5 +5,7 @@ rfc3339-validator>=0.1.4,<1
 tzdata>=2024.1
 Pillow>=12.3,<13
 xlrd==2.0.2
+
 icalendar>=7.3.2,<8
 xandikos==0.4.11
+pywebpush>=2.0.3,<3
