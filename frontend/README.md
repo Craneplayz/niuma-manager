@@ -50,6 +50,12 @@ HTTPS 和 localhost 的普通任务操作先在浏览器按账号加密暂存，
 
 ```text
 frontend/
+├── public/push-worker.js          在后台复核作业、显示系统通知并回执。
+├── public/manifest.webmanifest、push-icon-{192,512}.png  主屏幕应用元数据和品牌图标。
+├── tests/browser/push-schedule.spec.js  首页入口、多档提醒、保存失败与跨设备冲突回归。
+├── tests/system-push.test.js      浏览器权限、示例日期及后台回执去重回归。
+├── src/system-push.js             作业提醒窗口里的本机授权、设备管理与测试进度。
+├── src/push-schedule.js           账号默认提醒时间的编辑、校验与保存。
 ├── README.md
 ├── CONTRIBUTIONS.md          历史贡献与当前设计来源
 ├── index.html                应用、通用弹窗和任务抽屉
@@ -310,3 +316,5 @@ npm run build
 清空入口与手机确认界面的合成账号截图：`docs/screenshots/test-account-reset.png`、`docs/screenshots/test-account-reset-mobile.png`。
 
 浏览器回归可用 `NIUMA_BROWSER_TEST_PORT` 指定本任务独立端口；`tests/browser/task-save-queue.spec.js` 用延迟与失败的合成 API 检查不同任务连续处理、排队保存、冲突重读、撤销恢复及未提交草稿保护。
+
+登录后从任务首页打开「作业提醒」，勾选或添加提前量，核对示例后保存；在同一窗口启用或测试本机通知，展开「已连接设备」可解绑。账号面板也提供「设置提醒」入口。通知设置与侧栏教学通知列表独立。见 [接口与提醒时间](../contracts/docs/system-push.md)。

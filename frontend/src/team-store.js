@@ -891,6 +891,10 @@ async function retryPendingChanges() {
   if (epoch !== accountEpoch) throw new Error('账号已切换');
   report(latest || pendingChanges.length ? 'saving' : 'saved');
 }
+function clearSystemNotifications() {
+  globalThis.navigator?.serviceWorker?.getRegistration('/')?.then(registration =>
+    registration?.active?.postMessage('clear-system-notifications')).catch(() => {});
+}
 export async function authenticate(mode, credentials) {
   if (session.changing) throw new Error("正在切换账号");
   session.changing = true;
@@ -910,6 +914,7 @@ export async function authenticate(mode, credentials) {
           }
         : { email: credentials.email, password: credentials.password },
     );
+    clearSystemNotifications();
     return await initSession();
   } finally {
     session.changing = false;
@@ -924,6 +929,7 @@ export async function logout() {
     if (owner && !taskWritesAreOnlineOnly()) await clearJournal(owner);
     resetAccount();
     await api("/api/auth/logout", {});
+    clearSystemNotifications();
     report("saved");
     return empty();
   } finally {
