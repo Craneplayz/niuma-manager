@@ -4,6 +4,7 @@
             wrap json
             fields {
                 request>uri regexp "^/api/(phone-calendar|caldav)(/|[?]|$).*" "/api/calendar/redacted"
+                request>headers>Referer delete
             }
         }
     }

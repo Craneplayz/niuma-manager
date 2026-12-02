@@ -2,11 +2,11 @@
 
 ## 访问入口
 
-Cloudflare Tunnel 方案使用 `compose.ip.yaml` 的 HTTP 网页端口作为回源，HTTPS 证书与 HTTP 跳转由 Cloudflare 边缘处理；源站不要求签发 Caddy 证书。
+阿里云宿主 Nginx 和 Cloudflare Tunnel 在容器外终止 TLS，HTTPS 域名与 HTTP 演示入口分别回源到 Caddy 的两个监听端口。配置见[手机日历的 HTTPS 入口](#手机日历的-https-入口)。
 
 源站直接 HTTPS 方案使用 `compose.yaml` 与 `SITE_ADDRESS`，开放80/443供 Caddy 签发证书；不使用 Tunnel 时按 [部署说明](README.md) 配置 DNS、证书及跳转，不能照搬 Tunnel 的 HTTP 回源参数。
 
-域名正式入口使用 HTTPS；Cloudflare Tunnel 部署在区域的 SSL/TLS → Edge Certificates 启用 Always Use HTTPS，并为主域名及 www 分别配置现有 Tunnel 的公开主机名，源服务指向本机 HTTP 网页端口。
+域名正式入口使用 HTTPS；Cloudflare Tunnel 部署在区域的 SSL/TLS → Edge Certificates 启用 Always Use HTTPS，并为主域名及 www 分别配置现有 Tunnel 的公开主机名，源服务指向下文的专用回环端口。
 
 邮件 MX、SPF、DKIM 与 DMARC 记录不随网站入口调整；启用跳转前后核对它们保持不变。
 
@@ -70,4 +70,61 @@ services:
 
 ## 手机日历的 HTTPS 入口
 
-直接 TLS 部署由 Caddy 把实际协议传给私有 API。公网 HTTP 演示入口可一次导出，创建或使用持续连接需经 HTTPS。Cloudflare Tunnel 与公开 HTTP 入口共用主机时，让已强制 HTTPS 的 Tunnel 回源到单独的回环端口。在现有私有 Compose 覆盖的 `services.api.ports` 中追加 `127.0.0.1:14333:1333`，将该域名的 Tunnel 服务地址改为 `http://127.0.0.1:14333`，保留原公开演示端口。该回源检查来自 Tunnel 的 HTTPS 协议标记，只向主机回环发布；公网 HTTP 监听始终按明文处理。既有 HTTPS 域名仍须列入 `NIUMA_ALLOWED_ORIGINS`。测试可分别在域名和 IP 的账号设置核对连接可用性。
+域名由 Caddy 直接签发证书时，`compose.yaml` 自动将实际协议传给 API。宿主 Nginx 终止 TLS 时，HTTPS 域名经 `127.0.0.1:14333 → web:1333` 回源，公开 IP 的 `1331 → web:1331` 继续提供 HTTP 演示。HTTP 入口可下载一次快照，创建或使用 CalDAV 和只读订阅需要 HTTPS。
+
+### 阿里云宿主 Nginx
+
+1. 从实际运行的 API 容器标签确认 Compose 项目和配置文件顺序，沿用部署命令的环境文件、允许来源、原有数据卷和已验收镜像。按下文从 test 验收记录生成最后一层镜像覆盖，在完整命令中加入回环映射和该覆盖。用同一组参数执行 `port api 1333`，应只返回 `127.0.0.1:14333`。安全组沿用原设置。三环境工具不会自动加载私有覆盖，已有多入口部署应保留其完整 Compose 命令。
+2. 将本目录的 `nginx/niuma-http.conf` 安装到 `/etc/nginx/conf.d/niuma-http.conf`，将 `nginx/niuma-server-logs.conf` 安装到 `/etc/nginx/snippets/niuma-server-logs.conf`。前者在 `http` 上下文定义回源和日志格式。多实例可给 Compose 设置独立的 `NIUMA_TLS_INGRESS_PORT`，并同步修改已安装 upstream 的回环端口。
+3. 在主域名及 www 的 **443 TLS 和 80 跳转** 两个 `server` 块中都加入 `include /etc/nginx/snippets/niuma-server-logs.conf;`。如站点或其 location 单独声明过日志，移除重复的访问日志目的地和覆盖此规则的错误日志。保留 Certbot 管理的证书和原有 80→HTTPS 跳转。
+4. 在 **443** 的现有 `location /` 中，将 `proxy_pass` 改为下面的 upstream。保留原有客户端 IP、请求大小及超时设置，确保 Host 和协议由 Nginx 设置。
+
+```nginx
+proxy_pass http://niuma_tls_ingress;
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+5. 运行 `nginx -t` 后重载该站点，核对域名的 `/api/version`、HTTP 跳转和原有 IP 入口。HTTPS 来源须在 API 的 `NIUMA_ALLOWED_ORIGINS` 中。回退转发时先把 443 切回原 upstream 并重载，再撤回回环映射，保留两处安全日志设置。
+
+此站点的访问日志只记录固定路由分类、方法、协议、状态、字节数和耗时等字段。原生 Nginx 错误消息会附带原始请求或 Referer，因此两个虚拟主机均将自身的原始错误送到 `/dev/null`。排查本站 502 可在访问日志中查看 `upstream` 与 `upstream_time`，再核对 Caddy 和 API 的日志。宿主全局的启动与配置错误仍有记录。
+
+### 保留已有多覆盖发布配置
+
+在候选仓库根目录，由有 Docker 访问权的部署者把已有的完整 `docker compose` 参数（含项目名、环境文件和有序的全部 `-f`，截至子命令前）放入 Bash 数组 `dc`。`receipt` 指向本轮 `accept test` 的验收记录，`release_dir` 指向本次新建的私有发布目录。HTTP 镜像对用于容器外终止 TLS 的站点。
+
+```bash
+PYTHONPATH=server python3 - "$receipt" "$release_dir/calendar-images.json" <<'IMAGES'
+import json, os, sys
+from pathlib import Path
+from release_images import verified_images
+
+receipt, destination = map(Path, sys.argv[1:])
+images = json.loads(receipt.read_text())['images']
+config = {service + '_image': images[service]['id'] for service in ('api', 'web')}
+pinned = verified_images('docker', os.environ, dict(config, transport='http'), receipt)
+with destination.open('x') as out:
+    json.dump({'services': {s: {'image': pinned[s + '_image']} for s in ('api', 'web')}}, out)
+IMAGES
+dc+=(-f "$PWD/server/deploy/compose.tls-ingress.yaml" -f "$release_dir/calendar-images.json")
+"${dc[@]}" config -q
+"${dc[@]}" config --format json | jq '{images: [.services.api.image, .services.web.image],
+  ports: .services.api.ports, volume: .volumes["app-data"].name,
+  origins: .services.api.environment.NIUMA_ALLOWED_ORIGINS}'
+```
+
+将两个 `sha256:` 与验收记录逐一核对，确认原数据卷、公开 1331、专用回环 1333 及 IP/主域名/www 的来源均正确，再执行 `"${dc[@]}" up -d --no-build --pull never --force-recreate api web`。回滚使用上一版保存的整组参数、镜像和验收记录。[测试验收与回滚](ENVIRONMENTS.md#5-后续发布停止与回滚)
+
+### Cloudflare Tunnel
+
+已启用 Always Use HTTPS 的域名沿用同一个 Compose 回环映射，Tunnel 服务指向 `http://127.0.0.1:14333`。回源需要 HTTPS 协议标记，只允许同机可信代理连接。单独开放的 1331 始终使用 HTTP 语义。
+
+### 隔离复验
+
+在安装了 Nginx、OpenSSL 和 Docker Compose 的 Linux 测试机上，将 `NIUMA_CONTAINER_TEST_API` 和 `NIUMA_CONTAINER_TEST_WEB_IP` 分别设为同一候选提交的 API 和 web-eci 镜像，从仓库根目录运行：
+
+```bash
+NIUMA_TEST_INGRESS_HOST=workhorse-manager.cn python3 -m unittest -v server.test_phone_calendar_ingress
+```
+
+测试仅连接新分配的回环端口，以临时证书验证指定域名的 SNI 和 Host。它会启动专属 Nginx、Compose 项目和空数据卷，验证合成账号的 HTTPS 创建、读取、改期、撤销、HTTP 拒绝，以及两层上游故障下的日志。临时进程和卷随测试释放。

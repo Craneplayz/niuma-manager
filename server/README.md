@@ -102,6 +102,7 @@ server/
 ├── requirements-test.txt     安装完整业务测试及共享附件读取依赖。
 ├── text_contract.py          文本识别结果的服务端契约校验。
 ├── test_api.py               账号与业务 API 测试。
+├── test_phone_calendar_ingress.py 宿主 Nginx、Caddy 与真实 API 的隔离 TLS 和日志验收。
 ├── test_deployment.py        公网来源、HTTPS Cookie、健康检查与本机兼容测试。
 ├── deploy/                   Docker 全栈、HTTPS 代理与持久数据部署配置。
 │   ├── ENVIRONMENTS.md        三环境启动、旧生产接管、验收与回滚步骤。
@@ -109,6 +110,8 @@ server/
 │   ├── OPERATIONS_PROBE.md    主机探针、私有通知配置和定时执行步骤。
 │   ├── TEAM_GUIDE.md          团队本机开发、SSH 测试和协作发布的简明指南。
 │   ├── EMAIL.md               阿里云发信准备、配置、验收与旧账号升级说明。
+│   ├── compose.tls-ingress.yaml  为宿主 TLS 代理发布独立回环端口。
+│   ├── nginx/                宿主 Nginx 的回源与访问、错误日志配置。
 │   ├── compose.testing-tools.yaml 仅 development/test 挂载只读测试工具源码。
 │   ├── compose.mail-budget.yaml  显式挂载共享发信计数卷，不共享用户数据。
 │   └── environments/         本机私有环境配置，不提交也不进入镜像。

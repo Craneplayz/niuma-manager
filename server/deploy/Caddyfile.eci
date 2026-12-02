@@ -4,6 +4,7 @@
             wrap json
             fields {
                 request>uri regexp "^/api/(phone-calendar|caldav)(/|[?]|$).*" "/api/calendar/redacted"
+                request>headers>Referer delete
             }
         }
     }
@@ -35,7 +36,7 @@
     import niuma_http_origin http
 }
 
-# Only publish this ingress on host loopback, for an HTTPS-enforcing tunnel.
+# Publish only on host loopback, for the host TLS proxy or an HTTPS-enforcing tunnel.
 :1333 {
     @cleartext not header X-Forwarded-Proto https
     route {
