@@ -44,6 +44,8 @@ server/
 ├── test_dev_account_environment.py 环境入口、容器选择、密码传递和生产拒绝回归。
 ├── usage.py                  无正文行为记录、用户反馈与管理员聚合接口。
 ├── operations.py             独立运行事件库、请求追踪、阶段计时与管理员聚合。
+├── data_quality.py           按北京时间窗口聚合教学网阶段质量；可只读运行。
+├── docs/data-quality.md       数据资产、模式约束、漂移观察及恢复说明。
 ├── operations_probe.py       主机短时资源采样、故障告警及共享预算邮件通知。
 ├── test_operations.py        真实HTTP鉴权、无正文追踪、锁等待、保留与隔离回归。
 ├── test_operations_probe.py  探针资源、告警触发/恢复/去重及通知失败回归。

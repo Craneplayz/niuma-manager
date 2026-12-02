@@ -12,6 +12,8 @@ import threading
 import time
 from urllib.error import HTTPError,URLError
 
+from server.data_quality import initialize_rollup, prune_rollup, teaching_trend
+
 TZ = timezone(timedelta(hours=8))
 RETENTION_DAYS = 14
 MAX_EVENTS = 50000
@@ -60,11 +62,14 @@ def initialize(path):
         CREATE TABLE IF NOT EXISTS alerts(code TEXT PRIMARY KEY,state TEXT NOT NULL,first_seen REAL NOT NULL,
             last_seen REAL NOT NULL,last_notified REAL,active_since REAL,delivery_error INTEGER NOT NULL DEFAULT 0);
         ''')
-        prune(db)
+        now=time.time()
+        initialize_rollup(db,now,MAX_EVENTS)
+        prune(db,now)
 
 
 def prune(db,now=None):
     cutoff=(now or time.time())-RETENTION_DAYS*86400
+    prune_rollup(db,now or time.time())
     db.execute('DELETE FROM events WHERE at<?',(cutoff,))
     db.execute('DELETE FROM events WHERE id <= COALESCE((SELECT id FROM events ORDER BY id DESC LIMIT 1 OFFSET ?),0)',(MAX_EVENTS,))
     db.execute('DELETE FROM resources WHERE at<?',(cutoff,))
@@ -285,6 +290,7 @@ def summary(path,business_db,start,end):
     now=time.time()
     with connection(path) as db:
         prune(db,now)
+        data_quality=teaching_trend(db,now)
         rows=[dict(r) for r in db.execute('SELECT * FROM events WHERE at>=? AND at<? ORDER BY id',(start,end))]
         trace=rows[-100:][::-1]
         resource=db.execute('SELECT at,value FROM resources ORDER BY at DESC LIMIT 1').fetchone()
@@ -330,5 +336,5 @@ def summary(path,business_db,start,end):
         queue=dict(queued=queued,running=running,oldestWaitSeconds=None if unknown_wait else round(max(0,oldest),1),modelQueued=model['queued'],modelRunning=model['running'],modelOldestWaitSeconds=model['oldestWaitSeconds']),
         runs=runs,outcomes=[dict(code=k,count=v) for k,v in sorted(outcomes.items())],resources=resources,
         providerUsage=dict(observedCalls=len(model_calls),**{key:dict(known=sum(r[key] is not None for r in model_calls),unknown=sum(r[key] is None for r in model_calls),value=sum(r[key] for r in model_calls if r[key] is not None) if any(r[key] is not None for r in model_calls) else None) for key in ('input_tokens','output_tokens','total_tokens')}),
-        alerts=alerts,trace=[dict(at=r['at'],requestId=r['request_id'],runId=r['run_id'],stage=r['stage'],operation=r['operation'],result=r['result'],code=r['code'],durationMs=r['duration_ms']) for r in trace],droppedEvents=_dropped,
+        alerts=alerts,dataQuality=data_quality,trace=[dict(at=r['at'],requestId=r['request_id'],runId=r['run_id'],stage=r['stage'],operation=r['operation'],result=r['result'],code=r['code'],durationMs=r['duration_ms']) for r in trace],droppedEvents=_dropped,
         methodology='历史终态按范围内独立观测去重统计，当前队列读取业务记录；阶段仅记录启用后的观测，可嵌套，不能相加作总耗时；数据库锁耗时为显式BEGIN IMMEDIATE获取写锁时间。模型调用不含排队；供应商未透出用量时不估算费用。资源为最新主机探针采样，超过180秒视为过期；详细事件保留14天且最多50000条，达到上限会裁剪最旧记录。')

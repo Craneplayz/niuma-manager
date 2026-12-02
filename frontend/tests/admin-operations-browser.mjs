@@ -14,7 +14,11 @@ const server=await createServer({configFile:false,root:frontend,cacheDir:cache,s
 let browser;
 const usage={start:'2026-10-01',end:'2026-10-20',environment:'test',activeUsers:7,metrics:[],daily:[],feedback:[],rating:{samples:0,average:null},methodology:'合成使用数据'};
 const observedAt=Date.parse('2026-10-20T08:00:00Z')/1000;
-const synthetic={environment:'test',revision:'synthetic-189',generatedAt:'2026-10-20T08:00:00Z',start:'2026-10-19T08:00:00Z',end:'2026-10-20T08:00:00Z',retentionDays:14,
+const dataQuality={baselineStart:'2026-10-10',recentStart:'2026-10-17',endExclusive:'2026-10-20',
+ minimumObservations:20,minimumRecentFailures:5,thresholdPoints:10,rows:[
+ {stage:'attachment_read',baseline:{total:20,failed:3,failureRate:15},recent:{total:20,failed:5,failureRate:25},changePoints:10,status:'investigate'},
+ {stage:'collection',baseline:{total:0,failed:0,failureRate:null},recent:{total:6,failed:1,failureRate:16.67},changePoints:null,status:'insufficient'}]};
+const synthetic={dataQuality,environment:'test',revision:'synthetic-189',generatedAt:'2026-10-20T08:00:00Z',start:'2026-10-19T08:00:00Z',end:'2026-10-20T08:00:00Z',retentionDays:14,
  requests:[{operation:'recognition.post',count:20,success:18,failures:2,p50Ms:125,p95Ms:1800,errors:[{code:'agent_timeout',count:2}]},{operation:'auth.login',count:10,success:10,failures:0,p50Ms:80,p95Ms:400,errors:[]}],
  stages:[{stage:'collection',count:12,success:12,failures:0,p50Ms:50,p95Ms:120},{stage:'model_call',count:20,success:18,failures:2,p50Ms:120,p95Ms:1700}],
  queue:{queued:2,running:1,oldestWaitSeconds:12,modelQueued:1,modelRunning:1,modelOldestWaitSeconds:8},runs:{succeeded:12,partial_success:2,failed:1,stopped:1,interrupted:0,no_tasks:3,filtered:2},outcomes:[{code:'no_tasks',count:3}],
@@ -53,6 +57,10 @@ try{
   assert.ok(!(await page.locator('#operations-content').innerText()).includes(String(observedAt)));
   assert.ok(await page.getByRole('cell',{name:'登录',exact:true}).isVisible());
   assert.ok(await page.getByRole('cell',{name:'采集总耗时含下载',exact:true}).isVisible());
+  assert.ok(await page.getByRole('heading',{name:'教学网数据质量趋势'}).isVisible());
+  assert.ok(await page.getByRole('cell',{name:'需排查',exact:true}).isVisible());
+  assert.ok(await page.getByRole('cell',{name:'样本不足',exact:true}).isVisible());
+  if(process.env.NIUMA_DATA_QUALITY_SCREENSHOTS)await page.locator('article').filter({has:page.getByRole('heading',{name:'教学网数据质量趋势'})}).screenshot({path:join(process.env.NIUMA_DATA_QUALITY_SCREENSHOTS,`data-quality-${name}.png`)});
   assert.ok(await page.getByRole('cell',{name:'已恢复',exact:true}).isVisible());
   assert.ok(await page.getByRole('cell',{name:'待恢复通知',exact:true}).isVisible());
   assert.equal(await page.getByRole('cell',{name:'通知失败，待重试',exact:true}).count(),1);

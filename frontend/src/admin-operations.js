@@ -39,6 +39,15 @@ function qualityChart(data){
   return `<div class="timing-row"><span>${escape(operationLabel(row.operation))}</span><div class="quality-bar"><i style="width:${width(row.success)}%"></i><i class="failed" style="width:${Math.min(100-width(row.success),width(row.failures))}%"></i></div><small>成功 ${escape(count(row.success))} / ${escape(count(row.count))} · 失败 ${escape(count(row.failures))}</small></div>`;
  }).join('')||'<p class="empty">此时间范围暂无记录</p>'}</div>`;
 }
+function renderDataQuality(data){
+ if(!data)return '';
+ const status={insufficient:'样本不足',investigate:'需排查',below_threshold:'未达阈值'};
+ const ratio=window=>number(window?.total)>0?`${count(window.failed)} / ${count(window.total)}（${percent(window.failureRate)}）`:'—';
+ return `<article><h2>教学网数据质量趋势</h2><p>北京时间完整日期。基线 ${escape(data.baselineStart)} 至 ${escape(data.recentStart)} 前；近期 ${escape(data.recentStart)} 至 ${escape(data.endExclusive)} 前。此处独立于上方筛选。</p>
+ ${data.baselineCoverageComplete===false?'<p>基线日期覆盖不足，先展示观测计数。</p>':''}
+ <p>两窗口各至少 ${count(data.minimumObservations)} 次观测，近期至少 ${count(data.minimumRecentFailures)} 次失败且失败率增加 ${count(data.thresholdPoints)} 个百分点才标记「需排查」。同一条材料可能在不同阶段产生观测。</p>
+ ${table(['阶段','基线失败 / 观测','近期失败 / 观测','变化（百分点）','判断'],rows(data.rows).map(row=>[row.stage==='collection'?'教学网采集':label(stageLabels,row.stage),ratio(row.baseline),ratio(row.recent),typeof row.changePoints==='number'&&Number.isFinite(row.changePoints)?`${row.changePoints>0?'+':''}${row.changePoints.toFixed(2)}`:'—',status[row.status]||'—']))}</article>`;
+}
 export function operationsUrl(start='',end=''){
  return '/api/admin/operations'+(start&&end?`?${new URLSearchParams({start,end})}`:'');
 }
@@ -50,6 +59,7 @@ export function renderOperations(input={},now=Date.now()){
  return `<p class="operations-meta">环境：${escape(label({production:'正式环境',test:'测试环境',development:'开发环境'},data.environment))} · 版本：${escape(data.revision)}<br>时间均为北京时间 · 更新时间：${escape(formatBeijingTime(data.generatedAt))} · 范围：${escape(formatBeijingTime(data.start))} → ${escape(formatBeijingTime(data.end))} · 保留 ${escape(count(data.retentionDays))} 天</p>
  ${cards([['请求总数',count(all)],['请求成功率',all>0&&success!==null?percent(success/all*100):'—'],['失败请求',count(total('failures'))],['丢弃事件',count(data.droppedEvents)]])}
  <section class="charts"><article><h2>请求质量与耗时</h2>${qualityChart(requests)}${table(['操作','请求','成功','失败','P50','P95','错误码 / 次数'],requests.map(row=>[operationLabel(row.operation),count(row.count),count(row.success),count(row.failures),ms(row.p50Ms),ms(row.p95Ms),rows(row.errors).map(e=>`${label(codeLabels,e.code)??'—'} / ${count(e.count)}`).join('；')||'—']))}</article><article><h2>阶段耗时</h2>${timingChart(stages,'stage')}${table(['阶段','次数','成功','失败','P50','P95'],stages.map(row=>[label(stageLabels,row.stage),count(row.count),count(row.success),count(row.failures),ms(row.p50Ms),ms(row.p95Ms)]))}</article></section>
+ ${renderDataQuality(data.dataQuality)}
  <article><h2>当前队列</h2>${table(['队列','排队','运行中','最早等待（秒）'],[['作业',count(queue.queued),count(queue.running),count(queue.oldestWaitSeconds)],['模型',count(queue.modelQueued),count(queue.modelRunning),count(queue.modelOldestWaitSeconds)]])}</article>
  <article><h2>模型实际用量</h2><p>已收到调用观测 ${escape(count(data.providerUsage?.observedCalls))} 次；下列仅累加供应商已返回的用量，缺失值不算零，不估算费用。</p>${table(['用量','已知 Token 合计','已知调用','用量未知调用'],[['input_tokens','输入'],['output_tokens','输出'],['total_tokens','总计']].map(([key,name])=>[name,count(data.providerUsage?.[key]?.value),count(data.providerUsage?.[key]?.known),count(data.providerUsage?.[key]?.unknown)]))}</article>
  <article><h2>资源快照</h2><p class="empty">采样时间：${escape(formatBeijingTime(data.resources?.observedAt))}</p>${expired?'<p role="status">采样已过期</p>':resource?'':'<p class="empty">暂无可用采样</p>'}${cards([['CPU',percent(resource?.cpuPercent)],['内存（已用 / 总量）',pair(resource?.memoryUsedBytes,resource?.memoryTotalBytes)],['磁盘（已用 / 总量）',pair(resource?.diskUsedBytes,resource?.diskTotalBytes)],['重启次数',count(resource?.restarts)]])}</article>

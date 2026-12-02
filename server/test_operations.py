@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime
 from unittest.mock import patch
 from urllib.request import Request
 from urllib.error import HTTPError
@@ -115,9 +116,71 @@ class OperationsTests(unittest.TestCase):
             self.assertEqual(result['retentionDays'],14)
             self.assertIsNone(result['resources'])
             self.assertIn('modelQueued',result['queue'])
+            self.assertEqual([row['status'] for row in result['dataQuality']['rows']], ['insufficient'] * 4)
             self.assertEqual(self.call('/admin/operations?start=2026-10-20&end=2026-01-01')[0],400)
             self.assertEqual(self.call('/admin/operations?start=invalid')[0],400)
         self.assertEqual(self.call('/auth/me')[1]['user']['id'],self.uid)
+
+    def test_teaching_trend_bounds_sample_size_threshold_and_projection(self):
+        epoch=lambda day: datetime.fromisoformat(f'2026-11-{day:02}T00:00:00+08:00').timestamp()
+        groups=[
+            (epoch(20),'attachment_read','sync.record','failed',3),
+            (epoch(20),'attachment_read','sync.record','ok',17),
+            (epoch(27),'attachment_read','sync.record','failed',5),
+            (epoch(27),'attachment_read','sync.record','ok',15),
+            (epoch(25),'recognition','sync.record','ok',20),
+            (epoch(29),'recognition','sync.record','ok',16),
+            (epoch(29),'recognition','sync.record','failed',4),
+            (epoch(20),'collection','sync','ok',19),
+            (epoch(29),'collection','sync','failed',20),
+            (epoch(19),'attachment_read','sync.record','failed',5),
+            (epoch(30),'attachment_read','sync.record','failed',5),
+            (epoch(27),'attachment_read','materials','failed',5),
+            (epoch(27),'attachment_read','sync.record','cancelled',5),
+        ]
+        with ops.connection(app.DB) as db:
+            db.execute('UPDATE data_quality_coverage SET started_at=?',(epoch(20),))
+            db.executemany("""INSERT INTO events (at,request_id,run_id,stage,operation,result,code,duration_ms,quantity)
+                           VALUES (?,'private-request-id','private-run-id',?,?,?,'internal_error',0,99)""",
+                ((at,stage,operation,result) for at,stage,operation,result,repeats in groups for _ in range(repeats)))
+            trend=ops.teaching_trend(db,epoch(30)+3600)
+        self.assertEqual((trend['baselineStart'],trend['recentStart'],trend['endExclusive']),
+                         ('2026-11-20','2026-11-27','2026-11-30'))
+        rows={row['stage']:row for row in trend['rows']}
+        self.assertEqual(rows['attachment_read']['baseline'],dict(total=20,failed=3,failureRate=15))
+        self.assertEqual(rows['attachment_read']['recent'],dict(total=20,failed=5,failureRate=25))
+        self.assertEqual(rows['attachment_read']['status'],'investigate')
+        self.assertEqual(rows['attachment_read']['changePoints'],10)
+        self.assertEqual(rows['recognition']['status'],'below_threshold')
+        self.assertEqual(rows['collection']['status'],'insufficient')
+        self.assertIsNone(rows['collection']['changePoints'])
+        self.assertIsNone(rows['validation']['recent']['failureRate'])
+        self.assertNotIn('private',json.dumps(trend))
+        self.assertTrue(trend['baselineCoverageComplete'])
+
+    def test_rollup_backfill_is_idempotent_and_survives_event_pruning(self):
+        now=datetime.fromisoformat('2026-12-02T04:00:00+08:00').timestamp()
+        insert="""INSERT INTO events(at,request_id,run_id,stage,operation,result,code,duration_ms,quantity)
+            VALUES (?,'','','collection','sync',?,?,0,1)"""
+        with ops.connection(app.DB) as db:
+            db.execute('DROP TRIGGER data_quality_after_event')
+            db.execute('DROP TABLE data_quality_daily')
+            db.execute('DROP TABLE data_quality_coverage')
+            db.execute('DELETE FROM events')
+            db.execute(insert,(now-10*86400,'failed','collection_failed'))
+            db.commit()
+            ops.initialize_rollup(db,now,1)
+            db.commit()
+            ops.initialize_rollup(db,now,1)
+            baseline=db.execute('SELECT total,failed FROM data_quality_daily').fetchall()
+            self.assertEqual([tuple(row) for row in baseline], [(1,1)])
+            db.execute(insert,(now-86400,'ok','ok'))
+            with patch.object(ops,'MAX_EVENTS',1):ops.prune(db,now)
+            self.assertEqual(db.execute('SELECT count(*) FROM events').fetchone()[0],1)
+            trend=ops.teaching_trend(db,now)
+            row=trend['rows'][0]
+            self.assertFalse(trend['baselineCoverageComplete'])
+            self.assertEqual((row['baseline']['failed'],row['recent']['total']), (1,1))
 
     def test_sidecar_failure_does_not_fail_business_request(self):
         with patch.object(ops,'connection',side_effect=sqlite3.OperationalError('PRIVATE-SECRET')):
