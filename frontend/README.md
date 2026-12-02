@@ -164,6 +164,7 @@ frontend/
     ├── design.md             当前产品规格
     ├── maintenance.md        模块职责与验证要求
     ├── screenshots/
+    │   ├── study-availability-mobile.png 手机学习时间设置
     │   ├── task-filters-desktop.png 桌面来源与日期范围筛选
     │   ├── task-bulk-desktop.png 桌面混合批量选择的合成截图
     │   ├── task-bulk-mobile.png 390px 底部批量操作栏
