@@ -398,7 +398,7 @@ function sidebar() {
     )
     .join(
       "",
-    )}${!demo ? `<button type="button" class="nav-item" data-action="open-focus" aria-label="专注计时" data-sidebar-label="专注计时">${icon("clock")}<span class="nav-text">专注计时</span></button>` : ""}</nav><div class="sidebar-mascots" aria-hidden="true"><img src="${esc(mascotPeek)}" width="156" height="84" alt="" decoding="async" loading="lazy"></div><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}<button type="button" class="account-entry" data-account-action="open" aria-label="账号与数据" data-sidebar-label="账号与数据"><span class="avatar">${avatarContent(session.user, esc)}</span><span class="account-name">${esc(session.user?.name || "登录账号")}<small id="save-status">${demo ? "示例数据" : saveLabel()}</small>${!demo && session.user && !session.user.emailVerified ? '<small class="account-verification-hint">邮箱待验证</small>' : ""}</span>${icon("chevron")}</button></div></aside>`;
+    )}</nav><div class="sidebar-mascots" aria-hidden="true"><img src="${esc(mascotPeek)}" width="156" height="84" alt="" decoding="async" loading="lazy"></div><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}<button type="button" class="account-entry" data-account-action="open" aria-label="账号与数据" data-sidebar-label="账号与数据"><span class="avatar">${avatarContent(session.user, esc)}</span><span class="account-name">${esc(session.user?.name || "登录账号")}<small id="save-status">${demo ? "示例数据" : saveLabel()}</small>${!demo && session.user && !session.user.emailVerified ? '<small class="account-verification-hint">邮箱待验证</small>' : ""}</span>${icon("chevron")}</button></div></aside>`;
 }
 function hideSidebarTooltip() {
   clearTimeout(sidebarTooltipTimer);
@@ -637,7 +637,7 @@ function render() {
     start = focus?.selectionStart,
     end = focus?.selectionEnd;
   const epoch = accountVersion();
-  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""} ${ui.mobileMenu ? "menu-open" : ""}">${sidebar()}<button type="button" class="sidebar-scrim" data-action="sidebar-toggle" aria-label="关闭侧栏" tabindex="-1"></button><main id="main" ${ui.mobileMenu ? "inert" : ""}><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${loading || ui.page === "tasks" && taskView() === "list" && taskListLoading() ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>` : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>` : tasksPage()}</div></main></div>`, { reset: renderedAccount !== epoch });
+  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""} ${ui.mobileMenu ? "menu-open" : ""}">${sidebar()}<button type="button" class="sidebar-scrim" data-action="sidebar-toggle" aria-label="关闭侧栏" tabindex="-1"></button><main id="main" ${ui.mobileMenu ? "inert" : ""}><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${loading || ui.page === "tasks" && taskView() === "list" && taskListLoading() ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>` : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>` : tasksPage()}</div>${demo ? "" : `<button type="button" id="focus-launcher" class="focus-launcher" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog">${icon("clock")}<span aria-hidden="true">专注计时</span></button>`}</main></div>`, { reset: renderedAccount !== epoch });
   renderedAccount = epoch;
   if (!focusId) restoreFocus(token);
   if (focusId) {
@@ -805,6 +805,28 @@ async function toggleTask(id) {
   const previous = { status: task.status, completedAt: task.completedAt || "" };
   const next = { status: task.status === "done" ? "todo" : "done", completedAt: task.status === "done" ? "" : todayKey() };
   await saveStatus(id, next, previous);
+}
+async function completeFocusTask(id) {
+  const epoch = accountVersion();
+  const latest = await refreshStore();
+  if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
+  state = latest;
+  const task = state.tasks.find(item => item.id === id && !isNotice(item));
+  if (!task) throw new Error("关联任务已不可用，请重新读取");
+  if (task.status === "done") {
+    render();
+    return;
+  }
+  if (!canChangeTask(id)) throw new Error("请先处理待保存的任务，再完成此任务");
+  const expected = { status: task.status, completedAt: task.completedAt || "" };
+  busyTasks.add(id);
+  try {
+    await setStoredTaskStatus(id, { status: "done", completedAt: todayKey() }, expected);
+    if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
+  } finally {
+    if (epoch === accountVersion()) state = readProjectedStore();
+    finishTask(id, epoch, true);
+  }
 }
 async function saveStatus(id, next, expected) {
   if (!canChangeTask(id)) throw new Error("请等待当前任务保存，或先处理保存错误");
@@ -1109,8 +1131,9 @@ const actions = {
   "dialog-close": closeDialog,
   "open-focus": () => {
     if (loading || session.changing || !requireAccount()) return;
+    document.querySelector("#focus-launcher").focus({ preventScroll: true });
     openDialog(`<header class="dialog-header"><h2 id="dialog-heading">专注计时</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭专注计时">${icon("close")}</button></header><div id="focus-timer"></div>`);
-    return mountFocusTimer(dialog.querySelector("#focus-timer"), esc);
+    return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask);
   },
   "retry-save": async () => {
     const epoch = accountVersion(), receipt = bulkSaveReceipt;
