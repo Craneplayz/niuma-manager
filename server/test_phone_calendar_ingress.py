@@ -3,6 +3,7 @@ import base64
 import http.client
 import json
 import os
+import plistlib
 import re
 import secrets
 import shutil
@@ -173,6 +174,13 @@ http {{
         dav = json.loads(self.request(settings, 'POST', data={'kind': 'dav'}, headers=session, status=201)[0])
         feed = json.loads(self.request(settings, 'POST', data={'kind': 'feed'}, headers=session, status=201)[0])
         self.assertEqual(dav['server'], self.origin + '/api/caldav/')
+        profile, profile_headers = self.request(dav['profile'], headers=session)
+        self.assertEqual(profile_headers.get_content_type(), 'application/x-apple-aspen-config')
+        payload, = plistlib.loads(profile)['PayloadContent']
+        self.assertEqual(payload['CalDAVHostName'], self.host)
+        self.assertIs(payload['CalDAVUseSSL'], True)
+        self.assertEqual(payload['CalDAVUsername'], dav['username'])
+        self.assertNotIn('CalDAVPassword', payload)
         self.assertEqual(urlsplit(feed['url']).netloc, self.host)
         path = urlsplit(feed['url']).path
         token = Path(path).stem
@@ -189,6 +197,7 @@ http {{
         props = b'<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>'
         body, _ = self.request(root, 'PROPFIND', data=props, headers={**auth, 'Depth': '0'}, status=207)
         principal = ElementTree.fromstring(body).findtext('.//{DAV:}current-user-principal/{DAV:}href')
+        self.assertEqual(payload['CalDAVPrincipalURL'], self.origin + principal)
         body, _ = self.request(principal + 'assignments/', 'PROPFIND', headers={**auth, 'Depth': '1'}, status=207)
         event = next(h.text for h in ElementTree.fromstring(body).iter('{DAV:}href') if h.text.endswith('.ics'))
         task['due']['date'] = '2027-01-21'

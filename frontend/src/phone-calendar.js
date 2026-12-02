@@ -5,6 +5,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const owned = path => path + "?owner=" + encodeURIComponent(session.user.id);
   const when = value => new Date(value * 1000).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
   const loopback = () => /^(?:localhost|127\.0\.0\.1|\[::1\]|.*\.localhost)$/.test(location.hostname);
+  const appleNeedsHttps = () => platform !== "android" && location.protocol !== "https:";
   function reset() {
     serial++;
     state = fresh = null;
@@ -41,9 +42,12 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         ${field("server","服务器",fresh.server)}${field("username","用户名",fresh.username)}</details>
         <p class="status-note">密码仅在此处显示一次。设置失败时可继续使用这些信息。</p></div>`;
     }
+    const setup = appleNeedsHttps()
+      ? '<p class="status-note">Apple 日历需要 HTTPS 才会发送登录凭据。请从本站的 HTTPS 地址设置双向连接。当前可以下载 .ics 导入。</p>'
+      : `<p class="phone-instruction">${steps()}</p>${body}${feedback("dav")}`;
     return `<section class="phone-section"><h3>双向连接</h3><p>本站改期会同步到日历。在日历里移动作业的开始时间，也会更新本站截止时间。</p>
       <div class="phone-platform" role="group" aria-label="选择设备">${tabs}</div>
-      <p class="phone-instruction">${steps()}</p>${body}${feedback("dav")}</section>`;
+      ${setup}</section>`;
   }
   function alternatives() {
     let feed = button("feed","创建只读订阅","", state?.secure ? "" : "disabled");

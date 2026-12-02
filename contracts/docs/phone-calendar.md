@@ -8,7 +8,7 @@
 | `POST /api/phone-calendar` | 提交 `{"kind":"dav"}` 或 `{"kind":"feed"}` 创建一个独立连接，专用密码或私有订阅地址只在此次响应给出。每账号最多 16 个，可单独撤销。 |
 | `POST /api/phone-calendar/revoke` | 登录后提交连接的 `id`。下次协议请求即失效，客户端已下载的副本由用户在设备清理。 |
 | `GET /api/phone-calendar/export.ics` | 登录会话下载当前快照。稳定 UID 可供客户端去重，重复文件导入的结果取决于客户端。 |
-| `GET /api/phone-calendar/profile/{id}.mobileconfig` | 仅凭证所有者可下载 Apple CalDAV 描述文件。专用密码在系统设置中单独输入。 |
+| `GET /api/phone-calendar/profile/{id}.mobileconfig` | 仅凭证所有者可通过 HTTPS 下载 Apple CalDAV 描述文件。专用密码在系统设置中单独输入。 |
 | `GET /api/phone-calendar/feed/{secret}.ics` | 仅凭私有地址可读取持续更新的日历，支持 ETag。 |
 | `/.well-known/caldav`、`/api/caldav/` | RFC 6764 发现、专用 Basic 凭据、独立 principal 和作业集合。支持 PROPFIND、calendar-query、calendar-multiget 和 sync-collection。 |
 

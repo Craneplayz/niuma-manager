@@ -36,6 +36,7 @@ async function main() {
   async function panel() {
     await by(page,"账号与数据").click();
     await by(page,"设置日历").click();
+    await by(page,"安卓").click();
     await expect(by(page,"生成日历专用密码")).toBeEnabled();
   }
   async function save(p, day) {
@@ -66,7 +67,6 @@ async function main() {
     await page.locator('#task-edit-form [name="title"]').fill(title);
     await save(page,"2027-01-19");
     await panel();
-    await by(page,"安卓").click();
     await expect(by(page,"安卓")).toBeFocused();
     await shot(page,"phone-calendar-desktop");
     await by(page,"手机扫码设置").click();
@@ -113,12 +113,25 @@ async function main() {
     await login(phone,true);
     await expect(by(phone,"iPhone / iPad")).toHaveAttribute("aria-pressed","true");
     await shot(phone,"phone-calendar-mobile");
-    await by(phone,"生成日历专用密码").click();
-    const appleUser=await phone.locator('[data-phone-value="username"]').inputValue();
-    const profileDownload = phone.waitForEvent("download");
-    await phone.getByRole("link",{name:"下载日历描述文件"}).click();
-    const profile = await fs.readFile(await (await profileDownload).path(),"utf8");
-    assert.ok(profile.includes("com.apple.caldav.account") && !profile.includes("CalDAVPassword"));
+    if (new URL(origin).protocol === "https:") {
+      await by(phone,"生成日历专用密码").click();
+      const appleUser=await phone.locator('[data-phone-value="username"]').inputValue();
+      const profileDownload = phone.waitForEvent("download");
+      await phone.getByRole("link",{name:"下载日历描述文件"}).click();
+      const profile = await fs.readFile(await (await profileDownload).path(),"utf8");
+      assert.ok(profile.includes("com.apple.caldav.account") && !profile.includes("CalDAVPassword"));
+      const appleRow=phone.locator(".phone-key").filter({hasText:appleUser.slice(-4)});
+      await by(appleRow,"撤销").click();
+      await by(appleRow,"确认撤销").click();
+      await expect(appleRow).toHaveCount(0);
+    } else {
+      for (const platform of ["iPhone / iPad", "Mac"]) {
+        await by(phone,platform).click();
+        await expect(phone.getByText(/Apple 日历需要 HTTPS/)).toBeVisible();
+        await expect(by(phone,"生成日历专用密码")).toHaveCount(0);
+        await expect(phone.getByRole("link",{name:"下载日历描述文件"})).toHaveCount(0);
+      }
+    }
     await phone.getByText("只读订阅或一次导入",{exact:true}).click();
     await by(phone,"创建只读订阅").click();
     const url=await phone.locator('[data-phone-value="url"]').inputValue();
@@ -132,10 +145,6 @@ async function main() {
     await by(feedRow,"撤销").click();
     await by(feedRow,"确认撤销").click();
     await expect.poll(async()=>(await phone.request.get(url)).status()).toBe(404);
-    const appleRow=phone.locator(".phone-key").filter({hasText:appleUser.slice(-4)});
-    await by(appleRow,"撤销").click();
-    await by(appleRow,"确认撤销").click();
-    await expect(appleRow).toHaveCount(0);
     await by(phone,"关闭").click();
     await expect(phone.locator("[data-phone-value]")).toHaveCount(0);
     await panel();

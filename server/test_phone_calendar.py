@@ -3,7 +3,6 @@ import base64
 import hashlib
 import json
 import os
-import plistlib
 import tempfile
 import threading
 import time
@@ -145,9 +144,7 @@ class PhoneCalendarTests(unittest.TestCase):
         self.write_tasks(2)
         self.assertEqual(Calendar.from_ical(self.req(path,user=None,headers=h)[1]).walk('VEVENT')[0].decoded('DTSTART'),
                          datetime(2027,2,3,14,15,tzinfo=timezone.utc))
-        profile=plistlib.loads(self.req(key['profile'])[1])['PayloadContent'][0]
-        self.assertEqual(profile['CalDAVPrincipalURL'],self.origin+pc.principal_path('alice'))
-        self.assertNotIn('CalDAVPassword',profile)
+        self.assertEqual(self.req(key['profile'])[0],403)
         self.assertEqual(self.req(key['profile'],user='bob')[0],409)
         self.json(pc.BASE+'/revoke','POST',{'id':key['id']})
         self.assertEqual(self.req(path,user=None,headers=h)[0],401)

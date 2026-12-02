@@ -149,6 +149,8 @@ def route(handler, db, uid, path, body, origins, error):
         key = path.rsplit('/', 1)[1].removesuffix('.mobileconfig')
         if not origin or not db.execute("SELECT 1 FROM phone_calendar_keys WHERE user_id=? AND id=? AND kind='dav'", (uid,key)).fetchone():
             raise error(404, '此连接已失效，请重新设置')
+        if not origin.startswith('https://'):
+            raise error(403, '请从本站 HTTPS 地址下载 Apple 日历描述文件')
         raw(handler, 200, apple_profile(origin, key, uid), 'application/x-apple-aspen-config',
             {'Content-Disposition': 'attachment; filename="niuma-calendar.mobileconfig"'})
     else:
