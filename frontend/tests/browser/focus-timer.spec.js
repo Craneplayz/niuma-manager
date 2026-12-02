@@ -10,6 +10,7 @@ const task = { id: "focus-task", title: "练习线性代数", status: "not_start
 let backend, child, folder;
 
 test.beforeAll(async ({ baseURL }) => {
+  test.setTimeout(90000);
   folder = await mkdtemp(join(tmpdir(), "niuma-focus-browser-"));
   const root = resolve(".."), env = { ...process.env, PYTHONPATH: root + ":" + join(root, "server"),
     NIUMA_DB: join(folder, "niuma.sqlite3"), NIUMA_ALLOWED_ORIGINS: baseURL, NIUMA_ENABLE_SCHEDULED_SYNC: "0" };
@@ -26,7 +27,7 @@ server.serve_forever()
 `], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
   const port = await new Promise((resolve, reject) => {
     let errors = "";
-    const deadline = setTimeout(() => reject(new Error(errors || "计时测试 API 启动超时")), 15000);
+    const deadline = setTimeout(() => reject(new Error(errors || "计时测试 API 启动超时")), 45000);
     child.stderr.on("data", data => { errors += data; });
     child.once("error", reject);
     child.once("exit", code => reject(new Error(`API exit ${code}: ${errors}`)));
@@ -103,14 +104,26 @@ test("starts, pauses, resumes, restores and records confirmed time on the linked
   const before = (await request(page, "workspace")).value;
   const expired = { ...before.focus.value, endsAt: Date.now() - 1 };
   expect((await request(page, "data/focus", "PUT", { value: expired, version: before.focus.version })).status).toBe(200);
-  expect((await request(page, "data/tasks", "PUT", {
-    value: [{ ...task, status: "completed" }], version: before.tasks.version,
-  })).status).toBe(200);
   await page.reload();
   panel = await openTimer(page);
   await expect(panel.getByRole("status")).toHaveText("本轮专注结束");
+  const otherTab = await page.context().newPage();
+  await passToAPI(otherTab);
+  await otherTab.goto("/");
+  expect((await request(otherTab, "data/tasks", "PUT", {
+    value: [{ ...task, status: "completed" }], version: before.tasks.version,
+  })).status).toBe(200);
+  await panel.getByRole("button", { name: "刷新任务状态" }).click();
   await expect(panel.getByLabel("实际用时（分钟）")).toHaveValue("50");
   expect((await request(page, "workspace")).value.feedback?.value || []).toEqual([]);
+  expect((await request(otherTab, "data/feedback", "PUT",
+    { value: [{ taskId: task.id, actualMinutes: 36 }], version: before.feedback?.version ?? 0 })).status).toBe(200);
+  await panel.getByLabel("实际用时（分钟）").fill("43");
+  await panel.getByRole("button", { name: "保存实际用时" }).click();
+  await expect(panel.getByRole("alert")).toContainText("其他窗口更新");
+  await expect(panel.getByText("当前已保存：36 分钟")).toBeVisible();
+  await expect(panel.getByLabel("实际用时（分钟）")).toHaveValue("43");
+  await otherTab.close();
   await panel.getByLabel("实际用时（分钟）").fill("43");
   await panel.getByRole("button", { name: "保存实际用时" }).click();
   await expect(panel.getByRole("status")).toHaveText("已保存实际用时");

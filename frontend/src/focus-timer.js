@@ -9,7 +9,7 @@ const clock = seconds => [Math.floor(seconds / 60), seconds % 60]
 
 export async function mountFocusTimer(panel, escape) {
   const epoch = accountVersion(), owner = session.user.id;
-  let focus, feedback, tasks, busy, error, message, tick;
+  let focus, feedback, tasks, busy, error, message, tick, minutesDraft;
   const current = () => epoch === accountVersion() && panel.closest("dialog")?.open;
 
   async function read() {
@@ -48,6 +48,7 @@ export async function mountFocusTimer(panel, escape) {
     const active = remaining > 0 && (value.endsAt > 0 || remaining < value.duration);
     const linked = tasks.find(task => task.id === value.taskId);
     const savedMinutes = feedback.value.find(entry => entry.taskId === value.taskId)?.actualMinutes;
+    const draft = minutesDraft?.focusVersion === focus.version ? minutesDraft : null;
     const disabled = busy ? "disabled" : "";
     panel.innerHTML = `
       <p class="focus-clock" aria-label="剩余时间">${clock(remaining)}</p>
@@ -68,16 +69,20 @@ export async function mountFocusTimer(panel, escape) {
         <button type="button" class="btn primary" data-focus-action="${running ? "pause" : "start"}" ${disabled}>${running ? "暂停" : active ? "继续" : remaining === 0 ? "开始下一轮" : "开始"}</button>
       </div>
       ${remaining === 0 && linked?.status === "completed" ? `<form class="focus-feedback">
-        <label>实际用时（分钟）<input name="minutes" type="number" required min="1" max="100000" value="${escape(savedMinutes ?? value.duration / 60)}" ${disabled}></label>
+        <label>实际用时（分钟）<input name="minutes" type="number" required min="1" max="100000" value="${escape(draft?.value ?? savedMinutes ?? value.duration / 60)}" ${disabled}></label>
+        ${draft && error ? `<p class="status-note">当前已保存：${savedMinutes == null ? "暂无" : escape(savedMinutes) + " 分钟"}</p>` : ""}
         <button type="submit" class="btn secondary" ${disabled}>保存实际用时</button>
-      </form>` : remaining === 0 && linked ? '<p class="status-note">任务完成后可回来确认实际用时。</p>' : ""}
+      </form>` : remaining === 0 && linked ? `<p class="status-note">任务完成后可确认实际用时。</p><button type="button" class="btn quiet" data-focus-action="refresh" ${disabled}>刷新任务状态</button>` : ""}
     `;
     if (running && !busy) {
       const output = panel.querySelector(".focus-clock");
       const update = () => {
         if (!current()) return;
         const seconds = remainingAt(value, Date.now());
-        if (seconds === 0) return render();
+        if (seconds === 0) {
+          void read();
+          return;
+        }
         output.textContent = clock(seconds);
         tick = setTimeout(update, 250);
       };
@@ -95,6 +100,7 @@ export async function mountFocusTimer(panel, escape) {
       const record = { value, version: receipt.version };
       if (name === "focus") focus = record;
       else feedback = record;
+      minutesDraft = null;
       message = success;
     } catch (cause) {
       if (!current()) return;
@@ -131,6 +137,7 @@ export async function mountFocusTimer(panel, escape) {
     event.preventDefault();
     if (busy || !current()) return;
     const taskId = focus.value.taskId, actualMinutes = Number(new FormData(event.target).get("minutes"));
+    minutesDraft = { focusVersion: focus.version, value: actualMinutes };
     const entries = feedback.value.filter(entry => entry.taskId !== taskId);
     await save("feedback", [...entries, { taskId, actualMinutes, recordedAt: new Date().toISOString() }],
       feedback.version, "已保存实际用时");
