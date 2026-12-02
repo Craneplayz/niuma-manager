@@ -2,6 +2,7 @@ import { test, expect } from "@playwright/test";
 
 async function workspace(page) {
   const requests = [];
+  const textJobs = new Map();
   let rejected = true;
   await page.route("**/api/**", async route => {
     const req = route.request(), path = new URL(req.url()).pathname;
@@ -23,8 +24,18 @@ async function workspace(page) {
       }
     }
     if (path === "/api/recognition/text-jobs") {
-      json = { contract_version: "text-import-jobs/0.1", jobs: [] };
-      if (req.method() === "POST") requests.push(req.postDataJSON());
+      if (req.method() === "POST") {
+        const body = req.postDataJSON();
+        requests.push(body);
+        if (!textJobs.has(body.request_id)) {
+          const now = new Date().toISOString();
+          textJobs.set(body.request_id, {
+            request_id: body.request_id, state: "queued", attempt: 1,
+            created_at: now, updated_at: now, error: null,
+          });
+        }
+      }
+      json = { contract_version: "text-import-jobs/0.1", jobs: [...textJobs.values()] };
     }
     await route.fulfill({ status, json });
   });
