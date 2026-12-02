@@ -2194,3 +2194,23 @@ dialog p {
 .push-devices strong { font-size: 14px; }
 .push-devices small { display: block; margin-top: 3px; color: var(--muted); }
 .push-devices .btn { flex-shrink: 0; }
+.push-schedule { padding: 10px 0 16px; border-bottom: 1px solid var(--line); }
+.push-schedule-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.push-schedule-heading h3 { margin: 0; }
+.push-schedule-summary { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 6px 0 0; font-size: 14px; line-height: 1.55; }
+.push-schedule-summary dt, .push-rule-intro { color: var(--muted); }
+.push-schedule-summary dd { margin: 0; }
+[data-push-schedule] .push-rule-intro { margin: 0 0 20px; }
+.push-rule-group { min-width: 0; margin: 0; padding: 0; border: 0; }
+.push-rule-group + .push-rule-group { margin-top: 22px; }
+.push-rule-group legend { padding: 0; font-size: 16px; font-weight: 650; }
+.push-rule-group .status-note { margin: 3px 0 8px; }
+.push-rule-row { display: grid; grid-template-columns: auto minmax(52px, 80px) minmax(60px, 82px) 1fr; gap: 8px; align-items: center; margin-bottom: 6px; font-size: 14px; }
+.push-rule-row .icon-button { justify-self: end; }
+.push-rule-row input, .push-rule-row select, .push-rule-clock input { min-width: 0; min-height: 42px; padding: 6px 10px; border: 1px solid var(--control-border); border-radius: var(--radius-small); background: #fff; color: var(--ink); font: inherit; }
+.push-rule-clock { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 14px; }
+.push-rule-clock[hidden], [data-schedule-error]:empty { display: none; }
+.push-rule-add { padding-inline: 2px; }
+@media (max-width: 700px) {
+  .push-rule-row input, .push-rule-row select, .push-rule-clock input { font-size: 16px; min-height: 44px; }
+}

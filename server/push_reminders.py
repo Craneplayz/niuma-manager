@@ -6,15 +6,14 @@ import re
 import secrets
 import threading
 import time
-from datetime import date, datetime, time as day_time, timedelta, timezone
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlsplit
 
+import push_schedule
 import runtime_environment
 import web_push
 from source_jobs import connection
 
-TZ = timezone(timedelta(hours=8))
 WAKE = threading.Event()
 TOKEN = re.compile(r'[A-Za-z0-9_-]{24}')
 
@@ -93,31 +92,7 @@ def settings(db, uid, browser, now):
                     state = 'unconfirmed' if state == 'accepted' else 'failed'
                 test = dict(id=receipt['id'], state=state)
     return dict(owner=uid, expired=bool(lost), service=service(uid), publicKey=config[1] if config and web_push.allowed(uid) else None,
-                devices=devices, test=test)
-
-
-def window(task):
-    """(reminder start, exclusive end, identity) without inventing a date-only deadline."""
-    if (not isinstance(task, dict) or not isinstance(task.get('id'), str) or not task['id']
-            or task.get('content_type', 'task') != 'task'):
-        return None
-    if task.get('recycleBin') or task.get('status') not in ('not_started', 'in_progress', 'todo', 'doing'):
-        return None
-    due = task.get('due')
-    if not isinstance(due, dict):
-        return None
-    try:
-        day = date.fromisoformat(due['date'])
-        if due.get('time'):
-            moment = day_time.fromisoformat(due['time'])
-            if moment.tzinfo is not None:
-                return None
-            end = datetime.combine(day, moment, TZ)
-            return end.timestamp() - 3600, end.timestamp(), end.isoformat()
-        start = datetime.combine(day, day_time(9), TZ)
-        return start.timestamp(), datetime.combine(day + timedelta(days=1), day_time(), TZ).timestamp(), day.isoformat()
-    except (KeyError, TypeError, ValueError, OverflowError, OSError):
-        return None
+                devices=devices, test=test, reminderSchedule=push_schedule.read(db, uid))
 
 
 def tasks(db, uid):
@@ -125,19 +100,22 @@ def tasks(db, uid):
     return json.loads(row['value']) if row else []
 
 
-def current_task(db, row, now):
+def current_reminder(db, row, now):
     for task in tasks(db, row['user_id']):
         if isinstance(task, dict) and task.get('id') == row['task_id']:
-            timing = window(task)
-            if timing and timing[0] <= now < timing[1] and timing[2] == row['due_key']:
-                return task
+            for timing in push_schedule.windows(task, push_schedule.read(db, row['user_id'])):
+                if timing.key == row['due_key'] and timing.start <= now < timing.end:
+                    return task, timing
+            break
     return None
 
 
 def queue(db, device, now, expires, task_id=None, due_key=None):
     ticket = secrets.token_urlsafe(18)
-    db.execute('INSERT OR IGNORE INTO push_deliveries(id,user_id,device_id,task_id,due_key,state,created,expires,next_try) '
-               "VALUES(?,?,?,?,?,'queued',?,?,?)", (ticket, device['user_id'], device['id'], task_id, due_key, now, expires, now))
+    db.execute('INSERT INTO push_deliveries(id,user_id,device_id,task_id,due_key,state,created,expires,next_try) '
+               "VALUES(?,?,?,?,?,'queued',?,?,?) ON CONFLICT(device_id,task_id,due_key) DO UPDATE "
+               "SET state='queued',next_try=excluded.next_try WHERE push_deliveries.state='inactive' AND push_deliveries.attempts<4",
+               (ticket, device['user_id'], device['id'], task_id, due_key, now, expires, now))
     return ticket
 
 
@@ -205,6 +183,10 @@ def route(handler, db, uid, path, body, ApiError):
         return True
     if body.get('owner') != uid or user['id'] != uid:
         raise ApiError(409, '账号已切换，请刷新后重新操作')
+    if path == '/api/push/schedule':
+        handler.reply(200, push_schedule.save(db, uid, body, ApiError))
+        WAKE.set()
+        return True
     if path == '/api/push/unbind':
         db.execute('DELETE FROM push_devices WHERE user_id=? AND id=?', (uid, body.get('deviceId')))
         handler.reply(200, {})
@@ -276,12 +258,13 @@ def worker_route(handler, db, path, body, ApiError):
         return True
     content = dict(title='牛马管理器 · 测试提醒', body='本机已收到系统通知。点击返回提醒设置。')
     if row['task_id'] is not None:
-        task = current_task(db, row, now)
-        if not task:
+        reminder = current_reminder(db, row, now)
+        if not reminder:
             handler.reply(204, {})
             return True
+        task, _ = reminder
         due = task['due']
-        when = (due['time'] + ' 截止（北京时间）') if due.get('time') else '今天截止'
+        when = due['date'] + (' ' + due['time'] + ' 截止（北京时间）' if due.get('time') else ' 截止')
         content = dict(title='作业提醒 · ' + str(task.get('title') or '待办任务')[:100], body=when + '，点击查看任务。')
     if row['display_claim'] is not None and row['display_claim'] > now - 30:
         handler.reply(204, {})
@@ -308,10 +291,11 @@ def schedule(path, config, now, snapshots=None):
         db.execute('DELETE FROM push_expirations WHERE expired_at<?', (now - 7*86400,))
         db.execute('DELETE FROM push_deliveries WHERE expires<?', (now - 7*86400,))
         subscribers = {}
-        for device in db.execute("""SELECT d.user_id,d.id,w.version FROM push_devices d
-                LEFT JOIN workspace w ON w.user_id=d.user_id AND w.name='tasks' ORDER BY d.user_id,d.id"""):
-            version, devices = subscribers.setdefault(device['user_id'], (device['version'], []))
-            devices.append(device['id'])
+        for device in db.execute("""SELECT d.user_id,d.id,w.version,s.version AS schedule_version FROM push_devices d
+                LEFT JOIN workspace w ON w.user_id=d.user_id AND w.name='tasks'
+                LEFT JOIN workspace s ON s.user_id=d.user_id AND s.name='pushSchedule' ORDER BY d.user_id,d.id"""):
+            identity = (device['version'], device['schedule_version'], [])
+            subscribers.setdefault(device['user_id'], identity)[2].append(device['id'])
     if snapshots is None:
         snapshots = {}
     for uid in snapshots.keys() - subscribers.keys():
@@ -325,17 +309,24 @@ def schedule(path, config, now, snapshots=None):
         next_window = float('inf')
         with connection(path) as db:
             candidates = []
+            rules = push_schedule.read(db, uid)
             for task in tasks(db, uid):
-                timing = window(task)
-                if timing and timing[0] <= now < timing[1]:
-                    candidates.append((task['id'], timing))
-                elif timing and now < timing[0]:
-                    next_window = min(next_window, timing[0])
+                timings = push_schedule.windows(task, rules)
+                for timing in timings:
+                    if now < timing.start:
+                        next_window = min(next_window, timing.start)
+                        break
+                    if now < timing.end:
+                        # Keep the deduplication receipt through the whole deadline,
+                        # even if the user later removes a subsequent threshold.
+                        candidates.append((task['id'], timing.key, timings[-1].end))
+                        next_window = min(next_window, timing.end)
+                        break
             if candidates:
                 db.execute('BEGIN IMMEDIATE')
                 for device in db.execute('SELECT id,user_id FROM push_devices WHERE user_id=?', (uid,)).fetchall():
-                    for task_id, timing in candidates:
-                        queue(db, device, now, timing[1], task_id, timing[2])
+                    for task_id, key, expires in candidates:
+                        queue(db, device, now, expires, task_id, key)
         snapshots[uid] = identity, now, next_window
 
 
@@ -347,16 +338,24 @@ def deliver_one(path, config, now):
             AND p.attempts<4 AND p.next_try<=? AND p.expires>? ORDER BY p.next_try LIMIT 1""", (now, now)).fetchone()
         if not row:
             return False
-        if (not web_push.allowed(row['user_id']) or config[1] != row['vapid_key'] or
-                (row['task_id'] is not None and not current_task(db, row, now))):
-            # Leave the same deadline eligible if a postponed/completed task is restored before delivery.
-            db.execute('DELETE FROM push_deliveries WHERE id=?', (row['id'],))
+        expires = row['expires']
+        valid = web_push.allowed(row['user_id']) and config[1] == row['vapid_key']
+        if valid and row['task_id'] is not None:
+            reminder = current_reminder(db, row, now)
+            valid = reminder is not None
+            if valid:
+                expires = min(expires, reminder[1].end)
+        if not valid:
+            # A browser may already hold this ticket. Keep its click target, tag and
+            # retry budget if the same assignment and threshold become valid again.
+            db.execute("UPDATE push_deliveries SET state=? WHERE id=?",
+                       ('inactive' if row['task_id'] is not None else 'failed', row['id']))
             return True
         sending_state = 'accepted' if row['state'] == 'accepted' else 'sending'
         db.execute('UPDATE push_deliveries SET state=?,attempts=attempts+1,next_try=? WHERE id=?',
                    (sending_state, now + 60, row['id']))
     # Network I/O never holds the workspace write lock. Only the opaque ticket leaves this process.
-    status = web_push.send(json.loads(row['subscription']), row['id'], max(1, int(row['expires'] - now)), config)
+    status = web_push.send(json.loads(row['subscription']), row['id'], max(1, int(expires - now)), config)
     with connection(path) as db:
         db.execute('BEGIN IMMEDIATE')
         device = db.execute('SELECT * FROM push_devices WHERE id=?', (row['device_id'],)).fetchone()
@@ -392,7 +391,9 @@ def start_worker(path):
         scan_at = 0
         snapshots = {}
         while not stop.is_set():
-            WAKE.clear()
+            if WAKE.is_set():
+                scan_at = 0
+                WAKE.clear()
             try:
                 if time.monotonic() >= scan_at:
                     schedule(path, config, time.time(), snapshots)

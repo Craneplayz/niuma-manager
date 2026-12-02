@@ -9,6 +9,7 @@ import unittest
 from datetime import datetime, timedelta
 from http.cookiejar import CookieJar
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPCookieProcessor, Request, ProxyHandler
@@ -23,11 +24,17 @@ import app
 from auth_test_support import seed_legacy_account
 import manage_environment as environments
 import push_reminders as push
+import push_schedule
 import web_push
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = json.loads((ROOT / 'contracts/schemas/system-push.schema.json').read_text())
 PASSWORD = 'Synthetic-test-only-232'
+
+
+def push_clock(now):
+    # Advance only the reminder clock. Browser cookies and account sessions use real time.
+    return patch.object(push, 'time', SimpleNamespace(time=lambda: now))
 
 
 def subscription(name):
@@ -132,7 +139,7 @@ class PushTests(unittest.TestCase):
         self.assertEqual(self.call(self.browser,'push/test',dict(owner=self.uid,deviceId=self.device))[0], 429)
 
     def test_assignment_window_and_saved_state_at_receive(self):
-        local = datetime.now(push.TZ)
+        local = datetime.now(push_schedule.TZ)
         due = (local + timedelta(minutes=25)).strftime('%Y-%m-%d %H:%M').split()
         task = dict(id='hw', title='Synthetic homework', due=dict(date=due[0],time=due[1]), status='in_progress')
         excluded = [{**task, 'id':str(i), **change} for i,change in enumerate([
@@ -155,21 +162,132 @@ class PushTests(unittest.TestCase):
         self.assertNotEqual(ticket,revised)
         self.assertIn('Synthetic homework', self.receive(revised)[1]['title'])
         self.assertEqual(self.call(self.browser,'push/open',dict(id=revised))[1],dict(taskId='hw'))
-        start,end,identity = push.window({**task,'due':{'date':'2026-12-04'}})
-        self.assertEqual(datetime.fromtimestamp(start,push.TZ).hour,9)
+        start,end,identity = push_schedule.windows({**task,'due':{'date':'2026-12-04'}}, push_schedule.DEFAULT_SCHEDULE)[0]
+        self.assertEqual(datetime.fromtimestamp(start,push_schedule.TZ).hour,9)
         self.assertEqual(end-start,15*3600)
         self.assertEqual(identity,'2026-12-04')
 
     def test_date_only_provider_envelope_survives_a_morning_offline(self):
-        morning = datetime(2026, 12, 4, 9, tzinfo=push.TZ)
+        morning = datetime(2026, 12, 4, 9, tzinfo=push_schedule.TZ)
         self.set_tasks([dict(id='today', title='Date-only homework', due={'date':'2026-12-04'}, status='not_started')])
         push.schedule(app.DB,self.config,morning.timestamp())
         with patch.object(web_push,'send',return_value=201) as send:
             push.deliver_one(app.DB,self.config,morning.timestamp())
         self.assertEqual(send.call_args.args[2], 15 * 3600)
         ticket = send.call_args.args[1]
-        with patch.object(push.time,'time',return_value=morning.timestamp()+2*3600):
+        with push_clock(morning.timestamp()+2*3600):
             self.assertEqual(self.receive(ticket)[0],200)
+
+    def save_schedule(self, **changes):
+        values = dict(push_schedule.DEFAULT_SCHEDULE, owner=self.uid, version=0)
+        return self.call(self.browser, 'push/schedule', {**values, **changes})
+
+    def test_account_schedule_validation_conflict_and_idempotent_save(self):
+        default = dict(push_schedule.DEFAULT_SCHEDULE, version=0)
+        self.assertEqual(self.view()['reminderSchedule'], default)
+        custom = dict(timedMinutes=[300,4320], dateDays=[0,3], dateTime='18:15')
+        self.assertEqual(self.save_schedule(owner=self.b, **custom)[0], 409)
+        self.assertEqual(self.call(self.client(), 'push/schedule', custom)[0], 401)
+        with patch.dict(os.environ, {'NIUMA_PUSH_TEST_USERS':self.b}):
+            status, saved = self.save_schedule(**custom)
+        self.assertEqual(status, 200)
+        self.assertEqual(saved, dict(timedMinutes=[4320,300], dateDays=[3,0], dateTime='18:15', version=1))
+        self.assertEqual(self.save_schedule(**custom), (200, saved))
+        self.assertEqual(self.view()['reminderSchedule'], saved)
+        self.assertEqual(self.view(self.other, self.b)['reminderSchedule'], default)
+        self.assertEqual(self.save_schedule(timedMinutes=[1])[0], 412)
+        for invalid in [dict(timedMinutes=[False]), dict(timedMinutes=[0]), dict(timedMinutes=[43201]),
+                        dict(timedMinutes=[60,60]), dict(timedMinutes=list(range(1,7))),
+                        dict(dateDays=[-1]), dict(dateDays=[31]), dict(dateTime='24:00'),
+                        dict(dateDays=[0.5]), dict(version=True)]:
+            self.assertEqual(self.save_schedule(**{**custom, 'version':1, **invalid})[0], 400, invalid)
+        self.assertEqual(self.view()['reminderSchedule'], saved)
+        self.assertEqual(self.save_schedule(version=1, timedMinutes=[], dateDays=[])[1]['timedMinutes'], [])
+
+    def test_timed_thresholds_each_deliver_once_and_late_device_only_gets_latest(self):
+        self.assertEqual(self.save_schedule(timedMinutes=[4320,300])[0], 200)
+        deadline = datetime(2026, 12, 4, 18, tzinfo=push_schedule.TZ).timestamp()
+        self.set_tasks([dict(id='essay', title='Synthetic essay', status='doing', due=dict(date='2026-12-04', time='18:00'))])
+        first, last = deadline - 3*86400, deadline - 5*3600
+        snapshots = {}
+        push.schedule(app.DB, self.config, first-1, snapshots)
+        self.assertIsNone(self.transport(first-1))
+        push.schedule(app.DB, self.config, first, snapshots)
+        with patch.object(web_push, 'send', return_value=201) as send:
+            push.deliver_one(app.DB, self.config, first)
+        early = send.call_args.args[1]
+        self.assertEqual(send.call_args.args[2], last-first)
+        with push_clock(first):
+            self.assertIn('2026-12-04 18:00', self.receive(early)[1]['body'])
+            self.receive(early, 'displayed')
+        push.schedule(app.DB, self.config, last-1, {})  # process restart
+        self.assertIsNone(self.transport(last-1))
+        second = self.client()
+        self.login(second, 'a')
+        late_device = self.bind(second, self.uid, subscription('late')[0])
+        push.schedule(app.DB, self.config, last, snapshots)
+        push.schedule(app.DB, self.config, last, {})
+        with app.connection() as db:
+            rows = db.execute('SELECT id,device_id FROM push_deliveries ORDER BY created').fetchall()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(row['device_id'] == late_device for row in rows), 1)
+        self.assertEqual({self.transport(last), self.transport(last)}, {row['id'] for row in rows} - {early})
+        with push_clock(deadline):
+            for row in rows:
+                self.assertEqual(self.receive(row['id'], client=second if row['device_id']==late_device else self.browser)[0], 204)
+
+    def test_date_only_custom_clock_days_and_pending_preference_change(self):
+        self.assertEqual(self.save_schedule(dateDays=[3,0], dateTime='18:15')[0], 200)
+        due = dict(date='2026-12-04')
+        self.set_tasks([dict(id='lab', title='Synthetic lab', status='todo', due=due)])
+        first = datetime(2026, 12, 1, 18, 15, tzinfo=push_schedule.TZ).timestamp()
+        snapshots = {}
+        push.schedule(app.DB, self.config, first-1, snapshots)
+        self.assertIsNone(self.transport(first-1))
+        push.schedule(app.DB, self.config, first, snapshots)
+        early = self.transport(first)
+        with push_clock(first):
+            self.assertEqual(self.receive(early)[1]['body'], '2026-12-04 截止，点击查看任务。')
+        self.assertEqual(self.save_schedule(version=1, dateDays=[0], dateTime='18:15')[0], 200)
+        with push_clock(first+31):
+            self.assertEqual(self.receive(early)[0], 204)
+        self.assertIsNone(self.transport(first+90))
+        last = first + 3*86400
+        push.schedule(app.DB, self.config, last, snapshots)
+        late = self.transport(last)
+        self.assertIsNotNone(late)
+        self.assertNotEqual(early, late)
+        self.set_tasks([dict(id='lab', status='completed', due=due)])
+        with push_clock(last+1):
+            self.assertEqual(self.receive(late)[0], 204)
+
+    def test_reactivated_threshold_preserves_click_target_and_retry_ticket(self):
+        self.assertEqual(self.save_schedule(timedMinutes=[5,2])[0],200)
+        deadline = datetime(2026, 12, 4, 18, tzinfo=push_schedule.TZ).timestamp()
+        self.set_tasks([dict(id='hw', status='doing', due=dict(date='2026-12-04',time='18:00'))])
+        snapshots = {}
+        push.schedule(app.DB, self.config, deadline-300, snapshots)
+        ticket = self.transport(deadline-300)
+        with push_clock(deadline-299):
+            self.assertEqual(self.receive(ticket)[0], 200)  # ACK lost after system call
+        self.assertIsNone(self.transport(deadline-120))  # five-minute threshold is no longer active
+        self.assertEqual(self.call(self.browser, 'push/open', dict(id=ticket))[1], dict(taskId='hw'))
+        self.assertEqual(self.save_schedule(version=1, timedMinutes=[5])[0], 200)
+        push.schedule(app.DB, self.config, deadline-119, snapshots)
+        self.assertEqual(self.transport(deadline-119), ticket)
+        with push.connection(app.DB) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*),MAX(attempts) FROM push_deliveries').fetchone()[:], (1,2))
+
+    def test_legacy_displayed_default_does_not_repeat_after_adding_an_offset(self):
+        now = datetime(2026, 12, 4, 17, 15, tzinfo=push_schedule.TZ).timestamp()
+        self.set_tasks([dict(id='hw', status='doing', due=dict(date='2026-12-04', time='18:00'))])
+        with app.connection() as db:
+            db.execute("""INSERT INTO push_deliveries(id,user_id,device_id,task_id,due_key,state,created,expires,next_try)
+                       VALUES(?,?,?,'hw','2026-12-04T18:00:00+08:00','displayed',?,?,?)""",
+                       (secrets.token_urlsafe(18), self.uid, self.device, now-10, now+2700, now))
+        self.assertEqual(self.save_schedule(timedMinutes=[4320,60])[0], 200)
+        push.schedule(app.DB, self.config, now)
+        self.assertIsNone(self.transport(now))
 
     def test_retry_after_acceptance_until_receipt_or_budget(self):
         ticket = self.sample()
@@ -182,7 +300,7 @@ class PushTests(unittest.TestCase):
         self.assertEqual(self.transport(now+110),ticket)
         self.assertEqual(self.transport(now+295),ticket)
         self.assertIsNone(self.transport(now+299))
-        with patch.object(push.time,'time',return_value=now+305):
+        with push_clock(now+305):
             self.assertEqual(self.view()['test']['state'],'unconfirmed')
 
     def test_device_scope_logout_session_expiry_and_switch(self):
@@ -250,11 +368,12 @@ class PushTests(unittest.TestCase):
         sent = requests.Response()
         sent.status_code = 201
         with patch.object(requests.Session,'request',return_value=sent) as request:
-            self.assertEqual(web_push.send(self.sub,ticket,30,self.config),201)
+            self.assertEqual(web_push.send(self.sub,ticket,30 * 86400,self.config),201)
         args = request.call_args.kwargs
         self.assertFalse(args['allow_redirects'])
         self.assertIn('vapid ', args['headers']['authorization'])
         self.assertEqual(args['headers']['content-encoding'],'aes128gcm')
+        self.assertEqual(int(args['headers']['ttl']), 28 * 86400)
         self.assertEqual(json.loads(http_ece.decrypt(args['data'],private_key=self.private,auth_secret=self.auth,
                                                     version='aes128gcm')), {'id':ticket})
 

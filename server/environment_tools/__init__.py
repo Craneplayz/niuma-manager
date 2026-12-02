@@ -9,6 +9,7 @@ import threading
 import time
 import weakref
 
+from push_schedule import DEFAULT_SCHEDULE
 import runtime_environment
 import usage
 
@@ -80,7 +81,7 @@ OWNER_TABLES = (
 WORKSPACE_DEFAULTS = {name: [] for name in (
     'tasks', 'candidates', 'feedback', 'courses', 'materials', 'sources')}
 WORKSPACE_DEFAULTS.update(availability=dict(startTime='19:00', endTime='22:00', weekdays=[1,2,3,4,5]),
-                          preferences=dict(askCompletionMinutes=False), focus={})
+                          preferences=dict(askCompletionMinutes=False), focus={}, pushSchedule=DEFAULT_SCHEDULE)
 
 
 def enabled():

@@ -84,7 +84,7 @@ def send(value, ticket, ttl, config):
     try:
         with ProviderSession() as session:
             response = webpush(subscription_info=value, data=json.dumps({'id': ticket}), vapid_private_key=private,
-                               vapid_claims={'sub': subject}, content_encoding='aes128gcm', ttl=ttl,
+                               vapid_claims={'sub': subject}, content_encoding='aes128gcm', ttl=min(ttl, 28 * 86400),
                                headers={'Urgency': 'normal', 'Topic': ticket}, timeout=6, requests_session=session)
             return response.status_code
     except WebPushException as error:

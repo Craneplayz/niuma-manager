@@ -1,5 +1,6 @@
 ```text
 server/
+├── push_schedule.py          账号提醒规则、版本校验与北京时间的投递窗口。
 ├── push_reminders.py         作业调度、账号设备绑定与展示回执。
 ├── test_push_reminders.py    合成账号 HTTP、作业调度、真实加密与权限回归。
 ├── web_push.py               验证订阅与 VAPID 配置，通过浏览器推送商发送加密通知。
