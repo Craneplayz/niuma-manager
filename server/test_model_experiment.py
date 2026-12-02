@@ -90,6 +90,86 @@ class ModelExperimentTests(TestCase):
         with patch.dict(os.environ,NIUMA_EXPERIMENT_B_ENDPOINT='https://example.test/v1'):
             self.assertIsNone(experiment.assignment(self.uid))
 
+    def test_experiment_no_split_replan_keeps_confirmation_and_remaining_minutes(self):
+        from ddl_text import chat_client
+        from test_task_decomposition_api import EXAMPLES
+
+        completed = dict(id='done', title='收集资料', status='completed', estimatedMinutes=40)
+        task = dict(id='report', title='提交报告', status='not_started', plans=[],
+                    due=dict(date=(app.datetime.now(app.TZ)+app.timedelta(days=2)).date().isoformat(),
+                             precision='date'),
+                    subtasks=[completed, dict(id='old-draft', title='修改草稿', status='pending',
+                                              estimatedMinutes=60)])
+        self.assertEqual(self.call('/data/tasks', {'value':[task], 'version':0}, 'PUT')[0], 200)
+        draft = {key:EXAMPLES['no_split_replan']['response'][key]
+                 for key in ('status','assessment','questions','plan')}
+        compact = dict(status=draft['status'], summary=draft['assessment']['summary'],
+                       confidence=draft['assessment']['confidence'], facts=[1], assumptions=[],
+                       questions=[], goal=draft['plan']['goal'], strategy=draft['plan']['strategy'],
+                       steps=[dict(title='上传报告', outcome='看到提交成功提示', minutes=5, refs=[1], after=[])])
+        response = io.BytesIO(json.dumps({'usage':{'total_tokens':10}, 'choices':[
+            {'finish_reason':'stop', 'message':{'content':json.dumps(compact)}}]}).encode())
+        with patch.dict(os.environ, DDL_PROVIDER='qiniu', QINIU_API_KEY='synthetic-base'), \
+                patch.object(chat_client, 'build_opener') as transport:
+            transport.return_value.open.return_value = response
+            status, preview = self.call('/decomposition/proposals', EXAMPLES['no_split_replan']['request'])
+            transport.return_value.open.assert_called_once()
+        self.assertEqual(status, 200)
+        self.assertIn('requestId', preview)
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [task])
+        results = self.call('/usage/model-experiment')[1]['results']
+        self.assertEqual([(item['module'], item['status'], item['ordinal']) for item in results],
+                         [('decomposition', 'no_split', 1)])
+        status, applied = self.call('/decomposition/apply',
+                                   {'taskId':'report', 'requestId':preview['requestId']})
+        self.assertEqual(status, 200)
+        updated = applied['value'][0]
+        self.assertEqual(updated['subtasks'][0], completed)
+        self.assertEqual((updated['subtasks'][1]['status'], updated['estimatedMinutes']), ('pending', 5))
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [updated])
+        with patch.object(app.planning, 'live_options', side_effect=AssertionError('No model needed')):
+            status, schedule = self.call('/planning/proposals', {'taskIds':['report'], 'availability':{
+                'startTime':'19:00', 'endTime':'22:00', 'weekdays':list(range(7))}})
+        self.assertEqual(status, 200)
+        self.assertEqual(schedule['estimates'], {'report':5})
+        self.assertTrue(schedule['blocks'])
+        self.assertEqual(len(self.call('/usage/model-experiment')[1]['results']), 1)
+
+    def test_experiment_estimates_only_unknown_tasks_and_keeps_confirmed_minutes(self):
+        from ddl_text import chat_client
+
+        date = (app.datetime.now(app.TZ)+app.timedelta(days=2)).date().isoformat()
+        known = dict(id='known', title='已确认图表步骤', status='not_started', plans=[],
+                     due=dict(date=date, precision='date'), subtasks=[
+                         dict(id='done', status='completed', estimatedMinutes=35),
+                         dict(id='chart', status='pending', estimatedMinutes=45)])
+        unknown = dict(known, id='unknown', title='尚未估时的任务', subtasks=[])
+        self.assertEqual(self.call('/data/tasks', {'value':[known, unknown], 'version':0}, 'PUT')[0], 200)
+
+        def response(estimates):
+            return io.BytesIO(json.dumps({'usage':{'total_tokens':10}, 'choices':[
+                {'finish_reason':'stop', 'message':{'content':json.dumps({'estimates':estimates})}}]}).encode())
+
+        with patch.dict(os.environ, DDL_PROVIDER='qiniu', QINIU_API_KEY='synthetic-base', HARNESS_URL=''), \
+                patch.object(chat_client, 'build_opener') as transport:
+            transport.return_value.open.side_effect = [response({'unknown':30}),
+                                                       response({'unknown':30, 'known':999})]
+            status, preview = self.call('/planning/proposals', {'availability':{
+                'startTime':'19:00', 'endTime':'22:00', 'weekdays':list(range(7))}})
+            self.assertEqual(status, 200)
+            self.assertEqual(preview['estimates'], {'known':45, 'unknown':30})
+            sent = json.loads(transport.return_value.open.call_args.args[0].data)
+            payload = json.loads(sent['messages'][1]['content'])
+            self.assertEqual([task['id'] for task in payload['tasks']], ['unknown'])
+            self.assertEqual(self.call('/planning/proposals', {})[0], 502)
+        results = self.call('/usage/model-experiment')[1]['results']
+        self.assertEqual([(item['module'], item['ordinal']) for item in results], [('estimation', 1)])
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [known, unknown])
+        self.assertEqual(self.call('/planning/apply', {'requestId':preview['requestId']})[0], 200)
+        updated = self.call('/workspace')[1]['tasks']['value']
+        self.assertEqual(updated[0]['subtasks'], known['subtasks'])
+        self.assertTrue(updated[0]['plans'])
+
     def test_legacy_exposures_keep_ratings_and_usage_on_upgrade(self):
         with operations.connection(app.DB) as db:
             experiment.initialize(db)
@@ -113,6 +193,10 @@ class ModelExperimentTests(TestCase):
                     due=dict(date=(app.datetime.now(app.TZ)+app.timedelta(days=2)).date().isoformat(),precision='date'))
         self.assertEqual(self.call('/data/tasks',{'value':[task],'version':0},'PUT')[0],200)
         draft = {k:EXAMPLES['clarification']['response'][k] for k in ('status','assessment','questions','plan')}
+        compact = dict(status=draft['status'], summary=draft['assessment']['summary'],
+                       confidence=draft['assessment']['confidence'], facts=[1], assumptions=[],
+                       questions=[dict(prompt=q['prompt'], why=q['why'], options=q['answer_options'])
+                                  for q in draft['questions']])
         def response(content):
             return io.BytesIO(json.dumps({'usage':{'total_tokens':10},'choices':[
                 {'finish_reason':'stop','message':{'content':json.dumps(content)}}]}).encode())
@@ -121,7 +205,7 @@ class ModelExperimentTests(TestCase):
                 patch.object(chat_client,'build_opener') as transport:
             transport.return_value.open.side_effect=[
                 response({'estimates':{'project':30}}), response({'estimates':{'project':30}}),
-                response({'estimates':{'project':30}}), response(draft)]
+                response({'estimates':{'project':30}}), response(compact)]
             with patch.object(app,'validate_proposal',side_effect=ValueError):
                 self.assertEqual(self.call('/planning/proposals',{})[0],502)
             with patch.object(app.timetable,'read',side_effect=[{'version':0,'value':[]},{'version':0,'value':[]},{'version':1,'value':[]}]):
