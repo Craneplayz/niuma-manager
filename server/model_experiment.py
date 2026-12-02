@@ -188,7 +188,7 @@ def rateable_result(db, uid, receipt, cutoff):
 def recognition_prompt(db, business_db, uid, experiment, identity, cutoff):
     for result in db.execute('''SELECT id,module,status,at,ordinal FROM model_exposures
         WHERE experiment=? AND actor=? AND at>=? AND ordinal IS NOT NULL
-        AND module IN ('text','teaching') AND prompted=0 AND score IS NULL ORDER BY ordinal''',
+        AND module IN ('text','teaching') AND ordinal%2=0 AND prompted=0 AND score IS NULL ORDER BY ordinal''',
         (experiment,identity,cutoff)):
         if result['status'] == 'no_tasks':
             return dict(result, preview=[])

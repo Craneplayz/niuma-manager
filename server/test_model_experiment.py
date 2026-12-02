@@ -102,6 +102,21 @@ class ModelExperimentTests(TestCase):
             self.assertEqual({r['arm'] for r in rows},{'baseline'})
             self.assertEqual(sum(r['feedback'] for r in rows),1)
 
+    def test_recognition_prompt_is_offered_every_two_accepted_results(self):
+        for ordinal,module in enumerate(('text','teaching','text','teaching'),1):
+            with self.subTest(ordinal=ordinal,module=module):
+                self.result(module,status='no_tasks')
+                expected=ordinal%2==0
+                self.assertEqual(self.call('/usage/model-experiment')[1]['promptDue'],expected)
+                result=self.call('/usage/model-experiment/prompt',{})[1]['result']
+                if expected:
+                    self.assertEqual(result['ordinal'],ordinal)
+                    self.assertEqual(result['preview'],[])
+                else:
+                    self.assertIsNone(result)
+                self.assertIsNone(self.call('/usage/model-experiment/prompt',{})[1]['result'])
+                self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
+
     def test_alternative_is_fixed_and_unenrolled_uses_baseline(self):
         with patch.object(experiment,'actor',return_value='1'*64):
             self.result('teaching')
