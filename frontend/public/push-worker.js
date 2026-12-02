@@ -21,12 +21,10 @@ async function shownReceipts(id) {
   const prefix = 'niuma-push-shown-';
   const day = Math.floor(Date.now() / 86400000);
   const key = new URL('/.push-receipts/' + id, self.location.origin).href;
-  const names = await caches.keys();
-  let seen = false;
-  for (const name of names.filter(name => name.startsWith(prefix))) {
-    if (name !== prefix + day && name !== prefix + (day - 1)) await caches.delete(name);
-    else if (await (await caches.open(name)).match(key)) seen = true;
-  }
+  // A 30-day date-only reminder can stay valid until the end of its due day.
+  const expired = (await caches.keys()).filter(name => name.startsWith(prefix) && Number(name.slice(prefix.length)) < day - 31);
+  await Promise.all(expired.map(name => caches.delete(name)));
+  const seen = Boolean(await caches.match(key));
   return { seen, save: async () => (await caches.open(prefix + day)).put(key, new Response('1')) };
 }
 

@@ -55,22 +55,22 @@ test('a real initial focus outside the panel renders shared settings; pre-consen
   assert.equal(subscriptionReads, 0);
 });
 
-test('a delayed acknowledgement reuses the displayed receipt after dismissal and worker restart', async () => {
+test('a long reminder window preserves a dismissed receipt after an offline worker restart', async () => {
   const script = readFileSync(new URL('../public/push-worker.js', import.meta.url), 'utf8');
   const buckets = new Map(), stages = [], notifications = [];
-  let visible = [], loseAck = true;
+  let visible = [], loseAck = true, day = 21000;
   const worker = () => {
     const listeners = {};
     const self = { location: new URL('https://example.test/'), addEventListener(name, func) { listeners[name] = func; },
       registration: { getNotifications: async () => visible, showNotification: async (title, content) => {
         notifications.push({title,content}); visible = [{ tag: content.tag }];
       } } };
-    const caches = { keys: async () => [...buckets.keys()], open: async name => {
+    const caches = { keys: async () => [...buckets.keys()], match: async key => [...buckets.values()].some(bucket => bucket.has(key)), open: async name => {
       if (!buckets.has(name)) buckets.set(name,new Map());
       const bucket = buckets.get(name);
       return { match: async key => bucket.get(key), put: async (key,v) => bucket.set(key,v) };
     }, delete: async name => buckets.delete(name) };
-    vm.runInNewContext(script,{ self, caches, URL, Response, fetch: async (_, options) => {
+    vm.runInNewContext(script,{ self, caches, URL, Response, Date: { now: () => day * 86400000 }, fetch: async (_, options) => {
       const {stage} = JSON.parse(options.body);
       stages.push(stage);
       if (stage === 'show') return Response.json({title:'作业提醒',body:'今天截止'});
@@ -86,7 +86,10 @@ test('a delayed acknowledgement reuses the displayed receipt after dismissal and
   await assert.rejects(worker()(), /offline/);
   loseAck = false;
   visible = [];
+  day += 30;
+  buckets.set('niuma-push-shown-' + (day - 32), new Map());
   await worker()();
   assert.deepEqual(stages,['show','displayed','displayed']);
   assert.equal(notifications.length,1);
+  assert.equal(buckets.has('niuma-push-shown-' + (day - 32)), false);
 });
