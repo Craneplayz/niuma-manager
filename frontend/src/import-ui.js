@@ -2,6 +2,7 @@ import { renderCourseBadge } from "./course-identity.js";
 import { candidateDue, zonedParts } from "./candidate-data.js";
 export { candidateDue } from "./candidate-data.js";
 import { describeUserError, userErrorMarkup } from "./user-errors.js";
+import { mountReprocessing } from "./reprocessing-ui.js";
 import {
   api,
   session,
@@ -583,7 +584,10 @@ export function createImportUI(host) {
     const textPanel = `<form data-import-form="text"><label class="field" for="import-text">通知内容<textarea id="import-text" name="text" rows="6" maxlength="4000" placeholder="粘贴通知、邮件正文或任务内容">${esc(text)}</textarea></label><details class="import-time"><summary>通知时间</summary><label class="field" for="import-published">发布时间<input id="import-published" name="published" type="datetime-local" step="1" value="${esc(published)}"></label><p class="status-note">按此时间理解“今天”“明天”。</p></details><div class="import-form-actions"><button class="btn primary" type="submit" ${textBlocked ? "disabled" : ""}>${(busy && source === "text") || textJobs.isActive() ? "正在识别…" : "识别任务"}</button></div></form>`;
     const panel = source === "text" ? textPanel : source === "teaching" ? teachingPanel()
       : materials.render();
-    return `${(host.renderPageHeading || renderPageHeading)({ title: "导入", escapeHtml: esc })}
+    const actions = session.user && !demo()
+      ? '<button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
+      : "";
+    return `${(host.renderPageHeading || renderPageHeading)({ title: "导入", actions, escapeHtml: esc })}
       <div class="import-source-tabs" role="group" aria-label="导入来源">${tabs}<button type="button" class="btn quiet" disabled title="邮箱尚未接入">邮箱 <span class="status-note">尚未接入</span></button></div>
       <section class="import-input">${panel}${source === "text" ? textJobs.renderProgress() : ""}
         ${busy && progress && source !== "text" ? `<div class="import-progress" role="status"><span class="status-note">${esc(progress)}</span><button class="btn quiet" type="button" data-import-action="stop">停止导入</button></div>` : ""}
@@ -834,6 +838,15 @@ export function createImportUI(host) {
   }
   async function click(button) {
     const d = button.dataset;
+    if (d.importAction === "reprocessing") {
+      if (!allowed() || demo() || session.changing) return true;
+      host.openDialog(`${dialogHeader("重新识别已保存来源")}<div id="reprocessing-panel">
+        <p class="status-note">使用已保存的内容重新识别。已确认的任务和人工决定会保留。</p>
+        <div data-reprocess-sources></div><p class="status-note" data-reprocess-status role="status"></p>
+        <section data-reprocess-history></section></div>`);
+      await mountReprocessing(document.getElementById("reprocessing-panel"), { escapeHtml: esc, refreshResults });
+      return true;
+    }
     if (d.textJobAction) { if (allowed()) await textJobs.click(button); return true; }
     if (d.sourceSyncAction) {
       if (allowed()) await sourceSync.click(button);
