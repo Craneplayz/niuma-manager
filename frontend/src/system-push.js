@@ -28,7 +28,7 @@ const permissions = { granted: '已允许', denied: '已拒绝', default: '尚�
 export function createPushPanel(host) {
   const esc = host.escapeHtml;
   let panel, owner, data, registration, subscription, endpointHash, busy, message, failure, revision = 0, timer, actionFocus, editor;
-  let localMarkup, listMarkup;
+  let localMarkup, listMarkup, needsReload;
   const current = () => Boolean(panel?.isConnected && panel.closest('dialog')?.open && session.user?.id === owner);
   const button = (action, label, primary = false, device = '', accessible = '') =>
     `<button type="button" class="btn ${primary ? 'primary' : 'quiet'}" data-account-action="push-${action}" ${accessible ? `aria-label="${esc(accessible)}"` : ''} ${device ? `data-device="${esc(device)}"` : ''} ${busy ? 'disabled' : ''}>${label}</button>`;
@@ -51,7 +51,7 @@ export function createPushPanel(host) {
     const local = `<div class="push-local-top"><div><h3>本机通知 <span class="push-connection" data-connected="${Boolean(connected)}">${state}</span></h3>
       <p class="push-permission">${esc(support.label)} · 浏览器权限${permissions[support.permission]}</p></div>${controls}</div>
       ${guidance.length ? `<p class="push-guidance">${esc(guidance.join(' '))}</p>` : ''}
-      ${guidance.length || failure || data && !available && !connected && !busy ? button('refresh', '重新检查') : ''}
+      ${needsReload ? button('reload', '刷新页面') : guidance.length || failure || data && !available && !connected && !busy ? button('refresh', '重新检查') : ''}
       <p class="${failure ? 'error' : 'status-note'} push-feedback" role="status">${esc(message || (data?.test ? stages[data.test.state] : ''))}</p>`;
     const list = devices.length ? `<ul>${devices.map(device => `<li><div><strong>${esc(device.label)}</strong><small>${device.current ? '本机 · ' : ''}${esc(new Date(device.boundAt * 1000).toLocaleDateString('zh-CN'))} 连接 · ${esc(device.id.slice(-5))}</small></div>
       ${button('remove', device.current ? '关闭本机提醒' : '解绑', false, device.id, device.current ? '' : '解绑 ' + device.label + ' ' + device.id.slice(-5))}</li>`).join('')}</ul>` :
@@ -96,7 +96,7 @@ export function createPushPanel(host) {
     clearTimeout(timer);
     busy = '';
     data = registration = subscription = endpointHash = null;
-    failure = true;
+    failure = needsReload = true;
     message = '账号或设备状态已变化，请刷新页面后重新打开作业提醒。';
     paint();
   }
@@ -120,6 +120,7 @@ export function createPushPanel(host) {
     if (token !== revision || !current()) return;
     const previousDevice = data?.devices.find(item => item.current);
     data = result;
+    needsReload = false;
     const here = data.devices.find(item => item.current);
     if (previousDevice && !here && !data.expired && !message) message = '本机已解绑。';
     if (checkBrowser && here && browserSupport().permission === 'denied') {
@@ -238,7 +239,7 @@ export function createPushPanel(host) {
     if (!owner) return;
     data = registration = subscription = endpointHash = null;
     busy = message = localMarkup = listMarkup = '';
-    failure = false;
+    failure = needsReload = false;
     host.openDialog(`<div class="push-modal" data-push-panel>
       <header class="dialog-header"><div><h2>作业提醒</h2><p>作业截止前，即使关闭网页也能收到系统通知。</p></div>
       <button type="button" class="icon-button" data-account-action="close" aria-label="关闭作业提醒">${host.icon('close')}</button></header>
@@ -248,10 +249,15 @@ export function createPushPanel(host) {
       <footer class="push-footer" data-push-footer hidden>${fromAccount ? '<button type="button" class="btn quiet" data-account-action="summary">返回账号</button>' : ''}
       <span data-save-note role="status" tabindex="-1"></span><button type="submit" class="btn primary" form="push-rules" disabled>保存提醒时间</button></footer></div>`);
     panel = document.querySelector('[data-push-panel]');
+    if (fromAccount) panel.querySelector('[data-account-action="close"]').focus();
     window.addEventListener('focus', onFocus);
     void run('refresh');
   }
   function click(button) {
+    if (button.dataset.accountAction === 'push-reload') {
+      if (needsReload && current()) window.location.reload();
+      return;
+    }
     return run(button.dataset.accountAction.slice(5), button.dataset.device);
   }
   return { open, close, click };

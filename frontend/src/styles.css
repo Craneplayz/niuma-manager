@@ -2218,11 +2218,13 @@ dialog p {
 .push-tabs button[aria-selected="true"] { border-color: var(--control-border); background: #fff; color: var(--ink); font-weight: 650; box-shadow: 0 1px 2px #1821290a; }
 .push-options { min-width: 0; margin: 16px 0 0; padding: 0; border: 0; }
 .push-options legend { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; padding: 0; color: var(--ink); font-size: 14px; font-weight: 600; }
-.push-choices { display: flex; flex-wrap: wrap; gap: 7px; }
+.push-choice-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-bottom: 12px; }
+.push-choice-grid [data-choices] { display: contents; }
 .push-choice { position: relative; cursor: pointer; }
 .push-choice input { position: absolute; inset: 0; opacity: 0; }
 .push-choice > span {
-  display: inline-flex;
+  display: flex;
+  width: 100%;
   align-items: center;
   gap: 7px;
   min-height: 40px;
@@ -2232,7 +2234,7 @@ dialog p {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
-.push-choice i { display: grid; place-items: center; width: 15px; height: 15px; border: 1px solid #8b9298; border-radius: 4px; }
+.push-choice i { flex: none; display: grid; place-items: center; width: 15px; height: 15px; border: 1px solid #8b9298; border-radius: 4px; }
 .push-choice i .icon { width: 12px; height: 12px; visibility: hidden; stroke-width: 2.5; }
 .push-choice input:checked + span { border-color: var(--action-border); background: var(--action-soft); color: var(--action-text); }
 .push-choice input:checked + span i { border-color: var(--action-text); background: var(--action-text); color: #fff; }
@@ -2240,7 +2242,7 @@ dialog p {
 .push-choice input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
 .push-choice input:disabled:not(:checked) + span { opacity: .6; cursor: default; }
 .push-choice:hover input:not(:disabled) + span { border-color: var(--action-text); }
-.push-custom-toggle { display: inline-flex; align-items: center; gap: 5px; min-height: 40px; padding: 0 2px; border: 0; background: none; color: var(--action-text); font-size: 13px; font-weight: 550; }
+.push-custom-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 6px 11px; border: 1px dashed var(--action-border); border-radius: var(--radius-small); background: none; color: var(--action-text); font-size: 13px; font-weight: 550; }
 .push-custom-toggle .icon { width: 15px; height: 15px; }
 .push-custom-toggle[aria-expanded="true"] .icon { transform: rotate(45deg); }
 .push-custom, .push-custom label, .push-time { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; font-size: 14px; }
@@ -2278,6 +2280,7 @@ dialog p {
   .push-modal .dialog-header { padding-top: 16px; }
   .push-local { padding: 12px; }
   .push-local-top { flex-wrap: wrap; gap: 6px 10px; }
+  .push-choice-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .push-tabs button, .push-choice > span, .push-custom-toggle, .push-custom input, .push-custom select, .push-time input,
   .push-local .btn, .push-footer .btn, .push-devices .btn { min-height: 44px; }
   .push-custom input, .push-custom select, .push-time input { font-size: 16px; }

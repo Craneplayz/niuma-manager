@@ -39,8 +39,8 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
     const timed = kind === 'timed';
     return `<section id="push-${kind}-panel" role="tabpanel" aria-labelledby="push-${kind}-tab" data-kind="${kind}" ${timed ? '' : 'hidden'}>
       <fieldset class="push-options"><legend>${timed ? '截止前多久提醒？' : '哪几天提醒？'} <span>最多选 5 个</span></legend>
-        <div class="push-choices" data-choices></div>
-        <button type="button" class="push-custom-toggle" data-toggle aria-expanded="false" aria-controls="push-${kind}-custom">${icon('plus')}<span>自定义时间</span></button>
+        <div class="push-choice-grid"><div data-choices></div>
+        <button type="button" class="push-custom-toggle" data-toggle aria-expanded="false" aria-controls="push-${kind}-custom">${icon('plus')}<span>自定义时间</span></button></div>
         <div class="push-custom" id="push-${kind}-custom" data-custom hidden>
           <label>提前 <input type="number" inputmode="numeric" min="${timed ? 1 : 0}" step="1" aria-label="自定义提前量"></label>
           ${timed ? `<select aria-label="提前量单位">${units.map(([v, text]) => `<option value="${v}" ${v === 60 ? 'selected' : ''}>${text}</option>`).join('')}</select>` : '<span>天</span>'}
@@ -69,8 +69,27 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
     const custom = panels[kind].querySelector('[data-custom]');
     return !custom.hidden && (custom.querySelector('input').value !== '' || custom.querySelector('input').validity.badInput);
   };
+  const focusLost = () => {
+    const element = document.activeElement;
+    return !element || element === document.body || element.matches(':disabled') || Boolean(element.closest('[hidden]'));
+  };
+  const conflictMessage = '另一台设备已修改提醒时间。载入最新设置会替换这里的修改。';
   const dirty = () => saved && (clock.value !== saved.dateTime || kinds.some(k =>
     pending(k) || checked(k).join() !== saved[keys[k]].join()));
+
+  function customChoice(kind, values) {
+    const custom = panels[kind].querySelector('[data-custom]');
+    const input = custom.querySelector('input');
+    const factor = Number(custom.querySelector('select')?.value || 1);
+    const value = input.valueAsNumber * factor;
+    const timed = kind === 'timed';
+    let error = '';
+    if (!Number.isInteger(input.valueAsNumber) || value < (timed ? 1 : 0) || value > maxDays * (timed ? 1440 : 1)) {
+      error = '请输入有效的整数，最多可提前 30 天。';
+    } else if (values.includes(value)) error = '这个时间已经选中。';
+    else if (values.length >= maxRules) error = '每类最多选 5 个时间，请先取消一个。';
+    return { input, value, error };
+  }
 
   function sync() {
     if (!saved) return;
@@ -79,24 +98,33 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
       panel.querySelectorAll('input[type=checkbox]').forEach(el => { el.disabled = saving || conflict || (!el.checked && full); });
       panel.querySelector('[data-toggle]').disabled = saving || conflict || (full && panel.querySelector('[data-custom]').hidden);
       panel.querySelector('fieldset').disabled = saving || conflict;
-      const example = exampleSchedule(kind, values, clock.value);
+      const toPreview = [...values];
+      if (pending(kind)) {
+        const choice = customChoice(kind, values);
+        if (!choice.error) toPreview.push(choice.value);
+      }
+      toPreview.sort(descending);
+      if (kind === 'date') {
+        if (!toPreview.length && !clock.value) clock.value = saved.dateTime;
+        clock.disabled = saving || conflict || !toPreview.length;
+        clock.closest('label').hidden = !toPreview.length;
+      }
+      const example = exampleSchedule(kind, toPreview, clock.value);
       panel.querySelector('[data-example-title]').textContent = `例如，${example.deadline} 截止（北京时间）`;
       const times = panel.querySelector('[data-example-times]');
-      const missing = !values.length ? '这类作业将不发送提醒。' : kind === 'date' && !clock.value ? '选择时刻后可预览提醒。' : '';
+      const missing = !toPreview.length ? '这类作业将不发送提醒。' : kind === 'date' && !clock.value ? '选择时刻后可预览提醒。' : '';
       panel.querySelector('[data-example-empty]').textContent = missing;
       times.replaceChildren(...(missing ? [] : example.reminders.map((when, index) => {
         const row = document.createElement('li');
         const label = document.createElement('span');
-        label.textContent = offsetLabel(kind, values[index]);
+        label.textContent = offsetLabel(kind, toPreview[index]);
         row.append(label, when);
         return row;
       })));
     }
-    clock.disabled = saving || conflict || !checked('date').length;
-    clock.closest('label').hidden = !checked('date').length;
     save.disabled = saving || conflict || !dirty();
     save.textContent = saving ? '正在保存…' : '保存提醒时间';
-    note.textContent = conflict ? '设置已在别处更新' : saving ? '正在保存' : dirty() ? '有未保存的修改' : '已保存';
+    note.textContent = conflict ? '设置已在别处更新' : saving ? '正在保存' : kinds.some(pending) ? '自定义时间待保存' : dirty() ? '有未保存的修改' : '已保存';
     reload.hidden = !conflict;
   }
 
@@ -112,7 +140,7 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
     custom.hidden = !open;
     const toggle = panel.querySelector('[data-toggle]');
     toggle.setAttribute('aria-expanded', String(open));
-    toggle.querySelector('span').textContent = open ? '收起自定义时间' : '自定义时间';
+    toggle.querySelector('span').textContent = open ? '取消自定义' : '自定义时间';
     if (open) custom.querySelector('input').focus();
     else custom.querySelector('input').value = '';
   }
@@ -121,9 +149,11 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
     if (!rules || !current() || rules.version < latestVersion) return;
     latestVersion = rules.version;
     if (!force && saved && rules.version === saved.version) return;
+    const focused = document.activeElement;
+    const wasInRules = form.contains(focused) || focused === save;
     if (!force && dirty()) {
       conflict = true;
-      alert.textContent = '另一台设备已修改提醒时间。载入最新设置会替换这里的修改。';
+      alert.textContent = conflictMessage;
     } else {
       saved = rules;
       conflict = false;
@@ -136,6 +166,11 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
       form.hidden = footer.hidden = false;
     }
     sync();
+    if (wasInRules && focusLost()) {
+      const equivalent = focused.type === 'checkbox'
+        ? panels[active].querySelector(`input[type="checkbox"][value="${Number(focused.value)}"]:not(:disabled)`) : null;
+      (conflict ? reload : equivalent || form.querySelector('[aria-selected="true"]')).focus({ preventScroll: true });
+    }
   }
 
   function selectTab(kind, focus = false) {
@@ -150,14 +185,8 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
   }
 
   function addCustom(kind) {
-    const panel = panels[kind], custom = panel.querySelector('[data-custom]'), input = custom.querySelector('input');
-    const factor = Number(custom.querySelector('select')?.value || 1);
-    const value = input.valueAsNumber * factor, timed = kind === 'timed';
-    const values = checked(kind);
-    let error = '';
-    if (!Number.isInteger(input.valueAsNumber) || value < (timed ? 1 : 0) || value > maxDays * (timed ? 1440 : 1)) error = '请输入有效的整数，最多可提前 30 天。';
-    else if (values.includes(value)) error = '这个时间已经选中。';
-    else if (values.length >= maxRules) error = '每类最多选 5 个时间，请先取消一个。';
+    const panel = panels[kind], values = checked(kind);
+    const { input, value, error } = customChoice(kind, values);
     if (error) {
       selectTab(kind);
       alert.textContent = error;
@@ -172,10 +201,9 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
     return true;
   }
 
-  form.addEventListener('input', event => {
+  form.addEventListener('input', () => {
     if (!current() || conflict || saving) return;
     alert.textContent = '';
-    if (event.target.type === 'checkbox' && checked('date').length === 0 && !clock.value) clock.value = saved.dateTime;
     sync();
   });
   form.addEventListener('click', async event => {
@@ -184,9 +212,18 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
     if (button.dataset.tab) { selectTab(button.dataset.tab); return; }
     if (button === reload) {
       reload.disabled = true;
-      try { const result = await readLatest(); if (current()) { accept(result.reminderSchedule, true); selectTab(active, true); } }
+      try {
+        const result = await readLatest();
+        if (current()) {
+          accept(result.reminderSchedule, true);
+          if (focusLost()) selectTab(active, true);
+        }
+      }
       catch (error) { if (current()) { if ([401,409].includes(error.status)) accountChanged(); else alert.textContent = error.message; } }
-      finally { reload.disabled = false; }
+      finally {
+        reload.disabled = false;
+        if (current() && conflict && focusLost()) reload.focus();
+      }
       return;
     }
     if (saving || conflict) return;
@@ -217,16 +254,19 @@ export function createScheduleEditor(form, footer, { icon, owner, current, readL
     saving = true; sync();
     try {
       const rules = await api('/api/push/schedule', body);
-      if (current()) {
-        accept(rules, true);
-        if (!conflict) note.focus({ preventScroll: true });
-      }
+      if (current()) accept(rules, true);
     } catch (error) {
       if (!current()) return;
       if ([401,409].includes(error.status)) { accountChanged(); return; }
-      conflict = error.status === 412;
-      alert.textContent = conflict ? '另一台设备已修改提醒时间。载入最新设置会替换这里的修改。' : error.message || '保存失败，请重试。';
-    } finally { saving = false; if (current()) sync(); }
+      conflict ||= error.status === 412;
+      alert.textContent = conflict ? conflictMessage : error.message || '保存失败，请重试。';
+    } finally {
+      saving = false;
+      if (current()) {
+        sync();
+        if (focusLost()) (conflict ? reload : alert.textContent ? save : note).focus({ preventScroll: true });
+      }
+    }
   });
   return { accept };
 }

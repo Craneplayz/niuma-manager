@@ -85,6 +85,7 @@ export function createAccountUI(host) {
     return `<form data-account-form="${register ? "register" : "login"}">${header(register ? "注册账号" : "登录")}<label class="field">邮箱<input name="email" type="email" required maxlength="254" autocomplete="username" value="${esc(email)}"></label>${register ? '<label class="field">昵称<input name="displayName" maxlength="40" autocomplete="nickname" placeholder="可稍后修改"></label>' : ""}<label class="field">密码<input name="password" type="password" required minlength="8" maxlength="128" autocomplete="${register ? "new-password" : "current-password"}" placeholder="至少 8 位"></label>${register ? '<label class="field">确认密码<input name="confirmPassword" type="password" required minlength="8" maxlength="128" autocomplete="new-password"></label>' + codeMarkup() : ""}${errorMarkup()}<div class="dialog-actions">${!register && !session.user ? '<button class="btn quiet account-recovery-link" type="button" data-account-action="reset-password">忘记密码</button>' : ""}<button class="btn primary" type="submit">${register ? "注册并登录" : "登录"}</button><button class="btn quiet" type="button" data-account-action="${register ? "login" : "register"}">${register ? "已有账号，去登录" : "注册账号"}</button></div></form>`;
   }
   function show(nextMode) {
+    const returningFromPush = mode === "system-push" && nextMode === "summary";
     push.close();
     clearAvatarDraft();
     clearVerification();
@@ -93,6 +94,7 @@ export function createAccountUI(host) {
     mode = nextMode;
     error = "";
     host.openDialog(render());
+    if (returningFromPush) document.querySelector("[data-from-account]")?.focus();
   }
   function formError(form, message) {
     error = message;
