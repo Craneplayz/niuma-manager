@@ -218,6 +218,19 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
             model.assert_not_called()
         self.assertEqual(self.call(a,'/data/availability','PUT',dict(value=dict(startTime='22:00',endTime='19:00',weekdays=[]),version=0))[0],400)
 
+    def test_reopened_task_keeps_history_without_blocking_other_feedback(self):
+        client=self.client();self.register(client,'reopened-history@test.local')
+        tasks=[dict(id=task_id,title=task_id,status='completed',subtasks=[],plans=[]) for task_id in ('first','second')]
+        self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=tasks,version=0))[0],200)
+        before=dict(taskId='first',actualMinutes=25,recordedAt='2026-12-02T12:00:00Z')
+        self.assertEqual(self.call(client,'/data/feedback','PUT',dict(value=[before],version=0))[0],200)
+        tasks[0]['status']='not_started'
+        self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=tasks,version=1))[0],200)
+        other=dict(taskId='second',actualMinutes=40,recordedAt='2026-12-02T13:00:00Z')
+        self.assertEqual(self.call(client,'/data/feedback','PUT',dict(value=[before,other],version=1))[0],200)
+        self.assertEqual(self.call(client,'/data/feedback','PUT',dict(value=[dict(before,actualMinutes=60),other],version=2))[0],400)
+        self.assertEqual(self.call(client,'/workspace')[1]['feedback'],dict(value=[before,other],version=2))
+
     def test_deadline_time_edit_preserves_plans(self):
         client=self.client();self.register(client,'deadline-edit@test.local')
         plan=dict(id='p1',title='原执行安排',startAt='2026-10-01T10:00:00+08:00',endAt='2026-10-01T11:00:00+08:00',origin='manual')

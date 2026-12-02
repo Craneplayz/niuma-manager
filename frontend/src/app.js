@@ -43,6 +43,7 @@ import { createTimetableUI } from "./timetable.js";
 import { nextCalendarActivityChange } from "./calendar-activity.js";
 import { createCalendarDrag } from "./calendar-drag.js";
 import { renderTaskDrawer } from "./task-drawer.js";
+import { completionMinutesForm, mountCompletionMinutes } from "./completion-minutes.js";
 import { renderPageHeading } from "./page-layout.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { updateDOM, isComposing } from "./dom-update.js";
@@ -713,6 +714,7 @@ function updateDrawer() {
   updateDOM(drawer, renderTaskDrawer({
     task,
     editing: drawerEditing,
+    canRecordMinutes: !demo && Boolean(session.user),
     escapeHtml: esc,
     icon,
     deadlineLabel,
@@ -804,7 +806,24 @@ async function toggleTask(id) {
   drawerError = null;
   const previous = { status: task.status, completedAt: task.completedAt || "" };
   const next = { status: task.status === "done" ? "todo" : "done", completedAt: task.status === "done" ? "" : todayKey() };
-  await saveStatus(id, next, previous);
+  const visit = drawerVisit, page = location.href, epoch = accountVersion(), dialogContent = dialog.firstElementChild;
+  const mayPrompt = () => !demo && epoch === accountVersion() && visit === drawerVisit
+    && page === location.href && !dialog.open && dialog.firstElementChild === dialogContent
+    && !drawerEditing && editableTask(id)?.status === "done";
+  const saved = await saveStatus(id, next, previous);
+  if (!saved || next.status !== "done" || isNotice(task) || task.reviewCandidateId || !mayPrompt()) return;
+  try {
+    const workspace = await api("/api/workspace");
+    if (mayPrompt() && workspace.taskWriteOwner === session.user?.id && workspace.preferences?.value.askCompletionMinutes)
+      await openCompletionMinutes(editableTask(id), workspace);
+  } catch {
+    // The optional prompt does not affect the already acknowledged task write.
+  }
+}
+function openCompletionMinutes(task, workspace) {
+  const title = task ? "记录实际用时" : "实际用时设置";
+  openDialog(`<header class="dialog-header"><h2>${title}</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭${title}">${icon("close")}</button></header>${completionMinutesForm(task, esc)}`);
+  return mountCompletionMinutes(dialog.querySelector("[data-completion-minutes]"), task?.id, workspace);
 }
 async function saveStatus(id, next, expected) {
   if (!canChangeTask(id)) throw new Error("请等待当前任务保存，或先处理保存错误");
@@ -845,6 +864,7 @@ async function saveStatus(id, next, expected) {
       ? next.status === "done" ? "通知已标记为已阅读" : "通知已标记为未阅读"
       : next.status === "done" ? "任务已完成" : "任务已重新打开",
     savedId ? () => saveStatus(savedId, expected, acknowledged) : undefined);
+    return true;
   } catch (error) {
     if (epoch === accountVersion() && (pending || session.sync !== "error")) {
       if (!pending) Object.assign(task, expected);
@@ -1084,6 +1104,14 @@ const actions = {
     } else closeDrawer();
   },
   "drawer-trash": trashTask,
+  "completion-minutes-settings": () => {
+    if (!demo && session.user && !session.changing) return openCompletionMinutes();
+  },
+  "record-completion-minutes": () => {
+    const task = editableTask(drawerId);
+    if (!demo && session.user && !session.changing && task?.status === "done" && !isNotice(task))
+      return openCompletionMinutes(task);
+  },
   "filter-toggle": () => {
     ui.filterOpen = !ui.filterOpen;
     render();

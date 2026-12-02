@@ -479,6 +479,7 @@ class Handler(BaseHTTPRequestHandler):
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
+                if name in ('feedback','preferences') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')
                 if name=='sources' and (len(value)>1 or any(source!='teaching_web' for source in value)): raise ApiError(400,'来源选择不正确')
                 if name=='courses':
@@ -505,10 +506,6 @@ class Handler(BaseHTTPRequestHandler):
                         if task.get('content_type','task') not in ('task','notice'): raise ApiError(400,'内容类型必须是任务或通知')
                         ids.append(task['id'])
                     if len(ids)!=len(set(ids)): raise ApiError(400,'任务编号重复')
-                if name=='feedback':
-                    taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                    completed={t['id'] for t in json.loads(taskrow['value'] if taskrow else '[]') if t['status']=='completed'}
-                    if any(not isinstance(f,dict) or f.get('taskId') not in completed or not isinstance(f.get('actualMinutes'),(int,float)) or not 0<f['actualMinutes']<=100000 for f in value): raise ApiError(400,'只能记录已完成任务的有效用时')
                 if name=='availability':
                     try:
                         start=datetime.strptime(value['startTime'],'%H:%M')
@@ -526,6 +523,17 @@ class Handler(BaseHTTPRequestHandler):
                 row=db.execute('SELECT version FROM workspace WHERE user_id=? AND name=?',(uid,name)).fetchone()
                 version=row['version'] if row else 0
                 if body.get('version')!=version: raise ApiError(409,'数据已在其他窗口修改，请刷新后重试')
+                if name=='feedback':
+                    taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
+                    completed={t['id'] for t in json.loads(taskrow['value'] if taskrow else '[]') if t['status']=='completed'}
+                    history=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
+                    previous=json.loads(history['value']) if history else []
+                    for entry in value:
+                        if (not isinstance(entry,dict) or not isinstance(entry.get('taskId'),str)
+                                or not isinstance(entry.get('actualMinutes'),(int,float))
+                                or not 0<entry['actualMinutes']<=100000
+                                or (entry['taskId'] not in completed and entry not in previous)):
+                            raise ApiError(400,'只能新增或修改已完成任务的有效用时')
                 if name=='tasks':
                     old=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     self.usage_tasks=json.loads(old['value']) if old else []
