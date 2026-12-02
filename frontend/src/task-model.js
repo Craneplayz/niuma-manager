@@ -144,7 +144,7 @@ export function filterTasks(
     if ((from && (!due || due < from)) || (to && (!due || due > to)))
       return false;
     if (words.length) {
-      const haystack = [task.title, task.originalTitle, task.course, task.source || "手动添加"]
+      const haystack = [task.title, task.course, task.source || "手动添加"]
         .filter(Boolean)
         .join(" ")
         .toLocaleLowerCase();

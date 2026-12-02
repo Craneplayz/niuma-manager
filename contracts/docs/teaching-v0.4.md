@@ -70,8 +70,6 @@ error.code 为 agent_timeout、agent_unavailable、invalid_agent_output 或 limi
 `candidate_id` 是批次记录内的序号身份，多任务重排会变化，永久任务匹配与用户确认/忽略/删除决定由后端独立维护；本接口不撤销用户决定、不自动完成 submitted 作业、不建立账号隔离或重复入库保护，前述内容须在消费端联调验收。
 
 
-## 清单标题的显示
+## 清单标题
 
-平台来源和任务的真实标题分别保存在采集快照和工作区。清单默认显示原题或用户已编辑的标题。登录用户选择 AI 短标题时，客户端调用 `POST /api/teaching/title-display`，传入工作区当前的 `owner`、`account` 和布尔值 `short`。偏好属于当前用户绑定的教学网账号，重新绑定时校验账号归属。
-
-绑定账号的 `GET /api/workspace` 可返回 `teachingTitleView`，包含 `account`、`short` 和以任务 ID 为键的 `titles`。每个建议带有 `original` 和 `title`，客户端只在当前标题仍等于 `original` 时用于显示。开启模式且仍有标题在整理时返回 `teachingTitlesPending: true`。后台只写建议，编辑、导出和同步继续读取同一份真实任务。
+正式作业和正式公告使用平台原题建立任务或通知。采集快照保存教师原文，工作区的 `tasks.value[].title` 保存当前任务标题。清单、日历、搜索和编辑均使用该字段，用户改名后展示手改标题。

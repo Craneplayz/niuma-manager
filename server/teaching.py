@@ -13,7 +13,6 @@ import teaching_submission as submission
 import teaching_platform
 from ddl_text.course_facts import teaching_display_title
 import teaching_assets
-import teaching_titles
 import teaching_identity
 from server.model_queue import WAIT_ERROR, disconnected
 from server import operations
@@ -55,7 +54,6 @@ def initialize(db):
     diagnostics.initialize(db)
     submission.initialize(db)
     teaching_assets.initialize(db)
-    teaching_titles.initialize(db)
     db.execute('''CREATE TABLE IF NOT EXISTS teaching_sources(
         user_id TEXT NOT NULL, account TEXT NOT NULL, input_id TEXT NOT NULL,
         digest TEXT NOT NULL, request_id TEXT NOT NULL, request TEXT NOT NULL,
@@ -153,6 +151,67 @@ def upgrade_platform_fields(db):
         if changed:
             db.execute("UPDATE workspace SET value=?,version=? WHERE user_id=? AND name='tasks'",
                        (json.dumps(tasks), version+1, uid))
+
+
+def restore_legacy_source_titles(db):
+    """Early releases wrote generated titles into the task and its source baseline."""
+    for uid, username in db.execute('SELECT user_id,username FROM source_credentials'):
+        tasks, version = submission.controls.workspace(db, uid)
+        acct = account(username)
+        changed = False
+        for task in tasks:
+            history = task.get('recognitionHistory') or []
+            if (not history or task.get('source') != '教学网' or task.get('recycleBin')
+                    or task.get('status') in ('completed', 'cancelled')):
+                continue
+            last = history[-1]
+            rows = db.execute("""SELECT c.candidate,c.resolution,c.request_id,s.request,s.input_id
+                FROM recognition_candidates c
+                JOIN teaching_sources s ON s.user_id=c.user_id AND s.request_id=c.request_id AND s.account=?
+                LEFT JOIN teaching_submission_sources st ON st.user_id=s.user_id AND st.account=s.account AND st.input_id=s.input_id
+                WHERE c.user_id=? AND c.id=? AND c.state='applied'
+                  AND coalesce(st.review_pending,0)=0 AND coalesce(st.state,'unknown')!='submitted'
+                  AND NOT EXISTS (SELECT 1 FROM recognition_candidates other
+                      WHERE other.user_id=c.user_id AND other.request_id=c.request_id
+                        AND other.state='applied' AND other.id!=c.id)""", (acct, uid, last.get('storageId'))).fetchall()
+            if len(rows) != 1:
+                continue
+            row, = rows
+            entries = json.loads(row['request']).get('records', [])
+            if len(entries) != 1 or last.get('requestId', row['request_id']) != row['request_id']:
+                continue
+            entry, = entries
+            kind = entry.get('platform_item', {}).get('kind')
+            if kind not in teaching_identity.ASSIGNMENT_KINDS and kind != 'announcement':
+                continue
+            card = json.loads(row['candidate'])
+            resolution = json.loads(row['resolution'] or '{}')
+            baseline = resolution.get('source_draft', resolution.get('draft', {}))
+            current, original = task.get('title'), entry['source']['label']
+            expected_id = 'platform-announcement' if kind == 'announcement' else 'platform-assignment'
+            if (not original or original == current or card.get('candidate_id') != expected_id
+                    or card.get('input_id') != row['input_id'] or entry['record']['input_id'] != row['input_id']
+                    or not resolution.get('auto_apply') or baseline.get('title') != current or card.get('title') != current):
+                continue
+            task['title'] = card['title'] = original
+            resolution['source_draft'] = dict(baseline, title=original)
+            db.execute('UPDATE recognition_candidates SET candidate=?,resolution=? WHERE user_id=? AND id=?',
+                       (json.dumps(card), json.dumps(resolution), uid, last['storageId']))
+            changed = True
+        if changed:
+            db.execute("UPDATE workspace SET value=?,version=? WHERE user_id=? AND name='tasks'",
+                       (json.dumps(tasks), version + 1, uid))
+
+
+def retire_title_suggestions(db):
+    if db.execute("INSERT OR IGNORE INTO teaching_migrations VALUES ('teaching-title-display-only-v1')").rowcount:
+        restore_legacy_source_titles(db)
+    # Older servers can recreate these tables if an installation rolls back and upgrades again.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='teaching_title_jobs'").fetchone():
+        db.execute("""UPDATE recognition_candidates SET resolution=json_remove(resolution,'$.short_title')
+                      WHERE json_type(resolution,'$.short_title') IS NOT NULL""")
+    db.execute("DROP TABLE IF EXISTS teaching_title_jobs")
+    db.execute("DROP TABLE IF EXISTS teaching_title_preferences")
 
 
 def account(username):
@@ -348,7 +407,6 @@ def register(db, uid, username, requests, *, assets=None):
                 (uid,request['request_id'])).fetchone()
             output = json.loads(stored['result']) if stored else None
             if output and reusable(output,entry):
-                teaching_titles.existing_title(db, uid, account(username), request['request_id'], entry)
                 skipped += 1
             else: pending.append(request_view(request))
     teaching_identity.retire_covered_gradebook(db, uid, account(username))

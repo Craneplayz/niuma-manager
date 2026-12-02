@@ -21,7 +21,6 @@ import source_jobs
 import submission_runtime
 import public_sources
 import source_schedule
-import teaching_titles
 import push_reminders
 import wechat_media
 import manual_materials
@@ -102,7 +101,7 @@ def initialize(recover=True):
         error_reports.initialize(db)
         source_sync.initialize(db)
         source_sync.teaching.upgrade_platform_fields(db)
-        teaching_titles.restore_source_titles(db)
+        source_sync.teaching.retire_title_suggestions(db)
         source_jobs.initialize(db, recover=recover)
         source_schedule.initialize(db)
         push_reminders.initialize(db)
@@ -453,20 +452,12 @@ class Handler(BaseHTTPRequestHandler):
                 result=task_bulk.apply(db,uid,body,ApiError,
                                        include_history=self.headers.get('Prefer') != 'return=minimal')
                 return self.reply(200,result)
-            if path=='/api/teaching/title-display' and self.command=='POST':
-                teaching_titles.set_display(db,uid,body,ApiError)
-                return self.reply(200,dict(saved=True))
             if path=='/api/workspace' and self.command=='GET':
                 if not db.in_transaction: db.execute('BEGIN')
                 rows=db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,)).fetchall()
                 snapshot={r['name']:dict(value=json.loads(r['value']),version=r['version']) for r in rows}
                 snapshot['taskWriteGeneration']=task_operations.generation(db,uid)
                 snapshot['taskWriteOwner']=uid
-                view=teaching_titles.display_view(db,uid,snapshot.get('tasks', {}).get('value', []))
-                if view:
-                    snapshot['teachingTitleView'] = view
-                    if view['short'] and teaching_titles.pending(db, uid):
-                        snapshot['teachingTitlesPending'] = True
                 return self.reply(200,snapshot)
             if path=='/api/data/tasks' and self.command=='DELETE':
                 ids=body.get('ids')
@@ -744,11 +735,9 @@ if __name__=='__main__':
         with ThreadingHTTPServer((host,port),Handler) as server:
             initialize()
             scheduler_stop=source_schedule.start_worker(DB,ApiError)
-            titles_stop=teaching_titles.start_worker(DB)
             push_stop=push_reminders.start_worker(DB)
             print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)
             try: server.serve_forever()
             finally:
                 scheduler_stop.set()
-                titles_stop.set()
                 push_stop.set()

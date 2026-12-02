@@ -117,39 +117,35 @@ test('starting another recognition clears the previous completion until the new 
   expect(sequence).toBe(2);
 });
 
-test('teaching headings stay original until the user switches display and can always be restored', async ({ page }) => {
-  await mockTeaching(page);
-  const original = '关于设计评图第一阶段需要交付材料的说明';
-  const short = '设计评图 · 第一阶段';
-  let enabled = false, ready = false, reads = 0, choices = 0;
-  await page.route('**/api/teaching/title-display', async route => {
-    enabled = route.request().postDataJSON().short;
-    choices++;
-    await route.fulfill({ json: { saved: true } });
-  });
+test('teaching tasks use their saved title even with a stale title preference', async ({ page }) => {
+  const requests = await mockTeaching(page);
+  const title = '设计评图第一阶段材料要求';
+  const legacy = '过时的标题建议';
+  const task = {
+    id: 'design-crit', title, course: '设计基础', description: '带一份线稿。', source: '教学网',
+    status: 'not_started', due: { date: '2026-10-16', time: '18:30', precision: 'datetime' },
+  };
+  let reads = 0;
   await page.route('**/api/workspace', async route => {
     reads++;
-    const task = {id: 'design-crit', title: original, description: '带一份线稿。', course: '设计基础', source: '教学网', status: 'not_started'};
-    const titles = enabled && ready ? { 'design-crit': { original, title: short } } : {};
-    await route.fulfill({json: {tasks: {version: 1, value: [task]}, teachingTitlesPending: enabled && !ready,
-      teachingTitleView: { account: 'campus', short: enabled, titles }}});
+    await route.fulfill({ json: {
+      tasks: { version: 1, value: [task] },
+      teachingTitlesPending: true,
+      teachingTitleView: { account: 'campus', short: true, titles: { [task.id]: { original: title, title: legacy } } },
+    } });
   });
-  await page.clock.install({time: new Date('2026-10-16T01:30:00Z')});
+  await page.clock.install({ time: new Date('2026-10-16T01:30:00Z') });
   await page.clock.pauseAt(new Date('2026-10-16T01:30:01Z'));
   await page.goto('/?page=tasks&scope=all&view=list');
-  await expect(page.getByText(original, {exact: true}).first()).toBeVisible();
-  await page.getByRole('button', {name:'查看 AI 短标题'}).click();
-  await expect(page.getByRole('button', {name:'切回教学网原题'})).toBeVisible();
-  await expect(page.getByText(original, {exact:true}).first()).toBeVisible();
-  ready = true;
-  await page.clock.fastForward(2500);
-  await expect(page.getByText(short, {exact:true}).first()).toBeVisible();
-  await page.locator('#task-search').fill(original);
-  await expect(page.getByText(short, {exact:true}).first()).toBeVisible();
-  const completedReads = reads;
+  await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: /短标题|切回教学网原题/ })).toHaveCount(0);
+  await page.locator('#task-search').fill(title);
+  await expect(page.getByText(title, { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: '日历', exact: true }).click();
+  await expect(page.locator('.calendar-view [data-task-open="design-crit"]').first()).toContainText(title);
+  await expect(page.getByText(legacy, { exact: true })).toHaveCount(0);
+  const settled = reads;
   await page.clock.fastForward(20000);
-  expect(reads).toBe(completedReads);
-  await page.getByRole('button', {name:'切回教学网原题'}).click();
-  await expect(page.getByText(original, {exact:true}).first()).toBeVisible();
-  expect(choices).toBe(2);
+  expect(reads).toBe(settled);
+  expect(requests).not.toContain('/api/teaching/title-display');
 });

@@ -681,28 +681,28 @@ class TeachingIntegrationTests(unittest.TestCase):
                 self.assertEqual(card['candidate']['description'], entry['record']['text'])
                 self.assertIsNone(card['candidate']['deadline']['value'])
 
-    def test_title_display_http_keeps_the_original_workspace_task(self):
-        capture = json.loads((teaching.ROOT/'contracts/examples/teaching-platform-native.json').read_text())
-        view, = self.sync_native(capture)['requests']
-        status,_=self.call('/recognition/retry',dict(contract_version=teaching.RUN,request_id=view['request_id']))
-        self.assertEqual(status,200)
-        initial=self.call('/workspace')[1]
-        original=initial['tasks']
-        choice=dict(owner=self.uid,account=initial['teachingTitleView']['account'],short=True)
-        self.assertFalse(initial['teachingTitleView']['short'])
-        self.assertNotIn('teachingTitlesPending',initial)
-        self.assertEqual(self.call('/teaching/title-display',dict(choice,account='different'))[0],409)
-        self.assertEqual(self.call('/teaching/title-display',choice)[0],200)
-        self.assertTrue(self.call('/workspace')[1]['teachingTitlesPending'])
-        with patch.object(teaching.teaching_titles,'polish',return_value=['合成短标题']):
-            self.assertTrue(teaching.teaching_titles.process_one(app.DB))
-        after=self.call('/workspace')[1]
-        self.assertEqual(after['tasks'],original)
-        self.assertEqual(after['teachingTitleView']['titles'][original['value'][0]['id']]['title'],'合成短标题')
-        self.assertEqual(self.call('/teaching/title-display',dict(choice,short=False))[0],200)
-        restored=self.call('/workspace')[1]
-        self.assertEqual(restored['tasks'],original)
-        self.assertEqual(restored['teachingTitleView']['titles'],{})
+    def test_native_workspace_uses_the_source_heading_without_a_title_service(self):
+        capture = json.loads((teaching.ROOT / 'contracts/examples/teaching-platform-native.json').read_text())
+        entry, = capture['request']['records']
+        with patch.object(teaching, '_extract', side_effect=AssertionError('called teaching model')):
+            view, = self.sync_native(capture)['requests']
+            run = dict(contract_version=teaching.RUN, request_id=view['request_id'])
+            self.assertEqual(self.call('/recognition/retry', run)[0], 200)
+            self.assertEqual(self.sync_native(capture)['requests'], [])
+        workspace = self.call('/workspace')[1]
+        task, = workspace['tasks']['value']
+        self.assertEqual(task['title'], entry['source']['label'])
+        self.assertNotIn('teachingTitleView', workspace)
+        self.assertNotIn('teachingTitlesPending', workspace)
+        self.assertEqual(self.call('/teaching/title-display', dict(short=True))[0], 404)
+
+    def test_untyped_source_outside_course_content_keeps_the_teaching_extractor(self):
+        request, _ = example(('explicit-complete',))
+        entry, = request['records']
+        self.assertFalse(entry.get('platform_item'))
+        with patch.object(teaching, '_extract') as extract:
+            self.assertIs(teaching.recognize(request, app.ApiError), extract.return_value)
+        extract.assert_called_once_with(request, app.ApiError)
 
     def test_course_content_pages_retain_the_visible_source_without_creating_list_items(self):
         cases = [
