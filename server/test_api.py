@@ -220,7 +220,7 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
 
     def test_reopened_task_keeps_history_without_blocking_other_feedback(self):
         client=self.client();self.register(client,'reopened-history@test.local')
-        tasks=[dict(id=id,title=id,status='completed',subtasks=[],plans=[]) for id in ('first','second')]
+        tasks=[dict(id=task_id,title=task_id,status='completed',subtasks=[],plans=[]) for task_id in ('first','second')]
         self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=tasks,version=0))[0],200)
         before=dict(taskId='first',actualMinutes=25,recordedAt='2026-12-02T12:00:00Z')
         self.assertEqual(self.call(client,'/data/feedback','PUT',dict(value=[before],version=0))[0],200)
