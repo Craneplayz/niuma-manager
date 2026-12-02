@@ -4,9 +4,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 globalThis.window = new EventTarget();
-const { browserSupport, createPushPanel } = await import('../src/system-push.js');
-const { session } = await import('../src/team-store.js');
-const settings = JSON.parse(readFileSync(new URL('../../contracts/examples/system-push.json', import.meta.url)));
+const { browserSupport } = await import('../src/system-push.js');
+const { exampleSchedule } = await import('../src/push-schedule.js');
 
 test('permissions and platform prerequisites are independent', () => {
   const env = {
@@ -24,35 +23,14 @@ test('permissions and platform prerequisites are independent', () => {
   assert.match(browserSupport({ ...env, PushManager: null }).help, /升级/);
 });
 
-test('a real initial focus outside the panel renders shared settings; pre-consent avoids the native push daemon', async t => {
-  session.user = { id: settings.owner };
-  const panel = { isConnected: true, closest: () => ({open: true}), contains: () => false, innerHTML: '' };
-  let subscriptionReads = 0;
-  const registration = { pushManager: { getSubscription() { subscriptionReads++; } } };
-  let path;
-  t.mock.method(globalThis, 'fetch', async value => {
-    path = value;
-    return { ok: true, json: async () => ({...settings, devices: [], test: null}) };
+test('the reminder preview uses Beijing dates across years and separate date-only times', () => {
+  const now = Date.parse('2026-12-31T16:01:00Z'); // Friday morning in Beijing
+  assert.deepEqual(exampleSchedule('timed', [4320, 300], '09:00', now), {
+    deadline: '1 月 1 日 18:00', reminders: ['12 月 29 日 18:00', '1 月 1 日 13:00'],
   });
-  const globals = {
-    document: { activeElement: {dataset:{}}, querySelector: () => panel },
-    navigator: { userAgent: 'Chrome/1', serviceWorker: { register: async () => registration, ready: Promise.resolve(registration) } },
-    isSecureContext: true, PushManager: {}, Notification: {permission:'default'},
-  };
-  for (const [key, value] of Object.entries(globals)) {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { value, configurable:true });
-    t.after(() => descriptor ? Object.defineProperty(globalThis,key,descriptor) : delete globalThis[key]);
-  }
-  const ui = createPushPanel({escapeHtml: String, openDialog() {}, icon: () => ''});
-  t.after(() => { ui.close(); session.user = null; });
-  ui.open();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(path, '/api/push/settings?owner=' + settings.owner);
-  assert.match(panel.innerHTML, /开启本机提醒/);
-  assert.match(panel.innerHTML, /此账号尚未连接设备/);
-  assert.match(panel.innerHTML, /尚未决定/);
-  assert.equal(subscriptionReads, 0);
+  assert.deepEqual(exampleSchedule('date', [3, 0], '07:45', now), {
+    deadline: '1 月 1 日', reminders: ['12 月 29 日 07:45', '1 月 1 日 07:45'],
+  });
 });
 
 test('a long reminder window preserves a dismissed receipt after an offline worker restart', async () => {

@@ -1,5 +1,5 @@
 import { api, session } from './team-store.js';
-import { editSchedule, scheduleSummary } from './push-schedule.js';
+import { createScheduleEditor } from './push-schedule.js';
 
 export function browserSupport(env = globalThis) {
   const ua = env.navigator?.userAgent || '';
@@ -23,11 +23,12 @@ const stages = {
   displayed: '本机系统已接受提醒。若未看到横幅，请检查系统通知和专注模式。', failed: '发送失败，请检查网络和本机连接后重试。',
   unconfirmed: '推送服务已接收，未收到本机回执。请检查系统通知和勿扰设置，再发送测试。',
 };
-const permissions = { granted: '已允许', denied: '已拒绝', default: '尚未决定', unavailable: '当前不可用' };
+const permissions = { granted: '已允许', denied: '已拒绝', default: '尚未授权', unavailable: '当前不可用' };
 
 export function createPushPanel(host) {
   const esc = host.escapeHtml;
-  let panel, owner, data, registration, subscription, endpointHash, busy, message, failure, revision = 0, timer, lastMarkup, actionFocus, focusSchedule;
+  let panel, owner, data, registration, subscription, endpointHash, busy, message, failure, revision = 0, timer, actionFocus, editor;
+  let localMarkup, listMarkup;
   const current = () => Boolean(panel?.isConnected && panel.closest('dialog')?.open && session.user?.id === owner);
   const button = (action, label, primary = false, device = '', accessible = '') =>
     `<button type="button" class="btn ${primary ? 'primary' : 'quiet'}" data-account-action="push-${action}" ${accessible ? `aria-label="${esc(accessible)}"` : ''} ${device ? `data-device="${esc(device)}"` : ''} ${busy ? 'disabled' : ''}>${label}</button>`;
@@ -43,38 +44,61 @@ export function createPushPanel(host) {
       data?.service === 'test_account_required' ? '此测试环境只对指定账号发送提醒，请联系测试负责人开通。' : ''].filter(Boolean);
     if (data?.expired) guidance.push('本机订阅已失效，请重新开启本机提醒。');
     else if (here && !connected && available) guidance.push('本机的浏览器订阅已变化，请重新连接。');
-    const controls = connected ? button('test', busy === 'test' ? '正在请求…' : '发送测试提醒', true) :
+    const controls = connected ? button('test', busy === 'test' ? '正在请求…' : '发送测试提醒') :
       available ? button('enable', busy === 'enable' ? '正在连接…' : here ? '重新连接本机' : '开启本机提醒', true) : '';
     const devices = data?.devices || [];
-    const markup = `<section class="push-local"><h3>本机提醒</h3><p class="push-permission">浏览器权限 <strong>${permissions[support.permission]}</strong></p>
-      <p class="status-note">${esc(guidance.join(' ') || (connected ? '已连接，关闭网页后也能收到作业提醒。' : '开启后，关闭网页也能在这台设备上收到作业提醒。'))}</p>
-      <div class="push-actions">${controls}${here ? button('remove', '关闭本机提醒', false, here.id) : ''}
-      ${guidance.length || failure || data && !available && !connected ? button('refresh', '重新检查') : ''}</div>
-      <p class="${failure ? 'error' : 'status-note'} push-feedback" role="status">${esc(message || (data?.test ? stages[data.test.state] : '') || (!data && !failure ? '正在检查连接…' : ''))}</p></section>
-      ${data?.reminderSchedule ? `<section class="push-schedule"><div class="push-schedule-heading"><h3>默认提醒时间</h3>
-        <button type="button" class="btn quiet" data-account-action="push-edit-schedule" ${busy && busy !== 'refresh' ? 'disabled' : ''}>修改提醒时间</button></div>
-        ${scheduleSummary(data.reminderSchedule, esc)}</section>` : ''}
-      <section class="push-devices"><h3>已连接设备${data ? ` <span>${devices.length}</span>` : ''}</h3>
-      ${devices.length ? `<ul>${devices.map(device => `<li><div><strong>${esc(device.label)}</strong><small>${device.current ? '本机 · ' : ''}${esc(new Date(device.boundAt * 1000).toLocaleDateString('zh-CN'))} 连接 · ${esc(device.id.slice(-5))}</small></div>${device.current ? '' : button('remove', '解绑', false, device.id, '解绑 ' + device.label + ' ' + device.id.slice(-5))}</li>`).join('')}</ul>` :
-        `<p class="status-note">${data ? '此账号尚未连接设备。' : failure ? '设备列表暂不可用。' : '正在读取设备列表…'}</p>`}</section>`;
-    if (markup === lastMarkup) return;
-    lastMarkup = markup;
+    const state = connected ? '已开启' : !data && !failure ? '检查中' : here && !available && !failure && !guidance.length ? '检查中' : '未开启';
+    const local = `<div class="push-local-top"><div><h3>本机通知 <span class="push-connection" data-connected="${Boolean(connected)}">${state}</span></h3>
+      <p class="push-permission">${esc(support.label)} · 浏览器权限${permissions[support.permission]}</p></div>${controls}</div>
+      ${guidance.length ? `<p class="push-guidance">${esc(guidance.join(' '))}</p>` : ''}
+      ${guidance.length || failure || data && !available && !connected && !busy ? button('refresh', '重新检查') : ''}
+      <p class="${failure ? 'error' : 'status-note'} push-feedback" role="status">${esc(message || (data?.test ? stages[data.test.state] : ''))}</p>`;
+    const list = devices.length ? `<ul>${devices.map(device => `<li><div><strong>${esc(device.label)}</strong><small>${device.current ? '本机 · ' : ''}${esc(new Date(device.boundAt * 1000).toLocaleDateString('zh-CN'))} 连接 · ${esc(device.id.slice(-5))}</small></div>
+      ${button('remove', device.current ? '关闭本机提醒' : '解绑', false, device.id, device.current ? '' : '解绑 ' + device.label + ' ' + device.id.slice(-5))}</li>`).join('')}</ul>` :
+      `<p class="status-note">${data ? '此账号尚未连接设备。' : failure ? '设备列表暂不可用。' : '正在读取设备列表…'}</p>`;
     const focused = panel.contains(document.activeElement) ? document.activeElement : null;
-    panel.innerHTML = markup;
-    const restore = focused?.dataset.accountAction ? focused.dataset : actionFocus;
-    if (focusSchedule && data?.reminderSchedule) {
-      panel.querySelector('[data-account-action="push-edit-schedule"]').focus({ preventScroll: true });
-      focusSchedule = false;
-    } else if (restore) {
-      const buttons = [...panel.querySelectorAll('button:not(:disabled)')];
+    if (local !== localMarkup) {
+      panel.querySelector('[data-push-local]').innerHTML = local;
+      localMarkup = local;
+    }
+    if (list !== listMarkup) {
+      panel.querySelector('[data-device-list]').innerHTML = list;
+      listMarkup = list;
+    }
+    panel.querySelector('[data-device-count]').textContent = data ? String(devices.length) : '…';
+    const form = panel.querySelector('[data-push-schedule]');
+    const footer = panel.querySelector('[data-push-footer]');
+    if (data?.reminderSchedule) {
+      if (!editor) {
+        editor = createScheduleEditor(form, footer, { icon: host.icon, owner, current: () => form.isConnected && current(),
+          readLatest: readSettings, accountChanged });
+      }
+      editor.accept(data.reminderSchedule);
+    } else {
+      form.hidden = footer.hidden = true;
+      if (editor) form.replaceWith(form.cloneNode(false));
+      editor = null;
+    }
+    if (focused?.isConnected && !focused.disabled) {
+      actionFocus = null;
+    } else if (actionFocus || focused?.dataset.accountAction) {
+      const restore = actionFocus || focused.dataset;
+      const buttons = [...panel.querySelectorAll('button[data-account-action]:not(:disabled)')];
       const replacement = buttons.find(el => el.dataset.accountAction === restore.accountAction && el.dataset.device === restore.device);
       if (replacement || !busy) {
-        (replacement || buttons[0])?.focus({ preventScroll: true });
+        (replacement || panel.querySelector('[data-push-local] button:not(:disabled)') || panel.querySelector('summary'))?.focus({ preventScroll: true });
         actionFocus = null;
-      } else {
-        actionFocus = { ...restore };
       }
     }
+  }
+  function accountChanged() {
+    revision++;
+    clearTimeout(timer);
+    busy = '';
+    data = registration = subscription = endpointHash = null;
+    failure = true;
+    message = '账号或设备状态已变化，请刷新页面后重新打开作业提醒。';
+    paint();
   }
   async function browserStep(operation) {
     let timeout;
@@ -85,8 +109,9 @@ export function createPushPanel(host) {
     } finally { clearTimeout(timeout); }
   }
   async function readSettings() {
-    const result = await api('/api/push/settings?owner=' + encodeURIComponent(owner));
-    if (result.owner !== owner) throw Object.assign(new Error('账号已切换，请刷新页面。'), { status: 409 });
+    const requestedOwner = owner;
+    const result = await api('/api/push/settings?owner=' + encodeURIComponent(requestedOwner));
+    if (result.owner !== requestedOwner) throw Object.assign(new Error('账号已切换，请刷新页面。'), { status: 409 });
     return result;
   }
   async function refresh(token, checkBrowser = true) {
@@ -100,8 +125,9 @@ export function createPushPanel(host) {
     if (checkBrowser && here && browserSupport().permission === 'denied') {
       await api('/api/push/unbind', { owner, deviceId: here.id });
       if (token !== revision || !current()) return;
-      data = await readSettings();
+      const updated = await readSettings();
       if (token !== revision || !current()) return;
+      data = updated;
       message = '通知权限已撤销，本机已解绑。';
     }
     paint();
@@ -154,6 +180,7 @@ export function createPushPanel(host) {
           sub ||= await browserStep(registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(data.publicKey) }));
           if (!same()) return;
           await api('/api/push/bind', { owner, label: browserSupport().label, publicKey: data.publicKey, subscription: sub.toJSON() });
+          if (!same()) return;
           message = '本机已连接，可以发送测试提醒。';
         }
       } else if (action === 'remove') {
@@ -161,9 +188,13 @@ export function createPushPanel(host) {
         if (!same()) return;
         if (deviceId === here?.id) {
           const existing = await navigator.serviceWorker?.getRegistration('/');
-          await (await existing?.pushManager?.getSubscription())?.unsubscribe().catch(() => {});
-          existing?.active?.postMessage('clear-system-notifications');
+          if (!same()) return;
+          const sub = await existing?.pushManager?.getSubscription();
+          if (!same()) return;
+          if (sub && sub.endpoint === subscription?.endpoint) await sub.unsubscribe().catch(() => {});
+          if (same()) existing?.active?.postMessage('clear-system-notifications');
         }
+        if (!same()) return;
         message = '设备已解绑。';
       } else if (action === 'test' && here) {
         await api('/api/push/test', { owner, deviceId: here.id });
@@ -172,9 +203,18 @@ export function createPushPanel(host) {
     } catch (error) {
       if (same()) {
         failure = true;
-        if (error.status === 401 || error.status === 409 && action !== 'enable') {
-          data = registration = subscription = null;
-          message = '账号或设备状态已变化，请刷新页面后重新打开提醒设置。';
+        if (error.status === 409 && action === 'enable') {
+          // A bind conflict can come from the subscription or a changed account.
+          try {
+            const latest = await readSettings();
+            if (!same()) return;
+            data = latest;
+          } catch {
+            if (same()) accountChanged();
+            return;
+          }
+        } else if (error.status === 401 || error.status === 409) {
+          accountChanged();
           return;
         }
         message = error.name === 'NotAllowedError' ? '浏览器未允许通知，请检查站点和系统权限。' :
@@ -189,31 +229,30 @@ export function createPushPanel(host) {
     revision++;
     clearTimeout(timer);
     globalThis.window?.removeEventListener?.('focus', onFocus);
-    panel = actionFocus = null;
+    panel = editor = actionFocus = null;
   }
   const onFocus = () => { if (!busy && current()) void run('refresh'); };
-  function open(returnToSchedule = false) {
+  function open(fromAccount = false) {
     close();
-    focusSchedule = returnToSchedule;
     owner = session.user?.id;
     if (!owner) return;
     data = registration = subscription = endpointHash = null;
-    busy = message = lastMarkup = '';
+    busy = message = localMarkup = listMarkup = '';
     failure = false;
-    host.openDialog(`<header class="dialog-header"><h2>系统通知</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon('close')}</button></header><div data-push-panel></div><div class="dialog-actions"><button type="button" class="btn quiet" data-account-action="summary">返回账号</button></div>`);
+    host.openDialog(`<div class="push-modal" data-push-panel>
+      <header class="dialog-header"><div><h2>作业提醒</h2><p>作业截止前，即使关闭网页也能收到系统通知。</p></div>
+      <button type="button" class="icon-button" data-account-action="close" aria-label="关闭作业提醒">${host.icon('close')}</button></header>
+      <div class="push-content"><section class="push-local" data-push-local></section>
+      <form id="push-rules" data-push-schedule novalidate hidden></form>
+      <details class="push-devices"><summary>已连接设备 <span data-device-count>…</span>${host.icon('chevron')}</summary><div data-device-list></div></details></div>
+      <footer class="push-footer" data-push-footer hidden>${fromAccount ? '<button type="button" class="btn quiet" data-account-action="summary">返回账号</button>' : ''}
+      <span data-save-note role="status" tabindex="-1"></span><button type="submit" class="btn primary" form="push-rules" disabled>保存提醒时间</button></footer></div>`);
     panel = document.querySelector('[data-push-panel]');
     window.addEventListener('focus', onFocus);
     void run('refresh');
   }
   function click(button) {
-    if (button.dataset.accountAction !== 'push-edit-schedule') return run(button.dataset.accountAction.slice(5), button.dataset.device);
-    if (!current() || !data?.reminderSchedule || (busy && busy !== 'refresh')) return;
-    const rules = data.reminderSchedule;
-    close();
-    editSchedule(host, owner, rules, saved => {
-      open(true);
-      if (saved) host.toast('默认提醒时间已保存');
-    });
+    return run(button.dataset.accountAction.slice(5), button.dataset.device);
   }
   return { open, close, click };
 }
