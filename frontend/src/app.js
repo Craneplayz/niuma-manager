@@ -806,9 +806,10 @@ async function toggleTask(id) {
   drawerError = null;
   const previous = { status: task.status, completedAt: task.completedAt || "" };
   const next = { status: task.status === "done" ? "todo" : "done", completedAt: task.status === "done" ? "" : todayKey() };
-  const visit = drawerVisit, page = location.href, epoch = accountVersion();
+  const visit = drawerVisit, page = location.href, epoch = accountVersion(), dialogContent = dialog.firstElementChild;
   const mayPrompt = () => !demo && epoch === accountVersion() && visit === drawerVisit
-    && page === location.href && !dialog.open && !drawerEditing && editableTask(id)?.status === "done";
+    && page === location.href && !dialog.open && dialog.firstElementChild === dialogContent
+    && !drawerEditing && editableTask(id)?.status === "done";
   const saved = await saveStatus(id, next, previous);
   if (!saved || next.status !== "done" || isNotice(task) || task.reviewCandidateId || !mayPrompt()) return;
   try {
