@@ -13,6 +13,7 @@ MIN_OBSERVATIONS = 20
 MIN_RECENT_FAILURES = 5
 MIN_INCREASE_POINTS = 10
 RETENTION_DAYS = 30
+DETAIL_LIMIT = 50_000
 
 
 def observation(prefix=''):
@@ -25,6 +26,13 @@ def day_index(timestamp):
     return int((timestamp + 28800) // 86400)
 
 
+def retained_start(db, max_events):
+    first, count = db.execute('SELECT MIN(at), COUNT(*) FROM events').fetchone()
+    if first is None:
+        return None
+    return first + (1 if count >= max_events else 0)
+
+
 def initialize_rollup(db, now, max_events):
     """Install the insert trigger and backfill retained events in a single transaction."""
     db.execute('BEGIN IMMEDIATE')
@@ -34,8 +42,8 @@ def initialize_rollup(db, now, max_events):
     db.execute("""CREATE TABLE IF NOT EXISTS data_quality_coverage (
         id INTEGER PRIMARY KEY CHECK(id=1), started_at REAL NOT NULL)""")
     if not db.execute('SELECT 1 FROM data_quality_coverage WHERE id=1').fetchone():
-        first, count = db.execute('SELECT MIN(at), COUNT(*) FROM events').fetchone()
-        coverage_start = now if first is None else first + (1 if count >= max_events else 0)
+        retained = retained_start(db, max_events)
+        coverage_start = now if retained is None else retained
         db.execute('INSERT INTO data_quality_coverage VALUES(1,?)', (coverage_start,))
         db.execute(f"""INSERT INTO data_quality_daily
             SELECT CAST((at + 28800) / 86400 AS INTEGER), stage, count(*), sum(result = 'failed')
@@ -53,7 +61,7 @@ def prune_rollup(db, now):
     db.execute('DELETE FROM data_quality_daily WHERE day < ?', (day_index(now) - RETENTION_DAYS,))
 
 
-def teaching_trend(db, now):
+def teaching_trend(db, now, max_events=DETAIL_LIMIT):
     end = datetime.fromtimestamp(now, BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
     split = end - timedelta(days=RECENT_DAYS)
     start = split - timedelta(days=BASELINE_DAYS)
@@ -65,7 +73,7 @@ def teaching_trend(db, now):
             [day_index(point.timestamp()) for point in (split, start, end)])
     else:
         # Read-only diagnostics can also inspect a pre-rollup production snapshot.
-        coverage_start = db.execute('SELECT min(at) FROM events').fetchone()[0]
+        coverage_start = retained_start(db, max_events)
         observations = db.execute(f"""SELECT stage, CASE WHEN at < ? THEN 'baseline' ELSE 'recent' END AS period,
              count(*), sum(result = 'failed') FROM events WHERE at >= ? AND at < ? AND {observation()}
              GROUP BY stage, period""", (split.timestamp(), start.timestamp(), end.timestamp()))

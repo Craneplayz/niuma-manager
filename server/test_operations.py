@@ -182,6 +182,21 @@ class OperationsTests(unittest.TestCase):
             self.assertFalse(trend['baselineCoverageComplete'])
             self.assertEqual((row['baseline']['failed'],row['recent']['total']), (1,1))
 
+    def test_full_legacy_ring_has_same_coverage_before_and_after_backfill(self):
+        now=datetime.fromisoformat('2026-12-02T00:00:00+08:00').timestamp()
+        with sqlite3.connect(':memory:') as db:
+            db.execute('CREATE TABLE events(at REAL,stage TEXT,operation TEXT,result TEXT)')
+            db.executemany("INSERT INTO events VALUES (?,'attachment_read','sync.record',?)",
+                [(now-10*86400,'ok')]*20+[(now-86400,'ok')]*15+[(now-86400,'failed')]*5)
+            db.commit()
+            before=ops.teaching_trend(db,now,max_events=40)
+            ops.initialize_rollup(db,now,40)
+            after=ops.teaching_trend(db,now,max_events=40)
+        self.assertEqual(before,after)
+        self.assertFalse(before['baselineCoverageComplete'])
+        self.assertEqual(before['rows'][1]['recent']['failed'],5)
+        self.assertEqual(before['rows'][1]['status'],'insufficient')
+
     def test_sidecar_failure_does_not_fail_business_request(self):
         with patch.object(ops,'connection',side_effect=sqlite3.OperationalError('PRIVATE-SECRET')):
             self.assertEqual(self.call('/workspace')[0],200)

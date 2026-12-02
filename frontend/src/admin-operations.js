@@ -46,7 +46,7 @@ function renderDataQuality(data){
  const ratio=window=>number(window?.total)>0?`${count(window.failed)} / ${count(window.total)}（${percent(window.failureRate)}）`:'—';
  return `<article><h2>教学网数据质量趋势</h2><p>北京时间完整日期。基线 ${escape(data.baselineStart)} 至 ${escape(data.recentStart)} 前；近期 ${escape(data.recentStart)} 至 ${escape(data.endExclusive)} 前。此处独立于上方筛选。</p>
  ${data.baselineCoverageComplete===false?'<p>基线日期覆盖不足，先展示观测计数。</p>':''}
- <p>两窗口各至少 ${count(data.minimumObservations)} 次观测，近期至少 ${count(data.minimumRecentFailures)} 次失败且失败率增加 ${count(data.thresholdPoints)} 个百分点才标记「需排查」。同一条材料可能在不同阶段产生观测。</p>
+ <p>两窗口各至少 ${count(data.minimumObservations)} 次观测，近期至少 ${count(data.minimumRecentFailures)} 次失败且失败率增加 ${count(data.thresholdPoints)} 个百分点才标记「需排查」。同一条材料可能在不同阶段产生观测。这里只统计教学网同步批次，单条交互重试不计入。</p>
  ${table(['阶段','基线失败 / 观测','近期失败 / 观测','变化（百分点）','判断'],rows(data.rows).map(row=>[row.stage==='collection'?'教学网采集':label(stageLabels,row.stage),ratio(row.baseline),ratio(row.recent),typeof row.changePoints==='number'&&Number.isFinite(row.changePoints)?`${row.changePoints>0?'+':''}${row.changePoints.toFixed(2)}`:'—',status[row.status]||'—']))}</article>`;
 }
 export function operationsUrl(start='',end=''){

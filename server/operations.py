@@ -12,11 +12,11 @@ import threading
 import time
 from urllib.error import HTTPError,URLError
 
-from server.data_quality import initialize_rollup, prune_rollup, teaching_trend
+from server.data_quality import DETAIL_LIMIT, initialize_rollup, prune_rollup, teaching_trend
 
 TZ = timezone(timedelta(hours=8))
 RETENTION_DAYS = 14
-MAX_EVENTS = 50000
+MAX_EVENTS = DETAIL_LIMIT
 _context = ContextVar('niuma_operations', default=None)
 _lock = threading.Lock()
 _dropped = 0
@@ -291,7 +291,7 @@ def summary(path,business_db,start,end):
     now=time.time()
     with connection(path) as db:
         prune(db,now)
-        data_quality=teaching_trend(db,now)
+        data_quality=teaching_trend(db,now,MAX_EVENTS)
         rows=[dict(r) for r in db.execute('SELECT * FROM events WHERE at>=? AND at<? ORDER BY id',(start,end))]
         trace=rows[-100:][::-1]
         resource=db.execute('SELECT at,value FROM resources ORDER BY at DESC LIMIT 1').fetchone()
