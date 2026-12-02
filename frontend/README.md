@@ -194,6 +194,7 @@ frontend/
     │   ├── cartoon-a-import.png  A 主题的文本导入与核对区
     │   ├── cartoon-a-mobile.png  A 主题的手机任务清单
     │   ├── test-account-reset.png 测试账号面板的清空入口
+    │   ├── reprocessing-mobile.png 已保存来源与历史运行的手机界面
     │   ├── test-account-reset-mobile.png 手机清空确认弹窗
     │   ├── 2026-10-20-admin-operations-desktop.png 合成运行监控桌面验收
     │   ├── 2026-10-20-admin-operations-mobile.png 合成运行监控手机验收
