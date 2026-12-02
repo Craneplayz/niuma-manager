@@ -462,6 +462,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/data/') and self.command=='PUT':
                 name=path.rsplit('/',1)[1]
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
+                if name in ('focus','feedback') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')

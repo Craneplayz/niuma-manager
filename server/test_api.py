@@ -245,7 +245,10 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         a,b=self.client(),self.client();self.register(a,'focus@test.local');self.register(b,'focus-other@test.local')
         timer=dict(duration=1500,remaining=1500,running=True,endsAt=app.time.time()*1000+1500000,taskId='')
         self.assertEqual(self.call(a,'/data/focus','PUT',dict(value=timer,version=0))[0],200)
-        self.assertEqual(self.call(a,'/workspace')[1]['focus']['value'],timer)
+        workspace=self.call(a,'/workspace')[1]
+        self.assertEqual(workspace['focus']['value'],timer)
+        self.assertEqual(self.call(b,'/data/focus','PUT',dict(value=timer,version=0,owner=workspace['taskWriteOwner']))[0],409)
+        self.assertEqual(self.call(b,'/data/feedback','PUT',dict(value=[],version=0,owner=workspace['taskWriteOwner']))[0],409)
         self.assertNotIn('focus',self.call(b,'/workspace')[1])
         self.assertEqual(self.call(a,'/data/focus','PUT',dict(value=timer,version=0))[0],409)
         for bad in [dict(timer,remaining=-1),dict(timer,duration=10),dict(timer,taskId='foreign'),dict(timer,endsAt=float('inf'))]:

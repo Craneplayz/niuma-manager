@@ -1,0 +1,39 @@
+#focus-timer .focus-clock {
+  margin: 0;
+  text-align: center;
+  font-size: clamp(44px, 10vw, 66px);
+  line-height: 1.15;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+#focus-timer .focus-status {
+  margin: 8px 0 20px;
+  text-align: center;
+  color: var(--muted);
+}
+.focus-fields, .focus-feedback {
+  display: grid;
+  gap: 12px;
+}
+.focus-fields label, .focus-feedback label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+#focus-timer select, .focus-feedback input {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  padding: 0 10px;
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+}
+.focus-feedback {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  justify-items: stretch;
+}
