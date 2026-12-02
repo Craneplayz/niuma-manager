@@ -2200,6 +2200,7 @@ dialog p {
 .push-schedule-summary { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 6px 0 0; font-size: 14px; line-height: 1.55; }
 .push-schedule-summary dt, .push-rule-intro { color: var(--muted); }
 .push-schedule-summary dd { margin: 0; }
+.push-schedule-clock { white-space: nowrap; }
 [data-push-schedule] .push-rule-intro { margin: 0 0 20px; }
 .push-rule-group { min-width: 0; margin: 0; padding: 0; border: 0; }
 .push-rule-group + .push-rule-group { margin-top: 22px; }

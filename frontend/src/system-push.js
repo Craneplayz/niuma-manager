@@ -65,11 +65,15 @@ export function createPushPanel(host) {
     if (focusSchedule && data?.reminderSchedule) {
       panel.querySelector('[data-account-action="push-edit-schedule"]').focus({ preventScroll: true });
       focusSchedule = false;
-    } else if (restore && !busy) {
+    } else if (restore) {
       const buttons = [...panel.querySelectorAll('button:not(:disabled)')];
       const replacement = buttons.find(el => el.dataset.accountAction === restore.accountAction && el.dataset.device === restore.device);
-      (replacement || buttons[0])?.focus({ preventScroll: true });
-      actionFocus = null;
+      if (replacement || !busy) {
+        (replacement || buttons[0])?.focus({ preventScroll: true });
+        actionFocus = null;
+      } else {
+        actionFocus = { ...restore };
+      }
     }
   }
   async function browserStep(operation) {

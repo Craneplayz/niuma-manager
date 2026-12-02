@@ -14,8 +14,9 @@ export function scheduleSummary(rules, esc) {
     return `提前 ${amount} ${unit}`;
   });
   const dates = rules.dateDays.map(dayLabel);
+  const clock = `<span class="push-schedule-clock">${esc(rules.dateTime)}（北京时间）</span>`;
   return `<dl class="push-schedule-summary"><dt>有截止时刻</dt><dd>${esc(timed.join('、') || '已关闭')}</dd>
-    <dt>仅有截止日期</dt><dd>${esc(dates.length ? dates.join('、') + ' ' + rules.dateTime + '（北京时间）' : '已关闭')}</dd></dl>`;
+    <dt>仅有截止日期</dt><dd>${dates.length ? esc(dates.join('、')) + ' ' + clock : '已关闭'}</dd></dl>`;
 }
 
 export function editSchedule(host, owner, initial, done) {

@@ -1,13 +1,17 @@
 import { test, expect } from '@playwright/test';
 
 test('save two offsets and turn off date reminders after clearing their clock', async ({ page }) => {
+  // Exercise the settings repaint after worker registration without a platform permission prompt.
+  await page.addInitScript(() => Object.defineProperty(Notification, 'permission', { get: () => 'default' }));
   const user = { id: 'reminder-account', name: '合成账号', email: 'reminders@example.test' };
   let rules = { version: 0, timedMinutes: [60], dateDays: [0], dateTime: '09:00' };
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname;
     let json = {};
     if (path === '/api/auth/me') json = { user };
-    if (path === '/api/push/settings') json = { owner: user.id, service: 'unconfigured', devices: [], test: null, reminderSchedule: rules };
+    if (path === '/api/recognition/batches') json = [];
+    if (path === '/api/recognition/task-evidence') json = { evidence: [] };
+    if (path === '/api/push/settings') json = { owner: user.id, service: 'ready', devices: [], test: null, reminderSchedule: rules };
     if (path === '/api/push/schedule') {
       const { owner, version, ...values } = route.request().postDataJSON();
       expect(owner).toBe(user.id);
@@ -32,7 +36,7 @@ test('save two offsets and turn off date reminders after clearing their clock', 
   await timed.getByRole('spinbutton').last().fill('3');
   const save = page.getByRole('button', {name: '保存提醒时间'});
   await save.click();
-  await expect(page.getByRole('alert')).toContainText('重复');
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('重复');
   await timed.getByRole('spinbutton').last().fill('5');
   await timed.getByRole('combobox').last().selectOption({ label: '小时' });
   const dates = page.getByRole('group', { name: '仅有截止日期的作业' });
@@ -42,5 +46,6 @@ test('save two offsets and turn off date reminders after clearing their clock', 
   await expect(page.locator('.push-schedule-summary')).toContainText('提前 3 天、提前 5 小时');
   await expect(page.locator('.push-schedule-summary')).toContainText('已关闭');
   expect(rules).toEqual({ version: 1, timedMinutes: [4320,300], dateDays: [], dateTime: '09:00' });
+  await expect(page.getByRole('button', { name: '开启本机提醒' })).toBeEnabled();
   await expect(edit).toBeFocused();
 });
