@@ -167,12 +167,17 @@ class AccountResetTests(unittest.TestCase):
         with app.connection() as db:
             db.execute('INSERT INTO source_sync_schedules VALUES(?,1,180,?,4,100,NULL,NULL)',('alice','credential'))
             db.execute('INSERT INTO wechat_credentials VALUES(?,?,?)',('alice','token',1))
+        rules = dict(owner='alice', version=0, timedMinutes=[4320,300], dateDays=[2], dateTime='16:30')
+        self.assertEqual(self.call(self.clients['alice'], '/api/push/schedule', rules)[0],200)
         self.assertEqual(self.reset()[0],200)
         self.assertFalse((assets/'alice/synthetic.txt').exists())
         self.assertTrue((assets/'bob/synthetic.txt').exists())
         self.assertEqual(self.call(old,'/api/workspace')[0],401)
         self.assertEqual(self.call(self.clients['alice'],'/api/data/tasks',dict(value=[],version=7),method='PUT')[0],409)
         self.assertEqual(self.call(self.clients['alice'],'/api/data/materials',dict(value=[],version=0),method='PUT')[0],409)
+        self.assertEqual(self.call(self.clients['alice'], '/api/push/schedule', {**rules, 'version':1})[0],412)
+        restored = self.call(self.clients['alice'], '/api/push/settings?owner=alice')[1]['reminderSchedule']
+        self.assertEqual(restored, dict(version=2, timedMinutes=[60], dateDays=[0], dateTime='09:00'))
         with app.connection() as db:
             self.assertEqual(tuple(db.execute('SELECT enabled,revision FROM source_sync_schedules WHERE user_id="alice"').fetchone()),(0,5))
             self.assertEqual(db.execute('SELECT token_hash FROM wechat_credentials WHERE user_id="alice"').fetchone()[0],'token')

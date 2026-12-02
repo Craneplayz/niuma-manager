@@ -28,6 +28,7 @@ DEPLOY = ROOT / 'server' / 'deploy'
 PROFILES = DEPLOY / 'environments'
 MODEL_KEYS = {'DDL_PROVIDER', 'DDL_MODEL', 'DDL_ENDPOINT', 'DDL_CODEX_BIN', 'QINIU_API_KEY', 'DEEPSEEK_API_KEY'}
 COMPOSE_KEYS = {'APP_ORIGIN', 'HTTP_PORT', 'HTTPS_PORT', 'SITE_ADDRESS', 'API_IMAGE', 'WEB_IMAGE', 'COOKIE_SECURE'}
+PUSH_KEYS = {'NIUMA_PUSH_ENABLED', 'NIUMA_VAPID_PRIVATE_KEY', 'NIUMA_VAPID_SUBJECT', 'NIUMA_PUSH_TEST_USERS'}
 FIELDS = {'environment', 'transport', 'origin', 'listen', 'port', 'api_port', 'https_port', 'site_address',
           'api_image', 'web_image', 'data_volume', 'external_data_volume', 'adopt_existing_data', 'background_recovery', 'scheduled_sync'}
 
@@ -46,6 +47,7 @@ def initialize(name, root=PROFILES):
     folder.mkdir(parents=True, exist_ok=True)
     for filename, content in [('config.json', json.dumps(defaults(name), ensure_ascii=False, indent=2) + '\n'),
                               ('.env.model', (DEPLOY / '.env.model.example').read_text(encoding='utf-8')),
+                              ('.env.push', (DEPLOY / '.env.push.example').read_text(encoding='utf-8')),
                               ('.env.mail', (DEPLOY / '.env.mail.example').read_text(encoding='utf-8'))]:
         path = folder / filename
         try:
@@ -110,6 +112,7 @@ def read_config(name, root=PROFILES):
             raise ValueError('Invalid image reference')
     read_model_config(folder / '.env.model')
     read_mail_config(folder / '.env.mail')
+    read_private_config(folder / '.env.push', PUSH_KEYS, 'Push')
     # A configuration typo must not point two profiles at the same persistent volume.
     for other in ENVIRONMENTS:
         path = root / other / 'config.json'
@@ -137,7 +140,11 @@ def read_model_config(path):
 
 
 def read_mail_config(path):
-    """The same literal dotenv subset, limited to mail keys and no expansion."""
+    return read_private_config(path, MAIL_KEYS, 'Mail')
+
+
+def read_private_config(path, allowed, label):
+    """Read optional per-environment literal values without shell expansion."""
     # Existing profiles without mail configuration keep serving existing accounts.
     if not path.is_file():
         return {}
@@ -148,14 +155,14 @@ def read_mail_config(path):
             continue
         key, separator, value = line.partition('=')
         key, value = key.strip(), value.strip()
-        if not separator or key not in MAIL_KEYS or key in values:
-            raise ValueError('Mail file must contain unique literal mail settings only')
+        if not separator or key not in allowed or key in values:
+            raise ValueError(f'{label} file must contain unique literal {label.lower()} settings only')
         if value[:1] in {"'", '"'}:
             if len(value) < 2 or value[-1] != value[0]:
-                raise ValueError('Mail file must contain unique literal mail settings only')
+                raise ValueError(f'{label} file must contain unique literal {label.lower()} settings only')
             value = value[1:-1]
         if any(ord(char) < 32 or ord(char) == 127 for char in value):
-            raise ValueError('Mail settings must not contain control characters')
+            raise ValueError(f'{label} settings must not contain control characters')
         values[key] = value
     return values
 
@@ -197,6 +204,7 @@ def compose_command(name, folder, config, docker='docker'):
                   NIUMA_ENVIRONMENT=name, NIUMA_DATA_VOLUME=config['data_volume'],
                   NIUMA_DATA_VOLUME_EXTERNAL=str(config['external_data_volume']).lower(),
                   NIUMA_MODEL_ENV_FILE=(folder / '.env.model.compose').as_posix(),
+                  NIUMA_PUSH_ENV_FILE=(folder / '.env.push.compose').as_posix(),
                   NIUMA_MAIL_ENV_FILE=(folder / '.env.mail.compose').as_posix(),
                   NIUMA_HTTPS_TARGET_PORT=str(urlsplit(config['origin']).port or 443),
                   NIUMA_BACKGROUND_RECOVERY='1' if config['background_recovery'] else '0',
@@ -210,6 +218,7 @@ def compose_command(name, folder, config, docker='docker'):
     if budget and budget[0].as_posix() != '/mail-budget/quota.sqlite3':
         raise ValueError('Compose mail budget must use /mail-budget/quota.sqlite3')
     write_compose_env(folder / '.env.mail.compose', mail)
+    write_compose_env(folder / '.env.push.compose', read_private_config(folder / '.env.push', PUSH_KEYS, 'Push'))
     write_compose_env(env_file, values)
     compose = DEPLOY / ('compose.ip.yaml' if mode == 'ip' else 'compose.yaml')
     command = [docker, 'compose', '--project-name', f'niuma-{name}', '--env-file', str(env_file), '-f', str(compose)]
@@ -227,6 +236,7 @@ def local_environment(name, folder, config):
         raise ValueError('Native origin must use localhost or 127.0.0.1')
     values = clean_environment()
     values.update(read_mail_config(folder / '.env.mail'))
+    values.update(read_private_config(folder / '.env.push', PUSH_KEYS, 'Push'))
     revision, dirty = source_identity()
     data = ROOT / 'server' / 'data' / name
     values.update(NIUMA_ENVIRONMENT=name, NIUMA_DB=str(data / 'niuma.sqlite3'),

@@ -22,6 +22,7 @@ import submission_runtime
 import public_sources
 import source_schedule
 import teaching_titles
+import push_reminders
 import wechat_media
 import manual_materials
 import task_decomposition
@@ -104,6 +105,7 @@ def initialize(recover=True):
         teaching_titles.restore_source_titles(db)
         source_jobs.initialize(db, recover=recover)
         source_schedule.initialize(db)
+        push_reminders.initialize(db)
         public_sources.initialize(db,recover=recover)
         reprocessing.initialize(db,recover=recover)
         if wechat_enabled() or manual_materials.enabled():
@@ -288,6 +290,13 @@ class Handler(BaseHTTPRequestHandler):
                     if error.status!=401: raise
                     report_user=None
                 return self.reply(200,error_reports.save(db,body,report_user['id'] if report_user else None,self.client_address[0],ApiError))
+            if push_reminders.worker_route(self,db,path,body,ApiError): return
+            if path=='/api/auth/logout' and self.command=='POST':
+                db.execute('BEGIN IMMEDIATE')
+                push_reminders.switch_account(db,self)
+                raw=SimpleCookie(self.headers.get('Cookie','')).get(runtime_environment.cookie_name())
+                if raw: db.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(raw.value.encode()).hexdigest(),))
+                return self.reply(200,{},session_cookie('',0))
             if path=='/api/auth/email-code' and self.command=='POST':
                 purpose = body.get('purpose')
                 if purpose == 'register':
@@ -321,6 +330,8 @@ class Handler(BaseHTTPRequestHandler):
                                                 DB.parent / 'email-verification.key', credentials=row if eligible else None)
                 salt = secrets.token_hex(16)
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?', (salt, password_hash(new, salt), row['id']))
+                db.execute('DELETE FROM push_expirations WHERE user_id=?', (row['id'],))
+                db.execute('DELETE FROM push_devices WHERE user_id=?', (row['id'],))
                 db.execute('DELETE FROM sessions WHERE user_id=?', (row['id'],))
                 email_verification.invalidate_account_codes(db, row['id'])
                 return self.reply(200, dict(reset=True))
@@ -369,8 +380,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(401, '邮箱或密码不正确')
                     row = current
                 administrator=path.startswith('/api/admin/')
-                if administrator and not usage.admin(row['id'],db): raise ApiError(403,'此账号没有后台访问权限')
                 token=secrets.token_urlsafe(32)
+                if not administrator:
+                    push_reminders.switch_account(db,self,row['id'],hashlib.sha256(token.encode()).hexdigest())
+                    previous=SimpleCookie(self.headers.get('Cookie','')).get(runtime_environment.cookie_name())
+                    if previous:
+                        db.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(previous.value.encode()).hexdigest(),))
+                if administrator and not usage.admin(row['id'],db): raise ApiError(403,'此账号没有后台访问权限')
                 db.execute('DELETE FROM sessions WHERE expires<?',(time.time(),))
                 db.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),row['id'],time.time()+86400))
                 usage.record(db,row['id'],'register' if path.endswith('register') else 'login')
@@ -392,6 +408,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/auth/logout' and self.command=='POST':
                 db.execute('DELETE FROM sessions WHERE token=?',(token,))
                 return self.reply(200,{},session_cookie('',0,True))
+            if push_reminders.route(self,db,uid,path,body,ApiError): return
             if usage.route(self,db,uid,path,body,ApiError): return
             if timetable.route(self,db,uid,path,body,ApiError): return
             if wechat_enabled() and wechat_media.route(self,db,uid,path,body,DB.parent): return
@@ -406,9 +423,6 @@ class Handler(BaseHTTPRequestHandler):
             if recognition.route(self,db,uid,path,body,ApiError): return
             if task_decomposition.route(self,db,uid,path,body,ApiError): return
             if path=='/api/auth/me' and self.command=='GET': return self.reply(200,dict(user=user))
-            if path=='/api/auth/logout' and self.command=='POST':
-                db.execute('DELETE FROM sessions WHERE token=?',(token,))
-                return self.reply(200,{},session_cookie('',0))
             if path=='/api/auth/profile' and self.command=='POST':
                 name=str(body.get('name','')).strip()
                 if not name or len(name)>40: raise ApiError(400,'昵称需要 1–40 个字符')
@@ -429,6 +443,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not hmac.compare_digest(row['hash'],password_hash(current,row['salt'])): raise ApiError(400,'当前密码不正确')
                 salt=secrets.token_hex(16)
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?',(salt,password_hash(new,salt),uid))
+                db.execute('DELETE FROM push_devices WHERE user_id=? AND browser_key!=?',(uid,push_reminders.digest(push_reminders.browser_cookie(self))))
                 db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?',(uid,token))
                 email_verification.invalidate_account_codes(db, uid)
                 return self.reply(200,{})
@@ -730,8 +745,10 @@ if __name__=='__main__':
             initialize()
             scheduler_stop=source_schedule.start_worker(DB,ApiError)
             titles_stop=teaching_titles.start_worker(DB)
+            push_stop=push_reminders.start_worker(DB)
             print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)
             try: server.serve_forever()
             finally:
                 scheduler_stop.set()
                 titles_stop.set()
+                push_stop.set()

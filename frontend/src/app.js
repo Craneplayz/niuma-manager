@@ -221,6 +221,7 @@ const host = {
     loadError = "";
     resetAccountUI();
     render();
+    if (new URLSearchParams(location.search).has("reminder")) setTimeout(openReminder, 0);
     if (ui.page === "import") void imports.load();
   },
 };
@@ -609,7 +610,7 @@ function tasksPage() {
     count: headingCount(),
     countId: "result-count",
     controls: viewSwitch + titleControl + titleStatus,
-    actions: ui.scope === "notices" ? "" : `<button type="button" class="btn add-task" data-action="task-new" aria-label="添加任务">${icon("plus")}<span>添加任务</span></button>`,
+    actions: ui.scope === "notices" ? "" : `${!demo && session.user ? `<button type="button" class="btn reminders-entry" data-account-action="system-push" aria-haspopup="dialog">${icon("bell")}作业提醒</button>` : ""}<button type="button" class="btn add-task" data-action="task-new" aria-label="添加任务">${icon("plus")}<span>添加任务</span></button>`,
     escapeHtml: esc,
   });
   return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${view === "list" ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls() : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults()}</div>${state.trash.length ? `<footer class="task-page-footer"><button type="button" class="btn quiet" data-action="open-trash">${icon("trash")}回收站 <span>${state.trash.length}</span></button></footer>` : ""}<datalist id="course-options">${courses()
@@ -1729,6 +1730,36 @@ window.addEventListener("pageshow", syncToday);
 syncNavigation("replace");
 render();
 syncToday();
+async function openReminder() {
+  const url = new URL(location.href);
+  const id = url.searchParams.get('reminder');
+  if (!id || demo) return;
+  if (!session.user) {
+    if (!loadError) await account.click({ dataset: { accountAction: 'open' } });
+    return;
+  }
+  const clearLink = () => {
+    const current = new URL(location.href);
+    current.searchParams.delete('reminder');
+    history.replaceState(null, '', current);
+  };
+  const epoch = accountVersion();
+  try {
+    const { taskId } = await api('/api/push/open', { id });
+    if (epoch !== accountVersion()) return;
+    clearLink();
+    if (taskId) host.openTask(taskId);
+    else await account.click({ dataset: { accountAction: 'system-push' } });
+  } catch (error) {
+    if (epoch !== accountVersion()) return;
+    if (error.status === 404) {
+      clearLink();
+      toast('这条提醒已失效，请在当前账号中查看任务。');
+    } else {
+      toast('暂时无法打开提醒，请检查连接后刷新页面。');
+    }
+  }
+}
 async function initialize() {
   if (!demo) {
     try {
@@ -1738,6 +1769,7 @@ async function initialize() {
     } finally {
       loading = false;
       render();
+      void openReminder();
       if (ui.page === "import") void imports.load();
     }
   }
