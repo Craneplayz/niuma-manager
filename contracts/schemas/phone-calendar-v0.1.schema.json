@@ -5,7 +5,7 @@
       "type":"object", "required":["id","kind","created","lastRead"],
       "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"kind":{"enum":["dav","feed"]},"created":{"type":"integer"},"lastRead":{"type":["integer","null"]}},
       "if":{"properties":{"kind":{"const":"dav"}}},
-      "then":{"properties":{"syncDeletions":{"type":"boolean"}},"required":["syncDeletions"]}
+      "then":{"properties":{"syncDeletions":{"type":"boolean"},"deletionPolicyVersion":{"type":"integer","minimum":0}},"required":["syncDeletions","deletionPolicyVersion"]}
     },
     "state": {
       "type":"object", "required":["connections","secure"], "additionalProperties":false,
@@ -18,8 +18,8 @@
       "then":{"properties":{"syncDeletions":{"type":"boolean"}}},"unevaluatedProperties":false
     },
     "deletionPolicy": {
-      "type":"object","required":["id","syncDeletions","expectedSyncDeletions"],"additionalProperties":false,
-      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"syncDeletions":{"type":"boolean"},"expectedSyncDeletions":{"type":"boolean"}}
+      "type":"object","required":["id","syncDeletions","expectedPolicyVersion"],"additionalProperties":false,
+      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"syncDeletions":{"type":"boolean"},"expectedPolicyVersion":{"type":"integer","minimum":0}}
     },
     "issued": {
       "$ref":"#/$defs/connection","unevaluatedProperties":false,

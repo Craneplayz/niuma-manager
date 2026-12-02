@@ -188,10 +188,10 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertIs(keep['syncDeletions'], False)
         self.assertIs(opted['syncDeletions'], True)
         policy = pc.BASE + '/deletion-policy'
-        self.assertEqual(self.req(policy, 'POST', {'id':opted['id'], 'syncDeletions':False, 'expectedSyncDeletions':True}, user='bob')[0],404)
+        self.assertEqual(self.req(policy, 'POST', {'id':opted['id'], 'syncDeletions':False, 'expectedPolicyVersion':0}, user='bob')[0],404)
         feed = self.issue('feed')
-        self.assertEqual(self.req(policy, 'POST', {'id':feed['id'], 'syncDeletions':True, 'expectedSyncDeletions':False})[0],404)
-        self.assertEqual(self.req(policy, 'POST', {'id':keep['id'], 'syncDeletions':'true', 'expectedSyncDeletions':False})[0],400)
+        self.assertEqual(self.req(policy, 'POST', {'id':feed['id'], 'syncDeletions':True, 'expectedPolicyVersion':0})[0],404)
+        self.assertEqual(self.req(policy, 'POST', {'id':keep['id'], 'syncDeletions':'true', 'expectedPolicyVersion':0})[0],400)
         self.assertEqual(self.req(pc.BASE, 'POST', {'kind':'feed', 'syncDeletions':True})[0],400)
         book = pc.principal_path('alice') + 'assignments/'
         _, xml, _ = self.req(book, 'PROPFIND', user=None, headers=dict(safe, Depth='1'))
@@ -211,12 +211,21 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertEqual(delete(opt_in, '"stale"'),412)
         self.assertEqual(delete(unrelated, etag),404)
         self.assertEqual(self.json('/api/workspace')['tasks']['version'],1)
-        self.assertIs(self.json(policy, 'POST', {'id':opted['id'], 'syncDeletions':False, 'expectedSyncDeletions':True})['syncDeletions'], False)
+        self.assertIs(self.json(policy, 'POST', {'id':opted['id'], 'syncDeletions':False, 'expectedPolicyVersion':0})['syncDeletions'], False)
         self.assertEqual(delete(opt_in, etag),405)
-        outdated = {'id':opted['id'], 'syncDeletions':True, 'expectedSyncDeletions':True}
+        outdated = {'id':opted['id'], 'syncDeletions':True, 'expectedPolicyVersion':0}
         self.assertEqual(self.req(policy, 'POST', outdated)[0],409)
         self.assertEqual(delete(opt_in, etag),405)
-        self.assertIs(self.json(policy, 'POST', {'id':keep['id'], 'syncDeletions':True, 'expectedSyncDeletions':False})['syncDeletions'], True)
+        enable = {'id':keep['id'], 'syncDeletions':True, 'expectedPolicyVersion':0}
+        enabled = self.json(policy, 'POST', enable)
+        self.assertIs(enabled['syncDeletions'], True)
+        self.assertEqual(enabled['deletionPolicyVersion'],1)
+        self.assertEqual(self.json(policy, 'POST', enable), enabled)
+        disabled = self.json(policy, 'POST', dict(enable, syncDeletions=False, expectedPolicyVersion=1))
+        self.assertEqual(disabled['deletionPolicyVersion'],2)
+        self.assertEqual(self.req(policy, 'POST', enable)[0],409)
+        self.assertEqual(delete(safe, etag),405)
+        self.assertEqual(self.json(policy, 'POST', dict(enable, expectedPolicyVersion=2))['deletionPolicyVersion'],3)
         self.assertEqual(delete(safe, etag),204)
         self.assertEqual(delete(safe, etag),404)
         gone = self.json('/api/workspace')['tasks']

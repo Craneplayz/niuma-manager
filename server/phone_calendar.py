@@ -41,8 +41,11 @@ def initialize(db):
     """)
     # Account provisioning also initializes the schema, so serialize this one-time upgrade.
     db.execute('BEGIN IMMEDIATE')
-    if 'sync_deletions' not in {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_keys)')}:
+    columns = {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_keys)')}
+    if 'sync_deletions' not in columns:
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN sync_deletions INTEGER NOT NULL DEFAULT 0')
+    if 'deletion_policy_version' not in columns:
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN deletion_policy_version INTEGER NOT NULL DEFAULT 0')
     db.commit()
 
 
@@ -90,6 +93,7 @@ def visible_key(row):
     value = dict(id=row['id'], kind=row['kind'], created=row['created'], lastRead=row['last_read'])
     if row['kind'] == 'dav':
         value['syncDeletions'] = bool(row['sync_deletions'])
+        value['deletionPolicyVersion'] = row['deletion_policy_version']
     return value
 
 
@@ -144,7 +148,7 @@ def route(handler, db, uid, path, body, origins, error):
         if kind == 'dav':
             result.update(server=origin + DAV + '/', username=key, password=secret,
                           profile=BASE + '/profile/' + key + '.mobileconfig?' + urlencode({'owner':uid}),
-                          syncDeletions=sync_deletions)
+                          syncDeletions=sync_deletions, deletionPolicyVersion=0)
         else:
             result['url'] = origin + FEED + secret + '.ics'
         handler.reply(201, result)
@@ -155,9 +159,10 @@ def route(handler, db, uid, path, body, origins, error):
         handler.reply(200, dict(revoked=True))
     elif path == BASE + '/deletion-policy' and handler.command == 'POST':
         key, choice = body.get('id'), body.get('syncDeletions')
-        expected = body.get('expectedSyncDeletions')
-        if (set(body) != {'id', 'syncDeletions', 'expectedSyncDeletions'} or not isinstance(key, str)
-                or not re.fullmatch(r'nm-[0-9a-f]{16}', key) or type(choice) is not bool or type(expected) is not bool):
+        expected = body.get('expectedPolicyVersion')
+        if (set(body) != {'id', 'syncDeletions', 'expectedPolicyVersion'} or not isinstance(key, str)
+                or not re.fullmatch(r'nm-[0-9a-f]{16}', key) or type(choice) is not bool
+                or type(expected) is not int or expected < 0):
             raise error(400, '请选择此连接的删除行为')
         if not origin:
             raise error(403, '请从本站 HTTPS 地址更改日历连接')
@@ -167,11 +172,14 @@ def route(handler, db, uid, path, body, origins, error):
             raise error(404, '此日历连接已失效，请刷新连接列表')
         current = visible_key(row)
         if current['syncDeletions'] != choice:
-            if current['syncDeletions'] != expected:
+            if current['deletionPolicyVersion'] != expected:
                 raise error(409, '此连接的删除设置已变化，请刷新状态后重新选择')
-            db.execute('UPDATE phone_calendar_keys SET sync_deletions=? WHERE user_id=? AND id=?',
+            db.execute('''UPDATE phone_calendar_keys
+                          SET sync_deletions=?, deletion_policy_version=deletion_policy_version+1
+                          WHERE user_id=? AND id=?''',
                        (choice, uid, key))
-        handler.reply(200, dict(current, syncDeletions=choice))
+            current.update(syncDeletions=choice, deletionPolicyVersion=expected + 1)
+        handler.reply(200, current)
     elif path == BASE + '/export.ics' and handler.command == 'GET':
         project(db, uid)
         data = export(db, uid)

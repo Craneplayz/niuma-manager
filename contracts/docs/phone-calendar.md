@@ -6,7 +6,7 @@
 | --- | --- |
 | `GET /api/phone-calendar` | 登录后查看本账号连接、创建时间、上次成功读取时间（Unix 秒，分钟级更新）和当前来源可否建立连接。 |
 | `POST /api/phone-calendar` | 提交 `{"kind":"dav","syncDeletions":false}` 或 `{"kind":"feed"}` 创建独立连接。CalDAV 可选 `syncDeletions`，省略时保留站内作业。专用密码或订阅地址只在此次给出。 |
-| `POST /api/phone-calendar/deletion-policy` | 提交当前账号 CalDAV 连接的 `id` 、新值 `syncDeletions` 和打开设置时的 `expectedSyncDeletions`，修改该连接的删除行为。遇到并行修改时返回 409。 |
+| `POST /api/phone-calendar/deletion-policy` | 提交当前账号 CalDAV 连接的 `id`、新值 `syncDeletions` 和打开设置时的 `expectedPolicyVersion`，修改该连接的删除行为并返回最新状态。检测到过期修改时返回 409。 |
 | `POST /api/phone-calendar/revoke` | 登录后提交连接的 `id`。下次协议请求即失效，客户端已下载的副本由用户在设备清理。 |
 | `GET /api/phone-calendar/export.ics` | 登录会话下载当前快照。稳定 UID 可供客户端去重，重复文件导入的结果取决于客户端。 |
 | `GET /api/phone-calendar/profile/{id}.mobileconfig` | 仅凭证所有者可通过 HTTPS 下载 Apple CalDAV 描述文件。专用密码在系统设置中单独输入。 |

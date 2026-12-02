@@ -2,7 +2,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const base = "/api/phone-calendar", esc = host.escapeHtml;
   let serial = 0, state = null, fresh = null, busy = false, error = "", errorAt = "", stale = false, confirm = "", qr = false, platform = "";
   let syncDeletions = false, editingDeletion = "", editedSyncDeletions = false;
-  let originalSyncDeletions = false;
+  let deletionPolicyVersion = 0;
   const same = (attempt, epoch) => attempt === serial && epoch === accountVersion() && host.isDialogOpen("[data-phone-calendar]");
   const owned = path => path + "?owner=" + encodeURIComponent(session.user.id);
   const when = value => new Date(value * 1000).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
@@ -14,7 +14,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     busy = qr = false;
     stale = false;
     confirm = error = errorAt = "";
-    syncDeletions = editedSyncDeletions = originalSyncDeletions = false;
+    syncDeletions = editedSyncDeletions = false;
+    deletionPolicyVersion = 0;
     editingDeletion = "";
   }
   function button(action, label, style = "", extra = "") {
@@ -167,7 +168,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           if (fresh && !result.connections.some(item => item.id === fresh.id)) fresh = null;
           if (editingDeletion) {
             const updated = result.connections.find(item => item.id === editingDeletion);
-            if (updated && Boolean(updated.syncDeletions) !== originalSyncDeletions) {
+            if (updated && updated.deletionPolicyVersion !== deletionPolicyVersion) {
               error = "删除设置已变化，请重新打开后选择。";
               errorAt = editingDeletion;
             }
@@ -183,7 +184,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         }
       } else if (action === "save-deletion") {
         const updated = await api(owned(base + "/deletion-policy"), {
-          id:key, syncDeletions:editedSyncDeletions, expectedSyncDeletions:originalSyncDeletions,
+          id:key, syncDeletions:editedSyncDeletions, expectedPolicyVersion:deletionPolicyVersion,
         });
         if (same(attempt,epoch)) {
           state.connections = state.connections.map(item => item.id === key ? updated : item);
@@ -243,7 +244,9 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     else if (action === "qr") qr = !qr;
     else if (action === "edit-deletion") {
       editingDeletion = buttonEl.dataset.key;
-      editedSyncDeletions = originalSyncDeletions = Boolean(state.connections.find(item => item.id === editingDeletion)?.syncDeletions);
+      const connection = state.connections.find(item => item.id === editingDeletion);
+      editedSyncDeletions = Boolean(connection.syncDeletions);
+      deletionPolicyVersion = connection.deletionPolicyVersion;
       if (errorAt === editingDeletion) error = errorAt = "";
       confirm = "";
     }
