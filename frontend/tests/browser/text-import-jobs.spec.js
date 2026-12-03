@@ -206,3 +206,32 @@ test('latest configuration error replaces an older invalid-result batch error',a
   await expect(row).toContainText('已提交，感谢反馈。');
   await page.screenshot({path:info.outputPath('text-import-latest-error.png'),fullPage:true});
 });
+
+test('explicitly archiving a completed import removes pending reviews and survives reload', async ({page,context,request}) => {
+  await open(page,context);
+  const job = await start(page);
+  await finish(request,job,'success');
+  const row = page.locator(`[data-import-history-batch-entry="${job.request_id}"]`);
+  await expect(row).toContainText('识别完成');
+  const headers = { Cookie: cookie+'=synthetic-browser-session' };
+  const list = async () => (await (await request.get(api+'/api/recognition/batches',{headers})).json());
+  const batch = (await list()).find(item => item.request.request_id === job.request_id);
+  const candidate = page.locator(`[data-candidate-id="${batch.items[0].id}"]`);
+  await expect(candidate).toBeVisible();
+  await page.locator('[data-source-sync-history] summary').click();
+  const archive = row.getByRole('button',{name:'归档本次导入'});
+  page.once('dialog',dialog => dialog.dismiss());
+  await archive.click();
+  await expect(candidate).toBeVisible();
+  page.once('dialog',async dialog => {
+    expect(dialog.message()).toContain('待核对的结果将标记为已忽略');
+    await dialog.accept();
+  });
+  await archive.click();
+  await expect(row).toHaveCount(0);
+  await expect(candidate).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('#import-text')).toBeVisible();
+  await expect(row).toHaveCount(0);
+  expect((await list()).some(item => item.request.request_id === job.request_id)).toBe(false);
+});

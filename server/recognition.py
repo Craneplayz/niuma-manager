@@ -356,9 +356,15 @@ def route(handler,db,uid,path,body,ApiError):
         if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')
         db.execute('BEGIN IMMEDIATE')
         for request_id in ids:
-            if not db.execute('SELECT 1 FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,request_id)).fetchone(): raise ApiError(404,'导入记录不存在')
+            job = db.execute('SELECT state,created_at FROM text_import_jobs WHERE user_id=? AND request_id=?',
+                             (uid,request_id)).fetchone()
+            if job and job['state'] in ('queued','recognizing'):
+                raise ApiError(409,'请等识别完成或停止后再归档')
+            if not job and not db.execute('SELECT 1 FROM recognition_batches WHERE user_id=? AND request_id=?',
+                                         (uid,request_id)).fetchone():
+                raise ApiError(404,'导入记录不存在')
             # Keep deduplication and created tasks intact; hide the archived batch.
-            db.execute('INSERT INTO recognition_import_records VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,request_id) DO UPDATE SET archived=1',(uid,request_id,request_id,datetime.now(timezone.utc).isoformat(),''))
+            db.execute('INSERT INTO recognition_import_records VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,request_id) DO UPDATE SET archived=1',(uid,request_id,request_id,job['created_at'] if job else datetime.now(timezone.utc).isoformat(),''))
             db.execute('UPDATE recognition_candidates SET state="ignored",version=version+1 WHERE user_id=? AND request_id=? AND state="pending"',(uid,request_id))
         handler.reply(200,batches(db,uid));return True
     if path=='/api/recognition/batches' and handler.command=='GET':
