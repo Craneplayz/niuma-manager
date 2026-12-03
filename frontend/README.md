@@ -95,7 +95,7 @@ frontend/
 │   ├── calendar-drag.js      任务拖放分配日期与改期、日期高亮和手势区分
 │   ├── calendar.css          日历、任务清单和当日面板样式
 │   ├── task-drawer.js        任务详情及新增、编辑表单
-│   ├── task-evidence.js      原文、证据摘录和安全来源链接
+│   ├── task-evidence.js      原文、课程旁证、附件状态和安全来源链接
 │   ├── dom-update.js         更新变化节点，保留输入、组合输入和展开内容
 │   ├── team-store.js         任务、候选及回收站投影、账号请求和共用保存队列
 │   ├── demo.js               仅在内存中的合成任务
@@ -191,6 +191,7 @@ frontend/
     │   ├── cartoon-a-import.png  A 主题的文本导入与核对区
     │   ├── cartoon-a-mobile.png  A 主题的手机任务清单
     │   ├── test-account-reset.png 测试账号面板的清空入口
+    │   ├── course-evidence-mobile.png 任务详情中的课程旁证及附件状态
     │   ├── test-account-reset-mobile.png 手机清空确认弹窗
     │   ├── 2026-10-20-admin-operations-desktop.png 合成运行监控桌面验收
     │   ├── 2026-10-20-admin-operations-mobile.png 合成运行监控手机验收
