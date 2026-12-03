@@ -159,6 +159,7 @@ def batches(db,uid):
                     autoApplied=was_auto_applied(c['resolution']))
                for c in db.execute('SELECT * FROM recognition_candidates WHERE user_id=? AND request_id=? ORDER BY rowid',(uid,row['request_id']))]
         request, output = json.loads(row['request']), json.loads(row['result'])
+        omitted={}
         if request.get('contract_version')=='0.4':
             import teaching
             model_classified = output.get('classification_mode') == teaching.CLASSIFICATION_MODE
@@ -178,9 +179,11 @@ def batches(db,uid):
                         card[field]=item['candidate'][field]
                 item['candidate'] = teaching.submission.decorate(db,uid,row['request_id'],card)
             request = teaching.request_view(request)
+            omitted=omitted_teaching_attachments(db,uid,request)
         elif request.get('contract_version') == '0.2':
             output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
         result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=row['import_id'] if row['import_id'] is not None else row['request_id'],importedAt=row['created_at'],importSource=row['import_source'],sourceSyncManaged=row['request_id'] in sync_requests))
+        if omitted: result[-1]['omittedAttachments']=omitted
     return result
 
 def due(value):
@@ -300,6 +303,25 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
     return result
 
 
+def omitted_teaching_attachments(db, uid, view):
+    """Show captured attachments omitted from the saved model input."""
+    source=db.execute('SELECT request FROM teaching_sources WHERE user_id=? AND request_id=?',
+                      (uid,view['request_id'])).fetchone()
+    if not source:
+        return {}
+    original={entry['record']['input_id']:entry['record']['references']
+              for entry in json.loads(source['request'])['records']}
+    result={}
+    for record in view['records']:
+        references=record['upstream_hints']['references']
+        included={ref['ref_id'] for ref in references}
+        omitted=[dict(ref_id=ref['ref_id'],kind=ref['kind'],label=ref['label'],excluded=True)
+                 for ref in original.get(record['input_id'],[])
+                 if ref['kind'] in ('attachment','content_image') and ref['ref_id'] not in included]
+        if omitted: result[record['input_id']]=omitted
+    return result
+
+
 def route(handler,db,uid,path,body,ApiError):
     if not path.startswith('/api/recognition/'): return False
     if path=='/api/recognition/course-context' and handler.command=='POST':
@@ -337,11 +359,19 @@ def route(handler,db,uid,path,body,ApiError):
             if not batch: continue
             item=json.loads(candidate['candidate'])
             request=json.loads(batch['request'])
-            if request.get('contract_version')=='0.4':
+            native=request.get('contract_version')=='0.4'
+            if native:
                 import teaching
                 request=teaching.request_view(request)
             record=next((r for r in request.get('records',[]) if r.get('input_id')==item.get('input_id')),{})
-            evidence.append(dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=record.get('text',''),sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform')))
+            entry=dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=record.get('text',''),sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform'))
+            if native and record.get('upstream_hints'):
+                hints=record['upstream_hints']
+                entry['sourceEvidence']=dict(course_context=hints.get('course_context'),references=[
+                    dict(ref) if ref['kind']=='course_context' else {key:ref[key] for key in ('ref_id','kind','label','read_state')}
+                    for ref in hints['references']
+                ]+omitted_teaching_attachments(db,uid,request).get(record['input_id'],[]))
+            evidence.append(entry)
         handler.reply(200,dict(evidence=evidence));return True
     if path=='/api/recognition/imports' and handler.command=='POST':
         ids=body.get('request_ids')

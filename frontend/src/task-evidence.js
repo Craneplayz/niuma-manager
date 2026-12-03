@@ -3,6 +3,29 @@ const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;
 export function sourceLink(url,label='打开教学网原页面'){
  try{const u=new URL(url);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)return '';return `<a class="story-link" href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`;}catch{return '';}
 }
+const readingStates = {
+  complete: "已读取", partial: "部分读取", unread: "未读取", failed: "读取失败", unsupported: "格式不支持",
+};
+
+export function sourceEvidenceMarkup(hints) {
+  const context = hints?.course_context;
+  const references = hints?.references ?? [];
+  const passages = new Map(references.filter(ref => ref.kind === "course_context").map(ref => [ref.ref_id, ref]));
+  const attachments = references.filter(ref => ["attachment", "content_image"].includes(ref.kind));
+  const course = (context?.documents ?? []).map(document => {
+    const passage = passages.get(document.ref_id);
+    const status = readingStates[passage?.read_state] ?? "未读取";
+    return `<li><strong>${esc(document.source_label || "课程资料")}</strong> ${sourceLink(document.source_url, "打开课程资料")}
+      <p class="status-note">${esc(status)}</p>${passage?.text ? `<pre>${esc(passage.text)}</pre>` : ""}</li>`;
+  });
+  return [
+    (course.length || context?.omitted_documents > 0) ? `<details><summary>课程旁证</summary>
+      ${course.length ? `<ul>${course.join("")}</ul>` : ""}
+      ${context.omitted_documents > 0 ? `<p class="status-note">另有 ${esc(context.omitted_documents)} 份课程资料未纳入本次识别。</p>` : ""}</details>` : "",
+    attachments.length ? `<details><summary>附件读取状态</summary><ul>${attachments.map(ref =>
+      `<li>${esc(ref.label)} · ${esc(ref.excluded ? "未纳入本次识别" : readingStates[ref.read_state] ?? "未知")}</li>`).join("")}</ul></details>` : "",
+  ].join("");
+}
 function evidenceQuote(evidence,entry){
  const source=(entry.sources||[]).find(source=>source.input_id===evidence.input_id);
  const labels=[source?.label||entry.sourceLabel];
@@ -28,7 +51,7 @@ export function evidenceMarkup(entries){
   if(seen.has(key))return false;seen.add(key);return true;
  });
  const sources=[...(entry.sources||[])];if(entry.sourceUrl&&!sources.some(s=>s.url===entry.sourceUrl))sources.unshift({url:entry.sourceUrl,label:entry.sourceLabel,platform:entry.platform});
- return `<article class="task-evidence-entry"><div class="task-evidence-links">${sources.map(s=>`${esc(s.label||entry.sourceLabel||'通知来源')} ${sourceLink(s.url,(s.platform||entry.platform)==='teaching_web'?'打开教学网原页面':'打开来源页面')}`).join('<br>')}</div>${original?`<details><summary>查看完整通知原文</summary><pre>${esc(original)}</pre></details>`:''}${quotes.length?`<section class="task-evidence-quotes"><h4>来源证据摘录</h4>${quotes.map(evidence=>evidenceQuote(evidence,entry)).join('')}</section>`:''}</article>`;
+ return `<article class="task-evidence-entry"><div class="task-evidence-links">${sources.map(s=>`${esc(s.label||entry.sourceLabel||'通知来源')} ${sourceLink(s.url,(s.platform||entry.platform)==='teaching_web'?'打开教学网原页面':'打开来源页面')}`).join('<br>')}</div>${original?`<details><summary>查看完整通知原文</summary><pre>${esc(original)}</pre></details>`:''}${quotes.length?`<section class="task-evidence-quotes"><h4>来源证据摘录</h4>${quotes.map(evidence=>evidenceQuote(evidence,entry)).join('')}</section>`:''}${sourceEvidenceMarkup(entry.sourceEvidence)}</article>`;
  }).join('');
 }
 export async function loadTaskEvidence(taskId,container,request){
