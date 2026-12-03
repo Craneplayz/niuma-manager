@@ -363,6 +363,31 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         self.assertEqual(put(first,dict(sample,settledSecondsByTask={}),4),(200,dict(version=5)))
         self.assertEqual(self.call(first,'/workspace')[1]['focus']['value']['settledSecondsByTask'],{})
 
+    def test_availability_used_by_planner_and_version_bound(self):
+        client,other=self.client(),self.client()
+        self.register(client,'availability@test.local')
+        self.register(other,'availability-other@test.local')
+        workspace=self.call(client,'/workspace')[1]
+        owner=workspace['taskWriteOwner']
+        version=workspace.get('availability',{}).get('version',0)
+        value=dict(startTime='18:00',endTime='22:00',weekdays=list(range(7)))
+        saving=dict(value=value,version=version,owner=owner)
+        self.assertEqual(self.call(other,'/data/availability','PUT',saving)[0],409)
+        self.assertEqual(self.call(client,'/data/availability','PUT',dict(saving,value=dict(value,weekdays=[1,1])))[0],400)
+        self.assertEqual(self.call(client,'/data/availability','PUT',saving)[0],200)
+        self.assertEqual(self.call(client,'/data/availability','PUT',saving)[0],409)
+        day=(app.datetime.now(app.TZ)+app.timedelta(days=1)).date().isoformat()
+        task=dict(id='report',title='报告',status='not_started',plans=[],subtasks=[],due=dict(date=day,precision='date'))
+        self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=[task],version=0))[0],200)
+        result=dict(estimates={'report':60},blocks=[dict(taskId='report',title='写报告',startAt=day+'T18:30:00+08:00',endAt=day+'T19:30:00+08:00')],warnings=[])
+        with patch.object(app.planning,'plan',return_value=result) as plan:
+            status,proposal=self.call(client,'/planning/proposals','POST',{})
+        self.assertEqual(status,200,proposal)
+        self.assertEqual(plan.call_args.args[0]['availability'],value)
+        self.assertEqual(self.call(client,'/data/availability','PUT',dict(saving,version=version+1,value=dict(value,startTime='20:00')))[0],200)
+        self.assertEqual(self.call(client,'/planning/apply','POST',dict(requestId=proposal['requestId']))[0],409)
+        self.assertEqual(self.call(client,'/workspace')[1]['tasks']['value'],[task])
+
     def test_task_completion_invalidates_an_unapplied_planning_proposal(self):
         client=self.client();self.register(client,'completion-stale-plan@test.local')
         # This tests task versions, not the default Monday-Friday availability.
@@ -546,7 +571,7 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         self.assertEqual(captured,[fixture['request']])
         changed=copy.deepcopy(fixture['request']);changed['records'][0]['text']='不同内容'
         self.assertEqual(self.call(a,'/recognition/batches','POST',changed)[0],409)
-        self.assertNotIn('tasks',self.call(a,'/workspace')[1])
+        self.assertEqual(len(self.call(a,'/workspace')[1]['tasks']['value']),len(fixture['expected']['tasks']))
         empty=dict(contract_version='0.2',request_id='empty',records=[])
         status,batches=self.call(a,'/recognition/batches','POST',empty)
         self.assertEqual(status,200);self.assertEqual(batches[0]['result']['status'],'no_tasks')
@@ -566,14 +591,14 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         for record in fixture['request']['records']: record['platform']='teaching_web'
         for candidate in fixture['expected']['tasks']:
             for source in candidate['sources']: source['platform']='teaching_web'
-        with patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(fixture['expected']).encode())):
+        with patch.object(app.recognition,'publish_results',return_value=set()), patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(fixture['expected']).encode())):
             status,batches=self.call(client,'/recognition/batches','POST',fixture['request'])
         self.assertEqual(status,200)
         clear=next(item for item in batches[0]['items'] if item['candidate']['candidate_id']=='c1')
         unclear=next(item for item in batches[0]['items'] if item['candidate']['candidate_id']=='c2')
         body=dict(action='create',auto_apply=True,version=clear['version'])
         path='/recognition/candidates/'+clear['id']+'/resolve'
-        with patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(manual['expected']).encode())):
+        with patch.object(app.recognition,'publish_results',return_value=set()), patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(manual['expected']).encode())):
             manual_status,manual_batches=self.call(client,'/recognition/batches','POST',manual['request'])
         self.assertEqual(manual_status,200)
         manual_candidate=next(item for item in manual_batches[0]['items'] if item['candidate']['candidate_id']=='c1')
@@ -584,7 +609,7 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
             for record in unsupported['request']['records']: record['platform']=platform
             for candidate in unsupported['expected']['tasks']:
                 for source in candidate['sources']: source['platform']=platform
-            with patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(unsupported['expected']).encode())):
+            with patch.object(app.recognition,'publish_results',return_value=set()), patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(unsupported['expected']).encode())):
                 status,other_batches=self.call(client,'/recognition/batches','POST',unsupported['request'])
             self.assertEqual(status,200)
             other=next(item for item in other_batches[0]['items'] if item['candidate']['candidate_id']=='c1')
@@ -606,7 +631,7 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         fixture['request']['request_id']=fixture['expected']['request_id']='raw-date'
         fixture['request']['records'][0]['platform']='teaching_web'
         fixture['expected']['tasks'][0]['sources'][0]['platform']='teaching_web'
-        with patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(fixture['expected']).encode())):
+        with patch.object(app.recognition,'publish_results',return_value=set()), patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(fixture['expected']).encode())):
             status,batches=self.call(client,'/recognition/batches','POST',fixture['request'])
         self.assertEqual(status,200)
         candidate=next(item for item in batches[0]['items'] if item['candidate']['candidate_id']=='c1')
@@ -623,7 +648,7 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
     def test_f3_classification_auto_apply_respects_review_and_no_date(self):
         client=self.client();self.register(client,'f3-auto@test.local')
         fixture=json.loads((Path(__file__).parent.parent/'contracts/text-to-app/text-classification-v02.json').read_text(encoding='utf-8'))
-        with patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(fixture['expected']).encode())):
+        with patch.object(app.recognition,'publish_results',return_value=set()), patch.dict(app.os.environ,{'TEXT_HARNESS_URL':'http://local-test/recognize'}),patch.object(app.recognition,'urlopen',return_value=io.BytesIO(json.dumps(fixture['expected']).encode())):
             status,batches=self.call(client,'/recognition/batches','POST',fixture['request'])
         self.assertEqual(status,200)
         batch=batches[0]

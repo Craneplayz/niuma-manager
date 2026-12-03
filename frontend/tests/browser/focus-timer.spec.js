@@ -368,11 +368,14 @@ test("keeps a task open after a failed completion write and retries through the 
   await page.clock.runFor(12000);
   await panel.getByRole("button", { name: "提前结束", exact: true }).click();
   await expect(panel.locator(".focus-status")).toHaveText("已提前结束");
-  await page.route("**/api/data/tasks", route => route.fulfill({
-    status: 503, json: { error: "本次任务状态未保存" },
-  }), { times: 1 });
+  let failedCompletionWrites = 0;
+  await page.route("**/api/tasks/delta", route => {
+    failedCompletionWrites++;
+    return route.fulfill({ status: 503, json: { error: "本次任务状态未保存" } });
+  }, { times: 1 });
   await panel.getByRole("button", { name: "完成", exact: true }).click();
   await expect(panel.getByRole("alert")).toContainText("本次任务状态未保存");
+  expect(failedCompletionWrites).toBe(1);
   await expect(panel.locator(".focus-status")).toHaveText("已提前结束");
   await expect(panel.getByLabel("实际用时（分钟）")).toHaveCount(0);
   expect((await request(page, "workspace")).value.tasks.value[0].status).toBe("not_started");

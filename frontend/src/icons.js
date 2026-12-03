@@ -6,6 +6,7 @@ const paths = {
   calendar: "M4 5h16v16H4zM8 3v4M16 3v4M4 10h16",
   plus: "M12 5v14M5 12h14",
   search: "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14M15 15l6 6",
+  bell: "M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 20a2.3 2.3 0 0 0 4 0",
   clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2",
   play: "M8 5v14l11-7z",
   pause: "M9 5v14M15 5v14",

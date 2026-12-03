@@ -1,0 +1,25 @@
+{
+  "owner": "account-id",
+  "expired": false,
+  "service": "ready",
+  "publicKey": "public-vapid-key",
+  "reminderSchedule": {
+    "version": 1,
+    "timedMinutes": [4320, 300],
+    "dateDays": [3, 0],
+    "dateTime": "09:00"
+  },
+  "devices": [
+    {
+      "id": "browser-id",
+      "label": "Chrome · Android",
+      "current": true,
+      "boundAt": 1800000000,
+      "endpointHash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  ],
+  "test": {
+    "id": "receipt-id",
+    "state": "accepted"
+  }
+}
