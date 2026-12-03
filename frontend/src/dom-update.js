@@ -17,7 +17,7 @@ function patch(current, next) {
     return;
   }
   const disclosure = current.tagName === 'DETAILS' && !next.hasAttribute('data-material-history') &&
-    current.getAttribute('data-history-model-open') === next.getAttribute('data-history-model-open');
+    current.getAttribute('data-sync-disclosure-open') === next.getAttribute('data-sync-disclosure-open');
   const typing = isComposing(current);
   for (const attr of [...current.attributes]) {
     if (disclosure && attr.name === 'open' || typing && attr.name === 'value') continue;
