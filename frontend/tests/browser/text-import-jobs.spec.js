@@ -218,7 +218,13 @@ test('explicitly archiving a completed import removes pending reviews and surviv
   const batch = (await list()).find(item => item.request.request_id === job.request_id);
   const candidate = page.locator(`[data-candidate-id="${batch.items[0].id}"]`);
   await expect(candidate).toBeVisible();
-  await page.locator('[data-source-sync-history] summary').click();
+  const history = page.locator('[data-source-sync-history]');
+  await history.evaluate(element => {
+    element.open = true;
+    // Repaint synchronously before the browser delivers the native toggle event.
+    window.dispatchEvent(new CustomEvent('niuma:review-store'));
+  });
+  await expect(history).toHaveJSProperty('open', true);
   const archive = row.getByRole('button',{name:'归档本次导入'});
   page.once('dialog',dialog => dialog.dismiss());
   await archive.click();
