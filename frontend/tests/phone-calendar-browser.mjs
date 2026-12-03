@@ -39,12 +39,16 @@ async function main() {
     await by(page,"安卓").click();
     await expect(by(page,"生成日历专用密码")).toBeEnabled();
   }
+  function taskWrite(response) {
+    const path = new URL(response.url()).pathname;
+    return response.request().method() === "PUT" && (path === "/api/tasks/delta" || path === "/api/data/tasks");
+  }
   async function save(p, day) {
     const form=p.locator("#task-edit-form");
     await form.locator('[name="due"]').fill(day);
-    const saved=p.waitForResponse(r=>r.url().endsWith("/api/data/tasks") && r.request().method()==="PUT" && r.ok());
+    const saved=p.waitForResponse(taskWrite);
     await form.locator('[type="submit"]').click();
-    await saved;
+    assert.equal((await saved).status(),200);
     if (await p.locator("#task-drawer").evaluate(n=>n.open)) await p.locator('[data-action="drawer-close"]').click();
   }
   async function shot(p, name) {
@@ -138,9 +142,9 @@ async function main() {
     await page.locator('[data-action="open-trash"]').click();
     const trashed=page.locator(".trash-row").filter({hasText:title});
     await expect(trashed).toBeVisible();
-    const restored=page.waitForResponse(r=>r.url().endsWith("/api/data/tasks") && r.request().method()==="PUT" && r.ok());
+    const restored=page.waitForResponse(taskWrite);
     await by(trashed,"恢复").click();
-    await restored;
+    assert.equal((await restored).status(),200);
     await page.keyboard.press("Escape");
     vdir("sync");
     const restoredFile=await localEvent();
