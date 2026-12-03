@@ -65,6 +65,7 @@ function fixture(scenario={}){
   if(path==='/api/workspace')return respond({tasks:{version:taskVersion,value:workspaces[account]}});
   if (path === '/api/sources/sync-schedule') return respond({contract_version:'source-sync/0.1', enabled:false, available:true, interval_minutes:180, revision:0});
   if(path==='/api/sources/credentials'){if(method==='POST'&&scenario.credentialError)return reject(scenario.credentialError);return respond({configured:true,username:account+'-campus'});}
+  if(path==='/api/recognition/text-jobs'&&method==='GET')return respond({jobs:[]});
   if(path==='/api/recognition/batches'&&method==='GET'){
    if(deferred){const value=structuredClone(batches[account]);const pending=deferred;deferred=null;pending.ready();await pending.wait;return respond(value);}
    return respond(batches[account]);
@@ -362,9 +363,34 @@ test('credential storage errors remain visible in the connection dialog',async()
  assert.doesNotMatch(form.error.textContent,/campus-user|campus-password/);
 });
 
-test('removed submission directory has no entry or background reads',async t=>{
+test('submission directory is available without background reads before it opens',async t=>{
  const f=fixture();await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
- await new Promise(resolve=>setImmediate(resolve));
- assert.doesNotMatch(ui.render(),/作业与提交状态|data-submission-/);
+ await ui.click({dataset:{importSource:'teaching'}});await new Promise(resolve=>setImmediate(resolve));
+ assert.match(ui.render(),/data-import-action="submissions">作业与提交状态/);
  assert.equal(f.calls.filter(call=>call.path.startsWith('/api/sources/submissions')).length,0);
+});
+
+
+test('terminal text history without a batch archives durably while active input stays protected',async t=>{
+ let jobs=[{request_id:'active-input',state:'queued'},{request_id:'stopped-input',state:'stopped'}];
+ let archives=0,confirmArchive=false;
+ const prior=globalThis.confirm;globalThis.confirm=()=>confirmArchive;t.after(()=>globalThis.confirm=prior);
+ const f=fixture({intercept(path,body,method){
+  if(path==='/api/recognition/text-jobs'&&method==='GET')return {jobs};
+  if(path==='/api/recognition/imports/archive'){
+   assert.deepEqual(body,{request_ids:['stopped-input']});archives++;
+   jobs=jobs.filter(job=>job.request_id!=='stopped-input');return [];
+  }
+ }});
+ f.batches.A=[];await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ const html=ui.render();assert.doesNotMatch(html,/id="import-text"|id="material-files"/);
+ assert.match(html,/data-import-history-archive="stopped-input"/);
+ assert.doesNotMatch(html,/data-import-history-archive="active-input"/);
+ await ui.click({dataset:{importHistoryArchive:'active-input'}});assert.equal(archives,0);
+ await ui.click({dataset:{importHistoryArchive:'stopped-input'}});assert.equal(archives,0);
+ confirmArchive=true;await ui.click({dataset:{importHistoryArchive:'stopped-input'}});assert.equal(archives,1);
+ assert.doesNotMatch(ui.render(),/data-import-history-batch-entry="stopped-input"/);
+ const reopened=createImportUI(f.host);t.after(()=>reopened.reset());await reopened.load();
+ assert.doesNotMatch(reopened.render(),/data-import-history-batch-entry="stopped-input"/);
+ assert.match(reopened.render(),/data-import-history-batch-entry="active-input"/);
 });

@@ -210,6 +210,12 @@ def can_auto_apply(candidate, request, demo=False):
                 and candidate['notice_type']=='create' and not candidate['needs_review']
                 and not candidate['review_reasons'] and valid_due)
 
+def require_unarchived_import(db, uid, request_id, ApiError):
+    if db.execute('SELECT 1 FROM recognition_import_records WHERE user_id=? AND request_id=? AND archived=1',
+                  (uid,request_id)).fetchone():
+        raise ApiError(409,'该导入已归档')
+
+
 def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before_save=None, on_admitted=None):
     """Share validation, idempotency and candidate persistence with durable text jobs."""
     previous=None
@@ -220,6 +226,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
     try: validate_request(request)
     except (ValueError,TypeError,KeyError): raise ApiError(400,'识别请求不符合 v0.2 契约')
     def unmanaged_guard():
+        if retry: require_unarchived_import(db,uid,request['request_id'],ApiError)
         if before_save is None and db.execute("SELECT name FROM sqlite_master WHERE name='text_import_jobs'").fetchone():
             if db.execute('SELECT 1 FROM text_import_jobs WHERE user_id=? AND request_id=?',(uid,request['request_id'])).fetchone():
                 raise ApiError(409,'此文本导入由后台处理，请通过导入记录查看或重试')
@@ -352,16 +359,24 @@ def route(handler,db,uid,path,body,ApiError):
         if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')
         db.execute('BEGIN IMMEDIATE')
         for request_id in ids:
-            if not db.execute('SELECT 1 FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,request_id)).fetchone(): raise ApiError(404,'导入记录不存在')
+            job = db.execute('SELECT state,created_at FROM text_import_jobs WHERE user_id=? AND request_id=?',
+                             (uid,request_id)).fetchone()
+            if job and job['state'] in ('queued','recognizing'):
+                raise ApiError(409,'请等识别完成或停止后再归档')
+            if not job and not db.execute('SELECT 1 FROM recognition_batches WHERE user_id=? AND request_id=?',
+                                         (uid,request_id)).fetchone():
+                raise ApiError(404,'导入记录不存在')
             # Keep deduplication and created tasks intact; hide the archived batch.
-            db.execute('INSERT INTO recognition_import_records VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,request_id) DO UPDATE SET archived=1',(uid,request_id,request_id,datetime.now(timezone.utc).isoformat(),''))
+            db.execute('INSERT INTO recognition_import_records VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,request_id) DO UPDATE SET archived=1',(uid,request_id,request_id,job['created_at'] if job else datetime.now(timezone.utc).isoformat(),''))
             db.execute('UPDATE recognition_candidates SET state="ignored",version=version+1 WHERE user_id=? AND request_id=? AND state="pending"',(uid,request_id))
         handler.reply(200,batches(db,uid));return True
     if path=='/api/recognition/batches' and handler.command=='GET':
         handler.reply(200,batches(db,uid));return True
     if path in ['/api/recognition/batches','/api/recognition/retry'] and handler.command=='POST' and body.get('contract_version')=='teaching-run/0.1':
         import teaching
-        teaching.run(db,uid,body,path.endswith('/retry'),ApiError)
+        retry = path.endswith('/retry')
+        def guard(conn): require_unarchived_import(conn,uid,body['request_id'],ApiError)
+        teaching.run(db,uid,body,retry,ApiError,guard=guard if retry else None)
         handler.reply(200,batches(db,uid));return True
     if path in ['/api/recognition/batches','/api/recognition/retry','/api/recognition/demo'] and handler.command=='POST':
         demo=path.endswith('/demo')

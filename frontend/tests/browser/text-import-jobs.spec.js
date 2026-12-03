@@ -178,3 +178,48 @@ test('a notice submitted with all twenty windows busy survives reload and starts
   }).toBe(true);
   for (const job of blockers) await finish(request,job,'empty');
 });
+
+test('archiving task-page imports keeps saved tasks and evidence across reload', async ({page,context,request}) => {
+  await open(page,context);
+  const job = await start(page);
+  await expect.poll(async () => (await (await page.request.get(api+'/api/recognition/text-jobs/'+encodeURIComponent(job.request_id))).json()).jobs[0].state).toBe('recognizing');
+  await finish(request,job,'success');
+  const headers = { Cookie: cookie+'=synthetic-browser-session' };
+  const list = async () => (await (await request.get(api+'/api/recognition/batches',{headers})).json());
+  await expect.poll(async () => (await list()).some(item => item.request.request_id === job.request_id)).toBe(true);
+  const workspace = async () => (await (await request.get(api+'/api/workspace',{headers})).json()).tasks;
+  const saved = (await workspace()).value.find(task => task.recognitionHistory?.some(event => event.requestId === job.request_id));
+  expect(saved).toBeTruthy();
+  await page.goto('/?page=import&importSource=teaching');
+  const row = page.locator(`[data-import-history-batch-entry="${job.request_id}"]`);
+  await expect(row).toContainText('识别完成');
+  await expect(page.locator('#import-text')).toHaveCount(0);
+  const history = page.locator('[data-source-sync-history]');
+  await history.evaluate(element => {
+    element.open = true;
+    window.dispatchEvent(new CustomEvent('niuma:review-store'));
+  });
+  await expect(history).toHaveJSProperty('open', true);
+  const archive = row.getByRole('button',{name:'归档本次导入'});
+  page.once('dialog',dialog => dialog.dismiss());
+  await archive.click();
+  await expect(row).toBeVisible();
+  page.once('dialog',async dialog => {
+    expect(dialog.message()).toContain('待核对的结果将标记为已忽略');
+    await dialog.accept();
+  });
+  await archive.click();
+  await expect(row).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.teaching-source')).toBeVisible();
+  await expect(row).toHaveCount(0);
+  expect((await list()).some(item => item.request.request_id === job.request_id)).toBe(false);
+  expect((await workspace()).value.find(task => task.id === saved.id)).toEqual(saved);
+  const evidence = await request.post(api+'/api/recognition/task-evidence',{headers,data:{task_id:saved.id}});
+  expect(evidence.ok()).toBeTruthy();
+  expect((await evidence.json()).evidence.some(item => item.original.includes('本次有两项安排'))).toBe(true);
+  await page.goto('/?page=tasks&view=list');
+  await page.locator(`[data-task-id="${saved.id}"] .task-open`).click();
+  await page.locator('#task-evidence summary').click();
+  await expect(page.locator('#task-evidence pre')).toContainText('本次有两项安排');
+});

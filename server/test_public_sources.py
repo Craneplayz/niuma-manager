@@ -25,6 +25,12 @@ class PublicSourcesAPI(test_teaching.TeachingIntegrationTests):
                 time.sleep(.01)
             contract.check('run',runs[0]);self.assertEqual(runs[0]['state'],'succeeded');self.assertEqual(collect.call_count,1)
             self.assertEqual(self.call('/sources/public/runs',body)[1]['run_id'],run['run_id'])
+        state_path = '/sources/public/runs/'+run['run_id']+'/status'
+        with patch.object(public_sources, 'view', side_effect=AssertionError('status must not project activity lists')):
+            code, state = self.call(state_path)
+        self.assertEqual(code,200)
+        contract.check('status',state)
+        self.assertEqual(state,{key:value for key,value in runs[0].items() if key!='result'})
         self.assertFalse(self.call('/workspace')[1].get('tasks',{}).get('value'))
         route='/sources/public/runs/'+run['run_id']+'/import'
         choice=dict(contract_version=contract.VERSION,event_ids=['evt_synthetic'],tasks_version=0)
@@ -44,6 +50,7 @@ class PublicSourcesAPI(test_teaching.TeachingIntegrationTests):
         self.assertEqual(self.call('/auth/register',dict(name='Other',email='public-other@example.test',password='Synthetic-Test-2026!'))[0],200)
         self.assertEqual(self.call('/sources/public/runs')[1]['runs'],[])
         self.assertEqual(self.call(route,choice)[0],404)
+        self.assertEqual(self.call(state_path)[0],404)
 
     def test_public_invalid_arbitrary_urls_and_failed_collections_are_visible(self):
         self.assertEqual(self.call('/sources/public/runs',dict(contract_version=contract.VERSION,source_id='http://127.0.0.1',operation_id='bad'))[0],400)
