@@ -1,0 +1,7 @@
+{
+  "legacyNaturalFinish": {"duration": 1500, "remaining": 1500, "running": true, "endsAt": 1735689600000, "taskId": ""},
+  "customShortest": {"duration": 1, "remaining": 1, "running": false, "endsAt": 0, "taskId": ""},
+  "customLongest": {"duration": 5999, "remaining": 5999, "running": false, "endsAt": 0, "taskId": ""},
+  "customEarlyFinish": {"duration": 90, "remaining": 0, "running": false, "endsAt": 1735689600000, "taskId": "focus-task", "elapsedSeconds": 12},
+  "settledRounds": {"duration": 90, "remaining": 90, "running": false, "endsAt": 0, "taskId": "focus-task", "settledSecondsByTask": {"focus-task": 72, "removed-round-task": 42}}
+}

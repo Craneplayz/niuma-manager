@@ -6,6 +6,8 @@
 
 识别结果直接保存、历史数据迁移及旧客户端回执见 [识别结果与旧操作](docs/review-task-actions.md)。
 
+专注计时工作区数据见 [Schema](schemas/focus-timer-v0.1.schema.json) 和 [样例](examples/focus-timer-v01.json)。服务端校验剩余秒数不超过计划时长，提前结束时已用秒数小于计划时长。`settledSecondsByTask` 可选，按任务存储此前各轮的累计秒数。本轮计时单独保存。旧客户端省略此字段时，服务端保留已有累计值。
+
 账号头像上传、恢复默认、用户返回字段及图片边界见 [账号头像](docs/account-avatar.md)。
 
 ```text
@@ -45,6 +47,8 @@ contracts/
 ├── examples/collection-failures-v01.json # 凭据、浏览器、登录、页面与导出失败共享样例
 ├── tests/test_collection_failure.py   # 旧生产方兼容、边界和敏感字段拒绝回归
 ├── README.md                         # 交接方向、样例用途及校验入口
+├── schemas/focus-timer-v0.1.schema.json # 专注计时、提前结束和按任务累计的数据格式
+├── examples/focus-timer-v01.json      # 旧计时兼容、自定义时长、提前结束和多轮累计样例
 ├── docs/account-avatar.md            # 当前账号头像、服务端持久化与图片校验约定
 ├── docs/email-auth-v0.1.md            # 邮箱验证码注册、补验证、密码找回及会话字段约定
 ├── schemas/email-auth-v0.1.schema.json # 邮箱验证/密码找回请求、验证码句柄及公开响应独立根

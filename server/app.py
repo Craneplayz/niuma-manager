@@ -7,6 +7,7 @@ import math
 import re
 import secrets
 import sqlite3
+import sys
 import time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -47,6 +48,13 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
 
 DB = runtime_environment.database_path()
 TZ = timezone(timedelta(hours=8))
+MAX_FOCUS_SETTLED_SECONDS = 2**53 - 1
+
+def valid_focus_totals(totals):
+    return isinstance(totals,dict) and all(
+        task_id and type(seconds) is int and 0<=seconds<=MAX_FOCUS_SETTLED_SECONDS
+        for task_id,seconds in totals.items()
+    )
 
 def environment_tools():
     # Optional source-only tools: shared release images intentionally omit them.
@@ -509,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/data/') and self.command=='PUT':
                 name=path.rsplit('/',1)[1]
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
-                if name=='availability' and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
+                if name in ('availability','focus','feedback') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')
@@ -526,16 +534,24 @@ class Handler(BaseHTTPRequestHandler):
                         except ValueError: raise ApiError(400,'资料链接必须是不带账号密码的 HTTP(S) 地址')
                         ids.add(course['id']);names.add(course['name'].strip())
                 if name=='focus':
-                    if type(value.get('duration'))!=int or value['duration'] not in [1500,3000] or type(value.get('remaining'))!=int or not 0<=value['remaining']<=value['duration'] or type(value.get('running'))!=bool or type(value.get('endsAt')) not in [int,float] or not math.isfinite(value['endsAt']) or value['endsAt']<0 or not isinstance(value.get('taskId'),str): raise ApiError(400,'专注计时格式不正确')
-                    if value['running'] and not 0<value['endsAt']<=time.time()*1000+value['duration']*1000+60000: raise ApiError(400,'计时结束时间无效')
-                    if value['taskId']:
-                        taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                        if not any(t['id']==value['taskId'] for t in json.loads(taskrow['value'] if taskrow else '[]')): raise ApiError(400,'关联任务不存在或不属于当前账号')
+                    duration=value.get('duration')
+                    remaining=value.get('remaining')
+                    running=value.get('running')
+                    ends_at=value.get('endsAt')
+                    if (type(duration) is not int or not 1<=duration<=5999
+                            or type(remaining) is not int or not 0<=remaining<=duration
+                            or type(running) is not bool or type(ends_at) not in (int,float)
+                            or not 0<=ends_at<=sys.float_info.max or not isinstance(value.get('taskId'),str)):
+                        raise ApiError(400,'专注计时格式不正确')
+                    if running and not 0<ends_at<=time.time()*1000+duration*1000+60000:
+                        raise ApiError(400,'计时结束时间无效')
+                    if 'elapsedSeconds' in value:
+                        elapsed=value['elapsedSeconds']
+                        if type(elapsed) is not int or not 0<=elapsed<duration or running or remaining!=0 or ends_at<=0:
+                            raise ApiError(400,'提前结束计时格式不正确')
+                    if 'settledSecondsByTask' in value and not valid_focus_totals(value['settledSecondsByTask']):
+                        raise ApiError(400,'专注累计用时格式不正确')
                 if name=='tasks': task_operations.validate_task_rows(value,ApiError)
-                if name=='feedback':
-                    taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                    completed={t['id'] for t in json.loads(taskrow['value'] if taskrow else '[]') if t['status']=='completed'}
-                    if any(not isinstance(f,dict) or f.get('taskId') not in completed or not isinstance(f.get('actualMinutes'),(int,float)) or not 0<f['actualMinutes']<=100000 for f in value): raise ApiError(400,'只能记录已完成任务的有效用时')
                 if name=='availability':
                     try:
                         start=datetime.strptime(value['startTime'],'%H:%M')
@@ -558,6 +574,43 @@ class Handler(BaseHTTPRequestHandler):
                 version=row['version'] if row else 0
                 if body.get('version')!=version:
                     raise ApiError(409,'数据已在其他窗口修改，请刷新后重试')
+                if name=='focus':
+                    previous=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="focus"',(uid,)).fetchone()
+                    stored_focus=json.loads(previous['value']) if previous else {}
+                    stored_totals=stored_focus.get('settledSecondsByTask')
+                    if valid_focus_totals(stored_totals):
+                        value.setdefault('settledSecondsByTask',stored_totals)
+                    else:
+                        stored_totals={}
+                    linked=value['taskId']
+                    changed_totals={task_id for task_id,seconds in value.get('settledSecondsByTask',{}).items()
+                                    if stored_totals.get(task_id)!=seconds}
+                    if linked or changed_totals:
+                        taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
+                        owned={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]')}
+                        if linked and linked not in owned:
+                            raise ApiError(400,'关联任务不存在或不属于当前账号')
+                        if not changed_totals.issubset(owned):
+                            raise ApiError(400,'累计用时的任务不存在或不属于当前账号')
+                if name=='feedback':
+                    taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
+                    completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if task.get('status')=='completed'}
+                    history=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
+                    by_task={}
+                    for saved in json.loads(history['value'] if history else '[]'):
+                        by_task.setdefault(saved['taskId'], []).append(saved)
+                    for index,entry in enumerate(value):
+                        task_id=entry.get('taskId') if isinstance(entry,dict) else None
+                        if not isinstance(task_id,str):
+                            raise ApiError(400,'只能记录已完成任务的有效用时')
+                        minutes=entry.get('actualMinutes')
+                        if task_id in completed and type(minutes) in (int,float) and 0<minutes<=100000:
+                            continue
+                        # Reopening a task preserves past feedback. Each stored row can be carried forward once.
+                        saved=by_task.get(task_id, [])
+                        if entry not in saved:
+                            raise ApiError(400,'只能记录已完成任务的有效用时')
+                        value[index]=saved.pop(saved.index(entry))
                 if name=='tasks':
                     old=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     self.usage_tasks=json.loads(old['value']) if old else []
