@@ -2,7 +2,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const base = "/api/phone-calendar", esc = host.escapeHtml;
   let serial = 0, state = null, dav = null, feedKey = null, pairing = null, busy = false, error = "", errorAt = "", stale = false, confirm = "", platform = "";
   let syncDeletions = false, editingDeletion = "", editedSyncDeletions = false;
-  let deletionPolicyVersion = 0, mode = "dav", expiryTimer;
+  let deletionPolicyVersion = 0, mode = "dav", expiryTimer, pageListeners;
   const isIPad = () => /iPad/.test(navigator.userAgent) || /Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
   function returnedToPage() {
     if (!document.hidden && !busy && state && (dav || pairing || state.connections.length) &&
@@ -16,7 +16,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   function reset() {
     serial++;
     clearTimeout(expiryTimer);
-    document.removeEventListener("visibilitychange", returnedToPage);
+    pageListeners?.abort();
     state = dav = feedKey = pairing = null;
     mode = "dav";
     busy = false;
@@ -99,7 +99,9 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       } else if (platform === "apple" && !appleNeedsHttps()) {
         start = `<a class="btn primary" href="${esc(feedKey.url)}?profile=1">下载只读订阅描述文件</a><p>在 Safari 下载后，前往系统设置安装。也可以复制地址，在日历中添加订阅。</p>`;
       } else {
-        start = '<p>复制地址，在「日历 → 文件 → 新建日历订阅」中粘贴并确认。测试私有网络地址时，位置请选择「Mac」。</p>';
+        start = platform === "mac"
+          ? '<p>复制地址，在「日历 → 文件 → 新建日历订阅」中粘贴并确认。测试私有网络地址时，位置请选择「Mac」。</p>'
+          : '<p>复制地址，在「日历 → 日历 → 添加日历 → 添加订阅日历」中粘贴。</p>';
       }
       feed = `${start}${field("url","订阅地址",feedKey.url)}<p class="status-note">持有此地址即可读取作业。</p>`;
     }
@@ -122,7 +124,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           ? "在手机的系统账号设置或日历账号列表，移除这次添加的 CalDAV 账号。"
           : "在手机日历的日历列表中取消「牛马作业」订阅。如果只有显示开关，可以先隐藏这一项。";
         const label = key.syncDeletions ? "日历删除会移到站内回收站" : "日历删除时保留站内作业";
-        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastWrite ? "上次写回 " + when(key.lastWrite) : key.lastRead ? "上次读取 " + when(key.lastRead) : key.lastContact ? "设备已连接，尚未读取作业" : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${isDav ? `<small>${label}</small>` : ""}</div>
+        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : key.lastContact ? "设备已连接，尚未读取作业" : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${key.lastWrite ? `<small>上次写回 ${when(key.lastWrite)}</small>` : ""}${isDav ? `<small>${label}</small>` : ""}</div>
           <div class="phone-key-actions">${confirming ?
             button("remove","确认撤销","",`${attrs} aria-describedby="${removalNote}"`) + button("cancel","取消","quiet",attrs) :
             (isDav && !editing ? button("edit-deletion","更改删除行为","quiet",attrs + (state.secure ? "" : " disabled")) : "") + button("confirm","撤销","quiet",attrs)}</div>
@@ -260,14 +262,15 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           {action:"phone-copy", field:action === "dav" ? platform === "android" ? "server" : "password" : "url"} :
           action === "remove" ? {fold:"cleanup"} :
           action === "save-deletion" ? {action:"phone-edit-deletion", key} : previousFocus;
-        const showFold = action === "feed" || action === "pair" ? "alternatives" : action === "remove" && !error ? "cleanup" : null;
+        const showFold = action === "remove" && !error ? "cleanup" : null;
         paint(focus, showFold);
       }
     }
   }
   function open() {
     reset();
-    document.addEventListener("visibilitychange", returnedToPage);
+    pageListeners = new AbortController();
+    document.addEventListener("visibilitychange", returnedToPage, {signal:pageListeners.signal});
     const ua = navigator.userAgent;
     platform = /iPhone|iPod/.test(ua) || isIPad() ? "apple" :
       /Mac/.test(ua) ? "mac" : "android";

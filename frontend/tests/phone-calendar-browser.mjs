@@ -85,6 +85,9 @@ async function main() {
     }});
     assert.equal(seeded.status(),200);
     await page.reload();
+    await login(android,true);
+    await shot(android,"phone-calendar-mobile");
+    await by(android,"关闭").click();
     await panel();
     await expect(by(page,"安卓")).toBeFocused();
     const deletion = page.getByRole("group",{name:"从设备日历删除作业时"});
@@ -179,7 +182,7 @@ async function main() {
     await page.reload();
     await expect(page.locator("[data-task-open]").filter({hasText:renamed})).toHaveCount(1);
 
-    await login(android,true);
+    await android.goto(origin+"/?phoneCalendar=1");
     await expect(android.getByRole("heading",{name:"手机日历",exact:true})).toBeVisible();
     await expect(by(android,"手机扫码设置")).toHaveCount(0);
     await expect(android.getByRole("link",{name:"在网页编辑作业"})).toHaveAttribute("href",/page=tasks/);
@@ -209,7 +212,7 @@ async function main() {
 
     await login(phone,true);
     await expect(by(phone,"iPhone / iPad")).toHaveAttribute("aria-pressed","true");
-    await shot(phone,"phone-calendar-mobile");
+    await shot(phone,"phone-calendar-apple");
     if (new URL(origin).protocol === "https:") {
       await phone.getByRole("radio",{name:/移到站内回收站/}).check();
       await by(phone,"生成日历专用密码").click();
@@ -299,8 +302,24 @@ async function main() {
       await expect(pairedRow).toHaveCount(0);
       await expect.poll(async()=>(await pickup.request.get(feedUrl)).status()).toBe(404);
       await guest.close();
+      await page.clock.install();
+      await by(page,"扫码订阅").click();
+      await expect(canvas).toBeVisible();
+      await page.clock.fastForward(601_000);
+      await expect(canvas).toHaveCount(0);
+      await expect(page.getByText("订阅码已过期，请更新后再扫码。")).toBeVisible();
+      const tablet = await browser.newContext({viewport:{width:834,height:1194},hasTouch:true,isMobile:true,
+        userAgent:"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
+        ignoreHTTPSErrors:process.env.NIUMA_PHONE_TEST_TLS==="1"});
+      await tablet.addInitScript(() => Object.defineProperty(navigator, "maxTouchPoints", {get:() => 5}));
+      const ipad = await tablet.newPage();
+      await login(ipad,true);
+      await expect(by(ipad,"iPhone / iPad")).toHaveAttribute("aria-pressed","true");
+      await by(ipad,"只读订阅或一次导入").click();
+      await expect(by(ipad,"扫码订阅")).toHaveCount(0);
+      await tablet.close();
     }
-    console.log("PASS real login, bidirectional rescheduling, opt-in vdirsyncer deletion, website restore, Apple setup, feed, export and revocation");
+    console.log("PASS real login; vdirsyncer create, rename, reschedule, delete and restore; device setup, read-only subscription, download and revocation");
   } finally {
     await browser.close();
     await fs.rm(run,{recursive:true,force:true});

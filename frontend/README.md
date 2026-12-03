@@ -190,7 +190,7 @@ frontend/
     ├── maintenance.md        模块职责与验证要求
     ├── screenshots/
     │   ├── 2026-12-01-phone-calendar-desktop.png 桌面安卓连接设置
-    │   ├── 2026-12-01-phone-calendar-mobile.png 手机设置与上次读取状态
+    │   ├── 2026-12-01-phone-calendar-mobile.png 安卓手机的连接方式和删除选项
     │   ├── study-availability-mobile.png 手机学习时间设置
     │   ├── data-quality-trend.png 教学网阶段失败率、漂移门槛及样本不足示例
     │   ├── task-filters-desktop.png 桌面来源与日期范围筛选
