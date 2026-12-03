@@ -19,7 +19,17 @@ async function fixture(page, { calendar = false, holdReviews = false, holdJobs =
     } else if (path === '/api/data/tasks') {
       const body = req.postDataJSON(); tasks = body.value; value = { version: ++version, operationId: body.operation?.id };
     } else if (path === '/api/recognition/task-evidence') {
-      evidenceReads++; value = { evidence: [{ original: '这是一段合成通知原文。', sourceLabel: '合成来源', quotes: [], sources: [] }] };
+      evidenceReads++;
+      value = { evidence: [{
+        original: '这是一段合成通知原文。', sourceLabel: '合成来源', quotes: [], sources: [],
+        sourceEvidence: {
+          course_context: { documents: [{ ref_id: 'ctx', source_label: '合成课程大纲' }], omitted_documents: 0 },
+          references: [
+            { ref_id: 'ctx', kind: 'course_context', read_state: 'complete', text: '请在期末前提交报告。' },
+            { ref_id: 'pdf', kind: 'attachment', read_state: 'unread', label: '合成题目.pdf' },
+          ],
+        },
+      }] };
     } else if (path === '/api/sources/sync-runs') value = { contract_version: 'source-sync/0.1', runs: [], last_check: null };
     else if (path === '/api/version') value = { environment: 'test', revision: 'synthetic' };
     else if (path === '/api/usage/guest-visit') value = {};
@@ -63,12 +73,18 @@ test('background history refresh keeps composing text, focus and publication det
   } finally { f.releaseJobs(); }
 });
 
-test('a status change reuses the open evidence pane and its disclosure state', async ({ page }) => {
+test('a status change reuses the open evidence pane and its disclosure state', async ({ page }, info) => {
   const f = await fixture(page);
   await page.locator('[data-task-open="a"]').click();
-  const drawer = page.locator('#task-drawer'), details = drawer.locator('.task-evidence-entry details');
+  const drawer = page.locator('#task-drawer');
+  const details = drawer.locator('.task-evidence-entry details').filter({ has: page.getByText('课程旁证', { exact: true }) });
   await expect(details).toBeVisible();
   await details.locator('summary').click();
+  await expect(details.getByText('请在期末前提交报告。')).toBeVisible();
+  await drawer.getByText('附件读取状态', { exact: true }).click();
+  await expect(drawer.getByText('合成题目.pdf · 未读取')).toBeVisible();
+  if (process.env.NIUMA_COURSE_EVIDENCE_SCREENSHOTS)
+    await drawer.screenshot({ path: process.env.NIUMA_COURSE_EVIDENCE_SCREENSHOTS + '/course-evidence-' + info.project.name + '.png' });
   const original = await details.elementHandle();
   expect(f.evidenceReads).toBe(1);
   await drawer.locator('[data-task-complete="a"]').click();

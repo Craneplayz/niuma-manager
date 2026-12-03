@@ -1,4 +1,4 @@
-import { sourceLink } from "./task-evidence.js";
+import { sourceEvidenceMarkup, sourceLink } from "./task-evidence.js";
 
 const text = (value) => (typeof value === "string" ? value : "");
 const list = (value) => (Array.isArray(value) ? value : []);
@@ -60,7 +60,7 @@ export function candidateEvidenceMarkup(item) {
   const reasons = [
     ...new Set([basis, ...list(candidate.review_reasons).map(text)]),
   ].filter(Boolean);
-  return `<details class="candidate-evidence"><summary>查看原文</summary><div class="task-evidence-entry">${links ? `<div class="task-evidence-links">${links}</div>` : ""}${quotes.length ? `<section class="task-evidence-quotes"><p class="status-note">识别摘录</p>${quotes.map((quote) => `<blockquote>${esc(quote)}</blockquote>`).join("")}</section>` : ""}${original.trim() ? `<details><summary>查看完整通知原文</summary><pre>${esc(original)}</pre></details>` : '<p class="status-note">原文暂不可用</p>'}${reasons.map((reason) => `<p class="status-note">${esc(reason)}</p>`).join("")}</div></details>`;
+  return `<details class="candidate-evidence"><summary>查看原文</summary><div class="task-evidence-entry">${links ? `<div class="task-evidence-links">${links}</div>` : ""}${quotes.length ? `<section class="task-evidence-quotes"><p class="status-note">识别摘录</p>${quotes.map((quote) => `<blockquote>${esc(quote)}</blockquote>`).join("")}</section>` : ""}${original.trim() ? `<details><summary>查看完整通知原文</summary><pre>${esc(original)}</pre></details>` : '<p class="status-note">原文暂不可用</p>'}${reasons.map((reason) => `<p class="status-note">${esc(reason)}</p>`).join("")}${sourceEvidenceMarkup(record?.upstream_hints)}</div></details>`;
 }
 
 export function failureSources(batch) {

@@ -37,6 +37,26 @@ test("candidate excerpts retain an independent expandable complete notification"
   assert.doesNotMatch(html, /<details[^>]*\bopen\b/);
 });
 
+test("candidate shows saved course passages and distinguishes missing attachment text", () => {
+  const candidate = item();
+  candidate.batch.request.records[0].upstream_hints = {
+    course_context: {
+      documents: [{ ref_id: "course:1", source_label: "课程大纲", source_url: "https://course.example.test/syllabus" }],
+      omitted_documents: 2,
+    },
+    references: [
+      { ref_id: "course:1", kind: "course_context", read_state: "complete", text: "截止时间 <12月20日>" },
+      { ref_id: "attachment:1", kind: "attachment", read_state: "unread", label: "题目.pdf", text: null },
+      { ref_id: "attachment:2", kind: "attachment", read_state: "failed", label: "附件.zip", text: null },
+    ],
+  };
+  const html = candidateEvidenceMarkup(candidate);
+  assert.match(html, /课程旁证/);
+  assert.match(html, /截止时间 &lt;12月20日&gt;/);
+  assert.match(html, /另有 2 份课程资料未纳入/);
+  assert.match(html, /题目\.pdf · 未读取/);
+  assert.match(html, /附件\.zip · 读取失败/);
+});
 test("candidate sources include record and candidate URLs once with safe labels", () => {
   const candidate = item({ sources: [
     { url: "https://course.example.test/notice/2", label: "重复来源", platform: "teaching_web" },

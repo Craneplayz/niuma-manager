@@ -314,6 +314,14 @@ class CourseContextHTTPTests(unittest.TestCase):
         saved=self.call('/workspace')[1]['tasks']['value']
         self.assertEqual(len(saved),1)
         self.assertEqual(saved[0]['due'],dict(date='2026-12-20',precision='date'))
+        status,task_evidence=self.call('/recognition/task-evidence',dict(task_id=saved[0]['id']))
+        self.assertEqual(status,200)
+        source_evidence=task_evidence['evidence'][0]['sourceEvidence']
+        self.assertEqual(source_evidence['course_context'],context['records'][0]['context'])
+        passage=context['records'][0]['passages'][0]
+        self.assertIn({key:passage[key] for key in ('ref_id','text','read_state')},
+                      [{key:ref[key] for key in ('ref_id','text','read_state')}
+                       for ref in source_evidence['references'] if ref['kind']=='course_context'])
         # A correction becomes a reviewable update; it cannot silently duplicate
         # or rewrite a task that the user has already saved.
         changed=deepcopy(material);changed['records'][0]['record']['text']=changed['records'][0]['record']['text'].replace('20日','21日')
@@ -329,6 +337,7 @@ class CourseContextHTTPTests(unittest.TestCase):
         # A different authenticated user cannot query the first user's context.
         self.assertEqual(self.call('/auth/register',dict(name='Other',email='other-context@example.test',password='Synthetic-password!'))[0],200)
         self.assertEqual(self.call('/recognition/course-context',dict(request_id=rid))[0],404)
+        self.assertEqual(self.call('/recognition/task-evidence',dict(task_id=saved[0]['id']))[0],404)
 
     def test_context_cache_refresh_reuses_equal_result_and_preserves_handling(self):
         for handling in ('pending', 'applied', 'ignored'):
