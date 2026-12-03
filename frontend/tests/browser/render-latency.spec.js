@@ -1,9 +1,7 @@
 import { test, expect } from '@playwright/test';
 
-async function fixture(page, { calendar = false, holdReviews = false } = {}) {
-  let releaseReviews, enterReviews;
-  const reviewGate = new Promise(r => { releaseReviews = r; });
-  const reviewsStarted = new Promise(r => { enterReviews = r; });
+async function fixture(page, { calendar = false } = {}) {
+  let historyReads = 0;
   let evidenceReads = 0, workspaceReads = 0, version = 1;
   let tasks = [{ id: 'a', title: '合成任务A', status: 'not_started', source: '教学网', due: null, plans: [], subtasks: [] }];
   await page.route('**/api/**', async route => {
@@ -11,7 +9,7 @@ async function fixture(page, { calendar = false, holdReviews = false } = {}) {
     let value;
     if (path === '/api/auth/me') value = { user: { id: 'render-synthetic', name: '合成检查', emailVerified: true } };
     else if (path === '/api/workspace') { workspaceReads++; value = { tasks: { version, value: tasks } }; }
-    else if (path === '/api/recognition/batches') { enterReviews(); if (holdReviews) await reviewGate; value = []; }
+    else if (path === '/api/recognition/batches') { historyReads++; value = []; }
     else if (path === '/api/sources/credentials') value = { configured: false };
     else if (path === '/api/data/tasks') {
       const body = req.postDataJSON(); tasks = body.value; value = { version: ++version, operationId: body.operation?.id };
@@ -35,20 +33,15 @@ async function fixture(page, { calendar = false, holdReviews = false } = {}) {
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) });
   });
   await page.goto(calendar ? '/?page=tasks&scope=all&view=calendar' : '/');
-  return { releaseReviews, reviewsStarted, get evidenceReads() { return evidenceReads; }, get workspaceReads() { return workspaceReads; } };
+  return { get historyReads() { return historyReads; }, get evidenceReads() { return evidenceReads; }, get workspaceReads() { return workspaceReads; } };
 }
 
-test('calendar is usable before unrelated review data arrives', async ({ page }) => {
-  const f = await fixture(page, { calendar: true, holdReviews: true });
-  try {
-    await f.reviewsStarted;
-    await expect(page.locator('.calendar-grid-wrap')).toBeVisible();
-    await expect(page.locator('[data-scope="all"] .nav-count')).toHaveText('…');
-    f.releaseReviews();
-    await expect(page.locator('[data-scope="all"] .nav-count')).toHaveText('1');
-  } finally { f.releaseReviews(); }
+test('calendar renders current tasks without loading import history', async ({ page }) => {
+  const f = await fixture(page, { calendar: true });
+  await expect(page.locator('.calendar-grid-wrap')).toBeVisible();
+  await expect(page.locator('[data-scope="all"] .nav-count')).toHaveText('1');
+  expect(f.historyReads).toBe(0);
 });
-
 
 test('a status change reuses the open evidence pane and its disclosure state', async ({ page }, info) => {
   const f = await fixture(page);
