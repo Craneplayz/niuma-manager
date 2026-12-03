@@ -25,7 +25,7 @@ capture=json.loads(Path('contracts/examples/public-import-v01.json').read_text()
 capture['pages_failed']=1
 capture['events'][0]['end_time']='2099-10-20T10:00:00+08:00'
 def collect(source):
-    time.sleep(2)
+    time.sleep(4.6)
     return capture
 public_sources.collect=collect
 server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
@@ -88,8 +88,19 @@ test("public activities preview, reload and import selected notices without dead
   await expect(controls.locator("option")).toHaveCount(3);
   await start.click();
   await expect(row.getByRole("heading")).toContainText("采集中");
+  let listReads = 0;
+  page.on("request", request => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === "/api/sources/public/runs") listReads++;
+  });
+  const polled = page.waitForResponse(response => response.request().method() === "GET" &&
+    /^\/api\/sources\/public\/runs\/[^/]+\/status$/.test(new URL(response.url()).pathname));
   await page.reload();
+  const latestStatus = await (await polled).json();
+  expect(latestStatus.state).toBe("running");
+  expect(latestStatus).not.toHaveProperty("result");
+  expect(listReads).toBe(1);
   await expect(row.getByRole("heading")).toContainText("采集完成", { timeout: 12000 });
+  expect(listReads).toBe(2);
   await expect(panel.getByText("1 个页面未能读取。")).toBeVisible();
   const input = row.getByRole("checkbox", { name: "合成公开讲座" });
   const importButton = row.getByRole("button", { name: "加入所选活动" });

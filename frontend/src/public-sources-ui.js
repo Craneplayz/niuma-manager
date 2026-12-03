@@ -13,6 +13,7 @@ function timeLabel(value) {
 export function createPublicSourcesUI(host) {
   const esc = host.escapeHtml, selections = new Map();
   let catalog = [], runs = [], source, operation, loading, busy, timer, message = "", failure = "";
+  let statusAvailable = true;
   const current = epoch => epoch === accountVersion() && session.user && !session.changing && !host.isDemo();
   const visible = () => host.isVisible() && current(accountVersion());
   const operationKey = () => "niuma.public.pending:" + session.user.id;
@@ -24,14 +25,32 @@ export function createPublicSourcesUI(host) {
 
   function schedule() {
     clearTimeout(timer);
-    if (visible() && runs.some(run => run.state === "running")) timer = setTimeout(load, 2200);
+    const active = runs.find(run => run.state === "running");
+    if (visible() && active) timer = setTimeout(() => load(active), 2200);
   }
 
-  async function load() {
+  async function load(active) {
     if (!visible() || loading || busy) return;
     const epoch = accountVersion();
+    let render = true;
     loading = true;
     try {
+      if (active && statusAvailable) {
+        try {
+          const status = await api(root + "/runs/" + encodeURIComponent(active.run_id) + "/status");
+          if (!current(epoch)) return;
+          if (status.state === "running") {
+            render = Boolean(failure);
+            failure = "";
+            return;
+          }
+        } catch (error) {
+          if (!current(epoch)) return;
+          if (error.status !== 404) throw error;
+          // Older backends still provide the full run list.
+          statusAvailable = false;
+        }
+      }
       if (!operation) {
         const saved = JSON.parse(sessionStorage.getItem(operationKey()));
         if (saved?.contract_version === version && saved.operation_id) operation = saved;
@@ -50,7 +69,7 @@ export function createPublicSourcesUI(host) {
     } finally {
       if (current(epoch)) {
         loading = false;
-        host.render();
+        if (render) host.render();
         schedule();
       }
     }
@@ -62,6 +81,7 @@ export function createPublicSourcesUI(host) {
     runs = [];
     source = operation = null;
     loading = busy = false;
+    statusAvailable = true;
     message = failure = "";
     selections.clear();
   }

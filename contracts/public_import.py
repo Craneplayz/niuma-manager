@@ -16,11 +16,12 @@ SCHEMAS={
  'start':obj(dict(contract_version={'const':VERSION},operation_id=ID,source_id={'enum':list(SOURCES)})),
  'import':obj(dict(contract_version={'const':VERSION},event_ids={'type':'array','items':ID,'uniqueItems':True,'minItems':1,'maxItems':100},tasks_version={'type':'integer','minimum':0})),
 }
-RUN=obj(dict(contract_version={'const':VERSION},run_id=ID,source_id={'enum':list(SOURCES)},
-             state={'enum':['running','succeeded','failed']},
-             result={'anyOf':[{'type':'null'},SCHEMAS['capture']]},error={'type':['string','null'],'maxLength':512},
-             created_at={'type':'string','format':'date-time'}))
-SCHEMAS.update(run=RUN,
+RUN_FIELDS = dict(contract_version={'const':VERSION},run_id=ID,source_id={'enum':list(SOURCES)},
+                  state={'enum':['running','succeeded','failed']},
+                  result={'anyOf':[{'type':'null'},SCHEMAS['capture']]},
+                  error={'type':['string','null'],'maxLength':512},created_at={'type':'string','format':'date-time'})
+RUN = obj(RUN_FIELDS)
+SCHEMAS.update(run=RUN,status=obj({key:value for key,value in RUN_FIELDS.items() if key!='result'}),
     catalog=obj(dict(contract_version={'const':VERSION},sources={'type':'array','items':obj(dict(id={'enum':list(SOURCES)},label=dict(TEXT,maxLength=512))),'maxItems':3})),
     runs=obj(dict(contract_version={'const':VERSION},runs={'type':'array','items':RUN,'maxItems':10})),
     imported=obj(dict(added={'type':'array','items':ID,'uniqueItems':True,'maxItems':100},already_imported={'type':'integer','minimum':0,'maximum':100})))
@@ -28,9 +29,10 @@ SCHEMAS.update(run=RUN,
 def check(kind,value):
     Draft202012Validator(SCHEMAS[kind],format_checker=FormatChecker()).validate(value)
     if kind=='capture' and len({e['id'] for e in value['events']})!=len(value['events']):raise ValueError('duplicate public event')
+    if kind in ('run','status') and (value['state']=='failed')!=(value['error'] is not None):
+        raise ValueError('error/state mismatch')
     if kind=='run':
         if (value['state']=='succeeded')!=(value['result'] is not None):raise ValueError('result/state mismatch')
-        if (value['state']=='failed')!=(value['error'] is not None):raise ValueError('error/state mismatch')
         if value['result'] is not None:
             check('capture',value['result'])
             if any(e['source_id']!=value['source_id'] for e in value['result']['events']):raise ValueError('event/source mismatch')
