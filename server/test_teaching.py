@@ -1,6 +1,7 @@
 """HTTP integration: captured v0.4 snapshot, recognition, cards, auto-apply and retries."""
 from copy import deepcopy
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -164,6 +165,46 @@ class TeachingIntegrationTests(unittest.TestCase):
         with patch.dict(os.environ,{'NIUMA_ENVIRONMENT':'production'}):
             self.assertEqual(self.call('/auth/login',dict(email='teaching@example.test',password='Synthetic-password!'))[0],200)
             self.assertEqual(self.call('/recognition/diagnostics',dict(request_id='synthetic:failed'))[0],404)
+
+    def test_one_teaching_sync_assigns_each_notice_to_its_own_random_model_result(self):
+        from server import model_experiment, operations
+
+        _,sync=self.capture(('explicit-complete','explicit-complete'))
+        fixture_model=self.model
+        base=dict(provider='qiniu',key='synthetic',model='test-baseline',endpoint='https://api.qnaigc.com/v1')
+        alternate='google/gemini-3.1-flash-lite'
+        selected=[]
+
+        def observed(request, error):
+            selected.append(model_experiment.options(base)['model'])
+            operations.emit('model_call')
+            return fixture_model(request,error)
+
+        config=dict(NIUMA_EXPERIMENT_ID='teaching-synthetic',NIUMA_EXPERIMENT_SALT='synthetic'*5,
+                    NIUMA_EXPERIMENT_B_KEY='synthetic',NIUMA_EXPERIMENT_B_MODEL=alternate,
+                    NIUMA_EXPERIMENT_B_ENDPOINT=base['endpoint'],NIUMA_EXPERIMENT_ALL_ACCOUNTS='1',
+                    NIUMA_EXPERIMENT_RANDOMIZE_RESULTS='1')
+        with patch.dict(os.environ,config), patch.object(self,'model',side_effect=observed), \
+                patch.object(model_experiment.secrets,'randbelow',side_effect=[0,1]):
+            candidates=[self.run_request(view)['items'][0] for view in sync['requests']]
+            self.assertEqual(selected,[base['model'],alternate])
+            prompt='/usage/model-experiment/prompt'
+            self.assertIsNone(self.call(prompt,{})[1]['result'])
+            action='/recognition/candidates/'+candidates[0]['id']+'/resolve'
+            self.assertEqual(self.call(action,dict(action='create',auto_apply=True,version=1))[0],200)
+            preview=self.call(prompt,{})[1]['result']
+            self.assertEqual([card['title'] for card in preview['preview']],[candidates[0]['candidate']['title']])
+            self.assertIsNone(self.call(prompt,{})[1]['result'])
+            receipts=[]
+            for candidate,score in zip(candidates,[3,5]):
+                path='/usage/model-experiment?candidate='+candidate['id']
+                result=self.call(path)[1]['result']
+                receipts.append(result['id'])
+                self.assertEqual(self.call('/usage/model-experiment',{'id':result['id'],'score':score})[0],200)
+            self.assertEqual(len(set(receipts)),2)
+            with operations.connection(app.DB) as db:
+                rows=db.execute('SELECT arm,model,score FROM model_exposures ORDER BY ordinal')
+                self.assertEqual([tuple(row) for row in rows],[('A',base['model'],3),('B',alternate,5)])
 
     def test_shared_notices_and_tasks_auto_apply_through_same_workspace(self):
         cases=json.loads((Path(__file__).parents[1]/'contracts/examples/teaching-content-types-v04.json').read_text(encoding='utf-8'))['cases']
