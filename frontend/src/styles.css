@@ -919,6 +919,25 @@ button .icon {
     height: calc(100dvh - 32px);
   }
 }
+[data-study-availability] fieldset {
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+.study-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-block: 8px 14px;
+}
+.study-days label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+}
+
 .field {
   display: flex;
   flex-direction: column;

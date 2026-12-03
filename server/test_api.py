@@ -251,6 +251,31 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         for bad in [dict(timer,remaining=-1),dict(timer,duration=10),dict(timer,taskId='foreign'),dict(timer,endsAt=float('inf'))]:
             self.assertEqual(self.call(a,'/data/focus','PUT',dict(value=bad,version=1))[0],400)
 
+    def test_availability_used_by_planner_and_version_bound(self):
+        client,other=self.client(),self.client()
+        self.register(client,'availability@test.local')
+        self.register(other,'availability-other@test.local')
+        workspace=self.call(client,'/workspace')[1]
+        owner=workspace['taskWriteOwner']
+        version=workspace.get('availability',{}).get('version',0)
+        value=dict(startTime='18:00',endTime='22:00',weekdays=list(range(7)))
+        saving=dict(value=value,version=version,owner=owner)
+        self.assertEqual(self.call(other,'/data/availability','PUT',saving)[0],409)
+        self.assertEqual(self.call(client,'/data/availability','PUT',dict(saving,value=dict(value,weekdays=[1,1])))[0],400)
+        self.assertEqual(self.call(client,'/data/availability','PUT',saving)[0],200)
+        self.assertEqual(self.call(client,'/data/availability','PUT',saving)[0],409)
+        day=(app.datetime.now(app.TZ)+app.timedelta(days=1)).date().isoformat()
+        task=dict(id='report',title='报告',status='not_started',plans=[],subtasks=[],due=dict(date=day,precision='date'))
+        self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=[task],version=0))[0],200)
+        result=dict(estimates={'report':60},blocks=[dict(taskId='report',title='写报告',startAt=day+'T18:30:00+08:00',endAt=day+'T19:30:00+08:00')],warnings=[])
+        with patch.object(app.planning,'plan',return_value=result) as plan:
+            status,proposal=self.call(client,'/planning/proposals','POST',{})
+        self.assertEqual(status,200,proposal)
+        self.assertEqual(plan.call_args.args[0]['availability'],value)
+        self.assertEqual(self.call(client,'/data/availability','PUT',dict(saving,version=version+1,value=dict(value,startTime='20:00')))[0],200)
+        self.assertEqual(self.call(client,'/planning/apply','POST',dict(requestId=proposal['requestId']))[0],409)
+        self.assertEqual(self.call(client,'/workspace')[1]['tasks']['value'],[task])
+
     def test_task_completion_invalidates_an_unapplied_planning_proposal(self):
         client=self.client();self.register(client,'completion-stale-plan@test.local')
         # This tests task versions, not the default Monday-Friday availability.

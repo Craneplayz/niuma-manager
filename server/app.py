@@ -495,6 +495,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/data/') and self.command=='PUT':
                 name=path.rsplit('/',1)[1]
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
+                if name=='availability' and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')
@@ -525,7 +526,9 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         start=datetime.strptime(value['startTime'],'%H:%M')
                         end=datetime.strptime(value['endTime'],'%H:%M')
-                        if start>=end or not value['weekdays'] or any(type(d)!=int or d not in range(7) for d in value['weekdays']): raise ValueError()
+                        days=value['weekdays']
+                        if start>=end or not isinstance(days,list) or not days or any(type(d)!=int or d not in range(7) for d in days) or len(set(days))!=len(days): raise ValueError()
+                        value=dict(startTime=start.strftime('%H:%M'),endTime=end.strftime('%H:%M'),weekdays=days)
                     except (ValueError,KeyError,TypeError): raise ApiError(400,'可用时间格式不正确')
                 db.execute('BEGIN IMMEDIATE')
                 operation=body.get('operation') if name=='tasks' else None
@@ -589,7 +592,8 @@ class Handler(BaseHTTPRequestHandler):
                 result['replannedTaskIds']=list(replace_plans)
                 if timetable_version!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
                 result['timetableVersion']=timetable_version
-                db.execute('INSERT INTO proposals VALUES(?,?,?,?,0)',(payload['requestId'],uid,rows['tasks']['version'],json.dumps(dict(result,replacePlanIds=replace_plans))))
+                availability_version=rows['availability']['version'] if 'availability' in rows else 0
+                db.execute('INSERT INTO proposals VALUES(?,?,?,?,0)',(payload['requestId'],uid,rows['tasks']['version'],json.dumps(dict(result,replacePlanIds=replace_plans,availabilityVersion=availability_version))))
                 model_experiment.accept(db,exposure,'success')
                 return self.reply(200,result)
             if path=='/api/planning/apply' and self.command=='POST':
@@ -603,6 +607,10 @@ class Handler(BaseHTTPRequestHandler):
                 tasks=json.loads(row['value'])
                 result=json.loads(proposal['result'])
                 if result.get('timetableVersion',0)!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
+                if 'availabilityVersion' in result:
+                    availability=db.execute('SELECT version FROM workspace WHERE user_id=? AND name="availability"',(uid,)).fetchone()
+                    if result['availabilityVersion']!=(availability['version'] if availability else 0):
+                        raise ApiError(409,'学习时间已变化，请重新规划')
                 timetable.assert_no_conflicts(result['blocks'],db,uid,ApiError)
                 for task in tasks:
                     if any(plan['id'] in result.get('replacePlanIds',{}).get(task['id'],[]) and datetime.fromisoformat(plan['startAt'])<=datetime.now(TZ) for plan in task['plans']): raise ApiError(409,'原安排已经开始，请重新生成提案')

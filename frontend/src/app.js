@@ -1,3 +1,4 @@
+import { mountStudyAvailability, studyAvailabilityForm } from "./study-availability.js";
 import {
   api,
   session,
@@ -1194,6 +1195,11 @@ const actions = {
     renderResults();
   },
   "dialog-close": closeDialog,
+  "open-study-availability": () => {
+    if (!session.user || session.changing) return;
+    openDialog(`<header class="dialog-header"><h2>学习时间</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭学习时间">${icon("close")}</button></header>${studyAvailabilityForm()}`);
+    return mountStudyAvailability(dialog.querySelector("[data-study-availability]"));
+  },
   "retry-save": async () => {
     const epoch = accountVersion(), receipt = bulkSaveReceipt;
     try {
