@@ -131,7 +131,7 @@ class DevAccountTests(unittest.TestCase):
         self.assertEqual(result, {'user': public_user})
         self.assertEqual(call('/auth/me'), (200, {'user': public_user}))
         self.assertEqual(call('/workspace'), (200, {
-            'taskWriteOwner': user['id'], 'taskWriteGeneration': 0,
+            'taskWriteOwner': user['id'], 'taskWriteGeneration': 0, 'taskWriteDelta': True,
         }))
         self.assertEqual(call('/admin/auth/login', dict(email=user['email'], password=PASSWORD))[0], 403)
 
