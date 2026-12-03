@@ -5,6 +5,7 @@ import unittest
 from types import SimpleNamespace
 
 import recognition
+from server import text_jobs
 
 
 class ImportHistoryTests(unittest.TestCase):
@@ -12,6 +13,7 @@ class ImportHistoryTests(unittest.TestCase):
         self.db = sqlite3.connect(':memory:')
         self.db.row_factory = sqlite3.Row
         recognition.initialize(self.db)
+        text_jobs.initialize(self.db)
         self.db.execute('CREATE TABLE workspace(user_id TEXT,name TEXT,value TEXT,version INTEGER)')
         self.db.execute('INSERT INTO workspace VALUES(?,?,?,?)', ('owner', 'tasks', '[{"id":"existing-task"}]', 1))
         for uid, rid in [('owner', 'first'), ('owner', 'second'), ('other', 'foreign')]:
@@ -60,6 +62,22 @@ class ImportHistoryTests(unittest.TestCase):
             self.call('/api/recognition/imports/archive', {'request_ids': ['first', 'foreign']})
         self.assertEqual(len(recognition.batches(self.db, 'owner')), 2)
         self.assertEqual(self.db.execute('SELECT state FROM recognition_candidates WHERE id="first"').fetchone()[0], 'pending')
+
+
+    def test_active_text_job_blocks_archive_and_terminal_job_can_be_archived_without_batch(self):
+        created = '2026-10-09T13:00:00Z'
+        self.db.execute('INSERT INTO text_import_jobs VALUES(?,?,?,?,?,?,?,?,?,?)',
+                        ('owner','job','fingerprint','{}','queued',1,None,created,created,'instance'))
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError, '完成或停止后再归档'):
+            self.call('/api/recognition/imports/archive', {'request_ids':['first','job']})
+        self.assertEqual(len(recognition.batches(self.db,'owner')), 2)
+        self.db.execute("UPDATE text_import_jobs SET state='stopped' WHERE request_id='job'")
+        self.db.commit()
+        self.call('/api/recognition/imports/archive', {'request_ids':['job']})
+        self.assertEqual(text_jobs.listing(self.db,'owner')['jobs'], [])
+        self.assertEqual(self.db.execute("SELECT state FROM text_import_jobs WHERE request_id='job'").fetchone()[0], 'stopped')
+
 
 class TaskEvidenceTests(ImportHistoryTests):
     def test_archived_evidence_remains_available_and_owned(self):

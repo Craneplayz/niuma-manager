@@ -214,6 +214,7 @@ export function createImportUI(host) {
   let taskReviewsLoading = false, taskReviewsSettled = false, taskReviewsError = '', batchesRead = null;
   let credentialsLoading = false, credentialsLoaded = false, credentialsError = null, credentialsRead = null, credentialsRevision = 0;
   const historyCategories = new Map(), historyProblems = new Map(), stagingReviews = new Set();
+  const archivedHistoryRequests = new Set();
   const current = () => ({ epoch: accountVersion(), revision });
   const valid = (stamp) =>
     stamp.epoch === accountVersion() && stamp.revision === revision;
@@ -333,7 +334,7 @@ export function createImportUI(host) {
     modal = null;
     sourceSync.reset(); schedule.reset();
     materials.reset(); textJobs.reset(); publicSources.reset();
-    historyCategories.clear(); historyProblems.clear(); stagingReviews.clear();
+    historyCategories.clear(); historyProblems.clear(); stagingReviews.clear(); archivedHistoryRequests.clear();
   }
   globalThis.window?.addEventListener("niuma:account-reset", reset);
   globalThis.window?.addEventListener("niuma:review-store", () => {
@@ -523,6 +524,7 @@ export function createImportUI(host) {
       groups.get(id).batches.push(batch);
     }
     if (source === "text") for (const job of textJobs.list()) {
+      if (archivedHistoryRequests.has(job.request_id)) continue;
       if (!groups.has(job.request_id)) groups.set(job.request_id, { id: job.request_id, batches: [], time: job.created_at });
       groups.get(job.request_id).job = job;
     }
@@ -575,8 +577,11 @@ export function createImportUI(host) {
     const results = group.added.length || group.review.length || group.updated.length;
     const statusLabel = job ? TEXT_JOB_LABELS[job.state] : group.batches.every(batch => batch.result?.status === 'no_tasks') ? '未识别出任务' : null;
     const jobControls = job ? textJobs.controls(job) : '';
+    const canArchive = job ? !["queued", "recognizing"].includes(job.state) : group.batches.length > 0;
+    const archive = canArchive ? `<button class="btn quiet" type="button" data-import-history-archive="${esc(group.id)}" ${blocked() || textJobs.isWriting() ? "disabled" : ""}>归档本次导入</button>` : "";
+    const retryControl = !job && retry.length ? `<button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${blocked() ? "disabled" : ""}>处理未完成</button>` : "";
     const jobNote = job?.state === 'stopped' ? '<p class="status-note">已停止本次导入，后续返回的识别结果不会加入任务。</p>' : job?.state === 'interrupted' ? '<p class="status-note">服务重启导致识别中断，已保存的结果保留，可重试未完成的识别。</p>' : '';
-    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${job ? jobControls : retry.length ? `<div class="candidate-actions"><button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${blocked() ? "disabled" : ""}>处理未完成</button></div>` : ""}</div>${jobNote}<div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
+    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${jobControls || retryControl || archive ? `<div class="candidate-actions">${jobControls}${retryControl}${archive}</div>` : ""}</div>${jobNote}<div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
   }
   function render() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
@@ -867,6 +872,33 @@ export function createImportUI(host) {
         if (source === "files" && allowed()) void materials.load();
         if (source === "public" && allowed()) void publicSources.load();
         publicSources.schedule();
+      return true;
+    }
+    if (d.importHistoryArchive) {
+      if (blocked() || textJobs.isWriting() || !allowed()) return true;
+      const group = independentHistory().find(item => item.id === d.importHistoryArchive);
+      if (!group || ["queued", "recognizing"].includes(group.job?.state)) return true;
+      const ids = group.batches.map(batch => batch.request.request_id);
+      if (group.job && !ids.includes(group.job.request_id)) ids.push(group.job.request_id);
+      if (!ids.length || !confirm("归档本次导入？待核对的结果将标记为已忽略，已保存的任务仍然保留。")) return true;
+      const stamp = current();
+      busy = true;
+      error = "";
+      refresh();
+      try {
+        await flushStore();
+        if (!valid(stamp)) return true;
+        const next = await api("/api/recognition/imports/archive", { request_ids: ids });
+        if (!valid(stamp)) return true;
+        acceptBatches(next);
+        if (group.job) archivedHistoryRequests.add(group.job.request_id);
+        host.toast("本次导入已归档");
+        if (group.job) void textJobs.load();
+      } catch (cause) {
+        if (valid(stamp)) error = describeImportError(cause);
+      } finally {
+        if (valid(stamp)) { busy = false; refresh(); }
+      }
       return true;
     }
     if (d.importHistoryCategory || d.importHistoryItem !== undefined || d.importHistoryRetry) {
