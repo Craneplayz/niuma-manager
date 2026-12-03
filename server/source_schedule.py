@@ -31,8 +31,7 @@ def pause(db, uid, message):
 
 
 def stop_scheduled(db, uid):
-    for row in db.execute("SELECT snapshot FROM source_sync_runs WHERE user_id=? AND state IN ('queued','crawling','recognizing')", (uid,)).fetchall():
-        run = json.loads(row['snapshot'])
+    for run in jobs.active_runs(db,uid):
         if run['trigger']=='scheduled': jobs.stop(db, run)
 
 

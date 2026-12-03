@@ -64,8 +64,10 @@ def view(row):
 def listing(db, uid):
     # Active jobs cannot fall out of the history window.
     jobs = [view(row) for row in db.execute(
-        """SELECT * FROM text_import_jobs WHERE user_id=?
-           ORDER BY state IN ('queued','recognizing') DESC,updated_at DESC LIMIT 100""", (uid,))]
+        """SELECT jobs.* FROM text_import_jobs jobs
+           LEFT JOIN recognition_import_records imports ON imports.user_id=jobs.user_id AND imports.request_id=jobs.request_id
+           WHERE jobs.user_id=? AND coalesce(imports.archived,0)=0
+           ORDER BY jobs.state IN ('queued','recognizing') DESC,jobs.updated_at DESC LIMIT 100""", (uid,))]
     errors = diagnostics.hydrate_errors(db,uid,[describe(job['error']) for job in jobs if job['error']])
     hydrated = iter(errors)
     for job in jobs:
@@ -215,6 +217,7 @@ def route(handler, db, uid, path, body, ApiError, database):
             if action == 'stop' and row['state'] in ACTIVE:
                 db.execute("UPDATE text_import_jobs SET state='stopped',error=NULL,updated_at=? WHERE user_id=? AND request_id=?", (stamp(),uid,rid))
             elif action == 'retry' and row['state'] in ('failed','partial_success','stopped','interrupted'):
+                recognition.require_unarchived_import(db,uid,rid,ApiError)
                 capacity(db,uid,ApiError)
                 db.execute("UPDATE text_import_jobs SET state='queued',attempt=attempt+1,error=NULL,updated_at=? WHERE user_id=? AND request_id=?", (stamp(),uid,rid))
                 launch_row = find(db,uid,rid,ApiError)

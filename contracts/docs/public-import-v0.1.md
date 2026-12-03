@@ -21,3 +21,5 @@ python -m unittest contracts.tests.test_public_import -q
 ```
 
 上述检查只验证协议与合成数据，外站网络、robots 规则和页面改版仍须在目标环境验收。
+
+采集中可用 `GET /api/sources/public/runs/{run_id}/status` 读取当前账号单轮状态，省略活动列表正文。首次进入、手动刷新或运行结束时读取运行列表；旧服务没有单轮状态接口时使用原列表。
