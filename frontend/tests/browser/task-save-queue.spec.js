@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-async function openApp(page, { firstStatus = 200 } = {}) {
+async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {}) {
   let version = 1, reads = 0, release;
   const gate = new Promise(resolve => { release = resolve; });
   let tasks = ['a', 'b', 'c', 'd'].map(id => ({
@@ -12,13 +12,18 @@ async function openApp(page, { firstStatus = 200 } = {}) {
     const path = new URL(route.request().url()).pathname;
     let value = {}, status = 200;
     if (path === '/api/auth/me') value = { user: { id: 'synthetic-queue', name: '合成账号', emailVerified: true } };
-    else if (path === '/api/workspace') { reads++; value = { tasks: { version, value: tasks } }; }
-    else if (path === '/api/data/tasks') {
+    else if (path === '/api/workspace') { reads++; value = { taskWriteDelta, tasks: { version, value: tasks } }; }
+    else if (path === (taskWriteDelta ? '/api/tasks/delta' : '/api/data/tasks')) {
       const body = route.request().postDataJSON(); writes.push(body);
       if (writes.length === 1) { await gate; status = firstStatus; }
       if (status === 200) {
         expect(body.version).toBe(version);
-        tasks = body.value; value = { version: ++version, operationId: body.operation?.id };
+        if (taskWriteDelta) {
+          const changes = new Map(body.changes.map(task => [task.id, task]));
+          const existing = new Set(tasks.map(task => task.id));
+          tasks = [...tasks.map(task => changes.get(task.id) ?? task), ...body.changes.filter(task => !existing.has(task.id))];
+        } else tasks = body.value;
+        value = { version: ++version, operationId: body.operation?.id };
       } else value = { error: status === 409 ? '数据已在其他窗口修改' : '合成暂时保存失败' };
     } else if (path === '/api/tasks/reconcile') value = { tasks: { value: tasks, version }, applied: [] };
     else if (path === '/api/recognition/batches') value = [];
@@ -57,8 +62,8 @@ async function queuedEdits(page, f) {
   expect(f.writes).toHaveLength(1);
 }
 
-test('slow saving permits completion, editing and deletion of different tasks without losing an open draft', async ({ page }, info) => {
-  const f = await openApp(page);
+test('slow delta saves permit completion, editing and deletion of different tasks without losing an open draft', async ({ page }, info) => {
+  const f = await openApp(page, { taskWriteDelta: true });
   try {
     await queuedEdits(page, f);
     await row(page, 'b').locator('.task-open').click();
@@ -78,6 +83,8 @@ test('slow saving permits completion, editing and deletion of different tasks wi
     expect(await untouchedRow.evaluate(node => node.isConnected)).toBe(true);
     expect(f.reads).toBe(1);
     expect(f.writes.map(write => write.version)).toEqual([1, 2, 3]);
+    expect(f.writes.map(write => write.changes.map(task => task.id))).toEqual([['a'], ['b'], ['c']]);
+    expect(f.writes.every(write => !Object.hasOwn(write, 'value'))).toBe(true);
     expect(f.tasks.find(task => task.id === 'a').status).toBe('completed');
     expect(f.tasks.find(task => task.id === 'b').title).toBe('编辑后仍可继续操作');
     expect(f.tasks.find(task => task.id === 'c').recycleBin).toBeTruthy();
