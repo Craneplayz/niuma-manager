@@ -63,6 +63,22 @@ class TextJobsTests(unittest.TestCase):
             if response.status == 200 and path.startswith('/recognition/text-jobs'): SCHEMA.validate(value)
             return response.status,value
 
+    def test_archive_blocks_stale_retry_and_keeps_text_job_history_private(self):
+        path = '/recognition/imports/archive'
+        ids = {'request_ids':[self.request['request_id']]}
+        with patch.object(recognition,'recognize',self.recognize):
+            self.assertEqual(self.call(body=self.request)[0],200)
+            self.assertTrue(self.started.wait(3))
+            self.assertEqual(self.call(path,ids,uid='B')[0],404)
+            self.assertEqual(self.call(path,ids)[0],409)
+            self.assertEqual(self.action('stop')[0],200)
+            self.release.set()
+            text_jobs.wait_for_jobs(app.DB)
+            self.assertEqual(self.call(path,ids),(200,[]))
+            self.assertEqual(self.call()[1]['jobs'],[])
+            self.assertEqual(self.action('retry')[0],409)
+        self.assertEqual(self.calls,1)
+
     def test_shared_contract_examples(self):
         for envelope in json.loads((CONTRACTS/'examples/text-import-jobs-v01.json').read_text()):
             SCHEMA.validate(envelope)

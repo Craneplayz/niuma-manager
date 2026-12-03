@@ -116,6 +116,7 @@ def initialize(db):
     db.executescript('''
     CREATE TABLE IF NOT EXISTS recognition_batches(user_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, demo INTEGER NOT NULL, attempt_id TEXT, PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_candidates(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,request_id TEXT NOT NULL,candidate TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',version INTEGER NOT NULL DEFAULT 1,resolution TEXT);
+    CREATE INDEX IF NOT EXISTS recognition_candidates_request_owner ON recognition_candidates(request_id,user_id);
     CREATE TABLE IF NOT EXISTS recognition_import_records(user_id TEXT NOT NULL,request_id TEXT NOT NULL,import_id TEXT NOT NULL,created_at TEXT NOT NULL,source TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_record_policies(user_id TEXT NOT NULL,request_id TEXT NOT NULL,input_id TEXT NOT NULL,policy TEXT,PRIMARY KEY(user_id,request_id,input_id));
     ''')
@@ -152,15 +153,17 @@ def batches(db,uid):
             sync_requests.update(item['request_id'] for item in json.loads(row['snapshot'])['records'])
         sync_requests.update(row['request_id'] for row in db.execute('''SELECT i.request_id FROM recognition_import_records i
             JOIN source_sync_runs r ON r.user_id=i.user_id AND r.run_id=i.import_id WHERE i.user_id=?''',(uid,)))
-    for row in db.execute('SELECT * FROM recognition_batches WHERE user_id=? ORDER BY rowid DESC',(uid,)):
-        metadata=db.execute('SELECT * FROM recognition_import_records WHERE user_id=? AND request_id=?',(uid,row['request_id'])).fetchone()
-        if metadata and metadata['archived']: continue
+    for row in db.execute('''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
+            m.import_id,m.created_at,m.source AS import_source
+        FROM recognition_batches b LEFT JOIN recognition_import_records m USING(user_id,request_id)
+        WHERE b.user_id=? AND coalesce(m.archived,0)=0 ORDER BY b.rowid DESC''',(uid,)):
         items=[dict(id=c['id'],candidate=json.loads(c['candidate']),state=c['state'],version=c['version'],
                     autoApplied=was_auto_applied(c['resolution']))
-               for c in db.execute('SELECT * FROM recognition_candidates WHERE user_id=? AND request_id=?',(uid,row['request_id']))]
+               for c in db.execute('SELECT * FROM recognition_candidates WHERE user_id=? AND request_id=? ORDER BY rowid',(uid,row['request_id']))]
         request, output = json.loads(row['request']), json.loads(row['result'])
         if request.get('contract_version')=='0.4':
             import teaching
+            model_classified = output.get('classification_mode') == teaching.CLASSIFICATION_MODE
             output = teaching.submission.project_result(db,uid,row['request_id'],teaching.result_view(request,output))
             output['errors'] = [teaching.diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
             cards = {c['candidate_id']: c for c in output['tasks']}
@@ -172,14 +175,14 @@ def batches(db,uid):
                 # preserving storage IDs, review state and user resolutions.
                 # Stored cards also carry user-decision guards from reprocessing.
                 card=dict(cards.get(item['candidate']['candidate_id'],item['candidate']))
-                if json.loads(row['result']).get('classification_mode')==teaching.CLASSIFICATION_MODE:
+                if model_classified:
                     for field in ('notice_type','needs_review','review_reasons'):
                         card[field]=item['candidate'][field]
                 item['candidate'] = teaching.submission.decorate(db,uid,row['request_id'],card)
             request = teaching.request_view(request)
         elif request.get('contract_version') == '0.2':
             output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
-        result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=metadata['import_id'] if metadata else row['request_id'],importedAt=metadata['created_at'] if metadata else None,importSource=metadata['source'] if metadata else None,sourceSyncManaged=row['request_id'] in sync_requests))
+        result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=row['import_id'] if row['import_id'] is not None else row['request_id'],importedAt=row['created_at'],importSource=row['import_source'],sourceSyncManaged=row['request_id'] in sync_requests))
     return result
 
 def due(value):
@@ -219,6 +222,12 @@ def has_unapplied_auto_tasks(db, uid, request, demo=False):
                for row in db.execute('SELECT candidate FROM recognition_candidates WHERE user_id=? AND request_id=? AND state="pending" AND version=1',
                                      (uid,request['request_id'])))
 
+def require_unarchived_import(db, uid, request_id, ApiError):
+    if db.execute('SELECT 1 FROM recognition_import_records WHERE user_id=? AND request_id=? AND archived=1',
+                  (uid,request_id)).fetchone():
+        raise ApiError(409,'该导入已归档')
+
+
 def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before_save=None, on_admitted=None):
     """Share validation, idempotency and candidate persistence with durable text jobs."""
     previous=None
@@ -229,6 +238,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
     try: validate_request(request)
     except (ValueError,TypeError,KeyError): raise ApiError(400,'识别请求不符合 v0.2 契约')
     def unmanaged_guard():
+        if retry: require_unarchived_import(db,uid,request['request_id'],ApiError)
         if before_save is None and db.execute("SELECT name FROM sqlite_master WHERE name='text_import_jobs'").fetchone():
             if db.execute('SELECT 1 FROM text_import_jobs WHERE user_id=? AND request_id=?',(uid,request['request_id'])).fetchone():
                 raise ApiError(409,'此文本导入由后台处理，请通过导入记录查看或重试')
@@ -359,16 +369,24 @@ def route(handler,db,uid,path,body,ApiError):
         if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')
         db.execute('BEGIN IMMEDIATE')
         for request_id in ids:
-            if not db.execute('SELECT 1 FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,request_id)).fetchone(): raise ApiError(404,'导入记录不存在')
+            job = db.execute('SELECT state,created_at FROM text_import_jobs WHERE user_id=? AND request_id=?',
+                             (uid,request_id)).fetchone()
+            if job and job['state'] in ('queued','recognizing'):
+                raise ApiError(409,'请等识别完成或停止后再归档')
+            if not job and not db.execute('SELECT 1 FROM recognition_batches WHERE user_id=? AND request_id=?',
+                                         (uid,request_id)).fetchone():
+                raise ApiError(404,'导入记录不存在')
             # Keep deduplication and created tasks intact; hide the archived batch.
-            db.execute('INSERT INTO recognition_import_records VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,request_id) DO UPDATE SET archived=1',(uid,request_id,request_id,datetime.now(timezone.utc).isoformat(),''))
+            db.execute('INSERT INTO recognition_import_records VALUES(?,?,?,?,?,1) ON CONFLICT(user_id,request_id) DO UPDATE SET archived=1',(uid,request_id,request_id,job['created_at'] if job else datetime.now(timezone.utc).isoformat(),''))
             db.execute('UPDATE recognition_candidates SET state="ignored",version=version+1 WHERE user_id=? AND request_id=? AND state="pending"',(uid,request_id))
         handler.reply(200,batches(db,uid));return True
     if path=='/api/recognition/batches' and handler.command=='GET':
         handler.reply(200,batches(db,uid));return True
     if path in ['/api/recognition/batches','/api/recognition/retry'] and handler.command=='POST' and body.get('contract_version')=='teaching-run/0.1':
         import teaching
-        teaching.run(db,uid,body,path.endswith('/retry'),ApiError)
+        retry = path.endswith('/retry')
+        def guard(conn): require_unarchived_import(conn,uid,body['request_id'],ApiError)
+        teaching.run(db,uid,body,retry,ApiError,guard=guard if retry else None)
         handler.reply(200,batches(db,uid));return True
     if path in ['/api/recognition/batches','/api/recognition/retry','/api/recognition/demo'] and handler.command=='POST':
         demo=path.endswith('/demo')

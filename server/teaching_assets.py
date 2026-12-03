@@ -246,10 +246,14 @@ def enrich(request, assets, client, settings, save_cache, *, guard=None, read_de
                     resume = dict(checkpoint=checkpoint, save_checkpoint=save_checkpoint,
                                   single_pdf_batch=True, pdf_batch_pages=batch_pages) if a['mime_type']=='application/pdf' else {}
                     try:
-                        with operations.span('attachment_read'):
-                            result = read_attachment(a['data'],metadata,client,settings,
-                                                     expires=min(time.monotonic()+75,read_deadline) if read_deadline is not None else time.monotonic()+75,
-                                                     guard=guard,diagnostic_event=diagnostics.event,**resume)
+                        with operations.span('attachment_read') as observation:
+                            try:
+                                result = read_attachment(a['data'],metadata,client,settings,
+                                                         expires=min(time.monotonic()+75,read_deadline) if read_deadline is not None else time.monotonic()+75,
+                                                         guard=guard,diagnostic_event=diagnostics.event,**resume)
+                            except MetadataMismatch:
+                                observation.update(result='failed',code='attachment_metadata_mismatch')
+                                result = dict(read_state='failed',text=None)
                     except AgentError as error:
                         # At most two smaller attempts, retaining validated pages.
                         # A one-page timeout or provider outage still exits.
@@ -267,8 +271,6 @@ def enrich(request, assets, client, settings, save_cache, *, guard=None, read_de
                     if a['mime_type']!='application/pdf' or not before<len(result['pages'])<MAX_PDF_PAGES:
                         raise AgentError('file_read_failed',False)
                     checkpoint=result
-            except MetadataMismatch:
-                result = dict(read_state='failed', text=None)
             except AgentError as error:
                 diagnostics.event('attachment_skipped',code=error.code,diagnostic=error.diagnostic)
                 result = dict(read_state='unsupported' if error.code=='reader_unsupported' else 'failed', text=None)

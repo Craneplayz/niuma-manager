@@ -1851,6 +1851,13 @@ dialog p {
 .sync-run { color: var(--ink); padding: 12px 0; scroll-margin-top: 24px; }
 .sync-run-current { padding: 0; }
 .sync-run + .sync-run { border-top: 1px solid var(--line); }
+.public-event {
+  padding: 12px 0;
+  overflow-wrap: anywhere;
+}
+.public-event + .public-event { border-top: 1px solid var(--line); }
+.public-event label { display: block; }
+.public-event details { margin-top: 4px; }
 .sync-run-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sync-run-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; min-width: 0; flex: 1; }
 .sync-run-status strong { font-size: 14px; font-weight: 500; }

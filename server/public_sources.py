@@ -29,9 +29,13 @@ def initialize(db,recover=False):
     if recover:db.execute("UPDATE public_source_runs SET state='failed',error='服务重启中断了采集，请重新获取' WHERE state='running'")
 
 
+def status_view(row):
+    return dict(contract_version=contract.VERSION,run_id=row['id'],source_id=row['source'],state=row['state'],
+                error=row['error'],created_at=row['created_at'])
+
+
 def view(row):
-    return contract.check('run',dict(contract_version=contract.VERSION,run_id=row['id'],source_id=row['source'],state=row['state'],
-                result=json.loads(row['result']) if row['result'] else None,error=row['error'],created_at=row['created_at']))
+    return contract.check('run',dict(status_view(row),result=json.loads(row['result']) if row['result'] else None))
 
 
 def collect(source):
@@ -102,6 +106,14 @@ def route(handler,db,uid,path,body,ApiError,database):
             db.commit()
             if row['state']=='running':launch(database,uid,row)
             handler.reply(202,view(row));return True
+    if path.startswith(root+'/runs/') and handler.command=='GET':
+        parts = path[len(root+'/runs/'):].split('/')
+        if len(parts)==2 and parts[1]=='status':
+            row = db.execute('SELECT id,source,state,error,created_at FROM public_source_runs WHERE user_id=? AND id=?',
+                             (uid,parts[0])).fetchone()
+            if not row:
+                raise ApiError(404,'采集记录不存在')
+            handler.reply(200,contract.check('status',status_view(row)));return True
     if path.startswith(root+'/runs/') and path.endswith('/import') and handler.command=='POST':
         rid=path.split('/')[-2]
         try:contract.check('import',body)

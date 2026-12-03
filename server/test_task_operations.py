@@ -94,12 +94,46 @@ class TaskOperationTests(unittest.TestCase):
         fresh = dict(unknown, intent=dict(unknown['intent'], workspaceGeneration=1))
         self.assertEqual(self.write(2, fresh)[0], 200)
 
+    def delta(self, operation, version, changes, user='alice'):
+        return self.call('/tasks/delta', dict(version=version, operation=operation, changes=changes), user, 'PUT')
+
+    def test_delta_preserves_other_rows_and_shares_legacy_receipts(self):
+        original = [self.task, dict(self.task, id='other', serverMetadata={'keep': True})]
+        self.assertEqual(self.write(tasks=original)[0], 200)
+        self.assertTrue(self.call('/workspace')[1]['taskWriteDelta'])
+        operation = dict(id='delta-operation-1234', owner='alice', intent=dict(kind='status', id='a'))
+        change = dict(self.task, status='completed', completedAt='2026-12-02')
+        self.assertEqual(self.delta(operation, 1, [change]), (200, dict(version=2, operationId=operation['id'])))
+        self.assertEqual(self.call('/workspace')[1]['tasks'], dict(value=[change, original[1]], version=2))
+        replay = self.write(1, operation, original)[1]
+        self.assertTrue(replay['replayed'])
+        self.assertEqual(replay['value'], [change, original[1]])
+        self.assertEqual(self.delta(operation, 1, [change])[1], replay)
+        added = dict(id='delta-operation-5678', owner='alice', intent=dict(kind='save', draft=dict(id='new'), expected=None))
+        new_task = dict(self.task, id='new')
+        self.assertEqual(self.delta(added, 2, [new_task])[0], 200)
+        self.assertEqual([task['id'] for task in self.call('/workspace')[1]['tasks']['value']], ['a', 'other', 'new'])
+
+    def test_delta_stale_owner_scope_and_receipt_failure_leave_original_tasks(self):
+        self.assertEqual(self.write()[0], 200)
+        operation = dict(id='delta-operation-1234', owner='alice', intent=dict(kind='deadline', id='a'))
+        change = dict(self.task, due=dict(date='2026-12-06', precision='date'))
+        self.assertEqual(self.delta(operation, 0, [change])[0], 409)
+        self.assertEqual(self.delta(operation, 1, [change], user='bob')[0], 409)
+        self.assertEqual(self.delta(operation, 1, [change, dict(change, id='extra')])[0], 400)
+        with app.connection() as db:
+            db.execute("CREATE TRIGGER reject_receipt BEFORE INSERT ON task_write_receipts BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        self.assertGreaterEqual(self.delta(operation, 1, [change])[0], 500)
+        self.assertEqual(self.call('/workspace')[1]['tasks'], dict(version=1, value=[self.task]))
+        with app.connection() as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM task_write_receipts').fetchone()[0], 1)
+
     def test_shared_contract_example_matches_server_validation(self):
         from jsonschema import Draft202012Validator
         contracts = Path(__file__).resolve().parents[1] / 'contracts'
         schema = json.loads((contracts/'schemas/task-writes-v0.1.schema.json').read_text())
         examples = json.loads((contracts/'examples/task-writes-v01.json').read_text())
-        for name in ('operation','reconcile'): Draft202012Validator(schema).validate(examples[name])
+        for name in ('operation','reconcile','delta'): Draft202012Validator(schema).validate(examples[name])
         operation = examples['operation']
         self.assertEqual(task_operations.identity(operation, operation['owner'], app.ApiError)[0], operation['id'])
         for bad in (dict(operation, id='short'), dict(operation, intent=dict(kind='other')),

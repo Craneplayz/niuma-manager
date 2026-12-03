@@ -83,5 +83,35 @@
       }
     ],
     "generation": 0
+  },
+  "delta": {
+    "version": 1,
+    "operation": {
+      "id": "0123456789abcdef0123456789abcdef",
+      "owner": "synthetic-account",
+      "intent": {
+        "kind": "status",
+        "id": "task-a",
+        "workspaceGeneration": 0,
+        "expected": {
+          "status": "todo",
+          "completedAt": ""
+        },
+        "next": {
+          "status": "done",
+          "completedAt": "2026-10-22"
+        }
+      }
+    },
+    "changes": [
+      {
+        "id": "task-a",
+        "title": "合成任务",
+        "status": "completed",
+        "completedAt": "2026-10-22",
+        "plans": [],
+        "subtasks": []
+      }
+    ]
   }
 }
