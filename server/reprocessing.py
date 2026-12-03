@@ -206,8 +206,9 @@ def prior_candidates(db, uid, item, identity):
     if kind=='teaching':
         ids.update(r[0] for r in db.execute('''SELECT request_id FROM teaching_submission_requests
             WHERE user_id=? AND account=? AND input_id=?''',(uid,item['account'],identity)))
-    return [row for row in db.execute('SELECT * FROM recognition_candidates WHERE user_id=?',(uid,))
-            if row['request_id'] in ids and json.loads(row['candidate'])['input_id']==identity]
+    rows = db.execute('''SELECT * FROM recognition_candidates WHERE user_id=?
+        AND request_id IN (SELECT value FROM json_each(?)) ORDER BY rowid''', (uid,json.dumps(sorted(ids))))
+    return [row for row in rows if json.loads(row['candidate'])['input_id']==identity]
 
 
 def process(path, uid, run_id, ApiError):
