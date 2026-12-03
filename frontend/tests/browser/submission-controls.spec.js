@@ -81,16 +81,21 @@ test("teaching submissions show every action and save against the visible snapsh
   await expect(assignmentLink).toHaveValue("unknown");
   await assignmentLink.selectOption("assignment_submission");
   await dialog.getByLabel("通知范围").selectOption("mixed");
-  await dialog.getByRole("button", { name: "保存关联" }).click();
   await dialog.getByRole("button", { name: "确认当前状态" }).click();
+  await expect(dialog.getByText("提交状态已确认。")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "确认当前状态" })).toHaveCount(0);
+  await expect(assignmentLink).toHaveValue("assignment_submission");
+  await expect(dialog.getByLabel("通知范围")).toHaveValue("mixed");
+  expect(operations.at(-1)).not.toHaveProperty("links");
+  await dialog.getByRole("button", { name: "保存关联" }).click();
+  await expect(dialog.getByText("提交关联已保存。")).toBeVisible();
   await dialog.getByRole("button", { name: "重新打开并暂停自动完成" }).click();
   await expect(dialog.getByText("任务已重新打开，自动完成已暂停。")).toBeVisible();
   await dialog.getByRole("button", { name: "恢复自动完成" }).click();
   await expect(dialog.getByRole("button", { name: "恢复自动完成" })).toHaveCount(0);
   await dialog.getByRole("button", { name: "暂停自动完成", exact: true }).click();
   await expect(dialog.getByText("自动完成已暂停。", { exact: true })).toBeVisible();
-  expect(operations.map(body => body.kind)).toEqual(["associate_actions", "associate_actions", "resolve_source_review", "reopen_actions", "resume_source_completion", "reopen_actions"]);
+  expect(operations.map(body => body.kind)).toEqual(["associate_actions", "resolve_source_review", "associate_actions", "reopen_actions", "resume_source_completion", "reopen_actions"]);
   if (process.env.NIUMA_SUBMISSION_SCREENSHOTS)
     await dialog.screenshot({ path: process.env.NIUMA_SUBMISSION_SCREENSHOTS + "/submission-" + info.project.name + ".png" });
 });

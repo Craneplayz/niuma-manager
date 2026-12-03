@@ -92,7 +92,7 @@ export async function mountSubmissions(panel, { escapeHtml: esc, refreshResults 
     cursor = page.next_cursor;
   }
 
-  async function readDetail(id) {
+  async function readDetail(id, preserveDraft = false) {
     const path = recordPath(id);
     const next = await api(path);
     if (!current()) return;
@@ -102,10 +102,16 @@ export async function mountSubmissions(panel, { escapeHtml: esc, refreshResults 
     });
     const source = await api(path + "/source?" + expected);
     if (!current()) return;
+    const previous = detail?.observation;
+    const keepDraft = preserveDraft && previous?.snapshot.snapshot_id === next.observation.snapshot.snapshot_id;
+    const nextScope = next.observation.scope;
+    const priorRelations = new Map(previous?.actions.map(action => [action.action_id, action.relation]));
+    scope = keepDraft && previous.scope === nextScope ? scope : nextScope;
+    relationshipsById = new Map(next.observation.actions.map(({ action_id, relation }) => [
+      action_id, keepDraft && priorRelations.get(action_id) === relation ? relationshipsById.get(action_id) : relation,
+    ]));
     detail = next;
     original = source;
-    scope = next.observation.scope;
-    relationshipsById = new Map(next.observation.actions.map(action => [action.action_id, action.relation]));
     operation = null;
   }
 
@@ -137,9 +143,13 @@ export async function mountSubmissions(panel, { escapeHtml: esc, refreshResults 
       const target = observation.actions.find(action => action.action_id === id);
       message = target?.decision === "completed" ? "任务已重新打开，自动完成已暂停。" : "自动完成已暂停。";
     } else {
-      message = "已保存。";
+      message = {
+        resolve_source_review: "提交状态已确认。",
+        associate_actions: "提交关联已保存。",
+        resume_source_completion: "自动完成已恢复。",
+      }[kind];
     }
-    await readDetail(recordId);
+    await readDetail(recordId, kind !== "associate_actions");
     if (current()) await refreshResults(current);
   }
 
