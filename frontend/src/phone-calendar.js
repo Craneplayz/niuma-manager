@@ -30,7 +30,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   function steps() {
     if (platform === "apple") return "用 Safari 下载配置描述文件，然后在系统设置中打开「已下载描述文件」。按系统提示粘贴日历专用密码。";
     if (platform === "mac") return "下载描述文件后，在「系统设置」中搜索「描述文件」并安装，按提示输入日历专用密码。也可以在「日历 → 添加账户」中选择 CalDAV。";
-    return "在系统日历的账户设置中添加 CalDAV，填写下面生成的服务器、用户名和专用密码。若系统日历连接失败，可在 DAVx⁵ 里选择「使用网址和用户名登录」。";
+    return "在系统日历的账户设置中添加 CalDAV，填写下面生成的服务器、用户名和专用密码。";
   }
   function deletionOptions(name, enabled, disabled, legend = "从设备日历删除作业时") {
     return `<fieldset class="phone-deletion" ${disabled || busy ? "disabled" : ""}>
@@ -45,13 +45,16 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     const platforms = [["android","安卓"],["apple","iPhone / iPad"],["mac","Mac"]];
     const tabs = platforms.map(([key,label]) => button("platform", label, "", `data-platform="${key}" aria-pressed="${platform === key}"`)).join("");
     let body = button("dav", "生成日历专用密码", "primary", state?.secure ? "" : "disabled");
+    const androidHelp = `<p class="status-note">如果系统日历连不上或只能查看，可以在安卓手机安装同步工具 DAVx⁵。<a href="https://www.davx5.com/download" target="_blank" rel="noopener noreferrer">下载 DAVx⁵</a></p>`;
     if (fresh?.kind === "dav") {
       const apple = platform !== "android";
       const scheme = fresh.server.startsWith("https:") ? "caldavs:" : "caldav:";
       const deep = scheme + "//" + encodeURIComponent(fresh.username) + "@" + fresh.server.split("//")[1];
+      let launch = "";
+      if (apple) launch = `<a class="btn primary" href="${esc(fresh.profile)}">下载日历描述文件</a>`;
+      else if (/Android/i.test(navigator.userAgent)) launch = `<a class="btn primary" href="${esc(deep)}">打开已安装的 DAVx⁵</a>`;
       body = `<div class="phone-setup">${field("password","专用密码",fresh.password)}
-        <a class="btn primary" href="${esc(apple ? fresh.profile : deep)}">${apple ? "下载日历描述文件" : "用 DAVx⁵ 打开"}</a>
-        ${apple ? "" : "<p>在 DAVx⁵ 中填入完整服务器地址、用户名和专用密码，再勾选「牛马作业」同步。使用上面的按钮可自动填入地址和用户名。</p>"}
+        ${apple ? launch : `${androidHelp}${launch}<p>请在安卓手机上操作。如按钮没有打开应用，可直接在 DAVx⁵ 点「＋」，选择「使用网址和用户名登录」，填入下方服务器、用户名和上面的专用密码，再勾选「牛马作业」。</p>`}
         <details data-phone-fold="manual" ${apple ? "" : "open"}><summary>手动填写服务器和用户名</summary>
         ${field("server","服务器",fresh.server)}${field("username","用户名",fresh.username)}</details>
         <p class="status-note">密码仅在此处显示一次。设置失败时可继续使用这些信息。</p>
@@ -59,7 +62,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     }
     const setup = appleNeedsHttps()
       ? '<p class="status-note">Apple 日历需要 HTTPS 才会发送登录凭据。请从本站的 HTTPS 地址设置双向连接。当前可以下载 .ics 导入。</p>'
-      : `<p class="phone-instruction">${steps()}</p>${body}${feedback("dav")}`;
+      : `<p class="phone-instruction">${steps()}</p>${body}${platform === "android" && fresh?.kind !== "dav" ? androidHelp : ""}${feedback("dav")}`;
     const choices = fresh?.kind === "dav" ? "" :
       deletionOptions("phone-create-deletion", syncDeletions, !state?.secure || appleNeedsHttps());
     return `<section class="phone-section"><h3>双向连接</h3><p>本站改期会同步到日历。在日历里移动作业的开始时间，也会更新本站截止时间。</p>
@@ -81,7 +84,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     }
     return `<details data-phone-fold="alternatives" class="phone-disclosure"><summary>只读订阅或一次导入</summary>
       <p>没有 CalDAV 入口时，可订阅本站更新。手机端修改不会回写，刷新间隔由日历应用决定。</p>${feed}${feedback("feed")}
-      <div class="phone-download"><a class="btn" href="${esc(owned(base + "/export.ics"))}" download="assignments.ics">下载 .ics 文件</a><small>仅导入当前作业。部分客户端重复导入会产生副本。</small></div></details>`;
+      <div class="phone-download"><a class="btn" href="${esc(owned(base + "/export.ics"))}" download="assignments.ics">下载 .ics 文件</a><small>仅导入当前作业。可导入到一个单独的日历，以后需要时可整组移除。重复导入有时会产生副本。</small></div></details>`;
   }
   function connections() {
     if (!state?.connections.length) return "";
@@ -90,16 +93,18 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         const attrs = `data-key="${esc(key.id)}"`;
         const isDav = key.kind === "dav";
         const editing = editingDeletion === key.id;
+        const confirming = confirm === key.id;
+        const removalNote = `phone-remove-${esc(key.id)}`;
         const label = key.syncDeletions ? "日历删除会移到站内回收站" : "日历删除时保留站内作业";
         return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${isDav ? `<small>${label}</small>` : ""}</div>
-          <div class="phone-key-actions">${confirm === key.id ?
-            button("remove","确认撤销","",attrs) + button("cancel","取消","quiet",attrs) :
+          <div class="phone-key-actions">${confirming ?
+            button("remove","确认撤销","",`${attrs} aria-describedby="${removalNote}"`) + button("cancel","取消","quiet",attrs) :
             (isDav && !editing ? button("edit-deletion","更改删除行为","quiet",attrs + (state.secure ? "" : " disabled")) : "") + button("confirm","撤销","quiet",attrs)}</div>
+          ${confirming ? `<p class="status-note phone-key-confirm" id="${removalNote}">撤销后会停止同步。要清掉设备上已经同步的作业，请在日历 App 里移除${isDav ? "此处添加的 CalDAV 账号" : "「牛马作业」订阅"}。</p>` : ""}
           ${editing ? `<div class="phone-key-deletion">${deletionOptions("phone-edit-deletion", editedSyncDeletions, !state.secure, "此连接的删除行为")}
             ${button("save-deletion","保存删除设置","primary",attrs)}${button("cancel-deletion","取消","quiet",attrs)}</div>` : ""}
           ${feedback(key.id)}</div>`;
-      }).join("")}
-      ${confirm ? '<p class="status-note">此连接将停止同步。设备上已下载的作业可能仍然可见。</p>' : ""}</section>`;
+      }).join("")}</section>`;
   }
   function handoff() {
     if (qr) {

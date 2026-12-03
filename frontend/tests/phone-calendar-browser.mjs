@@ -21,7 +21,10 @@ async function main() {
   const mobile = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
     userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
     ignoreHTTPSErrors:process.env.NIUMA_PHONE_TEST_TLS==="1"});
-  const page = await desktop.newPage(), phone = await mobile.newPage();
+  const androidContext = await browser.newContext({viewport:{width:412,height:915},isMobile:true,hasTouch:true,
+    userAgent:"Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36",
+    ignoreHTTPSErrors:process.env.NIUMA_PHONE_TEST_TLS==="1"});
+  const page = await desktop.newPage(), phone = await mobile.newPage(), android = await androidContext.newPage();
   const by = (p, name) => p.getByRole("button",{name,exact:true});
   async function login(p, handoff=false) {
     await p.goto(origin+(handoff ? "/?phoneCalendar=1" : "/"));
@@ -97,7 +100,12 @@ async function main() {
       await expect.poll(()=>page.locator("[data-phone-qr]").evaluate(c=>c.getContext("2d").getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3 && v>0))).toBe(true);
       await shot(page,"phone-calendar-qr");
     }
+    const androidDownload = p => p.getByRole("link",{name:"下载 DAVx⁵",exact:true});
+    const androidLaunch = p => p.getByRole("link",{name:"打开已安装的 DAVx⁵",exact:true});
+    await expect(androidDownload(page)).toHaveAttribute("href","https://www.davx5.com/download");
     await by(page,"生成日历专用密码").click();
+    await expect(androidDownload(page)).toBeVisible();
+    await expect(androidLaunch(page)).toHaveCount(0);
     const input=field=>page.locator(`[data-phone-value="${field}"]`).inputValue();
     const server=await input("server"), username=await input("username"), password=await input("password");
     assert.equal(new URL(server).origin, source.origin);
@@ -162,6 +170,18 @@ async function main() {
     assert.ok(restoredFile, "restored assignment is visible again in the synced device calendar");
     assert.match(await fs.readFile(restoredFile,"utf8"),/DTSTART:20270123T151500Z/);
 
+    await login(android,true);
+    await expect(androidDownload(android)).toBeVisible();
+    await by(android,"生成日历专用密码").click();
+    await expect(androidLaunch(android)).toHaveAttribute("href",source.protocol === "https:" ? /^caldavs:\/\// : /^caldav:\/\//);
+    await expect(android.getByText(/使用网址和用户名登录/)).toBeVisible();
+    const androidUser=await android.locator('[data-phone-value="username"]').inputValue();
+    const androidRow=android.locator(".phone-key").filter({hasText:androidUser.slice(-4)});
+    await by(androidRow,"撤销").click();
+    await expect(androidRow.getByText(/移除此处添加的 CalDAV 账号/)).toBeVisible();
+    await by(androidRow,"确认撤销").click();
+    await expect(androidRow).toHaveCount(0);
+
     await login(phone,true);
     await expect(by(phone,"iPhone / iPad")).toHaveAttribute("aria-pressed","true");
     await shot(phone,"phone-calendar-mobile");
@@ -194,11 +214,13 @@ async function main() {
     assert.equal(feed.status(),200);
     assert.match(feed.headers()["content-type"],/^text\/calendar/);
     assert.ok((await feed.text()).includes(title));
+    await expect(phone.getByText(/导入到一个单独的日历/)).toBeVisible();
     const snapshot=phone.waitForEvent("download");
     await phone.getByRole("link",{name:"下载 .ics 文件"}).click();
     assert.ok((await fs.readFile(await (await snapshot).path(),"utf8")).includes(title));
     const feedRow=phone.locator(".phone-key").filter({hasText:"只读订阅"}).first();
     await by(feedRow,"撤销").click();
+    await expect(feedRow.getByText(/移除「牛马作业」订阅/)).toBeVisible();
     await by(feedRow,"确认撤销").click();
     await expect.poll(async()=>(await phone.request.get(url)).status()).toBe(404);
     await by(phone,"关闭").click();
