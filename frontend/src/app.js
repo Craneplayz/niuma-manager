@@ -53,6 +53,7 @@ import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
 import { createAccountUI } from "./account-ui.js";
+import { mountFocusTimer } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
@@ -674,7 +675,7 @@ function render() {
     start = focus?.selectionStart,
     end = focus?.selectionEnd;
   const epoch = accountVersion();
-  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""} ${ui.mobileMenu ? "menu-open" : ""}">${sidebar()}<button type="button" class="sidebar-scrim" data-action="sidebar-toggle" aria-label="关闭侧栏" tabindex="-1"></button><main id="main" ${ui.mobileMenu ? "inert" : ""}><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${loading ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>` : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>` : tasksPage()}</div></main></div>`, { reset: renderedAccount !== epoch });
+  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""} ${ui.mobileMenu ? "menu-open" : ""}">${sidebar()}<button type="button" class="sidebar-scrim" data-action="sidebar-toggle" aria-label="关闭侧栏" tabindex="-1"></button><main id="main" ${ui.mobileMenu ? "inert" : ""}><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${loading ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>` : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>` : tasksPage()}</div>${demo ? "" : `<button type="button" id="focus-launcher" class="focus-launcher" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog">${icon("clock")}<span aria-hidden="true">专注计时</span></button>`}</main></div>`, { reset: renderedAccount !== epoch });
   renderedAccount = epoch;
   if (!focusId) restoreFocus(token);
   if (focusId) {
@@ -887,6 +888,28 @@ async function toggleTask(id) {
   const previous = { status: task.status, completedAt: task.completedAt || "" };
   const next = { status: task.status === "done" ? "todo" : "done", completedAt: task.status === "done" ? "" : todayKey() };
   await saveStatus(id, next, previous);
+}
+async function completeFocusTask(id) {
+  const epoch = accountVersion();
+  const latest = await refreshStore();
+  if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
+  state = latest;
+  const task = state.tasks.find(item => item.id === id && !isNotice(item));
+  if (!task) throw new Error("关联任务已不可用，请重新读取");
+  if (task.status === "done") {
+    render();
+    return;
+  }
+  if (!canChangeTask(id)) throw new Error("请先处理待保存的任务，再完成此任务");
+  const expected = { status: task.status, completedAt: task.completedAt || "" };
+  busyTasks.add(id);
+  try {
+    await setStoredTaskStatus(id, { status: "done", completedAt: todayKey() }, expected);
+    if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
+  } finally {
+    if (epoch === accountVersion()) state = readProjectedStore();
+    finishTask(id, epoch, true);
+  }
 }
 async function saveStatus(id, next, expected) {
   if (!canChangeTask(id)) throw new Error("请等待当前任务保存，或先处理保存错误");
@@ -1195,6 +1218,12 @@ const actions = {
     renderResults();
   },
   "dialog-close": closeDialog,
+  "open-focus": () => {
+    if (loading || session.changing || !requireAccount()) return;
+    document.querySelector("#focus-launcher").focus({ preventScroll: true });
+    openDialog(`<header class="dialog-header"><h2 id="dialog-heading">专注计时</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭专注计时">${icon("close")}</button></header><div id="focus-timer"></div>`);
+    return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask);
+  },
   "open-study-availability": () => {
     if (!session.user || session.changing) return;
     openDialog(`<header class="dialog-header"><h2>学习时间</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭学习时间">${icon("close")}</button></header>${studyAvailabilityForm()}`);
