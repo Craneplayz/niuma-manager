@@ -216,6 +216,12 @@ def has_unapplied_auto_tasks(db, uid, request, demo=False):
                for row in db.execute('SELECT candidate FROM recognition_candidates WHERE user_id=? AND request_id=? AND state="pending" AND version=1',
                                      (uid,request['request_id'])))
 
+def require_unarchived_import(db, uid, request_id, ApiError):
+    if db.execute('SELECT 1 FROM recognition_import_records WHERE user_id=? AND request_id=? AND archived=1',
+                  (uid,request_id)).fetchone():
+        raise ApiError(409,'该导入已归档')
+
+
 def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before_save=None, on_admitted=None):
     """Share validation, idempotency and candidate persistence with durable text jobs."""
     previous=None
@@ -226,6 +232,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
     try: validate_request(request)
     except (ValueError,TypeError,KeyError): raise ApiError(400,'识别请求不符合 v0.2 契约')
     def unmanaged_guard():
+        if retry: require_unarchived_import(db,uid,request['request_id'],ApiError)
         if before_save is None and db.execute("SELECT name FROM sqlite_master WHERE name='text_import_jobs'").fetchone():
             if db.execute('SELECT 1 FROM text_import_jobs WHERE user_id=? AND request_id=?',(uid,request['request_id'])).fetchone():
                 raise ApiError(409,'此文本导入由后台处理，请通过导入记录查看或重试')
@@ -371,7 +378,9 @@ def route(handler,db,uid,path,body,ApiError):
         handler.reply(200,batches(db,uid));return True
     if path in ['/api/recognition/batches','/api/recognition/retry'] and handler.command=='POST' and body.get('contract_version')=='teaching-run/0.1':
         import teaching
-        teaching.run(db,uid,body,path.endswith('/retry'),ApiError)
+        retry = path.endswith('/retry')
+        def guard(conn): require_unarchived_import(conn,uid,body['request_id'],ApiError)
+        teaching.run(db,uid,body,retry,ApiError,guard=guard if retry else None)
         handler.reply(200,batches(db,uid));return True
     if path in ['/api/recognition/batches','/api/recognition/retry','/api/recognition/demo'] and handler.command=='POST':
         demo=path.endswith('/demo')

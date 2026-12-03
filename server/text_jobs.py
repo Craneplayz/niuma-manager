@@ -217,9 +217,7 @@ def route(handler, db, uid, path, body, ApiError, database):
             if action == 'stop' and row['state'] in ACTIVE:
                 db.execute("UPDATE text_import_jobs SET state='stopped',error=NULL,updated_at=? WHERE user_id=? AND request_id=?", (stamp(),uid,rid))
             elif action == 'retry' and row['state'] in ('failed','partial_success','stopped','interrupted'):
-                if db.execute('SELECT 1 FROM recognition_import_records WHERE user_id=? AND request_id=? AND archived=1',
-                              (uid,rid)).fetchone():
-                    raise ApiError(409,'该导入已归档')
+                recognition.require_unarchived_import(db,uid,rid,ApiError)
                 capacity(db,uid,ApiError)
                 db.execute("UPDATE text_import_jobs SET state='queued',attempt=attempt+1,error=NULL,updated_at=? WHERE user_id=? AND request_id=?", (stamp(),uid,rid))
                 launch_row = find(db,uid,rid,ApiError)
