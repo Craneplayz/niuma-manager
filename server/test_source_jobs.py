@@ -22,6 +22,44 @@ from contracts.source_sync import check
 
 
 class SourceJobsTests(unittest.TestCase):
+    def test_record_progress_survives_read_checkpoint_and_restart_without_double_counting(self):
+        requests, _ = example(('explicit-complete', 'explicit-complete'))
+        records = [jobs.record(dict(request_id=f'progress:{i}', records=[entry['record']]))
+                   for i,entry in enumerate(requests['records'])]
+        body = dict(contract_version='source-sync/0.1',sources=['teaching_web'],consent=True,operation_id='progress')
+        with app.connection() as db:
+            run = jobs.start(db,self.uid,body,app.ApiError,records=records)
+            jobs.save(db,run,'recognizing')
+            revision = run['revision']
+            rid = run['run_id']
+            first = jobs.read_record(db,self.uid,rid,'progress:0',app.ApiError,seed=True)
+            jobs.save_record(db,self.uid,rid,first,dict(first,state='running'))
+            self.assertEqual(jobs.operation(db,self.uid,body,None,app.ApiError)['counts']['running'],1)
+
+        self.assertEqual(self.call('/sources/sync-runs')[1]['runs'][0]['counts']['running'],1)
+        detail = self.call('/sources/sync-runs/'+rid)[1]
+        self.assertEqual((detail['revision'],detail['records'][0]['state']),(revision+1,'running'))
+        with app.connection() as db:
+            old = jobs.read_record(db,self.uid,rid,'progress:0',app.ApiError)
+            jobs.save_record(db,self.uid,rid,old,dict(old,state='failed',seconds=0.1,
+                             error=jobs.error('recognition_failed','synthetic failure',True)))
+            checkpoint = jobs.get(db,self.uid,rid,app.ApiError)
+            self.assertEqual(checkpoint['revision'],revision+2)
+            jobs.save(db,checkpoint,'queued')
+            old = jobs.read_record(db,self.uid,rid,'progress:1',app.ApiError)
+            jobs.save_record(db,self.uid,rid,old,dict(old,state='running'))
+            def metrics():
+                return db.execute("SELECT coalesce(sum(quantity),0) FROM usage_events WHERE event='recognition'").fetchone()[0]
+            before = metrics()
+            jobs.initialize(db,recover=True)
+            self.assertEqual(metrics(),before)
+            self.assertFalse(db.execute('SELECT 1 FROM source_sync_record_progress WHERE run_id=?',(rid,)).fetchone())
+
+        terminal = self.call('/sources/sync-runs/'+rid)[1]
+        self.assertEqual(terminal['state'],'interrupted')
+        self.assertEqual([r['state'] for r in terminal['records']],['failed','interrupted'])
+        self.assertEqual(terminal['revision'],revision+5)
+
     def test_full_queue_fair_yield_finishes_all_eight_records_without_recrawling(self):
         request,drafts=example(('explicit-complete',)*8);self.drafts.update(drafts)
         queue=jobs.ModelQueue(limit=4,pending=20,wait=60,name='sync_queue')

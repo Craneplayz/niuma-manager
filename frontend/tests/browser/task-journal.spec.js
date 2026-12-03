@@ -65,6 +65,8 @@ test.afterAll(async () => {
   if (folder) await rm(folder, { recursive: true, force: true });
 });
 test.beforeEach(async ({ request }) => { expect((await request.post(api+'/__test/reset')).ok()).toBeTruthy(); });
+// Fault injection must follow both legacy whole-list and current delta writes.
+const taskWriteRoute = /\/api\/(?:data\/tasks|tasks\/delta)$/;
 const row = (page, id) => page.locator(`[data-task-id="${id}"]`);
 async function open(page, context, user = 'alice') {
   await context.addCookies([{name: cookie, value: user, domain: '127.0.0.1', path: '/'}]);
@@ -86,7 +88,7 @@ async function edit(page, id, title) {
 
 test('offline edits survive a closed tab and recover without overwriting newer unrelated metadata', async ({page,context}) => {
   await open(page,context);
-  await page.route('**/api/data/tasks', route => route.abort('internetdisconnected'));
+  await page.route(taskWriteRoute, route => route.abort('internetdisconnected'));
   await edit(page,'a','断网时已暂存');
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
   expect(await pending(page)).toHaveLength(1);
@@ -109,15 +111,15 @@ test('offline edits survive a closed tab and recover without overwriting newer u
 test('lost response after commit is reconciled on refresh with no second application or version bump', async ({page,context}) => {
   await open(page,context);
   let committed=false;
-  await page.route('**/api/data/tasks', async route => {
-    const response=await route.fetch({url:api+'/api/data/tasks'});
+  await page.route(taskWriteRoute, async route => {
+    const response=await route.fetch({url:api+new URL(route.request().url()).pathname});
     expect(response.ok()).toBeTruthy(); committed=true; await route.abort('failed');
   });
   await row(page,'a').locator('[data-task-complete]').click();
   await expect.poll(()=>committed).toBe(true);
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
   expect(await pending(page)).toHaveLength(1);
-  await page.unroute('**/api/data/tasks');
+  await page.unroute(taskWriteRoute);
   await page.reload();
   await expect.poll(async ()=>(await pending(page)).length).toBe(0);
   const saved=(await workspace(page)).tasks;
@@ -127,7 +129,7 @@ test('lost response after commit is reconciled on refresh with no second applica
 test('refresh while the first request is held restores ordered completion, edit and deletion', async ({page,context}) => {
   await open(page,context);
   let release; const gate=new Promise(resolve=>{release=resolve;});
-  await page.route('**/api/data/tasks', async route => { await gate; await route.abort().catch(()=>{}); });
+  await page.route(taskWriteRoute, async route => { await gate; await route.abort().catch(()=>{}); });
   try {
     await row(page,'a').locator('[data-task-complete]').click();
     await edit(page,'b','队列中编辑');
@@ -148,12 +150,12 @@ test('refresh while the first request is held restores ordered completion, edit 
 test('same-field multi-window conflict retains the journal until explicit discard', async ({page,context}, info) => {
   await open(page,context);
   const other=await context.newPage(); await open(other,context);
-  await page.route('**/api/data/tasks', route=>route.abort());
+  await page.route(taskWriteRoute, route=>route.abort());
   await edit(page,'a','旧窗口草稿');
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
   await edit(other,'a','其他窗口的新标题');
   await expect.poll(async ()=>(await workspace(other)).tasks.version).toBe(2);
-  await page.unroute('**/api/data/tasks'); await page.reload();
+  await page.unroute(taskWriteRoute); await page.reload();
   await expect(page.getByRole('button',{name:'重新读取',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   expect((await page.locator('.connection-alert .user-error-message').boundingBox()).width).toBeGreaterThan(160);
@@ -168,11 +170,11 @@ test('same-field multi-window conflict retains the journal until explicit discar
 
 test('an old tab cannot send its journal through a new account cookie', async ({page,context}) => {
   await open(page,context);
-  await page.route('**/api/data/tasks', route=>route.abort());
+  await page.route(taskWriteRoute, route=>route.abort());
   await edit(page,'a','仅 Alice 草稿');
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
   await context.addCookies([{name:cookie,value:'bob',domain:'127.0.0.1',path:'/'}]);
-  await page.unroute('**/api/data/tasks');
+  await page.unroute(taskWriteRoute);
   await page.getByRole('button',{name:'重试保存',exact:true}).click();
   await expect(page.locator('#toast')).toBeVisible();
   expect((await workspace(page)).tasks.value[0].title).toBe('bob a');
@@ -192,10 +194,10 @@ test('blocked local storage does not optimistically alter a task or send a PUT',
 
 test('reconnecting after recovery transport failure keeps and resumes the original operation', async ({page,context}) => {
   await open(page,context);
-  await page.route('**/api/data/tasks',route=>route.abort());
+  await page.route(taskWriteRoute,route=>route.abort());
   await edit(page,'a','重连后仍然保留');
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
-  await page.unroute('**/api/data/tasks');
+  await page.unroute(taskWriteRoute);
   await page.route('**/api/tasks/reconcile',route=>route.abort());
   await page.reload();
   await expect(page.getByRole('button',{name:'重新连接',exact:true})).toBeVisible();
@@ -231,7 +233,7 @@ test('a forced browser-process exit preserves already-staged changes in the disk
   try {
     context=await playwright.chromium.launchPersistentContext(profile,{baseURL,headless:true});
     const page=context.pages()[0]; await open(page,context);
-    await page.route('**/api/data/tasks',route=>route.abort());
+    await page.route(taskWriteRoute,route=>route.abort());
     await edit(page,'a','强制退出前已暂存');
     await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
     expect(await pending(page)).toHaveLength(1);
@@ -266,7 +268,7 @@ const legacyOperation = {
 
 test('upgrade retains unsaved legacy quick input and replays unrelated edits after checking receipts', async ({page, context}) => {
   await open(page, context);
-  await page.route('**/api/data/tasks', route => route.abort());
+  await page.route(taskWriteRoute, route => route.abort());
   await edit(page, 'a', '保留正常编辑');
   await expect(page.getByRole('button', {name: '重试保存', exact: true})).toBeVisible();
   await page.evaluate(async operation => {
@@ -277,10 +279,10 @@ test('upgrade retains unsaved legacy quick input and replays unrelated edits aft
     } });
   }, legacyOperation);
 
-  await page.unroute('**/api/data/tasks');
+  await page.unroute(taskWriteRoute);
   const writes = [];
   page.on('request', request => {
-    if (request.method() === 'PUT' && request.url().endsWith('/api/data/tasks'))
+    if (request.method() === 'PUT' && taskWriteRoute.test(request.url()))
       writes.push(request.postDataJSON().operation.id);
   });
   await page.reload();

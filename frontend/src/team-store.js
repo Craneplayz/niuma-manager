@@ -27,6 +27,7 @@ export function acceptStoredTimetable(value) {
 const clone = (value) => structuredClone(value);
 let accountEpoch = 0, editRevision = 0, retrying = null;
 let staging = Promise.resolve(), journalLoaded = null, order = 0, taskGeneration = 0;
+let taskWriteDelta = false, refreshing = null;
 const requests = new Set();
 export const accountVersion = () => accountEpoch;
 // Public HTTP origins cannot use WebCrypto; keep their writes in memory until receipt.
@@ -48,6 +49,8 @@ function resetAccount() {
   canonicalTimetable = { value: [], version: 0 };
   taskVersion = 0;
   taskGeneration = 0;
+  taskWriteDelta = false;
+  refreshing = null;
   latest = null;
   failed = false;
   pendingChanges = [];
@@ -318,6 +321,7 @@ async function loadSession(discardPending = false) {
         continue;
       }
       session.user = result.user;
+      taskWriteDelta = next.taskWriteDelta === true;
       acceptStoredTimetable(next.timetable || { value: [], version: 0 });
       if ((next.tasks?.version || 0) >= taskVersion) {
         canonicalTasks = clone(next.tasks?.value || []);
@@ -398,7 +402,16 @@ export async function refreshStore() {
   const epoch = accountEpoch;
   await flushStore();
   if (epoch !== accountEpoch) throw new Error("账号已切换");
-  return initSession();
+  const revision = editRevision;
+  if (refreshing?.epoch === epoch && refreshing.revision === revision) return clone(await refreshing.promise);
+  const request = { epoch, revision, promise: Promise.resolve().then(() => {
+    // A refresh requested after the read is sent may need newer server data.
+    if (refreshing === request) refreshing = null;
+    if (epoch !== accountEpoch) throw new Error("账号已切换");
+    return initSession();
+  }) };
+  refreshing = request;
+  return clone(await request.promise);
 }
 export async function reloadStore() {
   if (session.changing) throw new Error("正在切换账号，请稍后重新读取");
@@ -513,7 +526,7 @@ function enqueueChange(change) {
           reviewBody(operation), 'POST')
         : bulk ? api('/api/tasks/bulk', { version: taskVersion, operation: operationIdentity(operation) },
           'POST', { headers: { Prefer: 'return=minimal' } })
-        : api('/api/data/tasks', { value, version: taskVersion, operation: operationIdentity(operation) }, 'PUT'));
+        : saveTaskOperation(value, operation, epoch));
       if (epoch !== accountEpoch) throw new Error("账号已切换");
       if (result.operationId !== operation.id) throw new Error('服务器未确认操作编号，请更新服务后重试；本地操作仍保留');
       if (review) {
@@ -567,6 +580,23 @@ function enqueueChange(change) {
   queue = update.catch(() => {});
   return update;
 }
+async function saveTaskOperation(tasks, operation, epoch) {
+  const body = { version: taskVersion, operation: operationIdentity(operation) };
+  if (taskWriteDelta) {
+    const { kind, draft, id, ids } = operation.intent;
+    const affected = new Set(ids || [kind === 'save' ? draft.id : id]);
+    const changes = tasks.filter(task => affected.has(task.id));
+    try {
+      return await api('/api/tasks/delta', { ...body, changes }, 'PUT');
+    } catch (error) {
+      // An older backend can reappear while this browser still has its last workspace capabilities.
+      if (epoch !== accountEpoch || error.status !== 404) throw error;
+      taskWriteDelta = false;
+    }
+  }
+  return api('/api/data/tasks', { ...body, value: tasks }, 'PUT');
+}
+
 function operationIdentity({ id, owner, intent }) { return { id, owner, intent }; }
 function reviewBody(operation) {
   const intent = operation.intent;

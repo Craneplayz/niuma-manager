@@ -117,6 +117,7 @@ def initialize(db):
     db.executescript('''
     CREATE TABLE IF NOT EXISTS recognition_batches(user_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, demo INTEGER NOT NULL, attempt_id TEXT, PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_candidates(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,request_id TEXT NOT NULL,candidate TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',version INTEGER NOT NULL DEFAULT 1,resolution TEXT);
+    CREATE INDEX IF NOT EXISTS recognition_candidates_request_owner ON recognition_candidates(request_id,user_id);
     CREATE TABLE IF NOT EXISTS recognition_import_records(user_id TEXT NOT NULL,request_id TEXT NOT NULL,import_id TEXT NOT NULL,created_at TEXT NOT NULL,source TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_record_policies(user_id TEXT NOT NULL,request_id TEXT NOT NULL,input_id TEXT NOT NULL,policy TEXT,PRIMARY KEY(user_id,request_id,input_id));
     ''')
@@ -150,15 +151,17 @@ def batches(db,uid):
             sync_requests.update(item['request_id'] for item in json.loads(row['snapshot'])['records'])
         sync_requests.update(row['request_id'] for row in db.execute('''SELECT i.request_id FROM recognition_import_records i
             JOIN source_sync_runs r ON r.user_id=i.user_id AND r.run_id=i.import_id WHERE i.user_id=?''',(uid,)))
-    for row in db.execute('SELECT * FROM recognition_batches WHERE user_id=? ORDER BY rowid DESC',(uid,)):
-        metadata=db.execute('SELECT * FROM recognition_import_records WHERE user_id=? AND request_id=?',(uid,row['request_id'])).fetchone()
-        if metadata and metadata['archived']: continue
+    for row in db.execute('''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
+            m.import_id,m.created_at,m.source AS import_source
+        FROM recognition_batches b LEFT JOIN recognition_import_records m USING(user_id,request_id)
+        WHERE b.user_id=? AND coalesce(m.archived,0)=0 ORDER BY b.rowid DESC''',(uid,)):
         items=[dict(id=c['id'],candidate=json.loads(c['candidate']),state=c['state'],version=c['version'],
                     autoApplied=was_auto_applied(c['resolution']))
-               for c in db.execute('SELECT * FROM recognition_candidates WHERE user_id=? AND request_id=?',(uid,row['request_id']))]
+               for c in db.execute('SELECT * FROM recognition_candidates WHERE user_id=? AND request_id=? ORDER BY rowid',(uid,row['request_id']))]
         request, output = json.loads(row['request']), json.loads(row['result'])
         if request.get('contract_version')=='0.4':
             import teaching
+            model_classified = output.get('classification_mode') == teaching.CLASSIFICATION_MODE
             output = teaching.submission.project_result(db,uid,row['request_id'],teaching.result_view(request,output))
             output['errors'] = [teaching.diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
             cards = {c['candidate_id']: c for c in output['tasks']}
@@ -170,14 +173,14 @@ def batches(db,uid):
                 # preserving storage IDs, review state and user resolutions.
                 # Stored cards also carry user-decision guards from reprocessing.
                 card=dict(cards.get(item['candidate']['candidate_id'],item['candidate']))
-                if json.loads(row['result']).get('classification_mode')==teaching.CLASSIFICATION_MODE:
+                if model_classified:
                     for field in ('notice_type','needs_review','review_reasons'):
                         card[field]=item['candidate'][field]
                 item['candidate'] = teaching.submission.decorate(db,uid,row['request_id'],card)
             request = teaching.request_view(request)
         elif request.get('contract_version') == '0.2':
             output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
-        result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=metadata['import_id'] if metadata else row['request_id'],importedAt=metadata['created_at'] if metadata else None,importSource=metadata['source'] if metadata else None,sourceSyncManaged=row['request_id'] in sync_requests))
+        result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=row['import_id'] if row['import_id'] is not None else row['request_id'],importedAt=row['created_at'],importSource=row['import_source'],sourceSyncManaged=row['request_id'] in sync_requests))
     return result
 
 def due(value):

@@ -446,6 +446,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,{})
             if path=='/api/tasks/reconcile' and self.command=='POST':
                 return task_operations.reconcile(self,db,uid,body,ApiError)
+            if path=='/api/tasks/delta' and self.command=='PUT':
+                current, updated, previous = task_operations.prepare_delta(db,uid,body,ApiError)
+                operation = body['operation']
+                if updated is None:
+                    return self.reply(200,dict(current,replayed=True,operationId=operation['id']))
+                version = current['version'] + 1
+                submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
+                task_operations.write_tasks(db,uid,updated,version)
+                task_operations.record(db,uid,operation,version,ApiError)
+                usage.workspace_changes(db,uid,previous,body['changes'])
+                return self.reply(200,dict(version=version,operationId=operation['id']))
             if path=='/api/tasks/bulk' and self.command=='POST':
                 result=task_bulk.apply(db,uid,body,ApiError,
                                        include_history=self.headers.get('Prefer') != 'return=minimal')
@@ -455,6 +466,7 @@ class Handler(BaseHTTPRequestHandler):
                 snapshot={r['name']:dict(value=json.loads(r['value']),version=r['version']) for r in rows}
                 snapshot['taskWriteGeneration']=task_operations.generation(db,uid)
                 snapshot['taskWriteOwner']=uid
+                snapshot['taskWriteDelta']=True
                 return self.reply(200,snapshot)
             if path=='/api/data/tasks' and self.command=='DELETE':
                 ids=body.get('ids')
@@ -504,13 +516,7 @@ class Handler(BaseHTTPRequestHandler):
                     if value['taskId']:
                         taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                         if not any(t['id']==value['taskId'] for t in json.loads(taskrow['value'] if taskrow else '[]')): raise ApiError(400,'关联任务不存在或不属于当前账号')
-                if name=='tasks':
-                    ids=[]
-                    for task in value:
-                        if not isinstance(task,dict) or not isinstance(task.get('id'),str) or not isinstance(task.get('title'),str) or not isinstance(task.get('plans'),list) or not isinstance(task.get('subtasks'),list): raise ApiError(400,'任务格式不正确')
-                        if task.get('content_type','task') not in ('task','notice'): raise ApiError(400,'内容类型必须是任务或通知')
-                        ids.append(task['id'])
-                    if len(ids)!=len(set(ids)): raise ApiError(400,'任务编号重复')
+                if name=='tasks': task_operations.validate_task_rows(value,ApiError)
                 if name=='feedback':
                     taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     completed={t['id'] for t in json.loads(taskrow['value'] if taskrow else '[]') if t['status']=='completed'}
@@ -538,8 +544,10 @@ class Handler(BaseHTTPRequestHandler):
                 if name=='tasks':
                     old=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     self.usage_tasks=json.loads(old['value']) if old else []
-                    submission_runtime.manual_task_write(db,uid,value)
-                db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,name,json.dumps(value),version+1))
+                    submission_runtime.manual_task_write(db,uid,value,previous=self.usage_tasks)
+                    task_operations.write_tasks(db,uid,value,version+1)
+                else:
+                    db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,name,json.dumps(value),version+1))
                 if operation is not None: task_operations.record(db,uid,operation,version+1,ApiError)
                 return self.reply(200,dict(version=version+1,**({'operationId':operation['id']} if operation is not None else {})))
             if path=='/api/planning/proposals' and self.command=='POST':
