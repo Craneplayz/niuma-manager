@@ -726,10 +726,10 @@ test('a delayed file-job refresh cannot resurrect an ignored candidate',async t=
  assert.match(ui.render(),/data-import-reopen="candidate-A"/);
 });
 
-test('removed submission directory has no entry or background reads',async t=>{
+test('submission directory is available without background reads before it opens',async t=>{
  const f=fixture();await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await ui.click({dataset:{importSource:'teaching'}});await new Promise(resolve=>setImmediate(resolve));
- assert.doesNotMatch(ui.render(),/作业与提交状态|data-submission-/);
+ assert.match(ui.render(),/data-import-action="submissions">作业与提交状态/);
  assert.equal(f.calls.filter(call=>call.path.startsWith('/api/sources/submissions')).length,0);
 });
 
