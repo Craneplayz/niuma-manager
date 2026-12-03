@@ -89,23 +89,11 @@ async function main() {
     await expect(by(page,"安卓")).toBeFocused();
     const deletion = page.getByRole("group",{name:"从设备日历删除作业时"});
     await expect(deletion.getByRole("radio",{name:/保留站内作业/})).toBeChecked();
+    await expect(by(page,"手机扫码设置")).toHaveCount(0);
+    await expect(page.locator("[data-phone-qr]")).toHaveCount(0);
+    await expect(page.getByText(/当前是本机预览/)).toHaveCount(loopback ? 1 : 0);
     await shot(page,"phone-calendar-desktop");
-    if (loopback) {
-      await expect(page.getByText(/当前是本机预览/)).toBeVisible();
-      await expect(by(page,"手机扫码设置")).toHaveCount(0);
-    } else {
-      await expect(page.getByText(/当前是本机预览/)).toHaveCount(0);
-      await by(page,"手机扫码设置").click();
-      await expect(page.locator("[data-phone-qr]")).toBeVisible();
-      await expect.poll(()=>page.locator("[data-phone-qr]").evaluate(c=>c.getContext("2d").getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3 && v>0))).toBe(true);
-      await shot(page,"phone-calendar-qr");
-    }
-    const androidDownload = p => p.getByRole("link",{name:"下载 DAVx⁵",exact:true});
-    const androidLaunch = p => p.getByRole("link",{name:"打开已安装的 DAVx⁵",exact:true});
-    await expect(androidDownload(page)).toHaveAttribute("href","https://www.davx5.com/download");
     await by(page,"生成日历专用密码").click();
-    await expect(androidDownload(page)).toBeVisible();
-    await expect(androidLaunch(page)).toHaveCount(0);
     const input=field=>page.locator(`[data-phone-value="${field}"]`).inputValue();
     const server=await input("server"), username=await input("username"), password=await input("password");
     assert.equal(new URL(server).origin, source.origin);
@@ -171,10 +159,14 @@ async function main() {
     assert.match(await fs.readFile(restoredFile,"utf8"),/DTSTART:20270123T151500Z/);
 
     await login(android,true);
-    await expect(androidDownload(android)).toBeVisible();
+    await expect(android.getByRole("heading",{name:"手机日历",exact:true})).toBeVisible();
+    await expect(by(android,"手机扫码设置")).toHaveCount(0);
+    await expect(android.getByText(/改期回写需要系统日历支持编辑外部日历/)).toBeVisible();
     await by(android,"生成日历专用密码").click();
-    await expect(androidLaunch(android)).toHaveAttribute("href",source.protocol === "https:" ? /^caldavs:\/\// : /^caldav:\/\//);
-    await expect(android.getByText(/使用网址和用户名登录/)).toBeVisible();
+    for (const name of ["复制服务器", "复制用户名", "复制专用密码"]) {
+      await expect(by(android,name)).toBeVisible();
+    }
+    await expect(android.locator('a[href^="caldav:"], a[href^="caldavs:"]')).toHaveCount(0);
     const androidUser=await android.locator('[data-phone-value="username"]').inputValue();
     const androidRow=android.locator(".phone-key").filter({hasText:androidUser.slice(-4)});
     await by(androidRow,"撤销").click();
