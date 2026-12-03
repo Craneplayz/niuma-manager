@@ -19,7 +19,7 @@ import app, json, public_sources, time
 from pathlib import Path
 from auth_test_support import seed_legacy_account
 app.initialize(recover=False)
-for name in ('owner','other'):
+for name in ('owner','other','poll'):
     seed_legacy_account(app.DB, dict(email=name+'@public.test', name=name, password='Synthetic-public-2026!'))
 capture=json.loads(Path('contracts/examples/public-import-v01.json').read_text())['capture']
 capture['pages_failed']=1
@@ -139,4 +139,65 @@ test("public activities preview, reload and import selected notices without dead
   await page.goto("/?page=import&importSource=public");
   await expect(start).toBeEnabled();
   await expect(row).toHaveCount(0);
+});
+
+
+test("historical notices can be imported while status is pending and after running returns", async ({ page }) => {
+  test.setTimeout(90000);
+  await passToAPI(page);
+  await page.goto("/");
+  await startAccount(page, "poll");
+  await page.goto("/?page=import&importSource=public");
+  const panel = page.locator(".public-sources");
+  const start = panel.getByRole("button", { name: "获取近期活动" });
+  await expect(start).toBeEnabled();
+  await start.click();
+  const history = panel.locator("article").last();
+  await expect(history.getByRole("heading")).toContainText("采集完成", { timeout: 12000 });
+  const historyId = await history.getAttribute("data-public-run");
+  const historical = panel.locator(`[data-public-run="${historyId}"]`);
+  const choice = historical.getByRole("checkbox", { name: "合成公开讲座" });
+  const add = historical.getByRole("button", { name: "加入所选活动" });
+
+  let release, entered;
+  const gate = new Promise(resolve => { release = resolve; });
+  const pending = new Promise(resolve => { entered = resolve; });
+  let statusReads = 0, listReads = 0;
+  page.on("request", request => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === "/api/sources/public/runs") listReads++;
+  });
+  await page.route("**/api/sources/public/runs/*/status", async route => {
+    statusReads++;
+    if (statusReads > 1) return route.fallback();
+    // Read the real local receipt, then control when the browser receives it.
+    const response = await route.fetch({ url: backend + new URL(route.request().url()).pathname });
+    const status = await response.json();
+    expect(status.state).toBe("running");
+    entered();
+    await gate;
+    await route.fulfill({ response, json: status });
+  });
+  await start.click();
+  await pending;
+  await choice.check();
+  await expect(add).toBeEnabled();
+  // Foreground refresh cannot open a second read while status is held.
+  await panel.getByRole("button", { name: "刷新采集进度" }).click();
+  expect(listReads).toBe(0);
+  expect(statusReads).toBe(1);
+  await add.click();
+  await expect(panel.getByRole("status")).toHaveText("已加入 1 条通知，0 条此前已加入。");
+  await choice.check();
+  await expect(add).toBeEnabled();
+  const received = page.waitForResponse(response => /\/status$/.test(new URL(response.url()).pathname));
+  release();
+  await received;
+  await expect(add).toBeEnabled();
+  expect(listReads).toBe(0);
+  await add.click();
+  await expect(panel.getByRole("status")).toHaveText("已加入 0 条通知，1 条此前已加入。");
+  await expect(panel.locator("article").filter({ hasText: "采集中" })).toHaveCount(0, { timeout: 12000 });
+  await expect(panel.locator("article")).toHaveCount(2);
+  expect(listReads).toBe(1);
+  expect((await request(page, "workspace")).value.tasks.value.filter(item => item.content_type === "notice")).toHaveLength(1);
 });
