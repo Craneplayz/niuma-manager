@@ -11,7 +11,7 @@ import re
 import secrets
 import time
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -22,6 +22,8 @@ from icalendar.parser.ical.component import ComponentIcalParser
 BASE = '/api/phone-calendar'
 DAV = '/api/caldav'
 FEED = BASE + '/feed/'
+PAIR = BASE + '/pair'
+PAIR_WINDOW = 600
 NAME = '牛马作业'
 BEIJING = ZoneInfo('Asia/Shanghai')
 
@@ -36,7 +38,7 @@ def initialize(db):
             user_id TEXT PRIMARY KEY, version INTEGER NOT NULL, epoch TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS phone_calendar_events(
             user_id TEXT NOT NULL, name TEXT NOT NULL, task_id TEXT, title TEXT, day TEXT, clock TEXT,
-            revision INTEGER NOT NULL, modified INTEGER NOT NULL, PRIMARY KEY(user_id,name));
+            revision INTEGER NOT NULL, modified INTEGER NOT NULL, ends_at TEXT, PRIMARY KEY(user_id,name));
         CREATE INDEX IF NOT EXISTS phone_calendar_changes ON phone_calendar_events(user_id,revision);
         CREATE INDEX IF NOT EXISTS phone_calendar_days ON phone_calendar_events(user_id,day) WHERE day IS NOT NULL;
     """)
@@ -47,6 +49,11 @@ def initialize(db):
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN sync_deletions INTEGER NOT NULL DEFAULT 0')
     if 'deletion_policy_version' not in columns:
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN deletion_policy_version INTEGER NOT NULL DEFAULT 0')
+    event_columns = {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_events)')}
+    if 'ends_at' not in event_columns:
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN ends_at TEXT')
+        # Old clients must fetch the revised representation, including unchanged tasks.
+        db.execute('UPDATE phone_calendar_state SET version=-1, epoch=lower(hex(randomblob(12)))')
     db.commit()
 
 
@@ -116,6 +123,50 @@ def principal_path(uid):
     return DAV + '/' + sha('principal:' + uid)[:32] + '/'
 
 
+def require_capacity(db, uid, error):
+    count = db.execute("SELECT count(*) FROM phone_calendar_keys WHERE user_id=? AND kind!='pair'", (uid,)).fetchone()[0]
+    if count >= 16:
+        raise error(409, '已达到 16 个连接，请先撤销不用的连接')
+
+
+def issue_pair(handler, db, uid, origin, body, error):
+    if body:
+        raise error(400, '二维码无需其他设置')
+    if not origin or not origin.startswith('https://'):
+        raise error(403, '请从本站 HTTPS 地址创建订阅二维码')
+    require_capacity(db, uid, error)
+    key, secret = 'nm-' + secrets.token_hex(8), secrets.token_urlsafe(32)
+    now = int(time.time())
+    db.execute("DELETE FROM phone_calendar_keys WHERE kind='pair' AND (user_id=? OR created<=?)",
+               (uid,now-PAIR_WINDOW))
+    db.execute('INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created) VALUES(?,?,?,?,?)',
+               (key,uid,'pair',sha(secret),now))
+    handler.reply(201,dict(id=key,url=origin+'/calendar-subscribe.html#'+secret,expires=now+PAIR_WINDOW))
+
+
+def claim_pair(handler, db, body, origins, error):
+    origin = public_origin(handler, origins)
+    if not origin or not origin.startswith('https://'):
+        raise error(403, '请从本站 HTTPS 地址打开订阅链接')
+    code = body.get('code')
+    if set(body) != {'code'} or not isinstance(code, str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}', code):
+        raise error(400, '订阅二维码格式无效')
+    query = """SELECT k.id,k.user_id FROM phone_calendar_keys k JOIN users u ON u.id=k.user_id
+               WHERE k.kind='pair' AND k.digest=? AND k.created>?"""
+    digest = sha(code)
+    if not db.execute(query,(digest,int(time.time())-PAIR_WINDOW)).fetchone():
+        raise error(404, '二维码已过期或已使用，请在电脑上重新生成')
+    db.execute('BEGIN IMMEDIATE')
+    now = int(time.time())
+    row = db.execute(query,(digest,now-PAIR_WINDOW)).fetchone()
+    if not row:
+        raise error(404, '二维码已过期或已使用，请在电脑上重新生成')
+    require_capacity(db,row['user_id'],error)
+    secret = secrets.token_urlsafe(32)
+    db.execute("UPDATE phone_calendar_keys SET kind='feed',digest=?,created=? WHERE id=?", (sha(secret),now,row['id']))
+    handler.reply(201,dict(url=origin+FEED+secret+'.ics'))
+
+
 def route(handler, db, uid, path, body, origins, error):
     if path != BASE and not path.startswith(BASE + '/'):
         return False
@@ -129,8 +180,10 @@ def route(handler, db, uid, path, body, origins, error):
             raise error(409, '账号已切换，请刷新页面')
     origin = public_origin(handler, origins)
     if path == BASE and handler.command == 'GET':
-        rows = db.execute('SELECT * FROM phone_calendar_keys WHERE user_id=? ORDER BY created DESC, id', (uid,))
+        rows = db.execute("SELECT * FROM phone_calendar_keys WHERE user_id=? AND kind!='pair' ORDER BY created DESC, id", (uid,))
         handler.reply(200, dict(connections=[visible_key(row) for row in rows], secure=bool(origin)))
+    elif path == PAIR and handler.command == 'POST':
+        issue_pair(handler, db, uid, origin, body, error)
     elif path == BASE and handler.command == 'POST':
         kind = body.get('kind')
         sync_deletions = body.get('syncDeletions', False)
@@ -139,8 +192,7 @@ def route(handler, db, uid, path, body, origins, error):
             raise error(400, '请选择双向连接或只读订阅')
         if not origin:
             raise error(403, '请从本站 HTTPS 地址打开手机日历设置')
-        if db.execute('SELECT count(*) FROM phone_calendar_keys WHERE user_id=?', (uid,)).fetchone()[0] >= 16:
-            raise error(409, '已达到 16 个连接，请先撤销不用的连接')
+        require_capacity(db, uid, error)
         key, secret = 'nm-' + secrets.token_hex(8), secrets.token_urlsafe(32)
         now = int(time.time())
         db.execute('''INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created,sync_deletions)
@@ -238,6 +290,26 @@ def fields(task):
     return (task['id'], task['title'], day, clock)
 
 
+def interval_end(task, day, clock):
+    source = task.get('sourceTimeRange')
+    if not isinstance(source, dict) or source.get('precision') != ('datetime' if clock else 'date'):
+        return None
+    try:
+        if clock:
+            first, last = (datetime.fromisoformat(source[key]) for key in ('start','end'))
+            if first.utcoffset() is None or last.utcoffset() is None or last <= first:
+                return None
+            current = datetime.fromisoformat(f'{day}T{clock}').replace(tzinfo=BEIJING)
+            return (current + (last - first)).isoformat()
+        first, last = (date.fromisoformat(source[key]) for key in ('start','end'))
+        if last > first:
+            # Source date ranges include their end day, while iCalendar excludes DTEND.
+            return (date.fromisoformat(day) + (last - first) + timedelta(days=1)).isoformat()
+    except (KeyError, TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
 def version(db, uid):
     row = db.execute("SELECT version FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
     return row[0] if row else 0
@@ -276,15 +348,17 @@ def refresh_locked(db, uid):
         if values is None:
             continue
         tid, title, day, clock = values
+        ends_at = interval_end(task, day, clock)
         old = active.pop(tid, None)
-        if old and not skipped_versions and (old['title'], old['day'], old['clock']) == (title, day, clock):
+        if old and not skipped_versions and (old['title'], old['day'], old['clock'], old['ends_at']) == (title, day, clock, ends_at):
             continue
         name = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, tid])))
-        db.execute('''INSERT INTO phone_calendar_events VALUES(?,?,?,?,?,?,?,?)
+        db.execute('''INSERT INTO phone_calendar_events(user_id,name,task_id,title,day,clock,revision,modified,ends_at)
+            VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT(user_id,name) DO UPDATE SET task_id=excluded.task_id,title=excluded.title,
-            day=excluded.day,clock=excluded.clock,revision=excluded.revision,modified=excluded.modified''',
-                   (uid, name, *values, current, now))
-    db.executemany('''UPDATE phone_calendar_events SET task_id=NULL,title=NULL,day=NULL,clock=NULL,
+            day=excluded.day,clock=excluded.clock,revision=excluded.revision,modified=excluded.modified,ends_at=excluded.ends_at''',
+                   (uid, name, *values, current, now, ends_at))
+    db.executemany('''UPDATE phone_calendar_events SET task_id=NULL,title=NULL,day=NULL,clock=NULL,ends_at=NULL,
                       revision=?,modified=? WHERE user_id=? AND name=?''',
                    ((current,now,uid,row['name']) for row in active.values()))
     db.execute('''INSERT INTO phone_calendar_state VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET version=excluded.version''',
@@ -298,10 +372,20 @@ def event(row):
     item.add('summary', row['title'])
     item.add('sequence', row['revision'])
     item.add('dtstamp', datetime.fromtimestamp(row['modified'], timezone.utc))
-    start = date.fromisoformat(row['day'])
+    ends_at = row['ends_at']
     if row['clock']:
         start = datetime.fromisoformat(row['day'] + 'T' + row['clock']).replace(tzinfo=BEIJING).astimezone(timezone.utc)
+        # The two timestamps display in the same minute. An explicit positive end
+        # avoids clients extending a timed task to midnight when DTEND is absent.
+        end = datetime.fromisoformat(ends_at).astimezone(timezone.utc) if ends_at else start + timedelta(seconds=1)
+    else:
+        start = date.fromisoformat(row['day'])
+        end = date.fromisoformat(ends_at) if ends_at else None
+        if end is None and start < date.max:
+            end = start + timedelta(days=1)
     item.add('dtstart', start)
+    if end is not None:
+        item.add('dtend', end)
     return item
 
 
@@ -321,7 +405,7 @@ def export(db, uid):
 
 
 def etag(row):
-    return f'"{row["name"]}-{row["revision"]}"'
+    return f'"{row["name"]}-{row["revision"]}-v2"'
 
 
 class RequestCalendarParser(ComponentIcalParser):

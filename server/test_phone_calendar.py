@@ -116,6 +116,39 @@ class PhoneCalendarTests(unittest.TestCase):
         self.json(pc.BASE+'/revoke','POST',{'id':key['id']})
         self.assertEqual(self.req(url,user=None)[0],404)
 
+    def test_read_only_pairing_expires_is_single_use_and_rejects_cross_origin(self):
+        claim = pc.PAIR + '/claim'
+        self.assertEqual(self.req(pc.PAIR,'POST',{})[0],403)
+        self.assertEqual(self.req(claim,'POST',{'code':'A'*43},None)[0],403)
+        with patch.object(pc,'public_origin',return_value='https://calendar.example.test'):
+            def issue():
+                payload = self.json(pc.PAIR,'POST',{})
+                self.check_schema('pairing',payload)
+                return payload['id'],payload['url'].split('#')[1]
+            _,expired = issue()
+            with app.connection() as db:
+                db.execute("UPDATE phone_calendar_keys SET created=created-601 WHERE kind='pair'")
+            self.assertEqual(self.req(claim,'POST',{'code':expired},None)[0],404)
+            _,replaced = issue()
+            identity,code = issue()
+            self.assertEqual(self.req(claim,'POST',{'code':replaced},None)[0],404)
+            self.assertEqual(self.req(claim,'POST',{'code':'invalid'},None)[0],400)
+            self.assertEqual(self.req(claim,'POST',{'code':code},None,{'Origin':'https://elsewhere.example'})[0],403)
+            self.assertEqual(self.json(pc.BASE)['connections'],[])
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                claims = list(pool.map(lambda _: self.req(claim,'POST',{'code':code},None),range(2)))
+            self.assertEqual(sorted(result[0] for result in claims),[201,404])
+            receipt = next(json.loads(body) for status,body,_ in claims if status==201)
+            self.check_schema('pairingReceipt',receipt)
+            path = receipt['url'].removeprefix('https://calendar.example.test')
+            self.assertEqual(len(Calendar.from_ical(self.req(path,user=None)[1]).walk('VEVENT')),2)
+            connection, = self.json(pc.BASE)['connections']
+            self.assertEqual((connection['id'],connection['kind']),(identity,'feed'))
+            self.assertEqual(self.req(path,'PUT',data=b'',user=None)[0],405)
+            self.json(pc.BASE+'/revoke','POST',{'id':identity})
+            self.assertEqual(self.req(path,user=None)[0],404)
+
     def test_real_caldav_discovery_and_changes(self):
         key,h=self.dav()
         client=caldav.DAVClient(url=key['server'],username=key['username'],password=key['password'])
@@ -151,6 +184,75 @@ class PhoneCalendarTests(unittest.TestCase):
         self.json(pc.BASE+'/revoke','POST',{'id':key['id']})
         self.assertEqual(self.req(path,user=None,headers=h)[0],401)
 
+    def test_calendar_exports_instants_all_day_and_explicit_intervals(self):
+        base = EXAMPLE['tasks'][1]
+        interval = dict(start='2026-12-01T23:00:00+08:00',end='2026-12-02T01:00:00+08:00',
+                        precision='datetime',timezone='Asia/Shanghai')
+        self.tasks = [dict(base,id='instant',title='Precise deadline',
+                           due=dict(date='2026-12-01',time='23:59',precision='datetime')),
+                      dict(base,id='day',title='Day only',due=dict(date='2026-12-01',precision='date')),
+                      dict(base,id='span',title='Explicit interval',sourceTimeRange=interval,
+                           due=dict(date='2026-12-01',time='23:00',precision='datetime'))]
+        self.write_tasks(1)
+        feed = self.issue('feed')['url'].removeprefix(self.origin)
+
+        def exported(path, user=None):
+            status, body, headers = self.req(path,user=user)
+            self.assertEqual(status,200)
+            return {str(event['SUMMARY']):event for event in Calendar.from_ical(body).walk('VEVENT')}, headers
+
+        events, _ = exported(feed)
+        self.assertEqual(exported(pc.BASE+'/export.ics', 'alice')[0], events)
+        point = events['Precise deadline']
+        start, end = point.decoded('DTSTART').astimezone(pc.BEIJING), point.decoded('DTEND').astimezone(pc.BEIJING)
+        self.assertEqual((start.isoformat(timespec='minutes'),end.isoformat(timespec='minutes')),
+                         ('2026-12-01T23:59+08:00','2026-12-01T23:59+08:00'))
+        self.assertGreater(end,start)
+        day = events['Day only']
+        self.assertEqual((day.decoded('DTSTART'),day.decoded('DTEND')), (date(2026,12,1),date(2026,12,2)))
+        span = events['Explicit interval']
+        self.assertEqual(tuple(span.decoded(field).astimezone(pc.BEIJING).isoformat() for field in ('DTSTART','DTEND')),
+                         (interval['start'],interval['end']))
+
+        _,auth = self.dav()
+        path = pc.principal_path('alice') + 'assignments/' + str(span['UID']).removesuffix('@tasks.niuma') + '.ics'
+        status, body, headers = self.req(path,user=None,headers=auth)
+        self.assertEqual(status,200)
+        dav_event = Calendar.from_ical(body).walk('VEVENT')[0]
+        self.assertEqual(dav_event,span)
+        moved = Calendar.from_ical(body)
+        shifted = moved.walk('VEVENT')[0]
+        shifted['DTSTART'].dt = datetime(2026,12,3,13,tzinfo=timezone.utc)
+        shifted['DTEND'].dt = datetime(2026,12,3,15,tzinfo=timezone.utc)
+        self.assertEqual(self.req(path,'PUT',moved.to_ical(),None,{**auth,'If-Match':headers['ETag']})[0],204)
+        saved = next(t for t in self.json('/api/workspace')['tasks']['value'] if t['id']=='span')
+        self.assertEqual(saved['sourceTimeRange'],interval)
+        self.assertEqual(saved['due'],dict(date='2026-12-03',time='21:00',precision='datetime'))
+        updated = exported(feed)[0]['Explicit interval']
+        self.assertEqual(tuple(updated.decoded(field).astimezone(pc.BEIJING).isoformat() for field in ('DTSTART','DTEND')),
+                         ('2026-12-03T21:00:00+08:00','2026-12-03T23:00:00+08:00'))
+
+    def test_existing_calendar_refreshes_event_and_feed_versions_after_time_upgrade(self):
+        _, auth = self.dav()
+        book = pc.principal_path('alice') + 'assignments/'
+        _, root, _ = self.req(book,'PROPFIND',user=None,headers=dict(auth,Depth='1'))
+        href = next(el.text for el in ET.fromstring(root).iter('{DAV:}href') if el.text.endswith('.ics'))
+        _, old_event, old_event_headers = self.req(href,user=None,headers=auth)
+        feed = self.issue('feed')['url'].removeprefix(self.origin)
+        _, _, old_feed_headers = self.req(feed,user=None)
+        with app.connection() as db:
+            db.execute('ALTER TABLE phone_calendar_events DROP COLUMN ends_at')
+            pc.initialize(db)
+        status, new_event, new_event_headers = self.req(href,user=None,headers=auth)
+        self.assertEqual(status,200)
+        self.assertEqual(Calendar.from_ical(old_event).walk('VEVENT')[0]['UID'],
+                         Calendar.from_ical(new_event).walk('VEVENT')[0]['UID'])
+        old_etag = old_event_headers['ETag'].replace('-v2"','"')
+        self.assertNotEqual(new_event_headers['ETag'],old_etag)
+        status, _, new_feed_headers = self.req(feed,user=None,headers={'If-None-Match':old_feed_headers['ETag']})
+        self.assertEqual(status,200)
+        self.assertNotEqual(new_feed_headers['ETag'],old_feed_headers['ETag'])
+
     def test_date_range_prefilter_preserves_client_zone_and_timed_boundaries(self):
         _, auth = self.dav()
         book = pc.principal_path('alice') + 'assignments/'
@@ -164,6 +266,8 @@ class PhoneCalendarTests(unittest.TestCase):
             'outside range': {'date':'2027-06-01','precision':'date'},
         }
         self.tasks = [dict(example, id=str(i), title=title, due=due) for i,(title,due) in enumerate(dates.items())]
+        self.tasks.append(dict(example,id='long',title='long all-day span',due=dict(date='2027-05-01',precision='date'),
+                               sourceTimeRange=dict(start='2027-05-01',end='2027-05-20',precision='date',timezone='Asia/Shanghai')))
         self.write_tasks(1)
         client_zone = ('BEGIN:VTIMEZONE\r\nTZID:Offset Calendar\r\nBEGIN:STANDARD\r\n'
                        'DTSTART:19700101T000000\r\nTZOFFSETFROM:-1200\r\nTZOFFSETTO:-1200\r\n'
@@ -184,8 +288,8 @@ class PhoneCalendarTests(unittest.TestCase):
             data = ET.fromstring(body).iter('{urn:ietf:params:xml:ns:caldav}calendar-data')
             return {str(Calendar.from_ical(node.text).walk('VEVENT')[0]['SUMMARY']) for node in data}
 
-        self.assertEqual(results('20270515T120000Z','20270515T123000Z'), {'client all-day','exactly starts'})
-        self.assertEqual(results('20270515T155900Z','20270515T160100Z'), {'client all-day','next Beijing day'})
+        self.assertEqual(results('20270515T120000Z','20270515T123000Z'), {'client all-day','exactly starts','long all-day span'})
+        self.assertEqual(results('20270515T155900Z','20270515T160100Z'), {'client all-day','next Beijing day','long all-day span'})
 
     def test_multiget_and_sync_scope(self):
         _,h=self.dav()

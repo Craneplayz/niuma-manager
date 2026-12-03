@@ -1,6 +1,6 @@
 # 牛马管理器前端
 
-「账号 → 手机日历」可选择安卓、iPhone / iPad 或 Mac。[桌面设置](docs/screenshots/2026-12-01-phone-calendar-desktop.png)、[手机设置](docs/screenshots/2026-12-01-phone-calendar-mobile.png)均来自隔离测试账号。
+「账号 → 手机日历」可选择安卓、iPhone / iPad 或 Mac。可从电脑生成只读订阅码，手机扫码后领取订阅地址。[桌面设置](docs/screenshots/2026-12-01-phone-calendar-desktop.png)、[手机设置](docs/screenshots/2026-12-01-phone-calendar-mobile.png)均来自隔离测试账号。
 
 当前网页围绕两件事组织：导入通知，以及查询和处理任务。全部任务标题右侧的双段开关切换清单与日历，不再单设标签栏；导入与任务共用最大宽度 1450px 的页面容器，统一移除顶部浅色辅助标注及独立占位行。桌面标题与日期位于同一行，“添加任务”在日期左侧，二者整体靠右；手机将导航、操作与日期置于首行，正式标题与视图切换置于次行。清单、日历和导入正文共用页面左右边界。临近截止与已完成固定使用清单；账号入口固定在侧栏底部。当前界面规格见 [设计说明](docs/design.md)，模块边界见 [维护指南](docs/maintenance.md)。
 
@@ -68,6 +68,7 @@ frontend/
 ├── CONTRIBUTIONS.md          历史贡献与当前设计来源
 ├── index.html                应用、通用弹窗和任务抽屉
 ├── admin.html                独立管理员入口
+├── calendar-subscribe.html   手机扫码领取只读日历订阅
 ├── favicon.svg              嵌入确认品牌图的主站与后台标签页图标
 ├── package.json / package-lock.json
 ├── playwright.config.js      隔离浏览器显示与反馈交互检查
@@ -85,6 +86,7 @@ frontend/
 │   ├── account-avatar.js     头像选图校验、圆形预览裁切与共用显示
 │   ├── account-ui.js         可选环境账号工具及登录、验证码注册、邮箱补验证、密码找回、昵称、密码及教学网连接管理入口
 │   ├── phone-calendar.js     设备交接、专用密码、订阅和撤销
+│   ├── calendar-subscribe.js  领取一次性只读订阅并交给设备日历
 │   ├── phone-calendar.css    日历连接表单、状态与窄屏布局
 │   ├── user-errors.js        共用用户报错、反馈入口和提交状态
 │   ├── error-reports-view.js 管理员错误报告列表

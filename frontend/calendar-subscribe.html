@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>订阅牛马作业</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main class="phone-calendar phone-subscribe-page">
+      <h1>订阅牛马作业</h1>
+      <p>将作业更新同步到设备日历。刷新间隔由日历 App 决定。</p>
+      <button type="button" class="btn primary" data-subscribe-claim hidden>领取订阅地址</button>
+      <section data-subscribe-options hidden>
+        <a class="btn primary" data-subscribe-open>在日历中打开</a>
+        <p>没有打开日历时，可以复制地址，在系统日历的「订阅日历」或「URL 日历」中粘贴。</p>
+        <label>订阅地址<input type="url" readonly data-subscribe-url /></label>
+        <button type="button" class="btn" data-subscribe-copy>复制订阅地址</button>
+      </section>
+      <p class="status-note" data-subscribe-status role="status"></p>
+    </main>
+    <script type="module" src="/src/calendar-subscribe.js"></script>
+  </body>
+</html>

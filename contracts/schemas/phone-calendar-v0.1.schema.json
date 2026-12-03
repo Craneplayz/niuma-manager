@@ -17,6 +17,18 @@
       "if":{"properties":{"kind":{"const":"dav"}}},
       "then":{"properties":{"syncDeletions":{"type":"boolean"}}},"unevaluatedProperties":false
     },
+    "pairing": {
+      "type":"object","required":["id","url","expires"],"additionalProperties":false,
+      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"url":{"type":"string","format":"uri"},"expires":{"type":"integer"}}
+    },
+    "pairingClaim": {
+      "type":"object","required":["code"],"additionalProperties":false,
+      "properties":{"code":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"}}
+    },
+    "pairingReceipt": {
+      "type":"object","required":["url"],"additionalProperties":false,
+      "properties":{"url":{"type":"string","format":"uri"}}
+    },
     "deletionPolicy": {
       "type":"object","required":["id","syncDeletions","expectedPolicyVersion"],"additionalProperties":false,
       "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"syncDeletions":{"type":"boolean"},"expectedPolicyVersion":{"type":"integer","minimum":0}}

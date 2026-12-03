@@ -142,8 +142,9 @@ class Assignments(caldav.Calendar):
         statement = 'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL'
         args = (self.uid,)
         if days:
-            statement += ' AND day BETWEEN ? AND ?'
-            args += days
+            first, last = days
+            statement += ' AND day <= ? AND (day >= ? OR ends_at >= ?)'
+            args += (last, first, first)
         for row in self.db.execute(statement, args):
             yield row['name'] + '.ics', Assignment(row)
 

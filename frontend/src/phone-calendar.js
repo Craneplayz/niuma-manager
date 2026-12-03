@@ -1,6 +1,6 @@
 export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const base = "/api/phone-calendar", esc = host.escapeHtml;
-  let serial = 0, state = null, fresh = null, busy = false, error = "", errorAt = "", stale = false, confirm = "", platform = "";
+  let serial = 0, state = null, fresh = null, pairing = null, busy = false, error = "", errorAt = "", stale = false, confirm = "", platform = "";
   let syncDeletions = false, editingDeletion = "", editedSyncDeletions = false;
   let deletionPolicyVersion = 0;
   const same = (attempt, epoch) => attempt === serial && epoch === accountVersion() && host.isDialogOpen("[data-phone-calendar]");
@@ -10,7 +10,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const appleNeedsHttps = () => platform !== "android" && location.protocol !== "https:";
   function reset() {
     serial++;
-    state = fresh = null;
+    state = fresh = pairing = null;
     busy = false;
     stale = false;
     confirm = error = errorAt = "";
@@ -66,6 +66,15 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       <div class="phone-platform" role="group" aria-label="选择设备">${tabs}</div>
       ${choices}${setup}</section>`;
   }
+  function subscriptionPairing() {
+    if (!state?.secure || loopback() || location.protocol !== "https:" || /Android|iPhone|iPad|iPod|HarmonyOS/i.test(navigator.userAgent)) return "";
+    if (!pairing) return button("pair", "扫码订阅");
+    const claimed = state.connections.find(key => key.id === pairing.id);
+    if (claimed) return `<p class="status-note">手机已领取订阅。${claimed.lastRead ? "日历已读取 · " + when(claimed.lastRead) : "等待日历首次读取。"}</p>${button("pair", "生成新订阅码", "quiet")}`;
+    return `<div class="phone-subscribe-code"><canvas data-phone-subscribe-code aria-label="只读日历订阅二维码"></canvas>
+      <p>用手机相机扫码，确认后打开日历。二维码 10 分钟内限用一次。</p>
+      ${button("pair", "更新订阅码", "quiet")}${!state.connections.length ? button("refresh", "查看订阅状态", "quiet") : ""}</div>`;
+  }
   function alternatives() {
     let feed = button("feed","创建只读订阅","", state?.secure ? "" : "disabled");
     if (fresh?.kind === "feed") {
@@ -81,6 +90,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     }
     return `<details data-phone-fold="alternatives" class="phone-disclosure"><summary>只读订阅或一次导入</summary>
       <p>没有 CalDAV 入口时，可订阅本站更新。手机端修改不会回写，刷新间隔由日历应用决定。</p>${feed}${feedback("feed")}
+      ${subscriptionPairing()}${feedback("pair")}
       <div class="phone-download"><a class="btn" href="${esc(owned(base + "/export.ics"))}" download="assignments.ics">下载 .ics 文件</a><small>仅导入当前作业。可导入到一个单独的日历，以后需要时可整组移除。重复导入有时会产生副本。</small></div></details>`;
   }
   function connections() {
@@ -132,7 +142,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步有截止时间的待办作业</small></div></div>
       ${loopback() ? '<p class="phone-local-note"><strong>当前是本机预览。</strong> 这里生成的连接和订阅地址只在本机可用。要连手机，请先在手机浏览器打开可访问的站点 HTTPS 地址，再到「手机日历」生成地址。直接下载 .ics 文件可转到其他设备导入。</p>' : ""}
       ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}${connectionForm()}${alternatives()}${connections()}${cleanupHelp()}
-        <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>仅发布标题和截止时间。全天作业保留日期，有时刻的作业按北京时间换算。作业完成、取消或移入回收站后，下次同步会移除。通知和无日期事项不进入日历。</p>
+        <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>发布标题和任务时间。只有日期的显示为全天，明确时段保留起止。有时刻的作业按北京时间换算。作业完成、取消或移入回收站后，下次同步会移除。通知和无日期事项不进入日历。</p>
         <p>请在本站新增或改名。日历可写回开始日期或时刻。开启删除同步后，从日历删除会将作业移到站内回收站。遇到版本冲突，请先重新同步再操作。</p></details>`
         : busy ? '<p class="status-note" role="status">正在读取日历连接…</p>' : stale ? button("reload","刷新页面") : button("refresh","重新读取")}
       <span data-phone-status class="status-note" role="status"></span></div>`);
@@ -153,6 +163,13 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       (control || panel.querySelector("h2")).focus({preventScroll:true});
     } else if (!panel.contains(document.activeElement)) {
       panel.querySelector("h2").focus({preventScroll:true});
+    }
+    const canvas = panel.querySelector("[data-phone-subscribe-code]");
+    if (canvas) {
+      const url = pairing.url;
+      import("qrcode").then(({default: QRCode}) => QRCode.toCanvas(canvas, url, {width:176, margin:4})).catch(() => {
+        if (canvas.isConnected) canvas.replaceWith("二维码未能显示，请更新订阅码或复制订阅地址。");
+      });
     }
   }
   async function perform(action, key, trigger) {
@@ -177,11 +194,15 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
             if (!updated || error) editingDeletion = "";
           }
         }
+      } else if (action === "pair") {
+        const result = await api(owned(base + "/pair"), {});
+        if (same(attempt,epoch)) pairing = result;
       } else if (action === "remove") {
         await api(owned(base + "/revoke"), {id:key});
         if (same(attempt,epoch)) {
           state.connections = state.connections.filter(item => item.id !== key);
           if (fresh?.id === key) fresh = null;
+          if (pairing?.id === key) pairing = null;
           confirm = "";
         }
       } else if (action === "save-deletion") {
@@ -203,7 +224,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     } catch (e) {
       if (same(attempt,epoch)) {
         if (e.status === 401 || e.status === 409 && e.message.includes("账号")) {
-          fresh = state = null;
+          fresh = state = pairing = null;
           stale = true;
           confirm = editingDeletion = "";
         }
@@ -217,7 +238,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           {action:"phone-copy", field:action === "dav" ? "password" : "url"} :
           action === "remove" ? {fold:"cleanup"} :
           action === "save-deletion" ? {action:"phone-edit-deletion", key} : previousFocus;
-        const showFold = action === "feed" ? "alternatives" : action === "remove" && !error ? "cleanup" : null;
+        const showFold = action === "feed" || action === "pair" ? "alternatives" : action === "remove" && !error ? "cleanup" : null;
         paint(focus, showFold);
       }
     }

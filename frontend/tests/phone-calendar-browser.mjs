@@ -59,7 +59,7 @@ async function main() {
   async function shot(p, name) {
     if (!screenshotDir) return;
     await fs.mkdir(screenshotDir,{recursive:true});
-    await expect(p.locator("#toast")).not.toHaveClass(/visible/, {timeout:8000});
+    await expect(p.locator("#toast.visible")).toHaveCount(0,{timeout:8000});
     await p.screenshot({path:path.join(screenshotDir,name+".png"),animations:"disabled"});
   }
   const config = path.join(run,"config");
@@ -119,6 +119,7 @@ async function main() {
     const item=await localEvent();
     assert.ok(item);
     assert.match(await fs.readFile(item,"utf8"),/DTSTART;VALUE=DATE:20270119/);
+    assert.match(await fs.readFile(item,"utf8"),/DTEND;VALUE=DATE:20270120/);
     await by(page,"刷新状态").click();
     await expect(syncedRow).toContainText("上次读取");
     await expect(page.getByText(/日历已读取 ·/)).toBeVisible();
@@ -129,7 +130,8 @@ async function main() {
     vdir("sync");
     let body=await fs.readFile(item,"utf8");
     assert.match(body,/DTSTART;VALUE=DATE:20270121/);
-    await fs.writeFile(item,body.replace("DTSTART;VALUE=DATE:20270121","DTSTART:20270123T151500Z"));
+    await fs.writeFile(item,body.replace("DTSTART;VALUE=DATE:20270121","DTSTART:20270123T151500Z")
+      .replace("DTEND;VALUE=DATE:20270122","DTEND:20270123T151501Z"));
     vdir("sync"); vdir("sync");
     await page.reload();
     await page.locator('[data-task-open]').filter({hasText:title}).first().click();
@@ -159,6 +161,7 @@ async function main() {
     const restoredFile=await localEvent();
     assert.ok(restoredFile, "restored assignment is visible again in the synced device calendar");
     assert.match(await fs.readFile(restoredFile,"utf8"),/DTSTART:20270123T151500Z/);
+    assert.match(await fs.readFile(restoredFile,"utf8"),/DTEND:20270123T151501Z/);
 
     await login(android,true);
     await expect(android.getByRole("heading",{name:"手机日历",exact:true})).toBeVisible();
@@ -230,6 +233,38 @@ async function main() {
     await expect(row).toHaveCount(0);
     const stale=await page.request.fetch(server,{method:"PROPFIND",headers:{Authorization:"Basic "+Buffer.from(username+":"+password).toString("base64")}});
     assert.equal(stale.status(),401);
+    if (source.protocol === "https:" && !loopback) {
+      await page.getByText("只读订阅或一次导入",{exact:true}).click();
+      const pairReply=page.waitForResponse(r=>new URL(r.url()).pathname==="/api/phone-calendar/pair");
+      await by(page,"扫码订阅").click();
+      const pair=await (await pairReply).json();
+      const canvas=page.locator("[data-phone-subscribe-code]");
+      await expect(canvas).toBeVisible();
+      await expect.poll(()=>canvas.evaluate(node=>node.getContext("2d").getImageData(88,88,1,1).data[3])).toBe(255);
+      const guest=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,ignoreHTTPSErrors:process.env.NIUMA_PHONE_TEST_TLS==="1"});
+      const pickup=await guest.newPage();
+      await pickup.goto(pair.url);
+      await expect(pickup.getByRole("heading",{name:"订阅牛马作业",exact:true})).toBeVisible();
+      assert.equal(new URL(pickup.url()).hash,"");
+      await shot(pickup,"calendar-subscribe-mobile");
+      await by(pickup,"领取订阅地址").click();
+      await expect(pickup.getByRole("link",{name:"在日历中打开",exact:true})).toHaveAttribute("href",/^webcals:/);
+      const feedUrl=await pickup.locator("[data-subscribe-url]").inputValue();
+      const read=await pickup.request.get(feedUrl);
+      assert.equal(read.status(),200);
+      assert.ok((await read.text()).includes(title));
+      const code=new URL(pair.url).hash.slice(1);
+      const replay=await pickup.request.post(source.origin+"/api/phone-calendar/pair/claim",{data:{code}});
+      assert.equal(replay.status(),404);
+      await by(page,"查看订阅状态").or(by(page,"刷新状态")).click();
+      const pairedRow=page.locator(".phone-key").filter({hasText:pair.id.slice(-4)});
+      await expect(pairedRow).toContainText("上次读取");
+      await by(pairedRow,"撤销").click();
+      await by(pairedRow,"确认撤销").click();
+      await expect(pairedRow).toHaveCount(0);
+      await expect.poll(async()=>(await pickup.request.get(feedUrl)).status()).toBe(404);
+      await guest.close();
+    }
     console.log("PASS real login, bidirectional rescheduling, opt-in vdirsyncer deletion, website restore, Apple setup, feed, export and revocation");
   } finally {
     await browser.close();

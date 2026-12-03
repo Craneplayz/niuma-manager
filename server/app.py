@@ -239,6 +239,11 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403,'不允许的请求来源')
         path=self.path.split('?')[0]
         if phone_caldav.handle(self,path,connection,allowed_origins(),ApiError): return
+        if path==phone_calendar.PAIR+'/claim':
+            length=int(self.headers.get('Content-Length','0'))
+            if self.headers.get('Transfer-Encoding') or not 0 <= length <= 512:
+                self.close_connection=True
+                raise ApiError(413,'订阅二维码请求过大')
         if path=='/api/error-reports' and int(self.headers.get('Content-Length','0'))>4096:
             self.close_connection=True
             raise ApiError(413,'问题报告过大')
@@ -393,6 +398,8 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),row['id'],time.time()+86400))
                 usage.record(db,row['id'],'register' if path.endswith('register') else 'login')
                 return self.reply(200,dict(user=public_user(db, row)),session_cookie(token,86400,administrator))
+            if path==phone_calendar.PAIR+'/claim' and self.command=='POST':
+                return phone_calendar.claim_pair(self,db,body,allowed_origins(),ApiError)
             bearer=wechat_media.bearer_user(db,self.headers) if path.startswith('/api/sources/wechat/') and self.headers.get('Authorization') else None
             if bearer:
                 uid,token,user=bearer,None,None

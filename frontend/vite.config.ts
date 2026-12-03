@@ -22,7 +22,7 @@ function calendarCors(server: ViteDevServer | PreviewServer) {
 
 export default defineConfig({
   plugins: [{ name: 'caldav-options', configureServer: calendarCors, configurePreviewServer: calendarCors }],
-  build: { rollupOptions: { input: { app: 'index.html', admin: 'admin.html' } } },
+  build: { rollupOptions: { input: { app: 'index.html', admin: 'admin.html', calendarSubscribe: 'calendar-subscribe.html' } } },
   server: {
     cors: false,
     port: Number(process.env.NIUMA_WEB_PORT || 1331),
