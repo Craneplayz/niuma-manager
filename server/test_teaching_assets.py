@@ -157,6 +157,11 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
                     self.assertEqual(saved['records'][0]['record']['references'],[])
                 status,out=self.call('/recognition/candidates/'+card['id']+'/resolve',dict(action='create',auto_apply=True,version=1))
                 self.assertEqual(status,200,out)
+                if name=='broken-docx':
+                    from server import operations
+                    with operations.connection(app.DB) as db:
+                        event=db.execute("SELECT result,code FROM events WHERE stage='attachment_read' ORDER BY id DESC LIMIT 1").fetchone()
+                    self.assertEqual(tuple(event),('failed','attachment_metadata_mismatch'))
 
     def test_bad_attachment_does_not_hide_another_readable_attachment(self):
         request,_=example();record=request['records'][0]['record']

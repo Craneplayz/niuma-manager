@@ -210,6 +210,11 @@ const host = {
   isTaskBusy: id => taskBusy(id),
   getCancelledTasks: () => demo ? [] : readCancelledTasks(),
   isDemo: () => demo,
+  getImportSource: () => ui.importSource,
+  onImportSourceChange(source) {
+    ui.importSource = source;
+    syncNavigation();
+  },
   isImportVisible: () => ui.page === "import",
   feedbackBox: () => demo ? "" : feedbackBox(),
   setState(next) {
