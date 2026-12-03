@@ -12,7 +12,7 @@ const reply = value => ({ ok: true, json: async () => clone(value) });
 let serial = 0;
 const fresh = () => import('../src/team-store.js?bulk-test=' + ++serial);
 const gate = () => { let release; const promise = new Promise(resolve => { release = resolve; }); return { promise, release }; };
-function fixture({ block, loseResponse = false, offline = false } = {}) {
+function fixture({ block, loseResponse = false, offline = false, taskWriteDelta = false } = {}) {
   const owner = 'bulk-owner-' + serial;
   let tasks = ['a', 'b'].map(id => ({ id, title: id, description: '', course: null, content_type: 'task',
     status: 'not_started', due: null, plans: [], subtasks: [] })), version = 1, first = true;
@@ -20,7 +20,7 @@ function fixture({ block, loseResponse = false, offline = false } = {}) {
   globalThis.fetch = async (path, options = {}) => {
     const body = options.body ? JSON.parse(options.body) : undefined;
     if (path === '/api/auth/me') return reply({ user: { id: owner } });
-    if (path === '/api/workspace') return reply({ taskWriteOwner: owner, tasks: { value: tasks, version } });
+    if (path === '/api/workspace') return reply({ taskWriteOwner: owner, taskWriteDelta, tasks: { value: tasks, version } });
     if (path === '/api/tasks/reconcile') return reply({ applied: body.operations.filter(op => receipts.has(op.id)).map(op => op.id),
       tasks: { value: tasks, version }, candidates: [], generation: 0,
       bulkResults: body.operations.filter(op => receipts.has(op.id) && op.intent.kind === 'bulk').map(op => ({
@@ -28,6 +28,7 @@ function fixture({ block, loseResponse = false, offline = false } = {}) {
       })) });
     calls.push({ path, body });
     if (path === '/api/tasks/bulk') {
+      assert.equal(options.headers.Prefer, 'return=minimal');
       entered.release();
       if (block) await block.promise;
       if (offline && first) { first = false; throw new TypeError('offline'); }
@@ -38,9 +39,15 @@ function fixture({ block, loseResponse = false, offline = false } = {}) {
       return reply({ operationId: body.operation.id, value: tasks, version, candidates: [], batches: [],
         undo: { kind: 'bulk', action: 'undo', undoOf: body.operation.id, workspaceGeneration: 0 } });
     }
-    if (path === '/api/data/tasks') {
+    if (path === '/api/data/tasks' || path === '/api/tasks/delta') {
       assert.equal(body.version, version);
-      tasks = clone(body.value); version++; receipts.add(body.operation.id);
+      if (path === '/api/tasks/delta') {
+        assert.equal(options.method, 'PUT');
+        assert.equal(Object.hasOwn(body, 'value'), false);
+        assert.deepEqual(body.changes.map(task => task.id), ['b']);
+        tasks = tasks.map(task => clone(body.changes.find(change => change.id === task.id) || task));
+      } else tasks = clone(body.value);
+      version++; receipts.add(body.operation.id);
       return reply({ operationId: body.operation.id, version });
     }
     throw new Error('unexpected path: ' + path);
@@ -48,9 +55,9 @@ function fixture({ block, loseResponse = false, offline = false } = {}) {
   return { calls, entered: entered.promise, get tasks() { return tasks; } };
 }
 
-test('a slow bulk acknowledgement preserves a later unrelated staged edit and saves it next', async t => {
+for (const taskWriteDelta of [false, true]) test(`a slow bulk acknowledgement preserves a later unrelated staged edit (delta=${taskWriteDelta})`, async t => {
   const store = await fresh(), block = gate(); t.after(block.release);
-  const f = fixture({ block }), state = await store.initSession();
+  const f = fixture({ block, taskWriteDelta }), state = await store.initSession();
   const bulk = store.bulkStoredTasks('complete', [state.tasks[0]]);
   await f.entered;
   assert.equal(store.pendingBulkTaskIds().has('a'), true);
@@ -62,7 +69,7 @@ test('a slow bulk acknowledgement preserves a later unrelated staged edit and sa
   await edit;
   assert.equal(f.tasks[0].status, 'completed');
   assert.equal(f.tasks[1].title, 'later edit');
-  assert.deepEqual(f.calls.map(call => call.path), ['/api/tasks/bulk', '/api/data/tasks']);
+  assert.deepEqual(f.calls.map(call => call.path), ['/api/tasks/bulk', taskWriteDelta ? '/api/tasks/delta' : '/api/data/tasks']);
   assert.equal(f.calls[1].body.version, 2);
   assert.equal(store.pendingBulkTaskIds().size, 0);
 });

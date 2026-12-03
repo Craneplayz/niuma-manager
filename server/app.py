@@ -94,7 +94,9 @@ def initialize(recover=True):
     with connection() as db:
         initialize_accounts(db)
         recognition.initialize(db)
-        text_jobs.initialize(db, recover=recover)
+        # Legacy jobs only refined already-saved tasks. Keep those tasks and their original text.
+        db.execute("DROP TABLE IF EXISTS quick_task_jobs")
+        text_waiting = text_jobs.initialize(db, recover=recover, resume_queued=runtime_environment.allow_background_recovery())
         usage.initialize(db)
         error_reports.initialize(db)
         source_sync.initialize(db)
@@ -108,6 +110,9 @@ def initialize(recover=True):
         if manual_materials.enabled():
             manual_materials.initialize(db,recover=recover and not wechat_enabled())
         task_decomposition.initialize(db)
+        recognition.publish_legacy_pending(db, ApiError)
+    if text_waiting:
+        text_jobs.dispatch(DB, ApiError)
     if recover and wechat_enabled() and runtime_environment.allow_background_recovery():
         wechat_media.resume(DB)
 
@@ -453,7 +458,8 @@ class Handler(BaseHTTPRequestHandler):
                 usage.workspace_changes(db,uid,previous,body['changes'])
                 return self.reply(200,dict(version=version,operationId=operation['id']))
             if path=='/api/tasks/bulk' and self.command=='POST':
-                result=task_bulk.apply(db,uid,body,ApiError)
+                result=task_bulk.apply(db,uid,body,ApiError,
+                                       include_history=self.headers.get('Prefer') != 'return=minimal')
                 return self.reply(200,result)
             if path=='/api/workspace' and self.command=='GET':
                 rows=db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,)).fetchall()
@@ -491,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
-                if name in ('feedback','preferences') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
+                if name in ('feedback','preferences','availability') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')
                 if name=='sources' and (len(value)>1 or any(source!='teaching_web' for source in value)): raise ApiError(400,'来源选择不正确')
                 if name=='courses':
@@ -516,7 +522,9 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         start=datetime.strptime(value['startTime'],'%H:%M')
                         end=datetime.strptime(value['endTime'],'%H:%M')
-                        if start>=end or not value['weekdays'] or any(type(d)!=int or d not in range(7) for d in value['weekdays']): raise ValueError()
+                        days=value['weekdays']
+                        if start>=end or not isinstance(days,list) or not days or any(type(d)!=int or d not in range(7) for d in days) or len(set(days))!=len(days): raise ValueError()
+                        value=dict(startTime=start.strftime('%H:%M'),endTime=end.strftime('%H:%M'),weekdays=days)
                     except (ValueError,KeyError,TypeError): raise ApiError(400,'可用时间格式不正确')
                 db.execute('BEGIN IMMEDIATE')
                 operation=body.get('operation') if name=='tasks' else None
@@ -526,9 +534,12 @@ class Handler(BaseHTTPRequestHandler):
                     if operation['intent']['kind']=='bulk': raise ApiError(400,'批量任务操作须使用专用入口')
                 if operation is not None and task_operations.acknowledged(db,uid,operation,ApiError):
                     return self.reply(200,dict(task_operations.workspace(db,uid),replayed=True,operationId=operation['id']))
+                if operation and 'quickRecognition' in operation['intent']:
+                    raise ApiError(400,'一句话添加页面已更新，请刷新任务页后重新提交原句')
                 row=db.execute('SELECT version FROM workspace WHERE user_id=? AND name=?',(uid,name)).fetchone()
                 version=row['version'] if row else 0
-                if body.get('version')!=version: raise ApiError(409,'数据已在其他窗口修改，请刷新后重试')
+                if body.get('version')!=version:
+                    raise ApiError(409,'数据已在其他窗口修改，请刷新后重试')
                 if name=='feedback':
                     taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     completed={t['id'] for t in json.loads(taskrow['value'] if taskrow else '[]') if t['status']=='completed'}
@@ -588,7 +599,8 @@ class Handler(BaseHTTPRequestHandler):
                 result['replannedTaskIds']=list(replace_plans)
                 if timetable_version!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
                 result['timetableVersion']=timetable_version
-                db.execute('INSERT INTO proposals VALUES(?,?,?,?,0)',(payload['requestId'],uid,rows['tasks']['version'],json.dumps(dict(result,replacePlanIds=replace_plans))))
+                availability_version=rows['availability']['version'] if 'availability' in rows else 0
+                db.execute('INSERT INTO proposals VALUES(?,?,?,?,0)',(payload['requestId'],uid,rows['tasks']['version'],json.dumps(dict(result,replacePlanIds=replace_plans,availabilityVersion=availability_version))))
                 model_experiment.accept(db,exposure,'success')
                 return self.reply(200,result)
             if path=='/api/planning/apply' and self.command=='POST':
@@ -602,6 +614,10 @@ class Handler(BaseHTTPRequestHandler):
                 tasks=json.loads(row['value'])
                 result=json.loads(proposal['result'])
                 if result.get('timetableVersion',0)!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
+                if 'availabilityVersion' in result:
+                    availability=db.execute('SELECT version FROM workspace WHERE user_id=? AND name="availability"',(uid,)).fetchone()
+                    if result['availabilityVersion']!=(availability['version'] if availability else 0):
+                        raise ApiError(409,'学习时间已变化，请重新规划')
                 timetable.assert_no_conflicts(result['blocks'],db,uid,ApiError)
                 for task in tasks:
                     if any(plan['id'] in result.get('replacePlanIds',{}).get(task['id'],[]) and datetime.fromisoformat(plan['startAt'])<=datetime.now(TZ) for plan in task['plans']): raise ApiError(409,'原安排已经开始，请重新生成提案')
