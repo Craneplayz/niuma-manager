@@ -7,7 +7,8 @@ async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {})
     id, title: `合成任务 ${id}`, status: 'not_started', due: null, plans: [], subtasks: [],
     sourceUrl: 'https://example.test/course', recognitionHistory: [{ candidateId: id }],
   }));
-  const writes = [];
+  const writes = [], textRequests = [];
+  const textJobs = new Map();
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     let value = {}, status = 200;
@@ -25,6 +26,13 @@ async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {})
         } else tasks = body.value;
         value = { version: ++version, operationId: body.operation?.id };
       } else value = { error: status === 409 ? '数据已在其他窗口修改' : '合成暂时保存失败' };
+    } else if (path === '/api/recognition/text-jobs') {
+      if (route.request().method() === 'POST') {
+        const body = route.request().postDataJSON();
+        textRequests.push(body);
+        textJobs.set(body.request_id, { request_id: body.request_id, state: 'queued' });
+      }
+      value = { jobs: [...textJobs.values()] };
     } else if (path === '/api/tasks/reconcile') value = { tasks: { value: tasks, version }, applied: [] };
     else if (path === '/api/recognition/batches') value = [];
     else if (path === '/api/recognition/task-evidence') value = { evidence: [] };
@@ -36,7 +44,7 @@ async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {})
   });
   await page.goto('/');
   await expect(page.locator('[data-task-id="a"]')).toBeVisible();
-  return { writes, release, get tasks() { return tasks; }, get reads() { return reads; } };
+  return { writes, textRequests, release, get tasks() { return tasks; }, get reads() { return reads; } };
 }
 const row = (page, id) => page.locator(`[data-task-id="${id}"]`);
 const drawer = page => page.locator('#task-drawer');
@@ -154,22 +162,29 @@ test('trash recovery becomes available as soon as the pending deletion is acknow
   } finally { f.release(); }
 });
 
-test('new tasks get stable unique identities while earlier operations are still saving', async ({ page }) => {
+test('quick inputs wait for an earlier task receipt and keep independent identities', async ({ page }) => {
   const f = await openApp(page);
   try {
     await row(page, 'a').locator('[data-task-complete]').click();
     await expect.poll(() => f.writes.length).toBe(1);
     for (const title of ['排队添加一', '排队添加二']) {
       await page.locator('[data-action="task-new"]').click();
-      await drawer(page).getByLabel('任务名称', { exact: true }).fill(title);
-      await drawer(page).getByRole('button', { name: '保存任务', exact: true }).click();
+      await drawer(page).locator('#quick-text').fill(title);
+      await drawer(page).getByRole('button', { name: '加入', exact: true }).click();
+      if (!f.textRequests.length) {
+        await expect(drawer(page).getByRole('button', { name: '提交中…', exact: true })).toBeDisabled();
+        expect(f.textRequests).toHaveLength(0);
+        f.release();
+      }
       await expect(drawer(page)).not.toBeVisible();
-      await expect(page.locator('.task-title').filter({ hasText: title })).toBeVisible();
+      await expect(page.locator('.task-title').filter({ hasText: title })).toHaveCount(0);
     }
-    expect(f.writes).toHaveLength(1); f.release();
-    await expect.poll(() => f.tasks.length).toBe(6);
-    expect(new Set(f.tasks.map(task => task.id)).size).toBe(6);
-    expect(f.tasks.slice(-2).map(task => task.title)).toEqual(['排队添加一', '排队添加二']);
-    expect(f.tasks.slice(-2).every(task => Array.isArray(task.plans) && Array.isArray(task.subtasks))).toBe(true);
+    expect(f.writes).toHaveLength(1);
+    expect(f.textRequests.map(request => request.records[0].text)).toEqual(['排队添加一', '排队添加二']);
+    expect(new Set(f.textRequests.map(request => request.request_id)).size).toBe(2);
+    expect(f.tasks).toHaveLength(4);
+    f.release();
+    await expect.poll(() => f.tasks[0].status).toBe('completed');
+    expect(f.writes).toHaveLength(1);
   } finally { f.release(); }
 });

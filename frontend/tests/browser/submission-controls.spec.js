@@ -18,6 +18,7 @@ test("teaching submissions show every action and save against the visible snapsh
     if (path === "/api/auth/me") json = { user: { id: "fixture", name: "合成账号" } };
     else if (path === "/api/workspace") json = { tasks: { version: 0, value: [] } };
     else if (path === "/api/recognition/batches") json = [];
+    else if (path === "/api/recognition/text-jobs") json = { jobs: [] };
     else if (path === "/api/sources/credentials") json = { configured: true, source_account_id: "source:teaching" };
     else if (path === "/api/sources/sync-runs") json = { runs: [] };
     else if (path === root) {
