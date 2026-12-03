@@ -19,6 +19,7 @@ export function readNavigation(params, { today = todayKey(), preferences = {} } 
     mode: choice("mode", params.get("mode"), choice("mode", preferences?.mode, "month")),
     anchor: date(params.get("anchor"), today),
     selectedDate: date(params.get("date"), today),
+    importSource: params.get("importSource") === "public" ? "public" : "teaching",
     pane: choice("pane", params.get("pane"), "day"),
   };
 }
@@ -29,6 +30,7 @@ export function navigationURL(href, navigation) {
   url.searchParams.set("anchor", navigation.anchor);
   url.searchParams.set("date", navigation.selectedDate);
   url.searchParams.delete("activity");
-  url.searchParams.delete("importSource");
+  if (navigation.importSource === "public") url.searchParams.set("importSource", "public");
+  else url.searchParams.delete("importSource");
   return url;
 }

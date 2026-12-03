@@ -10,6 +10,7 @@ import {
 } from "./team-store.js";
 import { renderPageHeading } from "./page-layout.js";
 import { failureSources } from "./import-evidence.js";
+import { createPublicSourcesUI } from "./public-sources-ui.js";
 import { createSourceSyncUI } from "./source-sync-ui.js";
 import { createSyncScheduleUI } from "./source-schedule-ui.js";
 import { importResultStatus, importStatusMarkup, importTypeMarkup, importCategorySummaries } from "./import-result-status.js";
@@ -85,6 +86,10 @@ export function createImportUI(host) {
     acceptBatches(next); loaded = true;
     refresh(); return true;
   }
+  const source = () => host.getImportSource?.() || "teaching";
+  const publicSources = createPublicSourcesUI({
+    ...host, isDemo: demo, isVisible: () => source() === "public" && (host.isImportVisible?.() ?? true),
+  });
   const sourceSync = createSourceSyncUI({
     ...host, api, flushStore, accountVersion, isDemo: demo,
     describeError: describeImportError,
@@ -152,7 +157,7 @@ export function createImportUI(host) {
     error = "";
     notice = "";
     progress = "";
-    sourceSync.reset(); schedule.reset();
+    sourceSync.reset(); schedule.reset(); publicSources.reset();
     historyCategories.clear(); historyProblems.clear();
   }
   globalThis.window?.addEventListener("niuma:account-reset", reset);
@@ -236,9 +241,10 @@ export function createImportUI(host) {
   }
   async function load() {
     if (busy || !session.user || session.changing || demo()) return;
+    if (source() === "public") return publicSources.load();
     const stamp = current(), reading = loadHistory();
     void loadCredentials().then(() => {
-      if (valid(stamp)) { void refreshSourceSync(); void schedule.load(); }
+      if (valid(stamp) && source() === "teaching") { void refreshSourceSync(); void schedule.load(); }
     });
     await reading;
   }
@@ -300,17 +306,23 @@ export function createImportUI(host) {
     const statusLabel = group.batches.every(batch => batch.result?.status === 'no_tasks') ? '未识别出任务' : null;
     return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${retry.length ? `<div class="candidate-actions"><button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${blocked() ? "disabled" : ""}>处理未完成</button></div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
   }
-  function render() {
+  function renderTeaching() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
     const history = independentHistory().map(group => ({ time: group.time, html: independentBatchMarkup(group) }));
-    return `${(host.renderPageHeading || renderPageHeading)({ title: "导入", escapeHtml: esc })}<div class="page-reading">
-      <div class="import-source-tabs" role="group" aria-label="导入来源"><span class="btn selected">教学网</span><button type="button" class="btn quiet" disabled title="邮箱尚未接入">邮箱 <span class="status-note">尚未接入</span></button></div>
-      <section class="import-input">${teachingPanel()}
+    return `<section class="import-input">${teachingPanel()}
         ${busy && progress ? `<div class="import-progress" role="status"><span class="status-note">${esc(progress)}</span><button class="btn quiet" type="button" data-import-action="stop">停止导入</button></div>` : ""}
         ${!demo() ? sourceSync.renderHistory({ entries: history, includeSync: true }) : ""}
         ${errorMarkup(error)}${notice && !busy ? `<p class="status-note" role="status">${esc(notice)}</p>` : ""}
       </section>
       ${historyError ? errorMarkup(historyError) + '<button type="button" class="btn quiet" data-import-action="retry-history">重试读取导入历史</button>' : ""}
+    `;
+  }
+  function render() {
+    const tabs = [["teaching", "教学网"], ["public", "公开活动"]].map(([key, label]) =>
+      `<button type="button" class="btn ${source() === key ? "selected" : "quiet"}" data-import-source="${key}" aria-pressed="${source() === key}">${label}</button>`).join("");
+    return `${(host.renderPageHeading || renderPageHeading)({ title: "导入", escapeHtml: esc })}<div class="page-reading">
+      <div class="import-source-tabs" role="group" aria-label="导入来源">${tabs}<button type="button" class="btn quiet" disabled title="邮箱尚未接入">邮箱 <span class="status-note">尚未接入</span></button></div>
+      ${source() === "public" ? publicSources.render() : renderTeaching()}
     </div>`;
   }
   function dialogHeader(title) {
@@ -407,6 +419,16 @@ export function createImportUI(host) {
   }
   async function click(button) {
     const d = button.dataset;
+    if (d.publicAction) { if (allowed()) await publicSources.click(button); return true; }
+    if (d.importSource) {
+      if (["teaching", "public"].includes(d.importSource) && source() !== d.importSource) {
+        sourceSync.dismissRecoveryHighlight();
+        host.onImportSourceChange(d.importSource);
+        refresh();
+        await load();
+      }
+      return true;
+    }
     if (d.sourceSyncAction) {
       if (allowed()) await sourceSync.click(button);
       return true;
@@ -570,6 +592,11 @@ export function createImportUI(host) {
     }
     return false;
   }
-  return { render, click, submit, input: schedule.input, reset, load,
-    setVisible: sourceSync.setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
+  function setVisible(visible) {
+    sourceSync.setVisible(visible && source() === "teaching");
+    publicSources.schedule();
+  }
+  const input = event => publicSources.input(event.target) || schedule.input(event);
+  return { render, click, submit, input, reset, load,
+    setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
 }
