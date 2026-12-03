@@ -293,8 +293,10 @@ def candidate_applied(db,uid,candidate_id,task_id,*,same_assignment=False):
             detail['observation']['control_revision']+=1;persist(db,row,detail)
 
 
-def manual_task_write(db,uid,tasks):
-    old={t['id']:t for t in workspace(db,uid)[0]}
+def manual_task_write(db,uid,tasks,*,previous=None):
+    if previous is None:
+        previous = workspace(db,uid)[0]
+    old={t['id']:t for t in previous}
     reopened={identity('task',t['id']) for t in tasks if t['status']!='completed' and old.get(t['id'],{}).get('status')=='completed'}
     def history_ids(task):
         history=task.get('recognitionHistory')

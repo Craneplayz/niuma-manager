@@ -27,6 +27,10 @@ QUIET_RECEIPT_SECONDS = 24 * 60 * 60
 _slots = ModelQueue(limit=RUN_LIMIT, pending=QUEUE_LIMIT, wait=QUEUE_SECONDS, name='sync_queue')
 _lock = threading.Lock()
 _workers = {}
+_RUN_SNAPSHOT = '''r.snapshot, CASE WHEN r.state IN ('queued','crawling','recognizing') THEN
+    (SELECT json_group_array(json_array(p.updates,p.updated_at,json(p.item)))
+     FROM source_sync_record_progress p WHERE p.run_id=r.run_id AND p.updates>0)
+    ELSE '[]' END AS progress'''
 
 
 def stamp():
@@ -49,6 +53,13 @@ def initialize(db, recover=True):
         UNIQUE(user_id,operation_id))''')
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS source_sync_one_active
         ON source_sync_runs(user_id) WHERE state IN ('queued','crawling','recognizing')""")
+    db.execute('''CREATE TABLE IF NOT EXISTS source_sync_record_progress(
+        run_id TEXT NOT NULL, request_id TEXT NOT NULL, item TEXT NOT NULL,
+        updates INTEGER NOT NULL, updated_at TEXT,
+        PRIMARY KEY(run_id,request_id))''')
+    db.execute('''CREATE TRIGGER IF NOT EXISTS source_sync_remove_record_progress
+        AFTER DELETE ON source_sync_runs
+        BEGIN DELETE FROM source_sync_record_progress WHERE run_id=OLD.run_id; END''')
     db.execute('''CREATE TABLE IF NOT EXISTS source_sync_operations(
         user_id TEXT NOT NULL, operation_id TEXT NOT NULL, run_id TEXT NOT NULL,
         signature TEXT NOT NULL, PRIMARY KEY(user_id,operation_id))''')
@@ -84,8 +95,8 @@ def initialize(db, recover=True):
             recover_collection_errors(db, run)
     prune_quiet(db)
     if recover:
-        for row in db.execute("SELECT * FROM source_sync_runs WHERE state IN ('queued','crawling','recognizing')").fetchall():
-            run = json.loads(row['snapshot'])
+        for row in db.execute(f"SELECT {_RUN_SNAPSHOT} FROM source_sync_runs r WHERE state IN ('queued','crawling','recognizing')").fetchall():
+            run = read_snapshot(row)
             for item in run['records']:
                 if item['state'] in ('queued', 'running'): item['state'] = 'interrupted'
             run['error'] = error('interrupted', '服务已重启，已保存结果保留；可继续未完成记录。', True)
@@ -261,22 +272,87 @@ def prune_quiet(db, uid=None, now=None):
         db.execute('DELETE FROM source_sync_quiet_runs WHERE run_id=?', (row['run_id'],))
 
 
+def merge_task_updates(existing, incoming):
+    updates = {item['task_id']: dict(item) for item in existing}
+    for item in incoming:
+        prior = updates.get(item['task_id'], {})
+        updates[item['task_id']] = dict(item, changed_fields=list(dict.fromkeys(
+            prior.get('changed_fields', []) + item.get('changed_fields', []))))
+    return list(updates.values())
+
+
+def read_snapshot(row):
+    run = json.loads(row['snapshot'])
+    if row['progress'] == '[]':
+        return run
+    updates = json.loads(row['progress'])
+    if updates:
+        # Keep task-update receipts in the same per-record write as progress.
+        # This private field never enters the public source-sync item contract.
+        for _, _, item in sorted(updates, key=lambda update: update[1]):
+            run['updated_tasks'] = merge_task_updates(run.get('updated_tasks', []), item.pop('_updated_tasks', []))
+        replacements = {item['request_id']:item for _, _, item in updates}
+        run['records'] = [replacements.get(item['request_id'], item) for item in run['records']]
+        run['revision'] += sum(number for number, _, _ in updates)
+        run['updated_at'] = max(run['updated_at'], *(updated for _, updated, _ in updates))
+        run['counts'] = counts(run)
+    return run
+
+
+def note_record_completion(db, uid, previous, item):
+    if (previous.get('state') in ('queued','running') and item['state'] in ('succeeded','failed','incomplete')
+            and item.get('seconds') is not None):
+        usage.record(db,uid,'recognition',item['state']!='failed',item['seconds']*1000)
+
+
+def read_record(db, uid, run_id, request_id, ApiError, *, seed=False):
+    row = db.execute('''SELECT p.item FROM source_sync_record_progress p
+        JOIN source_sync_runs r USING(run_id)
+        WHERE r.user_id=? AND p.run_id=? AND p.request_id=?''', (uid,run_id,request_id)).fetchone()
+    if row:
+        return json.loads(row['item'])
+    run = get(db,uid,run_id,ApiError)
+    if seed:
+        db.executemany('''INSERT OR IGNORE INTO source_sync_record_progress
+            (run_id,request_id,item,updates) VALUES(?,?,?,0)''',
+            [(run_id,item['request_id'],json.dumps(item)) for item in run['records']])
+    return next(item for item in run['records'] if item['request_id']==request_id)
+
+
+def save_record(db, uid, run_id, previous, item, *, updated_tasks=None):
+    item = dict(item)
+    if updated_tasks:
+        item['_updated_tasks'] = merge_task_updates(item.get('_updated_tasks', []), updated_tasks)
+    if item.get('error'):
+        item['error'] = diagnostics.compact(item['error'])
+    db.execute('''INSERT INTO source_sync_record_progress VALUES(?,?,?,1,?)
+        ON CONFLICT(run_id,request_id) DO UPDATE SET
+        item=excluded.item,updates=updates+1,updated_at=excluded.updated_at''',
+        (run_id,item['request_id'],json.dumps(item),stamp()))
+    note_record_completion(db,uid,previous,item)
+
+
 def save(db, run, state=None):
-    previous = db.execute('SELECT snapshot FROM source_sync_runs WHERE run_id=?', (run['run_id'],)).fetchone()
-    previous = json.loads(previous['snapshot']) if previous else {}
+    row = db.execute(f'SELECT {_RUN_SNAPSHOT} FROM source_sync_runs r WHERE r.run_id=?', (run['run_id'],)).fetchone()
+    previous = read_snapshot(row) if row else {}
     if state: run['state'] = state
-    run['revision'] += 1
+    run['revision'] = max(run['revision'],previous.get('revision',0)) + 1
     run['updated_at'] = stamp()
     if run['state'] in contract.FINAL: compact(db, run)
     run['counts'] = counts(run)
     compact_diagnostics(run)
     db.execute('UPDATE source_sync_runs SET state=?,snapshot=? WHERE user_id=? AND run_id=?',
                (run['state'], json.dumps(run), run['user_id'], run['run_id']))
+    # The replacement rows belong to this snapshot. At a queue handoff the
+    # records are unchanged, so their current values stay ready for the next worker.
+    if run['state'] in contract.FINAL or run['records'] != previous.get('records',[]):
+        db.execute('DELETE FROM source_sync_record_progress WHERE run_id=?',(run['run_id'],))
+    else:
+        db.execute('UPDATE source_sync_record_progress SET updates=0,updated_at=NULL WHERE run_id=? AND updates>0',
+                   (run['run_id'],))
     old_records = {r['request_id']:r for r in previous.get('records',[])}
     for item in run['records']:
-        if (item['state'] in ('succeeded','failed','incomplete') and item.get('seconds') is not None
-                and old_records.get(item['request_id'],{}).get('state') in ('queued','running')):
-            usage.record(db,run['user_id'],'recognition',item['state']!='failed',item['seconds']*1000)
+        note_record_completion(db,run['user_id'],old_records.get(item['request_id'],{}),item)
     if previous.get('state') in contract.ACTIVE and run['state'] in contract.FINAL:
         duration=(datetime.fromisoformat(run['updated_at'])-datetime.fromisoformat(run['created_at'])).total_seconds()*1000
         usage.record(db,run['user_id'],'sync',run['state']=='succeeded',duration)
@@ -427,12 +503,12 @@ def get_details(db, uid, run_id, ApiError):
 
 def history(db, uid):
     """Project visible results without changing receipts used by retry/recovery."""
-    rows = db.execute('''SELECT r.snapshot,r.credential,q.run_id AS quiet FROM source_sync_runs r
+    rows = db.execute(f'''SELECT {_RUN_SNAPSHOT},r.credential,q.run_id AS quiet FROM source_sync_runs r
         LEFT JOIN source_sync_quiet_runs q ON r.run_id=q.run_id
         WHERE r.user_id=? ORDER BY r.rowid DESC''', (uid,))
     result, seen, identities, completed_requests, completed_sources, completed_collections = [], set(), {}, {}, {}, {}
     for row in rows:
-        run = json.loads(row['snapshot'])
+        run = read_snapshot(row)
         def identity(item):
             rid = item['request_id']
             if rid not in identities: identities[rid] = input_identity(db,uid,item)
@@ -554,10 +630,17 @@ def stop(db, run):
 
 
 def get(db, uid, run_id, ApiError):
-    row = db.execute('SELECT snapshot FROM source_sync_runs WHERE user_id=? AND run_id=?', (uid, run_id)).fetchone()
+    row = db.execute(f'SELECT {_RUN_SNAPSHOT} FROM source_sync_runs r WHERE r.user_id=? AND r.run_id=?',
+                     (uid, run_id)).fetchone()
     if not row: raise ApiError(404, '同步记录不存在')
-    return json.loads(row['snapshot'])
+    return read_snapshot(row)
 
+
+
+def active_runs(db, uid):
+    rows = db.execute(f'''SELECT {_RUN_SNAPSHOT} FROM source_sync_runs r
+        WHERE r.user_id=? AND r.state IN ('queued','crawling','recognizing')''',(uid,)).fetchall()
+    return [read_snapshot(row) for row in rows]
 
 def guard(db, uid, run_id, ApiError):
     row = db.execute('SELECT credential,state FROM source_sync_runs WHERE user_id=? AND run_id=?', (uid, run_id)).fetchone()
@@ -575,13 +658,13 @@ def operation_signature(parent, selection, recover=False):
 
 
 def operation(db, uid, body, parent, ApiError, recover=False):
-    prior = db.execute('''SELECT o.signature,r.snapshot FROM source_sync_operations o
+    prior = db.execute('''SELECT o.signature,r.run_id FROM source_sync_operations o
         JOIN source_sync_runs r ON r.user_id=o.user_id AND r.run_id=o.run_id
         WHERE o.user_id=? AND o.operation_id=?''',(uid,body['operation_id'])).fetchone()
     if prior:
         if prior['signature'] != operation_signature(parent,body.get('request_ids'),recover):
             raise ApiError(409, '同一操作编号不能用于不同运行或不同记录')
-        return json.loads(prior['snapshot'])
+        return get(db,uid,prior['run_id'],ApiError)
 
 
 def bind_operation(db, uid, body, parent, run_id, recover=False):
@@ -596,10 +679,10 @@ def start(db, uid, body, ApiError, *, trigger='manual', records=None, parent=Non
     if prior: return prior
     key = credential(db, uid)
     if not key: raise ApiError(400, '请先保存教学网账号和密码')
-    active = db.execute("SELECT snapshot FROM source_sync_runs WHERE user_id=? AND state IN ('queued','crawling','recognizing')", (uid,)).fetchone()
+    active = db.execute("SELECT run_id FROM source_sync_runs WHERE user_id=? AND state IN ('queued','crawling','recognizing')", (uid,)).fetchone()
     if active:
         if parent: raise ApiError(409, '已有同步正在执行，请等待或停止后重试')
-        run = json.loads(active['snapshot'])
+        run = get(db,uid,active['run_id'],ApiError)
         bind_operation(db,uid,body,parent,run['run_id'])
         return run
     with _lock:
@@ -635,14 +718,11 @@ def cancelled(path, uid, run_id, ApiError):
 
 def process_record(path, uid, run_id, request_id, ApiError, observation=None):
     with operations.scope(path,request_id=(observation or {}).get('request_id'),run_id=run_id,operation='sync.record'):
-        _process_record(path,uid,run_id,request_id,ApiError)
-        with connection(path) as db:
-            run=get(db,uid,run_id,ApiError)
-            item=next((r for r in run['records'] if r['request_id']==request_id),None)
-            if item and item['state'] not in ('queued','running'):
-                code=(item.get('error') or {}).get('code') or item['state']
-                if code not in operations.CODES:code='upstream_error'
-                operations.emit('run',code=code,result='ok' if item['state']=='succeeded' else 'failed')
+        item = _process_record(path,uid,run_id,request_id,ApiError)
+        if item:
+            code=(item.get('error') or {}).get('code') or item['state']
+            if code not in operations.CODES:code='upstream_error'
+            operations.emit('run',code=code,result='ok' if item['state']=='succeeded' else 'failed')
 
 
 def _process_record(path, uid, run_id, request_id, ApiError):
@@ -651,9 +731,8 @@ def _process_record(path, uid, run_id, request_id, ApiError):
     try:
         with connection(path) as db:
             db.execute('BEGIN IMMEDIATE'); guard(db, uid, run_id, ApiError)
-            run = get(db, uid, run_id, ApiError)
-            next(r for r in run['records'] if r['request_id']==request_id)['state'] = 'running'
-            save(db, run)
+            previous = read_record(db,uid,run_id,request_id,ApiError,seed=True)
+            save_record(db,uid,run_id,previous,dict(previous,state='running'))
         with cancel_if(lambda: cancelled(path, uid, run_id, ApiError)), connection(path) as db:
             updated_tasks = []
             published = teaching.run(db, uid, dict(contract_version=teaching.RUN, request_id=request_id), True, ApiError,
@@ -662,15 +741,9 @@ def _process_record(path, uid, run_id, request_id, ApiError):
             guard(db, uid, run_id, ApiError)
             batch = db.execute('SELECT result FROM recognition_batches WHERE user_id=? AND request_id=?', (uid, request_id)).fetchone()
             result = json.loads(batch['result'])
-            run = get(db, uid, run_id, ApiError)
-            item = next(r for r in run['records'] if r['request_id']==request_id)
+            previous = read_record(db,uid,run_id,request_id,ApiError)
+            item = dict(previous)
             if teaching.recognition_finished(result):
-                updates = {u['task_id']: u for u in run.get('updated_tasks', [])}
-                for update in updated_tasks:
-                    prior = updates.get(update['task_id'], {})
-                    update['changed_fields'] = list(dict.fromkeys(prior.get('changed_fields', []) + update['changed_fields']))
-                    updates[update['task_id']] = update
-                run['updated_tasks'] = list(updates.values())
                 receipts = added_items(db, uid, request_id, published or set())
                 item.update(state='succeeded', added=len(receipts), added_items=receipts,
                             review=0, review_items=[], error=None)
@@ -681,7 +754,8 @@ def _process_record(path, uid, run_id, request_id, ApiError):
                          **{key:failure[key] for key in ('failure','diagnostic','diagnostic_id') if key in failure}),
                     attempt_id=diagnostic_attempt.get('id')))
             item['seconds'] = round(time.monotonic()-started, 2)
-            save(db, run)
+            save_record(db,uid,run_id,previous,item,updated_tasks=updated_tasks if teaching.recognition_finished(result) else None)
+            return item
     except Exception as exc:
         with connection(path) as db:
             if not getattr(exc,'_recognition_attempt',None):
@@ -694,10 +768,10 @@ def _process_record(path, uid, run_id, request_id, ApiError):
                     pass
             diagnostics.persist(db,uid,getattr(exc,'_recognition_attempt',None))
             db.execute('BEGIN IMMEDIATE')
-            if not db.execute('SELECT 1 FROM source_sync_runs WHERE user_id=? AND run_id=?',(uid,run_id)).fetchone(): return
-            run = get(db, uid, run_id, ApiError)
-            if run['state'] not in contract.ACTIVE: return
-            item = next(r for r in run['records'] if r['request_id']==request_id)
+            row = db.execute('SELECT state FROM source_sync_runs WHERE user_id=? AND run_id=?',(uid,run_id)).fetchone()
+            if not row or row['state'] not in contract.ACTIVE: return
+            previous = read_record(db,uid,run_id,request_id,ApiError)
+            item = dict(previous)
             conflict = isinstance(exc, ApiError) and exc.status==409
             configuration = getattr(exc, 'code', None)=='model_configuration'
             item.update(state='failed', seconds=round(time.monotonic()-started, 2),
@@ -709,7 +783,8 @@ def _process_record(path, uid, run_id, request_id, ApiError):
                 # and retryability must survive without changing receipt identities.
                 item['error'].update({k:v for k,v in exc._recognition_failure.items()
                                      if k not in ('diagnostics','code') or k=='code' and getattr(exc,'code',None)})
-            save(db, run)
+            save_record(db,uid,run_id,previous,item)
+            return item
 
 
 def collect_recovery(db, uid, run, ApiError, path):

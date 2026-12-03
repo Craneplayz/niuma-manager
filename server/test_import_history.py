@@ -44,6 +44,17 @@ class ImportHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM recognition_batches WHERE user_id="owner"').fetchone()[0], 2)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM recognition_candidates WHERE user_id="owner" AND state="pending"').fetchone()[0], 0)
 
+    def test_index_upgrade_keeps_order_and_scopes_candidates_with_shared_request_ids(self):
+        self.db.execute('DROP INDEX recognition_candidates_request_owner')
+        self.db.executemany('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',
+                            [('foreign-shared', 'other', 'first', '{}'), ('extra', 'owner', 'first', '{}')])
+        recognition.initialize(self.db)
+        history = recognition.batches(self.db, 'owner')
+        self.assertEqual([batch['importId'] for batch in history], ['second', 'first'])
+        self.assertEqual([item['id'] for item in history[1]['items']], ['first', 'extra'])
+        columns = self.db.execute("PRAGMA index_info('recognition_candidates_request_owner')")
+        self.assertEqual([row['name'] for row in columns], ['request_id', 'user_id'])
+
     def test_foreign_batch_cannot_be_archived_and_rolls_back_entire_request(self):
         with self.assertRaises(ValueError):
             self.call('/api/recognition/imports/archive', {'request_ids': ['first', 'foreign']})

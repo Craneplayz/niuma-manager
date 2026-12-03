@@ -6,6 +6,8 @@ HTTPS 和 localhost 的任务操作先写入按当前账号分隔的 IndexedDB�
 
 `PUT /api/data/tasks` 保留 `value` 与 `version`，新增可选 `operation: {id, owner, intent}`；`id` 是 16–100 位字母、数字、下划线或连字符，`owner` 必须等于会话用户，`intent.kind` 为 `save/status/deadline/trash/restore`。`intent.workspaceGeneration` 来自 `GET /api/workspace` 的 `taskWriteGeneration`，默认 0；测试账号清空后增加，清空前未执行的操作拒绝恢复。
 
+工作区声明 `taskWriteDelta: true` 时，普通操作可使用 `PUT /api/tasks/delta`，请求为 `{version, operation, changes}`。`changes` 只含被操作的任务行，ID 必须与意图中的任务集合相同。新增放在列表末尾，修改保留原顺序，任务行、用户决定和回执按同一事务保存。两个入口共用操作编号；旧服务使用完整列表 PUT，已有回执的重试返回当前任务快照。
+
 成功返回 `{version, operationId}`；同账号同编号同意图的重复请求先查回执，不再次写任务、增加版本或触发副作用，并返回 `{version, value, operationId, replayed:true}`，其中任务和版本是当前值。同编号不同意图、账号不符、旧版本和已清空的账号代次返回 409；任务写入和回执在同一个事务提交。
 
 `POST /api/tasks/reconcile` 接收 `{owner, operations:[{id,owner,intent}]}`，最多 500 条；返回 `{applied:[id], tasks:{value,version}, candidates:[{id,state,version,taskId?}], generation, bulkResults?:[{operationId,undo}]}`。回执、任务及涉及候选的轻量状态读取来自同一个 SQLite 快照；仅当前会话账号可查询，响应禁止缓存。客户端只移除已确认的本地编号，再检查各操作原本编辑的字段是否仍然匹配；不匹配时保留本地操作并提示重新读取。bulkResults 只列本次已确认的 bulk，撤销引用来自当前账号持久逆向记录及当前代次；撤销操作本身、缺少逆向记录或账号已清空时 undo 为 null，不合成旧撤销引用。

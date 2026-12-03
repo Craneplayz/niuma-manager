@@ -22,6 +22,82 @@ from contracts.source_sync import check
 
 
 class SourceJobsTests(unittest.TestCase):
+    def test_record_progress_retains_updated_task_receipts_without_snapshot_rewrites(self):
+        request, _ = example(('explicit-complete', 'explicit-complete'))
+        records = [jobs.record(dict(request_id=f'updated:{i}', records=[entry['record']]))
+                   for i, entry in enumerate(request['records'])]
+        body = dict(contract_version='source-sync/0.1', sources=['teaching_web'], consent=True, operation_id='updated-progress')
+        with app.connection() as db:
+            run = jobs.start(db, self.uid, body, app.ApiError, records=records)
+            jobs.save(db, run, 'recognizing')
+            rid = run['run_id']
+            snapshot = db.execute('SELECT snapshot FROM source_sync_runs WHERE run_id=?', (rid,)).fetchone()[0]
+
+        def recognize(db, uid, body, retry, ApiError, **options):
+            field = 'status' if body['request_id'] == 'updated:0' else 'due'
+            options['updated_tasks'].append(dict(task_id='existing', label='教师原题', course=None, changed_fields=[field]))
+            db.execute('INSERT INTO recognition_batches(user_id,request_id,fingerprint,request,result,demo) VALUES(?,?,?,?,?,0)',
+                       (uid, body['request_id'], 'synthetic', '{}', json.dumps(dict(status='success', record_results=[]))))
+            return set()
+
+        with patch.object(jobs.teaching, 'run', side_effect=recognize):
+            for record in records:
+                jobs._process_record(app.DB, self.uid, rid, record['request_id'], app.ApiError)
+                with app.connection() as db:
+                    self.assertEqual(db.execute('SELECT snapshot FROM source_sync_runs WHERE run_id=?', (rid,)).fetchone()[0], snapshot)
+        active = self.call('/sources/sync-runs/' + rid)[1]
+        check('run', active)
+        self.assertEqual(active['counts']['succeeded'], 2)
+        self.assertEqual(active['counts']['updated'], 1)
+        self.assertEqual(active['updated_tasks'], [dict(task_id='existing', label='教师原题', course=None, changed_fields=['status', 'due'])])
+        self.assertTrue(all('_updated_tasks' not in item for item in active['records']))
+        with app.connection() as db:
+            jobs.save(db, jobs.get(db, self.uid, rid, app.ApiError), 'queued')
+            jobs.initialize(db, recover=True)
+        interrupted = self.call('/sources/sync-runs/' + rid)[1]
+        check('run', interrupted)
+        self.assertEqual(interrupted['state'], 'interrupted')
+        self.assertEqual(interrupted['updated_tasks'], active['updated_tasks'])
+        self.assertEqual(interrupted['counts']['updated'], 1)
+
+    def test_record_progress_survives_read_checkpoint_and_restart_without_double_counting(self):
+        requests, _ = example(('explicit-complete', 'explicit-complete'))
+        records = [jobs.record(dict(request_id=f'progress:{i}', records=[entry['record']]))
+                   for i,entry in enumerate(requests['records'])]
+        body = dict(contract_version='source-sync/0.1',sources=['teaching_web'],consent=True,operation_id='progress')
+        with app.connection() as db:
+            run = jobs.start(db,self.uid,body,app.ApiError,records=records)
+            jobs.save(db,run,'recognizing')
+            revision = run['revision']
+            rid = run['run_id']
+            first = jobs.read_record(db,self.uid,rid,'progress:0',app.ApiError,seed=True)
+            jobs.save_record(db,self.uid,rid,first,dict(first,state='running'))
+            self.assertEqual(jobs.operation(db,self.uid,body,None,app.ApiError)['counts']['running'],1)
+
+        self.assertEqual(self.call('/sources/sync-runs')[1]['runs'][0]['counts']['running'],1)
+        detail = self.call('/sources/sync-runs/'+rid)[1]
+        self.assertEqual((detail['revision'],detail['records'][0]['state']),(revision+1,'running'))
+        with app.connection() as db:
+            old = jobs.read_record(db,self.uid,rid,'progress:0',app.ApiError)
+            jobs.save_record(db,self.uid,rid,old,dict(old,state='failed',seconds=0.1,
+                             error=jobs.error('recognition_failed','synthetic failure',True)))
+            checkpoint = jobs.get(db,self.uid,rid,app.ApiError)
+            self.assertEqual(checkpoint['revision'],revision+2)
+            jobs.save(db,checkpoint,'queued')
+            old = jobs.read_record(db,self.uid,rid,'progress:1',app.ApiError)
+            jobs.save_record(db,self.uid,rid,old,dict(old,state='running'))
+            def metrics():
+                return db.execute("SELECT coalesce(sum(quantity),0) FROM usage_events WHERE event='recognition'").fetchone()[0]
+            before = metrics()
+            jobs.initialize(db,recover=True)
+            self.assertEqual(metrics(),before)
+            self.assertFalse(db.execute('SELECT 1 FROM source_sync_record_progress WHERE run_id=?',(rid,)).fetchone())
+
+        terminal = self.call('/sources/sync-runs/'+rid)[1]
+        self.assertEqual(terminal['state'],'interrupted')
+        self.assertEqual([r['state'] for r in terminal['records']],['failed','interrupted'])
+        self.assertEqual(terminal['revision'],revision+5)
+
     def test_full_queue_fair_yield_finishes_all_eight_records_without_recrawling(self):
         request,drafts=example(('explicit-complete',)*8);self.drafts.update(drafts)
         queue=jobs.ModelQueue(limit=4,pending=20,wait=60,name='sync_queue')

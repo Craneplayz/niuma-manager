@@ -547,6 +547,11 @@ def run(db, uid, body, retry, ApiError, *, guard=None, diagnostic_attempt=None, 
         raise ApiError(400,'教学网运行请求仅接受服务器返回的 request_id')
     if guard: guard(db)
     request = resolve_snapshot(db,uid,body['request_id'],ApiError)
+    previous = db.execute('SELECT result FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,request['request_id'])).fetchone()
+    if previous and (not retry or reusable(json.loads(previous['result']),request['records'][0])):
+        operations.emit('outcome',code='cache_hit')
+        return
+    if previous:operations.emit('outcome',code='retry')
     captured = deepcopy(request)
     control_token = submission.controls.token(db,uid,request['request_id'])
     cred=db.execute('SELECT username FROM source_credentials WHERE user_id=?',(uid,)).fetchone()
@@ -556,11 +561,6 @@ def run(db, uid, body, retry, ApiError, *, guard=None, diagnostic_attempt=None, 
     attachments = {} if platform_only else attachment_context(db,uid,request['request_id'])
     context_selection=getattr(attachments.get('prepare_context'),'selected',None)
     if context_selection is None: context_selection=course_context.select(db,uid,acct,captured['records'][0])
-    previous = db.execute('SELECT result FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,request['request_id'])).fetchone()
-    if previous and (not retry or reusable(json.loads(previous['result']),captured['records'][0])):
-        operations.emit('outcome',code='cache_hit')
-        return
-    if previous:operations.emit('outcome',code='retry')
     needs_slot = not platform_only
     if needs_slot and not recognition._ACTIVE.acquire():
         with diagnostics.capture(db,uid,request['request_id']):
