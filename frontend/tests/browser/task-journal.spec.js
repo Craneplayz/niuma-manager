@@ -18,6 +18,11 @@ with app.connection() as db:
         db.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(uid.encode()).hexdigest(),uid,time.time()+3600))
 class Handler(app.Handler):
     def route(self):
+        if self.path=='/__test/old-receipt':
+            operation=self.body()
+            with app.connection() as db:
+                app.task_operations.record(db,'alice',operation,1,app.ApiError)
+            return self.reply(200,{})
         if self.path=='/__test/reset':
             with app.connection() as db:
                 db.execute('DELETE FROM workspace');db.execute('DELETE FROM task_write_receipts');db.execute('DELETE FROM task_write_epochs');db.execute('DELETE FROM sessions')
@@ -60,6 +65,8 @@ test.afterAll(async () => {
   if (folder) await rm(folder, { recursive: true, force: true });
 });
 test.beforeEach(async ({ request }) => { expect((await request.post(api+'/__test/reset')).ok()).toBeTruthy(); });
+// Fault injection must follow both legacy whole-list and current delta writes.
+const taskWriteRoute = /\/api\/(?:data\/tasks|tasks\/delta)$/;
 const row = (page, id) => page.locator(`[data-task-id="${id}"]`);
 async function open(page, context, user = 'alice') {
   await context.addCookies([{name: cookie, value: user, domain: '127.0.0.1', path: '/'}]);
@@ -81,7 +88,7 @@ async function edit(page, id, title) {
 
 test('offline edits survive a closed tab and recover without overwriting newer unrelated metadata', async ({page,context}) => {
   await open(page,context);
-  await page.route('**/api/data/tasks', route => route.abort('internetdisconnected'));
+  await page.route(taskWriteRoute, route => route.abort('internetdisconnected'));
   await edit(page,'a','断网时已暂存');
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
   expect(await pending(page)).toHaveLength(1);
@@ -104,15 +111,15 @@ test('offline edits survive a closed tab and recover without overwriting newer u
 test('lost response after commit is reconciled on refresh with no second application or version bump', async ({page,context}) => {
   await open(page,context);
   let committed=false;
-  await page.route('**/api/data/tasks', async route => {
-    const response=await route.fetch({url:api+'/api/data/tasks'});
+  await page.route(taskWriteRoute, async route => {
+    const response=await route.fetch({url:api+new URL(route.request().url()).pathname});
     expect(response.ok()).toBeTruthy(); committed=true; await route.abort('failed');
   });
   await row(page,'a').locator('[data-task-complete]').click();
   await expect.poll(()=>committed).toBe(true);
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
   expect(await pending(page)).toHaveLength(1);
-  await page.unroute('**/api/data/tasks');
+  await page.unroute(taskWriteRoute);
   await page.reload();
   await expect.poll(async ()=>(await pending(page)).length).toBe(0);
   const saved=(await workspace(page)).tasks;
@@ -122,7 +129,7 @@ test('lost response after commit is reconciled on refresh with no second applica
 test('refresh while the first request is held restores ordered completion, edit and deletion', async ({page,context}) => {
   await open(page,context);
   let release; const gate=new Promise(resolve=>{release=resolve;});
-  await page.route('**/api/data/tasks', async route => { await gate; await route.abort().catch(()=>{}); });
+  await page.route(taskWriteRoute, async route => { await gate; await route.abort().catch(()=>{}); });
   try {
     await row(page,'a').locator('[data-task-complete]').click();
     await edit(page,'b','队列中编辑');
@@ -143,12 +150,12 @@ test('refresh while the first request is held restores ordered completion, edit 
 test('same-field multi-window conflict retains the journal until explicit discard', async ({page,context}, info) => {
   await open(page,context);
   const other=await context.newPage(); await open(other,context);
-  await page.route('**/api/data/tasks', route=>route.abort());
+  await page.route(taskWriteRoute, route=>route.abort());
   await edit(page,'a','旧窗口草稿');
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
   await edit(other,'a','其他窗口的新标题');
   await expect.poll(async ()=>(await workspace(other)).tasks.version).toBe(2);
-  await page.unroute('**/api/data/tasks'); await page.reload();
+  await page.unroute(taskWriteRoute); await page.reload();
   await expect(page.getByRole('button',{name:'重新读取',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   expect((await page.locator('.connection-alert .user-error-message').boundingBox()).width).toBeGreaterThan(160);
@@ -163,11 +170,11 @@ test('same-field multi-window conflict retains the journal until explicit discar
 
 test('an old tab cannot send its journal through a new account cookie', async ({page,context}) => {
   await open(page,context);
-  await page.route('**/api/data/tasks', route=>route.abort());
+  await page.route(taskWriteRoute, route=>route.abort());
   await edit(page,'a','仅 Alice 草稿');
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
   await context.addCookies([{name:cookie,value:'bob',domain:'127.0.0.1',path:'/'}]);
-  await page.unroute('**/api/data/tasks');
+  await page.unroute(taskWriteRoute);
   await page.getByRole('button',{name:'重试保存',exact:true}).click();
   await expect(page.locator('#toast')).toBeVisible();
   expect((await workspace(page)).tasks.value[0].title).toBe('bob a');
@@ -187,10 +194,10 @@ test('blocked local storage does not optimistically alter a task or send a PUT',
 
 test('reconnecting after recovery transport failure keeps and resumes the original operation', async ({page,context}) => {
   await open(page,context);
-  await page.route('**/api/data/tasks',route=>route.abort());
+  await page.route(taskWriteRoute,route=>route.abort());
   await edit(page,'a','重连后仍然保留');
   await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
-  await page.unroute('**/api/data/tasks');
+  await page.unroute(taskWriteRoute);
   await page.route('**/api/tasks/reconcile',route=>route.abort());
   await page.reload();
   await expect(page.getByRole('button',{name:'重新连接',exact:true})).toBeVisible();
@@ -226,7 +233,7 @@ test('a forced browser-process exit preserves already-staged changes in the disk
   try {
     context=await playwright.chromium.launchPersistentContext(profile,{baseURL,headless:true});
     const page=context.pages()[0]; await open(page,context);
-    await page.route('**/api/data/tasks',route=>route.abort());
+    await page.route(taskWriteRoute,route=>route.abort());
     await edit(page,'a','强制退出前已暂存');
     await expect(page.getByRole('button',{name:'重试保存',exact:true})).toBeVisible();
     expect(await pending(page)).toHaveLength(1);
@@ -247,4 +254,83 @@ test('a forced browser-process exit preserves already-staged changes in the disk
     for(const p of processes) if(p.stamp && await stamp(p.id)===p.stamp) { try {process.kill(p.id,'SIGKILL');} catch {} }
     await rm(profile,{recursive:true,force:true});
   }
+});
+
+const legacyOperation = {
+  format: 1, id: 'legacy-quick-0001', owner: 'alice', order: 1,
+  intent: {
+    kind: 'save', expected: null, draft: { id: 'temporary', title: '旧占位', course: '测试课程', due: '2026-12-03', dueTime: '09:15' },
+    createdAt: '2026-11-25T10:00:00Z',
+    quickRecognition: { text: '下周找同学讨论照片 <草稿>', referenceDay: '2026-11-25',
+      timezone: 'Asia/Shanghai', protectedFields: ['course', 'due'] },
+  },
+};
+
+test('upgrade retains unsaved legacy quick input and replays unrelated edits after checking receipts', async ({page, context}) => {
+  await open(page, context);
+  await page.route(taskWriteRoute, route => route.abort());
+  await edit(page, 'a', '保留正常编辑');
+  await expect(page.getByRole('button', {name: '重试保存', exact: true})).toBeVisible();
+  await page.evaluate(async operation => {
+    const { appendOperation } = await import('/src/task-journal.js');
+    await appendOperation(operation);
+    await appendOperation({ ...operation, id: 'legacy-status-0001', order: 2, intent: {
+      kind: 'status', id: operation.intent.draft.id, expected: {status: 'todo'}, next: {status: 'done'}
+    } });
+  }, legacyOperation);
+
+  await page.unroute(taskWriteRoute);
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() === 'PUT' && taskWriteRoute.test(request.url()))
+      writes.push(request.postDataJSON().operation.id);
+  });
+  await page.reload();
+  await expect.poll(async () => (await workspace(page)).tasks.value.find(t => t.id === 'a').title).toBe('保留正常编辑');
+  await expect(row(page, 'temporary')).toHaveCount(0);
+  await expect.poll(() => pending(page)).toEqual([]);
+  expect(writes).toHaveLength(1);
+  expect(writes).not.toContain(legacyOperation.id);
+  await page.reload();
+  await page.getByRole('button', {name: '取回原文'}).click();
+  await expect(page.locator('#quick-text')).toHaveValue(legacyOperation.intent.quickRecognition.text);
+  const request = page.waitForRequest('**/api/recognition/text-jobs');
+  await page.route('**/api/recognition/text-jobs', route => route.abort());
+  await page.locator('.quick-submit').click();
+  const record = (await request).postDataJSON().records[0];
+  expect(record.published_at.value).toBe('2026-11-25');
+  expect(record.timezone).toBe('Asia/Shanghai');
+  expect(record.quick_settings).toMatchObject({course:'测试课程', when:{date:'2026-12-03',time:'09:15'}});
+  expect((await workspace(page)).tasks.version).toBe(2);
+  await page.reload();
+  await expect(page.getByText('有一项修改涉及尚未创建的旧任务，需手动处理')).toBeVisible();
+  await expect(page.getByRole('button', {name: '取回原文'})).toBeVisible();
+  await page.locator('[data-dismiss-draft="legacy-status-0001"]').click();
+  await page.getByRole('button', {name: '取回原文'}).click();
+  // A text-job receipt is sufficient for the new flow to take ownership.
+  await page.route('**/api/recognition/text-jobs', async route => {
+    if (route.request().method() !== 'POST') return route.fulfill({json: {jobs: []}});
+    const id = route.request().postDataJSON().request_id;
+    return route.fulfill({json: {jobs: [{request_id: id, state: 'queued'}]}});
+  });
+  await page.getByRole('button', {name: '加入', exact: true}).click();
+  await expect(page.getByRole('button', {name: '取回原文'})).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.task-title').first()).toBeVisible();
+  await expect(page.getByRole('button', {name: '取回原文'})).toHaveCount(0);
+});
+
+test('upgrade clears a receipted old quick entry without creating a draft or writing tasks again', async ({page, context, request}) => {
+  await open(page, context);
+  const {id, owner, intent} = legacyOperation;
+  expect((await request.post(api+'/__test/old-receipt', {data: {id, owner, intent}})).ok()).toBeTruthy();
+  await page.evaluate(async op => (await import('/src/task-journal.js')).appendOperation(op), legacyOperation);
+  let writes = 0;
+  page.on('request', req => { if (req.method() === 'PUT') writes++; });
+  await page.reload();
+  await expect.poll(() => pending(page)).toEqual([]);
+  await expect(row(page, 'a')).toBeVisible();
+  await expect(page.getByRole('button', {name: '取回原文'})).toHaveCount(0);
+  expect(writes).toBe(0);
+  expect((await workspace(page)).tasks.version).toBe(1);
 });

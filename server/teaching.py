@@ -138,7 +138,6 @@ def result_view(request, result):
 
 def register(db, uid, username, requests, *, assets=None):
     """Only call for the authenticated crawler output, never for browser JSON."""
-    from recognition import has_unapplied_auto_tasks
     pending, seen = [], set(); total = skipped = 0
     if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
     for batch in requests:
@@ -212,8 +211,7 @@ def register(db, uid, username, requests, *, assets=None):
             stored = db.execute('SELECT result,demo FROM recognition_batches WHERE user_id=? AND request_id=?',
                 (uid,request['request_id'])).fetchone()
             output = json.loads(stored['result']) if stored else None
-            if output and (needs_source_completion(output) or output['status'] in ('success','no_tasks')
-                           and not has_unapplied_auto_tasks(db,uid,request,stored['demo'])):
+            if output and (needs_source_completion(output) or output['status'] in ('success','no_tasks')):
                 skipped += 1
             else: pending.append(request_view(request))
     for old,current in course_context.refresh_dependents(db,uid,account(username)):
@@ -327,6 +325,15 @@ def run(db, uid, body, retry, ApiError, *, guard=None, diagnostic_attempt=None):
         raise ApiError(400,'教学网运行请求仅接受服务器返回的 request_id')
     if guard: guard(db)
     request = resolve_snapshot(db,uid,body['request_id'],ApiError)
+    previous = db.execute('SELECT result FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,request['request_id'])).fetchone()
+    if previous:
+        stored = json.loads(previous['result'])
+        if not retry or stored['status'] in ('success','no_tasks'):
+            operations.emit('outcome',code='cache_hit')
+            return
+        operations.emit('outcome',code='retry')
+        if needs_source_completion(stored):
+            raise ApiError(409,SOURCE_INCOMPLETE)
     captured = deepcopy(request)
     control_token = submission.controls.token(db,uid,request['request_id'])
     cred=db.execute('SELECT username FROM source_credentials WHERE user_id=?',(uid,)).fetchone()
@@ -335,13 +342,6 @@ def run(db, uid, body, retry, ApiError, *, guard=None, diagnostic_attempt=None):
     attachments = attachment_context(db,uid,request['request_id'])
     context_selection=getattr(attachments.get('prepare_context'),'selected',None)
     if context_selection is None: context_selection=course_context.select(db,uid,acct,captured['records'][0])
-    previous = db.execute('SELECT result FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,request['request_id'])).fetchone()
-    if previous and (not retry or json.loads(previous['result'])['status'] in ('success','no_tasks')):
-        operations.emit('outcome',code='cache_hit')
-        return
-    if previous:operations.emit('outcome',code='retry')
-    if previous and needs_source_completion(json.loads(previous['result'])):
-        raise ApiError(409,SOURCE_INCOMPLETE)
     if not recognition._ACTIVE.acquire():
         with diagnostics.capture(db,uid,request['request_id']):
             error=ApiError(503,WAIT_ERROR)
@@ -398,6 +398,7 @@ def run(db, uid, body, retry, ApiError, *, guard=None, diagnostic_attempt=None):
             db.execute('INSERT INTO recognition_record_policies VALUES(?,?,?,?) ON CONFLICT(user_id,request_id,input_id) DO UPDATE SET policy=excluded.policy',
                 (uid,request['request_id'],request['records'][0]['record']['input_id'],json.dumps(policy)))
             submission.controls.refresh_request(db,uid,request['request_id'])
+            published = recognition.publish_results(db, uid, request, ApiError)
             model_experiment.accept(db,exposure,result['status'])
             operations.emit('save',(time.monotonic()-saving)*1000)
             for row in result['record_results']:
@@ -405,5 +406,6 @@ def run(db, uid, body, retry, ApiError, *, guard=None, diagnostic_attempt=None):
                 if code in operations.CODES:operations.after_commit(db,'outcome',code=code,result='failed' if row['status']=='failed' else 'ok')
                 filtered=sum(decision.get('recommendation')=='filtered' for decision in row.get('decisions',[]))
                 if filtered:operations.after_commit(db,'outcome',code='filtered',quantity=filtered)
+        return published
     finally:
         recognition._ACTIVE.release()

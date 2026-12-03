@@ -22,6 +22,44 @@ from contracts.source_sync import check
 
 
 class SourceJobsTests(unittest.TestCase):
+    def test_record_progress_survives_read_checkpoint_and_restart_without_double_counting(self):
+        requests, _ = example(('explicit-complete', 'explicit-complete'))
+        records = [jobs.record(dict(request_id=f'progress:{i}', records=[entry['record']]))
+                   for i,entry in enumerate(requests['records'])]
+        body = dict(contract_version='source-sync/0.1',sources=['teaching_web'],consent=True,operation_id='progress')
+        with app.connection() as db:
+            run = jobs.start(db,self.uid,body,app.ApiError,records=records)
+            jobs.save(db,run,'recognizing')
+            revision = run['revision']
+            rid = run['run_id']
+            first = jobs.read_record(db,self.uid,rid,'progress:0',app.ApiError,seed=True)
+            jobs.save_record(db,self.uid,rid,first,dict(first,state='running'))
+            self.assertEqual(jobs.operation(db,self.uid,body,None,app.ApiError)['counts']['running'],1)
+
+        self.assertEqual(self.call('/sources/sync-runs')[1]['runs'][0]['counts']['running'],1)
+        detail = self.call('/sources/sync-runs/'+rid)[1]
+        self.assertEqual((detail['revision'],detail['records'][0]['state']),(revision+1,'running'))
+        with app.connection() as db:
+            old = jobs.read_record(db,self.uid,rid,'progress:0',app.ApiError)
+            jobs.save_record(db,self.uid,rid,old,dict(old,state='failed',seconds=0.1,
+                             error=jobs.error('recognition_failed','synthetic failure',True)))
+            checkpoint = jobs.get(db,self.uid,rid,app.ApiError)
+            self.assertEqual(checkpoint['revision'],revision+2)
+            jobs.save(db,checkpoint,'queued')
+            old = jobs.read_record(db,self.uid,rid,'progress:1',app.ApiError)
+            jobs.save_record(db,self.uid,rid,old,dict(old,state='running'))
+            def metrics():
+                return db.execute("SELECT coalesce(sum(quantity),0) FROM usage_events WHERE event='recognition'").fetchone()[0]
+            before = metrics()
+            jobs.initialize(db,recover=True)
+            self.assertEqual(metrics(),before)
+            self.assertFalse(db.execute('SELECT 1 FROM source_sync_record_progress WHERE run_id=?',(rid,)).fetchone())
+
+        terminal = self.call('/sources/sync-runs/'+rid)[1]
+        self.assertEqual(terminal['state'],'interrupted')
+        self.assertEqual([r['state'] for r in terminal['records']],['failed','interrupted'])
+        self.assertEqual(terminal['revision'],revision+5)
+
     def test_full_queue_fair_yield_finishes_all_eight_records_without_recrawling(self):
         request,drafts=example(('explicit-complete',)*8);self.drafts.update(drafts)
         queue=jobs.ModelQueue(limit=4,pending=20,wait=60,name='sync_queue')
@@ -160,8 +198,10 @@ class SourceJobsTests(unittest.TestCase):
             with patch.object(app.source_sync.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(request))),patch.object(jobs.teaching,'recognize',side_effect=self.model):
                 run=self.start('op:revision-'+str(index));jobs.wait_for_jobs(app.DB)
             result=self.until(run['run_id'],lambda r:r['state'] not in ('queued','crawling','recognizing'))
-            self.assertEqual(len(self.call('/workspace')[1]['tasks']['value']),1)
-            self.assertEqual(result['counts']['added'],1 if index==0 else 0)
+            tasks = self.call('/workspace')[1]['tasks']['value']
+            self.assertEqual(sum(t['content_type'] == 'task' for t in tasks), 1)
+            self.assertEqual(len(tasks), [1, 1, 2, 3][index])
+            self.assertEqual(result['counts']['added'], int(index != 1))
 
     def test_failure_diagnostics_survive_real_job_retry_and_stay_test_only(self):
         from server import recognition_diagnostics as diagnostics
@@ -609,7 +649,7 @@ class SourceJobsTests(unittest.TestCase):
         with patch.object(app.source_sync.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(request))) as crawler,patch.object(jobs.teaching,'recognize',side_effect=model),patch.object(app.source_sync,'collect',wraps=app.source_sync.collect) as collect:
             first=self.start();jobs.wait_for_jobs(app.DB)
             old=self.call('/sources/sync-runs/'+first['run_id'])[1]
-            self.assertEqual((old['counts']['added'],old['counts']['review'],old['counts']['failed'],old['counts']['incomplete']),(1,1,1,1))
+            self.assertEqual((old['counts']['added'],old['counts']['review'],old['counts']['failed'],old['counts']['incomplete']),(2,0,1,1))
             before=self.call('/workspace')[1]['tasks']['value'];before[0]['title']='用户已经改过的成功任务'
             with app.connection() as db:db.execute('UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name="tasks"',(json.dumps(before),self.uid))
             review_before=[item for batch in self.call('/recognition/batches')[1] for item in batch['items'] if item['state']=='pending']
@@ -632,7 +672,7 @@ class SourceJobsTests(unittest.TestCase):
             self.assertEqual({record['input_id'] for record in repaired['records']},set(ids[2:]))
             self.assertEqual(calls.count(ids[0]),1);self.assertEqual(calls.count(ids[1]),1)
             self.assertEqual(calls.count(ids[2]),2);self.assertEqual(calls.count(ids[3]),2);self.assertEqual(len(calls),6)
-            tasks=self.call('/workspace')[1]['tasks']['value'];self.assertEqual(len(tasks),3)
+            tasks=self.call('/workspace')[1]['tasks']['value'];self.assertEqual(len(tasks),4)
             self.assertIn('用户已经改过的成功任务',[task['title'] for task in tasks])
             review_after=[item for batch in self.call('/recognition/batches')[1] for item in batch['items'] if item['state']=='pending']
             self.assertEqual(review_after,review_before)
@@ -800,7 +840,7 @@ class SourceJobsTests(unittest.TestCase):
         with patch.object(app.source_sync.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(request))),patch.object(jobs.teaching,'recognize',side_effect=self.model):
             run=self.start();jobs.wait_for_jobs(app.DB)
         result=self.until(run['run_id'],lambda r:r['state']=='succeeded')
-        self.assertEqual(result['counts']['added'],2);self.assertEqual(result['counts']['review'],1)
+        self.assertEqual(result['counts']['added'],3);self.assertEqual(result['counts']['review'],0)
         self.assertEqual(len(result['records']),3)
         self.assertEqual(len(self.call('/sources/sync-runs')[1]['runs']),1)
         tasks=self.call('/workspace')[1]['tasks']['value']

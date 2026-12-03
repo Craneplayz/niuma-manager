@@ -63,13 +63,19 @@ async function main() {
   }
   try {
     await login(page);
-    await by(page,"添加任务").click();
-    await page.locator('#task-edit-form [name="title"]').fill(title);
-    await save(page,"2027-01-19");
-    // Keep another event in the local collection while removing the selected one.
-    await by(page,"添加任务").click();
-    await page.locator('#task-edit-form [name="title"]').fill("保留的验收作业");
-    await save(page,"2027-01-20");
+    await by(page,"账号与数据").click();
+    await by(page,"学习时间").click();
+    await expect(page.locator("[data-study-availability]")).toBeVisible();
+    await page.keyboard.press("Escape");
+    // Seed the isolated workspace without coupling CalDAV acceptance to model recognition.
+    const workspace = await (await page.request.get(origin+"/api/workspace")).json();
+    const seeded = await page.request.put(origin+"/api/data/tasks", {data:{
+      version:workspace.tasks?.version ?? 0,
+      value:[{...example.tasks[1],id:randomUUID(),title,due:{date:"2027-01-19",precision:"date"}},
+        {...example.tasks[1],id:randomUUID(),title:"保留的验收作业",due:{date:"2027-01-20",precision:"date"}}],
+    }});
+    assert.equal(seeded.status(),200);
+    await page.reload();
     await panel();
     await expect(by(page,"安卓")).toBeFocused();
     const deletion = page.getByRole("group",{name:"从设备日历删除作业时"});

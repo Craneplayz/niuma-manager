@@ -302,6 +302,54 @@
       ],
       "additionalProperties": false
     },
+    "status": {
+      "type": "object",
+      "properties": {
+        "contract_version": {
+          "const": "public-import/0.1"
+        },
+        "run_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9_.:-]+$"
+        },
+        "source_id": {
+          "enum": [
+            "cs",
+            "bio",
+            "gse"
+          ]
+        },
+        "state": {
+          "enum": [
+            "running",
+            "succeeded",
+            "failed"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "contract_version",
+        "run_id",
+        "source_id",
+        "state",
+        "error",
+        "created_at"
+      ],
+      "additionalProperties": false
+    },
     "catalog": {
       "type": "object",
       "properties": {
@@ -546,6 +594,9 @@
     },
     {
       "$ref": "#/$defs/run"
+    },
+    {
+      "$ref": "#/$defs/status"
     },
     {
       "$ref": "#/$defs/catalog"
