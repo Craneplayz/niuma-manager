@@ -11,6 +11,7 @@ test('no-task results show their outcome and only claim the due scoring prompt',
   if(path==='/api/auth/me')json={user:{id:'experiment-synthetic',name:'合成账号',email:'example@example.test'}};
   if(path==='/api/workspace')json={tasks:{version:1,value:[]}};
   if(path==='/api/recognition/batches')json=[];
+  if(path==='/api/recognition/text-jobs')json={contract_version:'text-import-jobs/0.1',jobs:[]};
   if(path==='/api/usage/visit')json={offerRating:false,modelExperiment:true};
   if(path==='/api/usage/model-experiment'&&req.method()==='GET'){
    reads++;json={results:results.slice(0,ready).reverse(),promptDue:ready===2&&!claimed};
@@ -56,6 +57,7 @@ test('automatically added tasks can be rated from their details',async ({page})=
    task('manual','手工添加的任务'),
   ]}};
   if(path==='/api/recognition/batches')json=[];
+  if(path==='/api/recognition/text-jobs')json={contract_version:'text-import-jobs/0.1',jobs:[]};
   if(path==='/api/sources/credentials')json={configured:true,username:'synthetic'};
   if(path==='/api/sources/sync-schedule')json={contract_version:version,enabled:false,available:true,interval_minutes:60,revision:1};
   if(path==='/api/sources/sync-runs'){
