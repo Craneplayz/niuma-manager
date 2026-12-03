@@ -5,7 +5,7 @@ async function fixture(page, { calendar = false, holdReviews = false, holdJobs =
   const reviewGate = new Promise(r => { releaseReviews = r; }), jobGate = new Promise(r => { releaseJobs = r; });
   const reviewsStarted = new Promise(r => { enterReviews = r; }), jobsStarted = new Promise(r => { enterJobs = r; });
   let evidenceReads = 0, workspaceReads = 0, version = 1;
-  let tasks = [{ id: 'a', title: '合成任务A', status: 'not_started', source: '文本导入', due: null, plans: [], subtasks: [] }];
+  let tasks = [{ id: 'a', title: '合成任务A', status: 'not_started', source: '教学网', due: null, plans: [], subtasks: [] }];
   await page.route('**/api/**', async route => {
     const req = route.request(), path = new URL(req.url()).pathname;
     let value;
