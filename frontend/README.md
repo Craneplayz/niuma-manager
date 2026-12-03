@@ -14,6 +14,7 @@
 课程与考试独立于任务和截止日期，随账号保存在服务端且规划避开上课时间；明确考试日期不补造钟点或考场，未知具体钟点时考试当天不自动排任务，作息和学期日期可修改，不自动推断节假日或调课，接口见 [课表契约](../contracts/timetable/README.md)。
 
 课表界面示例使用合成数据：[手机预览](docs/screenshots/2026-10-27-timetable-preview-mobile.png)、[日历](docs/screenshots/2026-10-27-timetable-calendar-desktop.png)、[考试](docs/screenshots/2026-10-27-timetable-exam-desktop.png)；服务器隔离浏览器回归安装 `server/requirements-test.txt` 后在 `frontend/` 执行 `npx playwright test tests/browser/timetable.spec.js --workers=1`。
+│   ├── browser/public-sources.spec.js 公开活动恢复、冲突、去重与账号隔离
 
 清单首屏与登录后等待已保存任务和待核对项一起就绪再显示清单与数量；待核对读取失败时保留已保存任务，提示数量可能不完整并提供重试。日历按已保存任务先显示，侧栏数量等待候选补齐。文本和文件不等待教学网凭据读取；识别期间可编辑下一段草稿，仍只允许每个账号一次识别一段，草稿不自动提交。后台更新保留输入、中文组合输入、展开内容及阅读位置，任务状态变化不重新读取已打开的原文。
 
@@ -81,6 +82,7 @@ frontend/
 │   ├── admin-usage.css       独立后台的桌面与手机样式
 │   ├── text-import-jobs.js   文本作业提交、状态轮询和刷新恢复
 │   ├── import-ui.js          文本、教学网采集与候选核对
+│   ├── public-sources-ui.js 公开活动来源、进度、预览与勾选导入
 │   ├── import-evidence.js    摘录、完整通知、来源链接和失败身份
 │   ├── materials-ui.js       文件选择、后台识别与失败重试
 │   ├── source-schedule-ui.js 主按钮状态、执行频率与定时授权
@@ -191,6 +193,7 @@ frontend/
     │   ├── cartoon-a-import.png  A 主题的文本导入与核对区
     │   ├── cartoon-a-mobile.png  A 主题的手机任务清单
     │   ├── test-account-reset.png 测试账号面板的清空入口
+    │   ├── public-sources-mobile.png 公开活动预览和通知导入的手机界面
     │   ├── test-account-reset-mobile.png 手机清空确认弹窗
     │   ├── 2026-10-20-admin-operations-desktop.png 合成运行监控桌面验收
     │   ├── 2026-10-20-admin-operations-mobile.png 合成运行监控手机验收
