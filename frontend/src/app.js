@@ -314,10 +314,14 @@ function toast(message, undo) {
         toastError(e);
       }
     };
+  const content = el.firstElementChild;
   toastTimer = setTimeout(
     () => el.classList.remove("visible"),
     undo ? 7000 : 4000,
   );
+  return () => {
+    if (el.firstElementChild === content) clearUndo();
+  };
 }
 function toastError(error, action = "general") {
   if (dialog.open) {
@@ -1676,9 +1680,7 @@ matchMedia("(max-width: 700px)").addEventListener("change", () => {
   ui.mobileMenu = false;
   render();
 });
-document.addEventListener("visibilitychange", () => {
-  syncToday();
-});
+document.addEventListener("visibilitychange", syncToday);
 window.addEventListener("focus", syncToday);
 window.addEventListener("pageshow", syncToday);
 syncNavigation("replace");
