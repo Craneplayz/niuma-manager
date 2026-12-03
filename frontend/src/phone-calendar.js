@@ -47,12 +47,15 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     let body = button("dav", "生成日历专用密码", "primary", state?.secure ? "" : "disabled");
     if (fresh?.kind === "dav") {
       const apple = platform !== "android";
+      const recorded = state.connections.find(connection => connection.id === fresh.id)?.lastRead;
       body = `<div class="phone-setup">${field("password","专用密码",fresh.password)}
         ${apple ? `<a class="btn primary" href="${esc(fresh.profile)}">下载日历描述文件</a>` : ""}
         <details data-phone-fold="manual" ${apple ? "" : "open"}><summary>手动填写服务器和用户名</summary>
         ${field("server","服务器",fresh.server)}${field("username","用户名",fresh.username)}</details>
         <p class="status-note">密码仅在此处显示一次。设置失败时可继续使用这些信息。</p>
-        ${apple ? "" : '<p class="status-note">首次连接可能需要等一会。若手机仍在转圈，可稍后在下方「已有连接」点「刷新状态」。出现「上次读取」表示日历已从本站读取作业，再到手机日历里查看「牛马作业」。</p>'}</div>`;
+        <div class="phone-row phone-link-status"><small role="status">${recorded ? "日历已读取 · " + when(recorded) : "等待日历首次读取"}</small>${button("refresh","刷新状态","quiet")}</div>
+        ${feedback("list")}
+        <p class="status-note">首次连接可能需要等一会。看到读取时间后，可以在设备日历里查看「牛马作业」。</p></div>`;
     }
     const setup = appleNeedsHttps()
       ? '<p class="status-note">Apple 日历需要 HTTPS 才会发送登录凭据。请从本站的 HTTPS 地址设置双向连接。当前可以下载 .ics 导入。</p>'
@@ -82,23 +85,37 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   }
   function connections() {
     if (!state?.connections.length) return "";
-    return `<section class="phone-connections"><div class="phone-row"><h3>已有连接</h3>${button("refresh","刷新状态","quiet")}</div>${feedback("list")}
+    const checkingNewConnection = fresh?.kind === "dav" && !appleNeedsHttps();
+    return `<section class="phone-connections"><div class="phone-row"><h3>已有连接</h3>${checkingNewConnection ? "" : button("refresh","刷新状态","quiet")}</div>${checkingNewConnection ? "" : feedback("list")}
       ${state.connections.map(key => {
         const attrs = `data-key="${esc(key.id)}"`;
         const isDav = key.kind === "dav";
         const editing = editingDeletion === key.id;
         const confirming = confirm === key.id;
         const removalNote = `phone-remove-${esc(key.id)}`;
+        const cleanup = isDav
+          ? "在手机的系统账号设置或日历账号列表，移除这次添加的 CalDAV 账号。"
+          : "在手机日历的日历列表中取消「牛马作业」订阅。如果只有显示开关，可以先隐藏这一项。";
         const label = key.syncDeletions ? "日历删除会移到站内回收站" : "日历删除时保留站内作业";
         return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${isDav ? `<small>${label}</small>` : ""}</div>
           <div class="phone-key-actions">${confirming ?
             button("remove","确认撤销","",`${attrs} aria-describedby="${removalNote}"`) + button("cancel","取消","quiet",attrs) :
             (isDav && !editing ? button("edit-deletion","更改删除行为","quiet",attrs + (state.secure ? "" : " disabled")) : "") + button("confirm","撤销","quiet",attrs)}</div>
-          ${confirming ? `<p class="status-note phone-key-confirm" id="${removalNote}">撤销后会停止同步。要清掉设备上已经同步的作业，请在日历 App 里移除${isDav ? "此处添加的 CalDAV 账号" : "「牛马作业」订阅"}。</p>` : ""}
+          ${confirming ? `<p class="status-note phone-key-confirm" id="${removalNote}">撤销后会停止同步。处理设备上已同步的作业时，请${cleanup}</p>` : ""}
           ${editing ? `<div class="phone-key-deletion">${deletionOptions("phone-edit-deletion", editedSyncDeletions, !state.secure, "此连接的删除行为")}
             ${button("save-deletion","保存删除设置","primary",attrs)}${button("cancel-deletion","取消","quiet",attrs)}</div>` : ""}
           ${feedback(key.id)}</div>`;
       }).join("")}</section>`;
+  }
+  function cleanupHelp() {
+    const subscription = platform === "mac"
+      ? "在 Mac 日历列表里按住 Control 点按「牛马作业」，选择「取消订阅」。"
+      : "在日历列表里取消「牛马作业」订阅。如果只有显示开关，可以先隐藏它。";
+    return `<details data-phone-fold="cleanup" class="phone-disclosure"><summary>移除设备上的作业</summary>
+      <p><strong>用服务器、用户名和专用密码连接</strong> 在设备的系统账号设置或日历账号列表，移除这次添加的 CalDAV 账号。</p>
+      <p><strong>用网址订阅</strong> ${subscription}</p>
+      <p><strong>导入 .ics 文件</strong> 如果导入时选了独立日历，可以移除该日历。导入到已有日历的作业需要逐条处理。</p>
+    </details>`;
   }
   function focusKey(element) {
     if (!element?.closest?.("[data-phone-calendar]")) return null;
@@ -114,8 +131,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     host.openDialog(`<div class="phone-calendar" data-phone-calendar><header class="dialog-header"><h2 tabindex="-1">手机日历</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon("close")}</button></header>
       <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步有截止时间的待办作业</small></div></div>
       ${loopback() ? '<p class="phone-local-note"><strong>当前是本机预览。</strong> 这里生成的连接和订阅地址只在本机可用。要连手机，请先在手机浏览器打开可访问的站点 HTTPS 地址，再到「手机日历」生成地址。直接下载 .ics 文件可转到其他设备导入。</p>' : ""}
-      ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}${connectionForm()}${alternatives()}${connections()}
-        <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>仅发布标题和截止时间。全天作业保留日期，有时刻的作业按北京时间换算。完成、撤销或移入回收站后，下次同步会移除。通知和无日期事项不进入日历。</p>
+      ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}${connectionForm()}${alternatives()}${connections()}${cleanupHelp()}
+        <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>仅发布标题和截止时间。全天作业保留日期，有时刻的作业按北京时间换算。作业完成、取消或移入回收站后，下次同步会移除。通知和无日期事项不进入日历。</p>
         <p>请在本站新增或改名。日历可写回开始日期或时刻。开启删除同步后，从日历删除会将作业移到站内回收站。遇到版本冲突，请先重新同步再操作。</p></details>`
         : busy ? '<p class="status-note" role="status">正在读取日历连接…</p>' : stale ? button("reload","刷新页面") : button("refresh","重新读取")}
       <span data-phone-status class="status-note" role="status"></span></div>`);
@@ -198,9 +215,10 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         busy = false;
         const focus = error ? previousFocus : action === "dav" || action === "feed" ?
           {action:"phone-copy", field:action === "dav" ? "password" : "url"} :
-          action === "remove" ? {action:"phone-refresh"} :
+          action === "remove" ? {fold:"cleanup"} :
           action === "save-deletion" ? {action:"phone-edit-deletion", key} : previousFocus;
-        paint(focus, action === "feed" ? "alternatives" : null);
+        const showFold = action === "feed" ? "alternatives" : action === "remove" && !error ? "cleanup" : null;
+        paint(focus, showFold);
       }
     }
   }

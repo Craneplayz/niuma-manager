@@ -98,6 +98,7 @@ async function main() {
     const server=await input("server"), username=await input("username"), password=await input("password");
     assert.equal(new URL(server).origin, source.origin);
     await expect(page.getByText(/首次连接可能需要等一会/)).toBeVisible();
+    await expect(page.getByText("等待日历首次读取",{exact:true})).toBeVisible();
     const syncedRow=page.locator(".phone-key").filter({hasText:username.slice(-4)});
     await expect(syncedRow).toContainText("尚无读取记录");
     const capabilities=await page.request.fetch(server,{method:"OPTIONS"});
@@ -120,6 +121,7 @@ async function main() {
     assert.match(await fs.readFile(item,"utf8"),/DTSTART;VALUE=DATE:20270119/);
     await by(page,"刷新状态").click();
     await expect(syncedRow).toContainText("上次读取");
+    await expect(page.getByText(/日历已读取 ·/)).toBeVisible();
     await by(page,"关闭").click();
     await page.locator('[data-task-open]').filter({hasText:title}).first().click();
     await page.locator('[data-action="drawer-edit"]').click();
@@ -170,9 +172,12 @@ async function main() {
     const androidUser=await android.locator('[data-phone-value="username"]').inputValue();
     const androidRow=android.locator(".phone-key").filter({hasText:androidUser.slice(-4)});
     await by(androidRow,"撤销").click();
-    await expect(androidRow.getByText(/移除此处添加的 CalDAV 账号/)).toBeVisible();
+    await expect(androidRow.getByText(/移除这次添加的 CalDAV 账号/)).toBeVisible();
     await by(androidRow,"确认撤销").click();
     await expect(androidRow).toHaveCount(0);
+    const cleanup = android.getByText("移除设备上的作业",{exact:true});
+    await expect(cleanup).toBeFocused();
+    await expect(android.getByText(/用服务器、用户名和专用密码连接/)).toBeVisible();
 
     await login(phone,true);
     await expect(by(phone,"iPhone / iPad")).toHaveAttribute("aria-pressed","true");
@@ -212,9 +217,10 @@ async function main() {
     assert.ok((await fs.readFile(await (await snapshot).path(),"utf8")).includes(title));
     const feedRow=phone.locator(".phone-key").filter({hasText:"只读订阅"}).first();
     await by(feedRow,"撤销").click();
-    await expect(feedRow.getByText(/移除「牛马作业」订阅/)).toBeVisible();
+    await expect(feedRow.getByText(/取消「牛马作业」订阅/)).toBeVisible();
     await by(feedRow,"确认撤销").click();
     await expect.poll(async()=>(await phone.request.get(url)).status()).toBe(404);
+    await expect(phone.getByText(/用网址订阅/)).toBeVisible();
     await by(phone,"关闭").click();
     await expect(phone.locator("[data-phone-value]")).toHaveCount(0);
     await panel();

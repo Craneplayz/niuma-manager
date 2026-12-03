@@ -38,6 +38,7 @@ def initialize(db):
             user_id TEXT NOT NULL, name TEXT NOT NULL, task_id TEXT, title TEXT, day TEXT, clock TEXT,
             revision INTEGER NOT NULL, modified INTEGER NOT NULL, PRIMARY KEY(user_id,name));
         CREATE INDEX IF NOT EXISTS phone_calendar_changes ON phone_calendar_events(user_id,revision);
+        CREATE INDEX IF NOT EXISTS phone_calendar_days ON phone_calendar_events(user_id,day) WHERE day IS NOT NULL;
     """)
     # Account provisioning also initializes the schema, so serialize this one-time upgrade.
     db.execute('BEGIN IMMEDIATE')

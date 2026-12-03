@@ -3,6 +3,7 @@ import io
 import logging
 import re
 import time
+from datetime import date, datetime, timedelta
 from functools import cached_property
 from itertools import islice
 from urllib.parse import urlsplit
@@ -10,7 +11,7 @@ from xml.etree import ElementTree as ET
 
 from defusedxml.ElementTree import fromstring
 from xandikos import caldav, sync, webdav
-from xandikos.icalendar import CalendarFilter, ICalendarFile
+from xandikos.icalendar import CalendarFilter, ComponentFilter, ICalendarFile
 
 import phone_calendar as pc
 
@@ -84,6 +85,28 @@ class Principal(Folder):
         return [self.path]
 
 
+def assignment_days(query):
+    """Return a conservative date window for a plain VEVENT time-range filter."""
+    if len(query.children) != 1:
+        return None
+    calendar = query.children[0]
+    if calendar.name != 'VCALENDAR' or calendar.is_not_defined or calendar.time_range or len(calendar.children) != 1:
+        return None
+    event = calendar.children[0]
+    if not isinstance(event, ComponentFilter) or event.name != 'VEVENT' or event.is_not_defined or event.children or not event.time_range:
+        return None
+    start, end = event.time_range.start, event.time_range.end
+    if not isinstance(start, datetime) or not isinstance(end, datetime):
+        return None
+    if start.utcoffset() != timedelta(0) or end.utcoffset() != timedelta(0):
+        return None
+    # The projection stores a Beijing wall date. All-day dates can be interpreted in
+    # the client's time zone and last one day. Keep those boundaries for the DAV filter.
+    first = max(1, start.toordinal() - 2)
+    last = min(date.max.toordinal(), end.toordinal() + 2)
+    return date.fromordinal(first).isoformat(), date.fromordinal(last).isoformat()
+
+
 class Assignments(caldav.Calendar):
     def __init__(self, db, uid, state, sync_deletions):
         self.db, self.uid = db, uid
@@ -115,8 +138,13 @@ class Assignments(caldav.Calendar):
     async def get_etag(self):
         raise KeyError
 
-    def members(self):
-        for row in self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL', (self.uid,)):
+    def members(self, days=None):
+        statement = 'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL'
+        args = (self.uid,)
+        if days:
+            statement += ' AND day BETWEEN ? AND ?'
+            args += days
+        for row in self.db.execute(statement, args):
             yield row['name'] + '.ics', Assignment(row)
 
     def subcollections(self):
@@ -124,7 +152,7 @@ class Assignments(caldav.Calendar):
 
     def calendar_query(self, create_filter):
         query = create_filter(lambda default_zone: CalendarFilter(self.query_zone or default_zone))
-        for name, obj in self.members():
+        for name, obj in self.members(assignment_days(query)):
             if query.check(name, ICalendarFile([obj.data], obj.content_type)):
                 yield name, obj
 

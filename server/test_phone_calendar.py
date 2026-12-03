@@ -151,6 +151,42 @@ class PhoneCalendarTests(unittest.TestCase):
         self.json(pc.BASE+'/revoke','POST',{'id':key['id']})
         self.assertEqual(self.req(path,user=None,headers=h)[0],401)
 
+    def test_date_range_prefilter_preserves_client_zone_and_timed_boundaries(self):
+        _, auth = self.dav()
+        book = pc.principal_path('alice') + 'assignments/'
+        example = EXAMPLE['tasks'][1]
+        dates = {
+            'previous all-day': {'date':'2027-05-14','precision':'date'},
+            'client all-day': {'date':'2027-05-15','precision':'date'},
+            'exactly starts': {'date':'2027-05-15','precision':'datetime','time':'20:00'},
+            'exactly ends': {'date':'2027-05-15','precision':'datetime','time':'20:30'},
+            'next Beijing day': {'date':'2027-05-16','precision':'datetime','time':'00:00'},
+            'outside range': {'date':'2027-06-01','precision':'date'},
+        }
+        self.tasks = [dict(example, id=str(i), title=title, due=due) for i,(title,due) in enumerate(dates.items())]
+        self.write_tasks(1)
+        client_zone = ('BEGIN:VTIMEZONE\r\nTZID:Offset Calendar\r\nBEGIN:STANDARD\r\n'
+                       'DTSTART:19700101T000000\r\nTZOFFSETFROM:-1200\r\nTZOFFSETTO:-1200\r\n'
+                       'END:STANDARD\r\nEND:VTIMEZONE')
+
+        def results(start, end):
+            report = (f'<C:calendar-query xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">'
+                      f'<D:prop><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR">'
+                      f'<C:comp-filter name="VEVENT"><C:time-range start="{start}" end="{end}"/>'
+                      f'</C:comp-filter></C:comp-filter></C:filter><C:timezone>'
+                      f'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{client_zone}\r\nEND:VCALENDAR'
+                      f'</C:timezone></C:calendar-query>').encode()
+            with patch.object(pc,'calendar',wraps=pc.calendar) as encoded:
+                status, body, _ = self.req(book,'REPORT',report,user=None,
+                                           headers=dict(auth,Depth='1',**{'Content-Type':'application/xml'}))
+            self.assertEqual(status,207)
+            self.assertLess(encoded.call_count,len(self.tasks))
+            data = ET.fromstring(body).iter('{urn:ietf:params:xml:ns:caldav}calendar-data')
+            return {str(Calendar.from_ical(node.text).walk('VEVENT')[0]['SUMMARY']) for node in data}
+
+        self.assertEqual(results('20270515T120000Z','20270515T123000Z'), {'client all-day','exactly starts'})
+        self.assertEqual(results('20270515T155900Z','20270515T160100Z'), {'client all-day','next Beijing day'})
+
     def test_multiget_and_sync_scope(self):
         _,h=self.dav()
         book=pc.principal_path('alice')+'assignments/'
