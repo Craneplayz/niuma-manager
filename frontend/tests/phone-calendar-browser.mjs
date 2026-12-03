@@ -101,6 +101,9 @@ async function main() {
     const input=field=>page.locator(`[data-phone-value="${field}"]`).inputValue();
     const server=await input("server"), username=await input("username"), password=await input("password");
     assert.equal(new URL(server).origin, source.origin);
+    await expect(page.getByText(/首次连接可能需要等一会/)).toBeVisible();
+    const syncedRow=page.locator(".phone-key").filter({hasText:username.slice(-4)});
+    await expect(syncedRow).toContainText("尚无读取记录");
     const capabilities=await page.request.fetch(server,{method:"OPTIONS"});
     assert.equal(capabilities.status(),200);
     assert.match(capabilities.headers()["dav"] || "",/\bcalendar-access\b/);
@@ -119,6 +122,8 @@ async function main() {
     const item=await localEvent();
     assert.ok(item);
     assert.match(await fs.readFile(item,"utf8"),/DTSTART;VALUE=DATE:20270119/);
+    await by(page,"刷新状态").click();
+    await expect(syncedRow).toContainText("上次读取");
     await by(page,"关闭").click();
     await page.locator('[data-task-open]').filter({hasText:title}).first().click();
     await page.locator('[data-action="drawer-edit"]').click();
@@ -136,7 +141,6 @@ async function main() {
     await page.locator('[data-action="drawer-close"]').click();
 
     await panel();
-    const syncedRow=page.locator(".phone-key").filter({hasText:username.slice(-4)});
     await expect(syncedRow).toContainText("日历删除时保留站内作业");
     await by(syncedRow,"更改删除行为").click();
     await syncedRow.getByRole("radio",{name:/移到站内回收站/}).check();
