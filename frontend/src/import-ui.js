@@ -1,4 +1,5 @@
 import { describeUserError, userErrorMarkup } from "./user-errors.js";
+import { mountSubmissions } from "./submissions-ui.js";
 import {
   api,
   session,
@@ -56,9 +57,20 @@ export function createImportUI(host) {
     controller = null,
     revision = 0,
     batchesRevision = 0;
-  let batchesRead = null, historyError = '';
+  let batchesRead = null, historyError = '', historyJobs = [];
   let credentialsLoading = false, credentialsLoaded = false, credentialsError = null, credentialsRead = null, credentialsRevision = 0;
   const historyCategories = new Map(), historyProblems = new Map();
+  const jobLabels = { queued: '等待识别', recognizing: '正在识别', success: '识别完成',
+    partial_success: '部分完成', no_tasks: '未识别出任务', failed: '识别失败', stopped: '已停止', interrupted: '识别中断' };
+  async function readHistory() {
+    const [next, text] = await Promise.all([api('/api/recognition/batches'), api('/api/recognition/text-jobs')]);
+    if (!Array.isArray(next) || !Array.isArray(text.jobs)) throw new Error('导入结果暂时无法读取');
+    return { batches: next, jobs: text.jobs };
+  }
+  function acceptHistory(next) {
+    acceptBatches(next.batches);
+    historyJobs = next.jobs;
+  }
   const current = () => ({ epoch: accountVersion(), revision });
   const valid = (stamp) =>
     stamp.epoch === accountVersion() && stamp.revision === revision;
@@ -80,10 +92,10 @@ export function createImportUI(host) {
     await host.refresh();
     if (!valid(stamp) || !isCurrent()) return false;
     if (superseded()) return null;
-    const next = await api("/api/recognition/batches");
+    const next = await readHistory();
     if (!valid(stamp) || !isCurrent()) return false;
     if (superseded()) return null;
-    acceptBatches(next); loaded = true;
+    acceptHistory(next); loaded = true;
     refresh(); return true;
   }
   const source = () => host.getImportSource?.() || "teaching";
@@ -144,6 +156,7 @@ export function createImportUI(host) {
     controller?.abort();
     controller = null;
     batches = [];
+    historyJobs = [];
     historyError = '';
     batchesRead = null;
     credentials = null;
@@ -179,9 +192,9 @@ export function createImportUI(host) {
     const stamp = current(), expectedRevision = ++batchesRevision;
     historyError = '';
     try {
-      const next = await api('/api/recognition/batches');
+      const next = await readHistory();
       if (!valid(stamp)) throw new Error('账号已切换，请重新操作');
-      if (expectedRevision === batchesRevision) acceptBatches(next);
+      if (expectedRevision === batchesRevision) acceptHistory(next);
     } catch (error) {
       if (valid(stamp)) historyError = error;
       throw error;
@@ -198,8 +211,8 @@ export function createImportUI(host) {
     refresh();
     const pending = (async () => {
       try {
-        const next = await api('/api/recognition/batches');
-        if (valid(stamp) && previousBatchesRevision === batchesRevision && !busy) acceptBatches(next);
+        const next = await readHistory();
+        if (valid(stamp) && previousBatchesRevision === batchesRevision && !busy) acceptHistory(next);
       } catch (cause) {
         if (valid(stamp) && previousBatchesRevision === batchesRevision) historyError = cause;
       } finally {
@@ -250,17 +263,19 @@ export function createImportUI(host) {
   }
   function teachingPanel() {
     const connected = credentials?.configured;
-    return `<section class="teaching-source"><div class="teaching-import"><div class="teaching-account"><h2>教学网</h2><div class="teaching-connection"><span class="status-note">${credentialsLoading ? "正在读取连接…" : connected ? "已连接 " + esc(credentials.username) : "连接账号，获取课程作业与通知"}</span>${connected ? `<button class="btn quiet" type="button" data-import-action="credentials" ${credentialsBlocked() ? "disabled" : ""}>管理连接</button>` : ""}</div></div>${schedule.render()}</div>${credentialsError ? `<div class="teaching-connection-error">${errorMarkup(credentialsError, 'teaching_sync')}<button class="btn quiet" type="button" data-import-action="refresh-credentials">重试读取连接</button></div>` : ''}${sourceSync.renderProgress(schedule.isBusy())}</section>`;
+    return `<section class="teaching-source"><div class="teaching-import"><div class="teaching-account"><h2>教学网</h2><div class="teaching-connection"><span class="status-note">${credentialsLoading ? "正在读取连接…" : connected ? "已连接 " + esc(credentials.username) : "连接账号，获取课程作业与通知"}</span>${connected ? `<button class="btn quiet" type="button" data-import-action="credentials" ${credentialsBlocked() ? "disabled" : ""}>管理连接</button>` : ""}</div></div>${schedule.render()}</div>${credentialsError ? `<div class="teaching-connection-error">${errorMarkup(credentialsError, 'teaching_sync')}<button class="btn quiet" type="button" data-import-action="refresh-credentials">重试读取连接</button></div>` : ''}${sourceSync.renderProgress(schedule.isBusy())}${connected && !demo() ? '<button type="button" class="btn quiet" data-import-action="submissions">作业与提交状态</button>' : ""}</section>`;
   }
   function independentHistory() {
     const groups = new Map(), tasks = host.getState().tasks || [];
     for (const batch of batches) {
       if (syncOwnsBatch(batch) || batch.request.contract_version === "0.3.1") continue;
-      const teaching = batch.request.records?.some(record => record.platform === "teaching_web");
-      if (!teaching) continue;
       const id = batch.importId || batch.request.request_id;
       if (!groups.has(id)) groups.set(id, { id, batches: [], time: batch.importedAt || batch.request.records?.[0]?.collected_at });
       groups.get(id).batches.push(batch);
+    }
+    for (const job of historyJobs) {
+      if (!groups.has(job.request_id)) groups.set(job.request_id, { id: job.request_id, batches: [], time: job.created_at });
+      groups.get(job.request_id).job = job;
     }
     return [...groups.values()].map(group => {
       const ids = new Set(group.batches.map(batch => batch.request.request_id));
@@ -284,8 +299,12 @@ export function createImportUI(host) {
         const sources = failureSources(batch);
         return (sources.length ? sources : [{ label: "本次识别", input_id: "batch" }]).map(item => ({ ...item, batch }));
       });
+      if (['failed', 'partial_success'].includes(group.job?.state) && group.job.error) {
+        problems.splice(0, problems.length, { label: '文本导入', input_id: group.job.error.input_id || 'job',
+          batch: { request: { request_id: group.id }, result: { errors: [group.job.error] } } });
+      }
       return { ...group, added, review, updated, problems };
-    }).filter(group => group.added.length || group.review.length || group.updated.length || group.problems.length);
+    }).filter(group => group.job || group.added.length || group.review.length || group.updated.length || group.problems.length);
   }
   function independentBatchMarkup(group) {
     const collections = { added: group.added, review: group.review, updated: group.updated, error: group.problems };
@@ -301,10 +320,12 @@ export function createImportUI(host) {
     }).join("");
     const problem = category === "error" ? items[historyProblems.get(group.id)] : null;
     const detail = problem ? `<div class="sync-problem" role="region" aria-label="${esc(problem.label)}的处理情况"><strong>${esc(problem.label)}</strong>${errorMarkup(batchErrorReport(problem.batch, problem.input_id), "teaching_sync", JSON.stringify(["recognition",problem.batch.request.request_id,problem.input_id]))}${problem.links ? `<p class="status-note">${problem.links}</p>` : ""}</div>` : "";
-    const retry = group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch));
+    const retry = group.job ? [] : group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch));
     const results = group.added.length || group.review.length || group.updated.length;
-    const statusLabel = group.batches.every(batch => batch.result?.status === 'no_tasks') ? '未识别出任务' : null;
-    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${retry.length ? `<div class="candidate-actions"><button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${blocked() ? "disabled" : ""}>处理未完成</button></div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
+    const statusLabel = group.job ? jobLabels[group.job.state] : group.batches.every(batch => batch.result?.status === 'no_tasks') ? '未识别出任务' : null;
+    const archive = !group.job || !["queued", "recognizing"].includes(group.job.state)
+      ? `<button class="btn quiet" type="button" data-import-history-archive="${esc(group.id)}" ${blocked() ? "disabled" : ""}>归档本次导入</button>` : "";
+    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${archive || retry.length ? `<div class="candidate-actions">${archive}${retry.length ? `<button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${blocked() ? "disabled" : ""}>处理未完成</button>` : ""}</div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
   }
   function renderTeaching() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
@@ -419,6 +440,12 @@ export function createImportUI(host) {
   }
   async function click(button) {
     const d = button.dataset;
+    if (d.importAction === "submissions") {
+      if (!allowed() || demo() || session.changing) return true;
+      host.openDialog(`${dialogHeader("作业与提交状态")}<div id="teaching-submissions"></div>`);
+      await mountSubmissions(document.getElementById("teaching-submissions"), { escapeHtml: esc, refreshResults });
+      return true;
+    }
     if (d.publicAction) { if (allowed()) await publicSources.click(button); return true; }
     if (d.importSource) {
       if (["teaching", "public"].includes(d.importSource) && source() !== d.importSource) {
@@ -434,6 +461,32 @@ export function createImportUI(host) {
       return true;
     }
     if (d.syncScheduleAction) return schedule.click(button);
+    if (d.importHistoryArchive) {
+      if (blocked() || !allowed()) return true;
+      const group = independentHistory().find(item => item.id === d.importHistoryArchive);
+      if (!group || ["queued", "recognizing"].includes(group.job?.state)) return true;
+      const ids = group.batches.map(batch => batch.request.request_id);
+      if (group.job && !ids.includes(group.job.request_id)) ids.push(group.job.request_id);
+      if (!ids.length || !confirm("归档本次导入？待核对的结果将标记为已忽略，已保存的任务仍然保留。")) return true;
+      const stamp = current();
+      busy = true;
+      error = "";
+      refresh();
+      try {
+        await flushStore();
+        if (!valid(stamp)) return true;
+        const next = await api("/api/recognition/imports/archive", { request_ids: ids });
+        if (!valid(stamp)) return true;
+        acceptBatches(next);
+        historyJobs = historyJobs.filter(job => !ids.includes(job.request_id));
+        host.toast("本次导入已归档");
+      } catch (cause) {
+        if (valid(stamp)) error = describeImportError(cause);
+      } finally {
+        if (valid(stamp)) { busy = false; refresh(); }
+      }
+      return true;
+    }
     if (d.importHistoryCategory || d.importHistoryItem !== undefined || d.importHistoryRetry) {
       if (!allowed()) return true;
       const group = independentHistory().find(item => item.id === (d.importHistoryBatch || d.importHistoryRetry));

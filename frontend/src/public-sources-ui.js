@@ -13,7 +13,8 @@ function timeLabel(value) {
 export function createPublicSourcesUI(host) {
   const esc = host.escapeHtml, selections = new Map();
   let catalog = [], runs = [], source, operation, loading, busy, timer, message = "", failure = "";
-  const current = epoch => epoch === accountVersion() && session.user && !session.changing && !host.isDemo();
+  let statusAvailable = true, reading = false, revision = 0, pollFailure = "";
+  const current = (epoch, generation = revision) => generation === revision && epoch === accountVersion() && session.user && !session.changing && !host.isDemo();
   const visible = () => host.isVisible() && current(accountVersion());
   const operationKey = () => "niuma.public.pending:" + session.user.id;
 
@@ -24,14 +25,34 @@ export function createPublicSourcesUI(host) {
 
   function schedule() {
     clearTimeout(timer);
-    if (visible() && runs.some(run => run.state === "running")) timer = setTimeout(load, 2200);
+    const active = runs.find(run => run.state === "running");
+    if (visible() && active) timer = setTimeout(() => load(active), 2200);
   }
 
-  async function load() {
-    if (!visible() || loading || busy) return;
-    const epoch = accountVersion();
-    loading = true;
+  async function load(active) {
+    if (!visible() || reading || busy) return;
+    const epoch = accountVersion(), generation = revision;
+    let render = true;
+    reading = true;
+    // Background reads must not block selecting or importing historical events.
+    loading = !active;
     try {
+      if (active && statusAvailable) {
+        try {
+          const status = await api(root + "/runs/" + encodeURIComponent(active.run_id) + "/status");
+          if (!current(epoch, generation)) return;
+          if (status.state === "running") {
+            render = Boolean(pollFailure);
+            pollFailure = "";
+            return;
+          }
+        } catch (error) {
+          if (!current(epoch, generation)) return;
+          if (error.status !== 404) throw error;
+          // Older backends still provide the full run list.
+          statusAvailable = false;
+        }
+      }
       if (!operation) {
         const saved = JSON.parse(sessionStorage.getItem(operationKey()));
         if (saved?.contract_version === version && saved.operation_id) operation = saved;
@@ -40,29 +61,35 @@ export function createPublicSourcesUI(host) {
         catalog.length ? null : api(root + "/catalog"),
         api(root + "/runs"),
       ]);
-      if (!current(epoch)) return;
+      if (!current(epoch, generation)) return;
       if (catalogue) catalog = catalogue.sources;
       source ??= operation?.source_id ?? catalog[0]?.id;
       runs = history.runs;
-      failure = "";
+      pollFailure = "";
+      if (!active) failure = "";
     } catch (error) {
-      if (current(epoch)) failure = error.message;
+      if (current(epoch, generation)) {
+        if (active) pollFailure = error.message;
+        else failure = error.message;
+      }
     } finally {
-      if (current(epoch)) {
-        loading = false;
-        host.render();
+      if (current(epoch, generation)) {
+        reading = loading = false;
+        if (render) host.render();
         schedule();
       }
     }
   }
 
   function reset() {
+    revision++;
     clearTimeout(timer);
     catalog = [];
     runs = [];
     source = operation = null;
-    loading = busy = false;
-    message = failure = "";
+    reading = loading = busy = false;
+    statusAvailable = true;
+    message = failure = pollFailure = "";
     selections.clear();
   }
 
@@ -88,7 +115,7 @@ export function createPublicSourcesUI(host) {
     const action = button.dataset.publicAction;
     if (action === "refresh") return load();
     if (!visible() || busy || loading) return;
-    const epoch = accountVersion();
+    const epoch = accountVersion(), generation = revision;
     busy = true;
     failure = message = "";
     host.render();
@@ -100,7 +127,7 @@ export function createPublicSourcesUI(host) {
           operation = next;
         }
         const run = await api(root + "/runs", operation);
-        if (!current(epoch)) return;
+        if (!current(epoch, generation)) return;
         clearOperation();
         runs = [run, ...runs.filter(item => item.run_id !== run.run_id)];
       } else if (action === "import") {
@@ -108,29 +135,29 @@ export function createPublicSourcesUI(host) {
         const eventIds = [...(selections.get(id) ?? [])];
         if (!eventIds.length) return;
         await flushStore();
-        if (!current(epoch)) return;
+        if (!current(epoch, generation)) return;
         const result = await api(root + "/runs/" + encodeURIComponent(id) + "/import", {
           contract_version: version, event_ids: eventIds, tasks_version: getTaskVersion(),
         });
-        if (!current(epoch)) return;
+        if (!current(epoch, generation)) return;
         selections.delete(id);
         message = `已加入 ${result.added.length} 条通知，${result.already_imported} 条此前已加入。`;
         await host.refresh();
       }
     } catch (error) {
-      if (!current(epoch)) return;
+      if (!current(epoch, generation)) return;
       failure = error.message;
       if (action === "start" && [400, 409, 503].includes(error.status)) clearOperation();
       if (action === "import" && error.status === 409) {
         try {
           await host.refresh();
-          if (current(epoch)) failure = "任务已更新，请核对原选择后再次加入。";
+          if (current(epoch, generation)) failure = "任务已更新，请核对原选择后再次加入。";
         } catch {
-          if (current(epoch)) failure = "任务已更新，请刷新通知后重试。";
+          if (current(epoch, generation)) failure = "任务已更新，请刷新通知后重试。";
         }
       }
     } finally {
-      if (current(epoch)) {
+      if (current(epoch, generation)) {
         busy = false;
         host.render();
         schedule();
@@ -166,7 +193,7 @@ export function createPublicSourcesUI(host) {
         <button type="button" class="btn primary" data-public-action="start" ${busy || loading || !source || (runs.some(run => run.state === "running") && !operation) ? "disabled" : ""}>${operation ? "重试采集提交" : "获取近期活动"}</button>
         <button type="button" class="btn quiet" data-public-action="refresh" ${busy || loading ? "disabled" : ""}>刷新采集进度</button>
       </div>
-      ${failure ? `<p role="alert">${esc(failure)}</p>` : ""}
+      ${failure || pollFailure ? `<p role="alert">${esc(failure || pollFailure)}</p>` : ""}
       ${message ? `<p role="status">${esc(message)}</p>` : ""}
       ${runs.map(renderRun).join("")}</section>`;
   }

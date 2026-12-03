@@ -154,6 +154,7 @@ function fixture({entries = [teaching(), teaching('no-deadline')], manualRequest
       for (const entry of selected) failed.delete(entry.run.request_id);
       return response(makeRun(who, body.operation_id, selected, run.run_id, 'succeeded'));
     }
+    if (path === '/api/recognition/text-jobs' && method === 'GET') return response({jobs: []});
     if (path === '/api/recognition/batches' && method === 'GET') {
       const snapshot = clone(db.batches);
       await pause('batches', call);
@@ -215,7 +216,8 @@ check('returning to import can start once during either background read and stop
     if (progressLast) await loading;
     else await new Promise(resolve => setImmediate(resolve));
     assert.match(html, /data-import-action="sync"[^>]*>开始识别/);
-    assert.doesNotMatch(html, /data-import-action="sync"[^>]*disabled|data-import-action="refresh"/);
+    assert.doesNotMatch(html, /data-import-action="sync"[^>]*disabled/);
+    if (withHistory) assert.match(html, /data-source-sync-history[^>]*>[\s\S]*data-import-action="refresh"/);
     const post = f.pauseNext('start'); t.after(post.release);
     const starting = sync(ui);
     await post.entered;
