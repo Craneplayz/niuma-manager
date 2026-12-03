@@ -57,6 +57,11 @@ def initialize(db):
         db.execute('ALTER TABLE phone_calendar_events ADD COLUMN ends_at TEXT')
         # Old clients must fetch the revised representation, including unchanged tasks.
         db.execute('UPDATE phone_calendar_state SET version=-1, epoch=lower(hex(randomblob(12)))')
+    if 'content_revision' not in event_columns:
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN content_revision INTEGER NOT NULL DEFAULT 0')
+        db.execute('UPDATE phone_calendar_events SET content_revision=revision')
+    db.execute("""CREATE INDEX IF NOT EXISTS phone_calendar_content_version
+                  ON phone_calendar_events(user_id,content_revision)""")
     if 'href' not in event_columns:
         db.execute('ALTER TABLE phone_calendar_events ADD COLUMN href TEXT')
         db.execute('ALTER TABLE phone_calendar_events ADD COLUMN ical_uid TEXT')
@@ -362,6 +367,10 @@ def refresh_locked(db, uid):
     data = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
     active = {row['task_id']: row for row in db.execute(
         'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL', (uid,))}
+    if skipped_versions:
+        # Invalidate stale device edits even for a task completed and restored between reads.
+        # This guard changes DAV ETags, while unchanged iCalendar bytes keep their sequence.
+        db.execute('UPDATE phone_calendar_events SET revision=? WHERE user_id=? AND day IS NOT NULL', (current, uid))
     now = int(time.time())
     for task in json.loads(data[0]) if data else ():
         values = fields(task)
@@ -370,17 +379,18 @@ def refresh_locked(db, uid):
         tid, title, day, clock = values
         ends_at = interval_end(task, day, clock)
         old = active.pop(tid, None)
-        if old and not skipped_versions and (old['title'], old['day'], old['clock'], old['ends_at']) == (title, day, clock, ends_at):
+        if old and (old['title'], old['day'], old['clock'], old['ends_at']) == (title, day, clock, ends_at):
             continue
         name = assignment_name(uid, tid)
-        db.execute('''INSERT INTO phone_calendar_events(user_id,name,task_id,title,day,clock,revision,modified,ends_at)
-            VALUES(?,?,?,?,?,?,?,?,?)
+        db.execute('''INSERT INTO phone_calendar_events(user_id,name,task_id,title,day,clock,revision,modified,ends_at,content_revision)
+            VALUES(?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(user_id,name) DO UPDATE SET task_id=excluded.task_id,title=excluded.title,
-            day=excluded.day,clock=excluded.clock,revision=excluded.revision,modified=excluded.modified,ends_at=excluded.ends_at''',
-                   (uid, name, *values, current, now, ends_at))
+            day=excluded.day,clock=excluded.clock,revision=excluded.revision,modified=excluded.modified,
+            ends_at=excluded.ends_at,content_revision=excluded.content_revision''',
+                   (uid, name, *values, current, now, ends_at, current))
     db.executemany('''UPDATE phone_calendar_events SET task_id=NULL,title=NULL,day=NULL,clock=NULL,ends_at=NULL,
-                      revision=?,modified=? WHERE user_id=? AND name=?''',
-                   ((current,now,uid,row['name']) for row in active.values()))
+                      revision=?,content_revision=?,modified=? WHERE user_id=? AND name=?''',
+                   ((current,current,now,uid,row['name']) for row in active.values()))
     db.execute('''INSERT INTO phone_calendar_state VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET version=excluded.version''',
                (uid, current, secrets.token_hex(12)))
     return db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
@@ -390,7 +400,7 @@ def event(row):
     item = Event()
     item.add('uid', row['ical_uid'] or row['name'] + '@tasks.niuma')
     item.add('summary', row['title'])
-    item.add('sequence', row['revision'])
+    item.add('sequence', row['content_revision'])
     item.add('dtstamp', datetime.fromtimestamp(row['modified'], timezone.utc))
     ends_at = row['ends_at']
     if row['clock']:

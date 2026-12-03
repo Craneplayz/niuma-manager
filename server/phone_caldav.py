@@ -418,7 +418,7 @@ def handle(handler, path, connection, origins, error):
                 root.remove(zone)
                 content = ET.tostring(root, encoding='utf-8')
         if is_feed:
-            latest = db.execute('SELECT max(revision) FROM phone_calendar_events WHERE user_id=?', (uid,)).fetchone()[0]
+            latest = db.execute('SELECT max(content_revision) FROM phone_calendar_events WHERE user_id=?', (uid,)).fetchone()[0]
             tag = f'"{backend.book.prefix}{latest or 0}"'
             headers['ETag'] = tag
             if downloading:

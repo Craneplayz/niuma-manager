@@ -12,7 +12,7 @@
 | `POST /api/phone-calendar/revoke` | 登录后提交连接的 `id`。下次协议请求即失效，客户端已下载的副本由用户在设备清理。 |
 | `GET /api/phone-calendar/export.ics` | 登录会话下载当前快照。稳定 UID 可供客户端去重，重复文件导入的结果取决于客户端。 |
 | `GET /api/phone-calendar/profile/{id}.mobileconfig` | 仅凭证所有者可通过 HTTPS 下载 Apple CalDAV 描述文件。专用密码在系统设置中单独输入。 |
-| `GET /api/phone-calendar/feed/{secret}.ics` | 私有地址持续返回最新日历。`HEAD` 只探测元数据，`If-None-Match` 支持弱标签，备注等私有字段的单次修改不会触发重新下载。`?download=1` 下载当前快照，HTTPS 下 `?profile=1` 生成 iPhone/iPad 只读订阅描述文件。 |
+| `GET /api/phone-calendar/feed/{secret}.ics` | 私有地址持续返回最新日历。`HEAD` 只探测元数据，`If-None-Match` 支持弱标签，仅改备注等私有字段时，即使跨过多个站内版本，也不会重新下载整本订阅。CalDAV 写入仍使用独立的版本校验。`?download=1` 下载当前快照，HTTPS 下 `?profile=1` 生成 iPhone/iPad 只读订阅描述文件。 |
 | `/.well-known/caldav`、`/api/caldav/` | RFC 6764 发现、专用 Basic 凭据、独立 principal 和作业集合。支持 PROPFIND、calendar-query、calendar-multiget 和 sync-collection。 |
 
 作业映射为一个 VEVENT。只确定日期时发布全天事件（`VALUE=DATE`，结束日期为非包含上界）。只有时刻时，发布同一分钟内的开始和结束，协议中的结束晚一秒，避免客户端补成长日程。已有同精度的 `sourceTimeRange` 时，保留原时长，以当前任务时间为起点发布明确区间。带时区的修改转回北京时间，无时区的浮动时间按北京时间解释。客户端应按 UID 识别同一作业，按自身的账户刷新设置拉取变更。完成或删除后订阅快照移除事件，CalDAV 增量返回 404；恢复同一作业复用原 UID。

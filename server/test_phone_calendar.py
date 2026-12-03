@@ -501,8 +501,28 @@ class PhoneCalendarTests(unittest.TestCase):
             self.assertEqual(self.req(path,user=None,headers={'If-None-Match':weak})[0],304)
         self.assertEqual(self.req(path,user=None)[1],data)
         self.assertTrue(self.json(pc.BASE)['connections'][0]['lastRead'])
-        self.tasks[1]['title'] = '网站改名'
+        _, guard = self.dav()
+        event = Calendar.from_ical(data).walk('VEVENT')[0]
+        href = pc.principal_path('alice')+'assignments/'+str(event['UID']).removesuffix('@tasks.niuma')+'.ics'
+        _, old_event, old_headers = self.req(href,user=None,headers=guard)
+        with app.connection() as db:
+            db.execute('DROP INDEX phone_calendar_content_version')
+            db.execute('ALTER TABLE phone_calendar_events DROP COLUMN content_revision')
+            pc.initialize(db)
+        self.assertEqual(self.req(path,user=None,headers={'If-None-Match':weak})[0],304)
+        self.assertEqual(self.req(href,user=None,headers=guard)[1],old_event)
+        self.tasks[0]['description'] = '另一条备注'
         self.write_tasks(2)
+        self.tasks[1]['description'] = '又改一次备注'
+        self.write_tasks(3)
+        self.assertEqual(self.req(path,user=None,headers={'If-None-Match':weak})[0],304)
+        self.assertEqual(self.req(path,user=None)[1],data)
+        _, same_event, new_headers = self.req(href,user=None,headers=guard)
+        self.assertEqual(same_event,old_event)
+        self.assertNotEqual(new_headers['ETag'],old_headers['ETag'])
+        self.assertEqual(self.req(href,'PUT',old_event,None,{**guard,'If-Match':old_headers['ETag']})[0],412)
+        self.tasks[1]['title'] = '网站改名'
+        self.write_tasks(4)
         self.assertEqual(self.req(path,user=None,headers={'If-None-Match':weak})[0],200)
         dav, auth = self.dav()
         book = pc.principal_path('alice')+'assignments/'
