@@ -23,7 +23,7 @@ export function sourceEvidenceMarkup(hints) {
       ${course.length ? `<ul>${course.join("")}</ul>` : ""}
       ${context.omitted_documents > 0 ? `<p class="status-note">另有 ${esc(context.omitted_documents)} 份课程资料未纳入本次识别。</p>` : ""}</details>` : "",
     attachments.length ? `<details><summary>附件读取状态</summary><ul>${attachments.map(ref =>
-      `<li>${esc(ref.label)} · ${esc(readingStates[ref.read_state] ?? "未知")}</li>`).join("")}</ul></details>` : "",
+      `<li>${esc(ref.label)} · ${esc(ref.excluded ? "未纳入本次识别" : readingStates[ref.read_state] ?? "未知")}</li>`).join("")}</ul></details>` : "",
   ].join("");
 }
 function evidenceQuote(evidence,entry){

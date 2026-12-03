@@ -154,6 +154,9 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
                     self.assertEqual(saved['records'][0]['record']['references'],[])
                 status,out=self.call('/recognition/candidates/'+card['id']+'/resolve',dict(action='create',auto_apply=True,version=1))
                 self.assertEqual(status,200,out)
+                if name=='broken-docx':
+                    self.assertEqual(batch['omittedAttachments'][batch['request']['records'][0]['input_id']],
+                                     [dict(ref_id='file:1',kind='attachment',label='合成作业.docx',excluded=True)])
 
     def test_bad_attachment_does_not_hide_another_readable_attachment(self):
         request,_=example();record=request['records'][0]['record']

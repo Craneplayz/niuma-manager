@@ -50,12 +50,16 @@ test("candidate shows saved course passages and distinguishes missing attachment
       { ref_id: "attachment:2", kind: "attachment", read_state: "failed", label: "附件.zip", text: null },
     ],
   };
+  candidate.batch.omittedAttachments = {
+    "notice-1": [{ ref_id: "attachment:3", kind: "attachment", label: "补充.docx", excluded: true }],
+  };
   const html = candidateEvidenceMarkup(candidate);
   assert.match(html, /课程旁证/);
   assert.match(html, /截止时间 &lt;12月20日&gt;/);
   assert.match(html, /另有 2 份课程资料未纳入/);
   assert.match(html, /题目\.pdf · 未读取/);
   assert.match(html, /附件\.zip · 读取失败/);
+  assert.match(html, /补充\.docx · 未纳入本次识别/);
 });
 test("candidate sources include record and candidate URLs once with safe labels", () => {
   const candidate = item({ sources: [
