@@ -10,6 +10,8 @@ async function main() {
   const account = JSON.parse(await fs.readFile(process.env.NIUMA_PHONE_TEST_ACCOUNT, "utf8"));
   const origin = process.env.NIUMA_PHONE_TEST_ORIGIN || account.mobile;
   const screenshotDir = process.env.NIUMA_PHONE_SCREENSHOTS;
+  const source = new URL(origin);
+  const loopback = /^(?:localhost|127\.0\.0\.1|\[::1\]|.*\.localhost)$/.test(source.hostname);
   const run = await fs.mkdtemp(path.join(os.tmpdir(), "niuma-calendar-"));
   const example=JSON.parse(await fs.readFile(new URL("../../contracts/examples/phone-calendar-v01.json",import.meta.url)));
   const title = example.tasks[0].title + " " + randomUUID().slice(0,8);
@@ -85,8 +87,12 @@ async function main() {
     const deletion = page.getByRole("group",{name:"从设备日历删除作业时"});
     await expect(deletion.getByRole("radio",{name:/保留站内作业/})).toBeChecked();
     await shot(page,"phone-calendar-desktop");
-    await by(page,"手机扫码设置").click();
-    if (!/localhost$|^127\.0\.0\.1$/.test(new URL(origin).hostname)) {
+    if (loopback) {
+      await expect(page.getByText(/当前是本机预览/)).toBeVisible();
+      await expect(by(page,"手机扫码设置")).toHaveCount(0);
+    } else {
+      await expect(page.getByText(/当前是本机预览/)).toHaveCount(0);
+      await by(page,"手机扫码设置").click();
       await expect(page.locator("[data-phone-qr]")).toBeVisible();
       await expect.poll(()=>page.locator("[data-phone-qr]").evaluate(c=>c.getContext("2d").getImageData(0,0,c.width,c.height).data.some((v,i)=>i%4===3 && v>0))).toBe(true);
       await shot(page,"phone-calendar-qr");
@@ -94,6 +100,7 @@ async function main() {
     await by(page,"生成日历专用密码").click();
     const input=field=>page.locator(`[data-phone-value="${field}"]`).inputValue();
     const server=await input("server"), username=await input("username"), password=await input("password");
+    assert.equal(new URL(server).origin, source.origin);
     const capabilities=await page.request.fetch(server,{method:"OPTIONS"});
     assert.equal(capabilities.status(),200);
     assert.match(capabilities.headers()["dav"] || "",/\bcalendar-access\b/);
@@ -178,8 +185,10 @@ async function main() {
     await phone.getByText("只读订阅或一次导入",{exact:true}).click();
     await by(phone,"创建只读订阅").click();
     const url=await phone.locator('[data-phone-value="url"]').inputValue();
+    assert.equal(new URL(url).origin, source.origin);
     const feed=await phone.request.get(url);
     assert.equal(feed.status(),200);
+    assert.match(feed.headers()["content-type"],/^text\/calendar/);
     assert.ok((await feed.text()).includes(title));
     const snapshot=phone.waitForEvent("download");
     await phone.getByRole("link",{name:"下载 .ics 文件"}).click();

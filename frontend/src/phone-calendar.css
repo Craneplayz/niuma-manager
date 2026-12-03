@@ -7,6 +7,7 @@
 .phone-calendar .btn { text-decoration: none; }
 .phone-intro, .phone-row, .phone-key, .phone-field, .phone-qr { display: flex; align-items: center; gap: 12px; }
 .phone-intro { padding: 12px; border-radius: var(--radius); background: var(--rail); }
+.phone-calendar .phone-local-note { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-small); }
 .phone-intro > .btn, .phone-row > .btn { margin-inline-start: auto; }
 .phone-calendar-icon { width: 40px; height: 40px; border-radius: var(--radius-small); color: var(--action-text); background: var(--action-soft); display: grid; place-items: center; flex: none; }
 .phone-calendar-icon .icon { width: 22px; height: 22px; }

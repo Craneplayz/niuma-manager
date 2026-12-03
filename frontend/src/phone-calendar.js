@@ -30,7 +30,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   function steps() {
     if (platform === "apple") return "用 Safari 下载配置描述文件，然后在系统设置中打开「已下载描述文件」。按系统提示粘贴日历专用密码。";
     if (platform === "mac") return "下载描述文件后，在「系统设置」中搜索「描述文件」并安装，按提示输入日历专用密码。也可以在「日历 → 添加账户」中选择 CalDAV。";
-    return "在系统日历的账户设置中寻找 CalDAV。华为鸿蒙 6/7 可从日历添加账户；OPPO、小米和 vivo 的入口随机型和系统版本变化。也可用已安装的 DAVx⁵ 连接。";
+    return "在系统日历的账户设置中添加 CalDAV，填写下面生成的服务器、用户名和专用密码。若系统日历连接失败，可在 DAVx⁵ 里选择「使用网址和用户名登录」。";
   }
   function deletionOptions(name, enabled, disabled, legend = "从设备日历删除作业时") {
     return `<fieldset class="phone-deletion" ${disabled || busy ? "disabled" : ""}>
@@ -51,7 +51,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       const deep = scheme + "//" + encodeURIComponent(fresh.username) + "@" + fresh.server.split("//")[1];
       body = `<div class="phone-setup">${field("password","专用密码",fresh.password)}
         <a class="btn primary" href="${esc(apple ? fresh.profile : deep)}">${apple ? "下载日历描述文件" : "用 DAVx⁵ 打开"}</a>
-        ${apple ? "" : "<p>在 DAVx⁵ 输入专用密码并建立账号，再勾选「牛马作业」同步。</p>"}
+        ${apple ? "" : "<p>在 DAVx⁵ 中填入完整服务器地址、用户名和专用密码，再勾选「牛马作业」同步。使用上面的按钮可自动填入地址和用户名。</p>"}
         <details data-phone-fold="manual" ${apple ? "" : "open"}><summary>手动填写服务器和用户名</summary>
         ${field("server","服务器",fresh.server)}${field("username","用户名",fresh.username)}</details>
         <p class="status-note">密码仅在此处显示一次。设置失败时可继续使用这些信息。</p></div>`;
@@ -71,10 +71,10 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       let start;
       if (platform === "android") {
         const webcal = fresh.url.replace(/^https:/, "webcals:").replace(/^http:/, "webcal:");
-        start = `<a class="btn primary" href="${esc(webcal)}">在支持订阅的日历中打开</a><p>若没有应用响应，请复制地址，在日历中选择「从网址订阅」。</p>`;
+        start = `<a class="btn primary" href="${esc(webcal)}">在支持订阅的日历中打开</a><p>复制完整地址，在日历中选择「订阅日历」或「URL 日历」。若该入口无法读取，可用 ICSx⁵ 订阅，或下载下方 .ics 文件一次导入。</p>`;
       } else {
         const menu = platform === "mac" ? "日历 → 文件 → 新建日历订阅" : "日历 → 日历 → 添加日历 → 添加订阅日历";
-        start = `<p>复制地址后，打开「${menu}」，粘贴并确认。</p>`;
+        start = `<p>复制完整地址后，打开「${menu}」，粘贴并确认。${platform === "mac" ? "测试私有网络地址时，位置请选择「Mac」。" : ""}</p>`;
       }
       feed = `${start}${field("url","订阅地址",fresh.url)}<p class="status-note">持有此地址即可读取作业，请保存在自己的日历中。</p>`;
     }
@@ -90,7 +90,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         const isDav = key.kind === "dav";
         const editing = editingDeletion === key.id;
         const label = key.syncDeletions ? "日历删除会移到站内回收站" : "日历删除时保留站内作业";
-        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : "尚未被日历读取"} · 创建于 ${when(key.created)}</small>${isDav ? `<small>${label}</small>` : ""}</div>
+        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${isDav ? `<small>${label}</small>` : ""}</div>
           <div class="phone-key-actions">${confirm === key.id ?
             button("remove","确认撤销","",attrs) + button("cancel","取消","quiet",attrs) :
             (isDav && !editing ? button("edit-deletion","更改删除行为","quiet",attrs + (state.secure ? "" : " disabled")) : "") + button("confirm","撤销","quiet",attrs)}</div>
@@ -102,7 +102,6 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   }
   function handoff() {
     if (qr) {
-      if (loopback()) return `<p class="status-note">此地址只在本机可用。请在手机打开网站的 HTTPS 地址，登录后进入「账号 → 手机日历」。</p>`;
       if (location.protocol !== "https:" || !state?.secure) return '<p class="status-note">请先打开本站 HTTPS 地址，再扫码连接手机。</p>';
       return `<div class="phone-qr"><canvas data-phone-qr aria-label="手机日历设置页二维码"></canvas><span>用手机扫码后登录同一账号。<br>二维码只包含设置页地址。</span></div>`;
     }
@@ -120,7 +119,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     const folds = new Map(Array.from(previous?.querySelectorAll("[data-phone-fold]") || [], el => [el.dataset.phoneFold,el.open]));
     const errorText = feedback("panel");
     host.openDialog(`<div class="phone-calendar" data-phone-calendar><header class="dialog-header"><h2 tabindex="-1">手机日历</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon("close")}</button></header>
-      <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步有截止时间的待办作业</small></div>${button("qr","手机扫码设置","quiet")}</div>${handoff()}
+      <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步有截止时间的待办作业</small></div>${loopback() ? "" : button("qr","手机扫码设置","quiet")}</div>${handoff()}
+      ${loopback() ? '<p class="phone-local-note"><strong>当前是本机预览。</strong> 这里生成的连接和订阅地址只在本机可用。要连手机，请先在手机浏览器打开可访问的站点 HTTPS 地址，再到「手机日历」生成地址。直接下载 .ics 文件可转到其他设备导入。</p>' : ""}
       ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}${connectionForm()}${alternatives()}${connections()}
         <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>仅发布标题和截止时间。全天作业保留日期，有时刻的作业按北京时间换算。完成、撤销或移入回收站后，下次同步会移除。通知和无日期事项不进入日历。</p>
         <p>请在本站新增或改名。日历可写回开始日期或时刻。开启删除同步后，从日历删除会将作业移到站内回收站。遇到版本冲突，请先重新同步再操作。</p></details>`
