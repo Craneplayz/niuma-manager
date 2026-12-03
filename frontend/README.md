@@ -81,6 +81,7 @@ frontend/
 │   ├── admin-usage.css       独立后台的桌面与手机样式
 │   ├── text-import-jobs.js   文本作业提交、状态轮询和刷新恢复
 │   ├── import-ui.js          文本、教学网采集与候选核对
+│   ├── submissions-ui.js  教学网提交状态、来源原文与关联控制
 │   ├── import-evidence.js    摘录、完整通知、来源链接和失败身份
 │   ├── materials-ui.js       文件选择、后台识别与失败重试
 │   ├── source-schedule-ui.js 主按钮状态、执行频率与定时授权
@@ -108,6 +109,7 @@ frontend/
 │   ├── browser/brand-theme.spec.js 白底主题、主站与后台共用标识及三视口截图
 │   ├── timetable.test.js     共享样例、学期边界、单双周和日历显示
 │   ├── browser/timetable.spec.js 真实XLS/HTTP/SQLite的三视口导入、刷新、去重及账号隔离
+│   ├── browser/submission-controls.spec.js 教学网分页、版本冲突及自动完成控制
 │   ├── online-store.test.js  普通 HTTP 在线队列、回执重试、账号及存储边界
 │   ├── browser/insecure-task-writes.spec.js 非 localhost HTTP 实际安全能力及任务/候选写入回归
 │   ├── task-journal.test.js  加密事务、共享契约、账号隔离及存储不可用回归
@@ -191,6 +193,7 @@ frontend/
     │   ├── cartoon-a-import.png  A 主题的文本导入与核对区
     │   ├── cartoon-a-mobile.png  A 主题的手机任务清单
     │   ├── test-account-reset.png 测试账号面板的清空入口
+    │   ├── submission-controls-mobile.png 任务提交关联的手机界面
     │   ├── test-account-reset-mobile.png 手机清空确认弹窗
     │   ├── 2026-10-20-admin-operations-desktop.png 合成运行监控桌面验收
     │   ├── 2026-10-20-admin-operations-mobile.png 合成运行监控手机验收
