@@ -1,4 +1,5 @@
 import { describeUserError, userErrorMarkup } from "./user-errors.js";
+import { mountReprocessing } from "./reprocessing-ui.js";
 import { mountSubmissions } from "./submissions-ui.js";
 import {
   api,
@@ -338,9 +339,12 @@ export function createImportUI(host) {
     `;
   }
   function render() {
+    const actions = session.user && !demo()
+      ? '<button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
+      : "";
     const tabs = [["teaching", "教学网"], ["public", "公开活动"]].map(([key, label]) =>
       `<button type="button" class="btn ${source() === key ? "selected" : "quiet"}" data-import-source="${key}" aria-pressed="${source() === key}">${label}</button>`).join("");
-    return `${(host.renderPageHeading || renderPageHeading)({ title: "导入", escapeHtml: esc })}<div class="page-reading">
+    return `${(host.renderPageHeading || renderPageHeading)({ title: "导入", actions, escapeHtml: esc })}<div class="page-reading">
       <div class="import-source-tabs" role="group" aria-label="导入来源">${tabs}<button type="button" class="btn quiet" disabled title="邮箱尚未接入">邮箱 <span class="status-note">尚未接入</span></button></div>
       ${source() === "public" ? publicSources.render() : renderTeaching()}
     </div>`;
@@ -439,6 +443,15 @@ export function createImportUI(host) {
   }
   async function click(button) {
     const d = button.dataset;
+    if (d.importAction === "reprocessing") {
+      if (!allowed() || demo() || session.changing) return true;
+      host.openDialog(`${dialogHeader("重新识别已保存来源")}<div id="reprocessing-panel">
+        <p class="status-note">使用已保存的内容重新识别。已确认的任务和人工决定会保留。</p>
+        <div data-reprocess-sources></div><p class="status-note" data-reprocess-status role="status"></p>
+        <section data-reprocess-history></section></div>`);
+      await mountReprocessing(document.getElementById("reprocessing-panel"), { escapeHtml: esc, refreshResults });
+      return true;
+    }
     if (d.importAction === "submissions") {
       if (!allowed() || demo() || session.changing) return true;
       host.openDialog(`${dialogHeader("作业与提交状态")}<div id="teaching-submissions"></div>`);
