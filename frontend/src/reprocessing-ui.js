@@ -1,4 +1,4 @@
-import { accountVersion, api, flushStore } from "./team-store.js";
+import { accountVersion, api, flushStore, session } from "./team-store.js";
 import { newId } from "./id.js";
 import { updateDOM } from "./dom-update.js";
 
@@ -14,12 +14,36 @@ const outcomes = { success: "已识别", no_tasks: "无任务", failed: "失败"
 
 export async function mountReprocessing(panel, { escapeHtml: esc, refreshResults }) {
   const epoch = accountVersion();
+  const storageKey = "niuma.reprocessing.pending:" + session.user.id;
   const current = () => epoch === accountVersion() && panel.isConnected && panel.closest("dialog")?.open;
   const sources = panel.querySelector("[data-reprocess-sources]");
   const history = panel.querySelector("[data-reprocess-history]");
   const status = panel.querySelector("[data-reprocess-status]");
   const accounts = new Map(), runs = new Map(), selected = new Set();
   let accountId, runId, sourceCursor, runCursor, ready = false, busy = false, timeout, pending;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(storageKey));
+    if (saved?.contract_version === contract && Array.isArray(saved.input_ids)) pending = saved;
+  } catch {
+    // Storage availability is checked before sending a new submission.
+  }
+  if (pending) {
+    accountId = pending.source_account_id;
+    for (const id of pending.input_ids) selected.add(id);
+  }
+
+  function clearSubmission() {
+    sessionStorage.removeItem(storageKey);
+    pending = null;
+  }
+
+  function acceptSubmission(run) {
+    runs.set(run.run_id, run);
+    runId = run.run_id;
+    clearSubmission();
+    selected.clear();
+    if (!accounts.has(accountId)) accountId = accounts.keys().next().value;
+  }
 
   function announce(message = "") {
     status.textContent = message;
@@ -35,9 +59,10 @@ export async function mountReprocessing(panel, { escapeHtml: esc, refreshResults
         `<label for="reprocess-choice-${index}"><input id="reprocess-choice-${index}" type="checkbox" value="${index}"
           ${selected.has(record.input_id) ? "checked" : ""}>${esc(record.label)} <span class="status-note">${esc([record.course_or_project, outcomes[record.result_status]].filter(Boolean).join(" · "))}</span></label>`).join("")}</fieldset>
       <p class="status-note">已选 ${selected.size} 条，最多 100 条</p>` : ready ? "<p>暂无可重新识别的记录。</p>" : ""}
+      ${pending ? '<p class="status-note">上次提交未收到回执，可继续确认同一次运行。</p>' : ""}
       <div class="dialog-actions">
         ${sourceCursor ? `<button type="button" class="btn quiet" data-reprocess="sources" ${disabled}>加载更多记录</button>` : ""}
-        ${account ? `<button type="button" class="btn primary" data-reprocess="start" ${busy || !selected.size ? "disabled" : ""}>${pending ? "重试提交" : "重新识别所选记录"}</button>` : ""}
+        ${account || pending ? `<button type="button" class="btn primary" data-reprocess="start" ${busy || !selected.size ? "disabled" : ""}>${pending ? "重试提交" : "重新识别所选记录"}</button>` : ""}
       </div>`);
   }
 
@@ -131,6 +156,8 @@ export async function mountReprocessing(panel, { escapeHtml: esc, refreshResults
     announce("正在读取…");
     await Promise.all([loadSources(), loadRuns()]);
     if (current()) {
+      const accepted = pending && [...runs.values()].find(run => run.operation_id === pending.operation_id);
+      if (accepted) acceptSubmission(accepted);
       ready = true;
       announce();
     }
@@ -139,16 +166,27 @@ export async function mountReprocessing(panel, { escapeHtml: esc, refreshResults
   async function start() {
     await flushStore();
     if (!current()) return;
-    pending ??= { contract_version: contract, operation_id: newId(), source_account_id: accountId, input_ids: [...selected] };
+    if (!pending) {
+      const submission = { contract_version: contract, operation_id: newId(), source_account_id: accountId, input_ids: [...selected] };
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(submission));
+      } catch {
+        throw new Error("无法保存提交凭证，请检查浏览器存储设置后重试。");
+      }
+      pending = submission;
+    }
     try {
       const run = await api(root + "runs", pending);
       if (!current()) return;
-      runs.set(run.run_id, run);
-      runId = run.run_id;
-      pending = null;
-      selected.clear();
+      acceptSubmission(run);
     } catch (error) {
-      if ([400, 404, 409, 503].includes(error.status)) pending = null;
+      if (current() && [400, 404, 409, 503].includes(error.status)) {
+        clearSubmission();
+        if (!accounts.has(accountId)) {
+          accountId = accounts.keys().next().value;
+          selected.clear();
+        }
+      }
       throw error;
     }
   }

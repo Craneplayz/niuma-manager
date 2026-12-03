@@ -126,6 +126,34 @@ test("saved sources can be selected across pages and stopped or recovered after 
   if (process.env.NIUMA_REPROCESSING_SCREENSHOTS)
     await dialog.screenshot({ path: join(process.env.NIUMA_REPROCESSING_SCREENSHOTS, `reprocessing-${info.project.name}.png`) });
 
+  const runsRoute = "**/api/recognition/reprocessing/runs";
+  let acceptedOperation;
+  const dropReceipt = async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const response = await route.fetch({ url: backend + "/api/recognition/reprocessing/runs" });
+    expect(response.status()).toBe(202);
+    acceptedOperation = route.request().postDataJSON().operation_id;
+    await route.abort();
+  };
+  await page.route(runsRoute, dropReceipt);
+  await dialog.getByRole("checkbox", { name: /合成通知 002/ }).check();
+  await start().click();
+  await expect(dialog.getByRole("button", { name: "重试提交" })).toBeEnabled();
+  await page.unroute(runsRoute, dropReceipt);
+  await page.reload();
+  dialog = await openSources(page);
+  await expect(progress()).toHaveText("识别完成 · 1/1 条已处理", { timeout: 18000 });
+  await expect(dialog.getByRole("button", { name: "重试提交" })).toHaveCount(0);
+  const recovered = (await request(page, "recognition/reprocessing/runs")).value.runs;
+  expect(recovered).toHaveLength(3);
+  expect(recovered[0].operation_id).toBe(acceptedOperation);
+  await dialog.getByRole("checkbox", { name: /合成通知 002/ }).check();
+  await start().click();
+  await expect.poll(async () => (await request(page, "recognition/reprocessing/runs")).value.runs.length).toBe(4);
+  const repeated = (await request(page, "recognition/reprocessing/runs")).value.runs;
+  expect(repeated).toHaveLength(4);
+  expect(repeated[0].operation_id).not.toBe(acceptedOperation);
+
   await startAccount(page, "other");
   dialog = await openSources(page);
   await expect(dialog.getByText("暂无可重新识别的记录。")).toBeVisible();
