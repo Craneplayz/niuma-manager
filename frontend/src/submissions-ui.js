@@ -46,15 +46,16 @@ export async function mountSubmissions(panel, { escapeHtml: esc, refreshResults 
         const label = labels.get(action.action_id) ?? "待核对任务";
         const associated = action.relation === "assignment_submission";
         const control = action.source_completion_paused ? "resume_source_completion" : "reopen_actions";
-        const canControl = associated && (action.source_completion_paused
-          ? ["pending", "confirmed", "edited", "completed"].includes(action.decision)
-          : action.kind === "task" && action.decision === "completed");
+        const canControl = associated && !["ignored", "deleted"].includes(action.decision)
+          && (action.source_completion_paused || action.kind === "task");
+        const controlLabel = action.source_completion_paused ? "恢复自动完成"
+          : action.decision === "completed" ? "重新打开并暂停自动完成" : "暂停自动完成";
         return `<div class="submission-entry">
           <strong>${esc(label)}</strong><p class="status-note">${esc(decisions[action.decision])}${action.source_completion_paused ? " · 已暂停自动完成" : ""}</p>
           <label class="field">提交关系<select data-submission-relation="${esc(action.action_id)}" aria-label="${esc(label)}的提交关系" ${disabled()}>
             ${listOptions(relationships, relationshipsById.get(action.action_id))}</select></label>
           ${canControl ? `<button type="button" class="btn quiet" data-submission-action="${control}" data-submission-id="${esc(action.action_id)}" ${disabled()}>
-            ${action.source_completion_paused ? "恢复自动完成" : "重新打开并暂停自动完成"}</button>` : ""}
+            ${controlLabel}</button>` : ""}
         </div>`;
       }).join("")}
       <label class="field">通知范围<select data-submission-scope ${disabled()}>${listOptions(scopes, scope, !complete)}</select></label>
@@ -132,7 +133,12 @@ export async function mountSubmissions(panel, { escapeHtml: esc, refreshResults 
     }
     if (!current()) return;
     operation = null;
-    message = kind === "reopen_actions" ? "任务已重新打开，自动完成已暂停。" : "已保存。";
+    if (kind === "reopen_actions") {
+      const target = observation.actions.find(action => action.action_id === id);
+      message = target?.decision === "completed" ? "任务已重新打开，自动完成已暂停。" : "自动完成已暂停。";
+    } else {
+      message = "已保存。";
+    }
     await readDetail(recordId);
     if (current()) await refreshResults(current);
   }

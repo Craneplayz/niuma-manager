@@ -88,7 +88,9 @@ test("teaching submissions show every action and save against the visible snapsh
   await expect(dialog.getByText("任务已重新打开，自动完成已暂停。")).toBeVisible();
   await dialog.getByRole("button", { name: "恢复自动完成" }).click();
   await expect(dialog.getByRole("button", { name: "恢复自动完成" })).toHaveCount(0);
-  expect(operations.map(body => body.kind)).toEqual(["associate_actions", "associate_actions", "resolve_source_review", "reopen_actions", "resume_source_completion"]);
+  await dialog.getByRole("button", { name: "暂停自动完成", exact: true }).click();
+  await expect(dialog.getByText("自动完成已暂停。", { exact: true })).toBeVisible();
+  expect(operations.map(body => body.kind)).toEqual(["associate_actions", "associate_actions", "resolve_source_review", "reopen_actions", "resume_source_completion", "reopen_actions"]);
   if (process.env.NIUMA_SUBMISSION_SCREENSHOTS)
     await dialog.screenshot({ path: process.env.NIUMA_SUBMISSION_SCREENSHOTS + "/submission-" + info.project.name + ".png" });
 });
