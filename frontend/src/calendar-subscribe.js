@@ -2,7 +2,9 @@ const claim = document.querySelector("[data-subscribe-claim]");
 const options = document.querySelector("[data-subscribe-options]");
 const status = document.querySelector("[data-subscribe-status]");
 const address = document.querySelector("[data-subscribe-url]");
-const open = document.querySelector("[data-subscribe-open]");
+const openCalendar = document.querySelector("[data-subscribe-open]");
+const guide = document.querySelector("[data-subscribe-guide]");
+const download = document.querySelector("[data-subscribe-download]");
 const copy = document.querySelector("[data-subscribe-copy]");
 const entry = new URL(location.href);
 let code = entry.hash.slice(1);
@@ -41,11 +43,28 @@ claim.addEventListener("click", async () => {
     }
     code = "";
     address.value = feed.href;
-    open.href = feed.href.replace(/^https:/, "webcals:");
+    const ua = navigator.userAgent;
+    const appleMobile = /iPhone|iPod|iPad/.test(ua) || /Mac/.test(ua) && navigator.maxTouchPoints > 1;
+    download.href = feed.href + "?download=1";
+    if (appleMobile) {
+      openCalendar.textContent = "下载只读订阅描述文件";
+      openCalendar.href = feed.href + "?profile=1";
+      openCalendar.classList.add("primary");
+      openCalendar.hidden = false;
+      guide.textContent = "在 Safari 下载后，到系统设置安装。也可以复制下方地址，在日历中添加订阅。";
+    } else {
+      copy.classList.add("primary");
+      guide.textContent = /Mac/.test(ua) ? "复制地址，在「日历 → 文件 → 新建日历订阅」中粘贴。私有网络地址请选择「Mac」作为位置。" :
+        "复制地址，在系统日历的「订阅日历」或「URL 日历」中粘贴。";
+      if (/Android|HarmonyOS/i.test(ua)) {
+        openCalendar.href = feed.href.replace(/^https:/, "webcals:");
+        openCalendar.hidden = false;
+      }
+    }
     claim.hidden = true;
     options.hidden = false;
     status.textContent = "订阅地址已准备好。请继续在设备日历中添加。";
-    open.focus();
+    (appleMobile ? openCalendar : copy).focus();
   } catch {
     status.textContent = "没能领取订阅地址。请检查网络后重试。";
   } finally {

@@ -163,16 +163,41 @@ async function main() {
     assert.match(await fs.readFile(restoredFile,"utf8"),/DTSTART:20270123T151500Z/);
     assert.match(await fs.readFile(restoredFile,"utf8"),/DTEND:20270123T151501Z/);
 
+    // A new event created by an independent calendar client appears once in the website.
+    const newId=randomUUID(), newTitle="日历新作业 "+newId.slice(0,8);
+    const newFile=path.join(dir,newId+".ics");
+    const ics=["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Calendar test//EN","BEGIN:VEVENT",
+      "UID:"+newId,"DTSTAMP:20270101T000000Z","DTSTART:20270124T010000Z","DTEND:20270124T023000Z",
+      "SUMMARY:"+newTitle,"END:VEVENT","END:VCALENDAR",""].join("\r\n");
+    await fs.writeFile(newFile,ics);
+    vdir("sync"); vdir("sync");
+    await page.reload();
+    await expect(page.locator("[data-task-open]").filter({hasText:newTitle})).toHaveCount(1);
+    const renamed="改名后的作业 "+newId.slice(0,8);
+    await fs.writeFile(newFile,(await fs.readFile(newFile,"utf8")).replace(newTitle,renamed));
+    vdir("sync");
+    await page.reload();
+    await expect(page.locator("[data-task-open]").filter({hasText:renamed})).toHaveCount(1);
+
     await login(android,true);
     await expect(android.getByRole("heading",{name:"手机日历",exact:true})).toBeVisible();
     await expect(by(android,"手机扫码设置")).toHaveCount(0);
-    await expect(android.getByText(/改期回写需要系统日历支持编辑外部日历/)).toBeVisible();
+    await expect(android.getByRole("link",{name:"在网页编辑作业"})).toHaveAttribute("href",/page=tasks/);
     await by(android,"生成日历专用密码").click();
     for (const name of ["复制服务器", "复制用户名", "复制专用密码"]) {
       await expect(by(android,name)).toBeVisible();
     }
     await expect(android.locator('a[href^="caldav:"], a[href^="caldavs:"]')).toHaveCount(0);
     const androidUser=await android.locator('[data-phone-value="username"]').inputValue();
+    // Trying a read-only connection retains this dialog's one-time DAV password.
+    const firstPassword=await android.locator('[data-phone-value="password"]').inputValue();
+    await by(android,"只读订阅或一次导入").click();
+    await by(android,"创建只读订阅").click();
+    const extraFeed=android.locator(".phone-key").filter({hasText:"只读订阅"}).first();
+    await by(extraFeed,"撤销").click();
+    await by(extraFeed,"确认撤销").click();
+    await by(android,"双向连接").click();
+    assert.equal(await android.locator('[data-phone-value="password"]').inputValue(),firstPassword);
     const androidRow=android.locator(".phone-key").filter({hasText:androidUser.slice(-4)});
     await by(androidRow,"撤销").click();
     await expect(androidRow.getByText(/移除这次添加的 CalDAV 账号/)).toBeVisible();
@@ -215,6 +240,11 @@ async function main() {
     assert.match(feed.headers()["content-type"],/^text\/calendar/);
     assert.ok((await feed.text()).includes(title));
     await expect(phone.getByText(/导入到一个单独的日历/)).toBeVisible();
+    if (source.protocol === "https:") {
+      const profileLink = phone.getByRole("link",{name:"下载只读订阅描述文件"});
+      const profile = await phone.request.get(await profileLink.getAttribute("href"));
+      assert.ok((await profile.text()).includes("com.apple.subscribedcalendar.account"));
+    }
     const snapshot=phone.waitForEvent("download");
     await phone.getByRole("link",{name:"下载 .ics 文件"}).click();
     assert.ok((await fs.readFile(await (await snapshot).path(),"utf8")).includes(title));
@@ -241,14 +271,19 @@ async function main() {
       const canvas=page.locator("[data-phone-subscribe-code]");
       await expect(canvas).toBeVisible();
       await expect.poll(()=>canvas.evaluate(node=>node.getContext("2d").getImageData(88,88,1,1).data[3])).toBe(255);
-      const guest=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,ignoreHTTPSErrors:process.env.NIUMA_PHONE_TEST_TLS==="1"});
+      const guest=await browser.newContext({viewport:{width:360,height:740},isMobile:true,hasTouch:true,userAgent:"Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36",ignoreHTTPSErrors:process.env.NIUMA_PHONE_TEST_TLS==="1"});
       const pickup=await guest.newPage();
       await pickup.goto(pair.url);
       await expect(pickup.getByRole("heading",{name:"订阅牛马作业",exact:true})).toBeVisible();
       assert.equal(new URL(pickup.url()).hash,"");
       await shot(pickup,"calendar-subscribe-mobile");
       await by(pickup,"领取订阅地址").click();
-      await expect(pickup.getByRole("link",{name:"在日历中打开",exact:true})).toHaveAttribute("href",/^webcals:/);
+      await expect(pickup.getByRole("link",{name:"尝试打开系统日历",exact:true})).toHaveAttribute("href",/^webcals:/);
+      const fileDownload = pickup.waitForEvent("download");
+      await pickup.getByRole("link",{name:"下载 .ics 文件"}).click();
+      const file=await fileDownload;
+      assert.equal(file.suggestedFilename(),"assignments.ics");
+      assert.ok((await fs.readFile(await file.path(),"utf8")).includes(title));
       const feedUrl=await pickup.locator("[data-subscribe-url]").inputValue();
       const read=await pickup.request.get(feedUrl);
       assert.equal(read.status(),200);
@@ -256,7 +291,7 @@ async function main() {
       const code=new URL(pair.url).hash.slice(1);
       const replay=await pickup.request.post(source.origin+"/api/phone-calendar/pair/claim",{data:{code}});
       assert.equal(replay.status(),404);
-      await by(page,"查看订阅状态").or(by(page,"刷新状态")).click();
+      await by(page,"查看订阅状态").click();
       const pairedRow=page.locator(".phone-key").filter({hasText:pair.id.slice(-4)});
       await expect(pairedRow).toContainText("上次读取");
       await by(pairedRow,"撤销").click();

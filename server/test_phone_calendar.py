@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import quote, unquote
 from urllib.request import ProxyHandler, Request, build_opener
 
 import caldav
@@ -172,7 +173,7 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertEqual(self.req(path,'PUT',cal.to_ical(),None,put)[0],412)
         self.assertEqual(self.req(path,'PUT',cal.to_ical(),None,h)[0],428)
         self.assertEqual(self.req(path,'DELETE',user=None,headers=h)[0],405)
-        self.assertEqual(self.req(path.replace('.ics','new.ics'),'PUT',cal.to_ical(),None,h)[0],403)
+        self.assertEqual(self.req(path.replace('.ics','new.ics'),'PUT',cal.to_ical(),None,h)[0],409)
         self.assertEqual(self.req('/api/workspace',user=None,headers=h)[0],401)
         self.tasks=workspace['value']
         self.tasks[0]['due']={'date':'2027-02-03','precision':'datetime','time':'22:15'}
@@ -435,6 +436,99 @@ class PhoneCalendarTests(unittest.TestCase):
             self.assertEqual(local.strftime('%H:%M'),expected)
             self.assertEqual(local.day,1 if offset=='+0800' else 2)
             self.assertIsNone(tzp.timezone(zone))
+
+    def test_device_creates_edits_and_restores_its_own_href_and_uid(self):
+        _, auth = self.dav(syncDeletions=True)
+        book = pc.principal_path('alice') + 'assignments/'
+        href = book + quote('设备 作业@1.ics')
+        headers = dict(auth, **{'Content-Type': 'text/calendar', 'If-None-Match': '*'})
+        def upload(title, finish):
+            lines = ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Phone//EN','BEGIN:VEVENT','UID:class@phone.test',
+                     'DTSTAMP:20270101T000000Z','SUMMARY:'+title,'DTSTART:20270122T010000Z','DTEND:'+finish,
+                     'END:VEVENT','END:VCALENDAR','']
+            return '\r\n'.join(lines).encode()
+        first = upload('手机建的作业','20270122T023000Z')
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: self.req(href, 'PUT', first, None, headers)[0], range(2)))
+        self.assertEqual(sorted(results), [201,412])
+        self.assertEqual(self.req(book+'another.ics','PUT',first,None,headers)[0],409)
+        _, props, _ = self.req(href,'PROPFIND',user=None,headers=dict(auth,Depth='0'))
+        linked = ET.fromstring(props).find('.//{DAV:}href').text
+        self.assertEqual(unquote(linked), unquote(href))
+        status, body, meta = self.req(linked,user=None,headers=auth)
+        self.assertEqual(status,200)
+        event = Calendar.from_ical(body).walk('VEVENT')[0]
+        self.assertEqual(str(event['UID']),'class@phone.test')
+        self.assertEqual(event.decoded('DTEND'), datetime(2027,1,22,2,30,tzinfo=timezone.utc))
+        put = dict(auth, **{'If-Match':meta['ETag']})
+        edit = upload('延长的实验','20270122T033000Z')
+        self.assertEqual(self.req(href,'PUT',edit,None,put)[0],204)
+        self.assertEqual(self.req(href,'PUT',first,None,put)[0],412)
+        stored = self.json('/api/workspace')['tasks']
+        new, = (t for t in stored['value'] if t['title']=='延长的实验')
+        self.assertEqual(new['due'],dict(date='2027-01-22',time='09:00',precision='datetime'))
+        self.assertEqual(new['sourceTimeRange']['end'],'2027-01-22T11:30:00+08:00')
+        self.assertTrue(self.json(pc.BASE)['connections'][0]['lastWrite'])
+        new['status'] = 'completed'
+        self.tasks = stored['value']
+        self.write_tasks(stored['version'])
+        self.assertEqual(self.req(href,user=None,headers=auth)[0],404)
+        self.assertEqual(self.req(href,'PUT',first,None,headers)[0],409)
+        new['status'] = 'not_started'
+        self.write_tasks(stored['version']+1)
+        restored = Calendar.from_ical(self.req(href,user=None,headers=auth)[1]).walk('VEVENT')[0]
+        self.assertEqual(restored['UID'],event['UID'])
+        self.assertEqual(restored.decoded('DTEND'),datetime(2027,1,22,3,30,tzinfo=timezone.utc))
+        _, other = self.dav(user='bob')
+        self.assertEqual(self.req(href,'PUT',edit,None,other)[0],403)
+
+    def test_probe_and_private_task_changes_do_not_download_the_feed(self):
+        key = self.issue('feed')
+        path = key['url'].removeprefix(self.origin)
+        with patch.object(pc,'event',side_effect=AssertionError('unneeded calendar serialization')):
+            status, body, meta = self.req(path,'HEAD',user=None)
+        self.assertEqual((status,body),(200,b''))
+        self.assertIsNone(meta.get('Content-Length'))
+        key, = self.json(pc.BASE)['connections']
+        self.assertTrue(key['lastContact'])
+        self.assertIsNone(key['lastRead'])
+        _, data, _ = self.req(path+'?refresh=1',user=None)
+        self.tasks[1]['description'] = '新的私有备注'
+        self.write_tasks(1)
+        weak = 'W/'+meta['ETag']
+        with patch.object(pc,'event',side_effect=AssertionError('unneeded calendar serialization')):
+            self.assertEqual(self.req(path,user=None,headers={'If-None-Match':weak})[0],304)
+        self.assertEqual(self.req(path,user=None)[1],data)
+        self.assertTrue(self.json(pc.BASE)['connections'][0]['lastRead'])
+        self.tasks[1]['title'] = '网站改名'
+        self.write_tasks(2)
+        self.assertEqual(self.req(path,user=None,headers={'If-None-Match':weak})[0],200)
+        dav, auth = self.dav()
+        book = pc.principal_path('alice')+'assignments/'
+        self.req(book,'PROPFIND',user=None,headers=dict(auth,Depth='0'))
+        record = next(k for k in self.json(pc.BASE)['connections'] if k['id']==dav['id'])
+        self.assertTrue(record['lastContact'])
+        self.assertIsNone(record['lastRead'])
+        query = ('<C:calendar-multiget xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">'
+                 '<D:prop><C:calendar-data/></D:prop><D:href>'+book+'missing.ics</D:href></C:calendar-multiget>').encode()
+        self.assertEqual(self.req(book,'REPORT',query,None,{**auth,'Content-Type':'application/xml','Depth':'1'})[0],207)
+        self.assertIsNone(next(k for k in self.json(pc.BASE)['connections'] if k['id']==dav['id'])['lastRead'])
+        props = b'<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-privilege-set/></D:prop></D:propfind>'
+        status, response, _ = self.req(book,'PROPFIND',props,None,{**auth,'Depth':'0','Content-Type':'application/xml'})
+        self.assertEqual(status,207)
+        self.assertIsNotNone(ET.fromstring(response).find('.//{DAV:}bind'))
+        self.assertIsNone(ET.fromstring(response).find('.//{DAV:}unbind'))
+        with patch.object(pc,'public_origin',return_value='https://calendar.example.test'):
+            before = self.req(path+'?profile=1',user=None)
+            import plistlib
+            config, = plistlib.loads(before[1])['PayloadContent']
+            self.assertTrue(config['SubCalAccountUseSSL'])
+            self.assertEqual(config['SubCalAccountHostName'],'https://calendar.example.test'+path)
+            self.assertEqual(config['PayloadType'],'com.apple.subscribedcalendar.account')
+        self.assertEqual(self.req(path+'?download=1',user=None)[2].get_filename(),'assignments.ics')
+        self.json(pc.BASE+'/revoke','POST',{'id':key['id']})
+        self.assertEqual(self.req(path+'?profile=1',user=None)[0],404)
 
     def test_strong_version_and_concurrent_updates(self):
         _,h=self.dav()

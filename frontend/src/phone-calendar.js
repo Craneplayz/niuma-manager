@@ -1,8 +1,13 @@
 export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const base = "/api/phone-calendar", esc = host.escapeHtml;
-  let serial = 0, state = null, fresh = null, pairing = null, busy = false, error = "", errorAt = "", stale = false, confirm = "", platform = "";
+  let serial = 0, state = null, dav = null, feedKey = null, pairing = null, busy = false, error = "", errorAt = "", stale = false, confirm = "", platform = "";
   let syncDeletions = false, editingDeletion = "", editedSyncDeletions = false;
-  let deletionPolicyVersion = 0;
+  let deletionPolicyVersion = 0, mode = "dav", expiryTimer;
+  const isIPad = () => /iPad/.test(navigator.userAgent) || /Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+  function returnedToPage() {
+    if (!document.hidden && !busy && state && (dav || pairing || state.connections.length) &&
+        host.isDialogOpen("[data-phone-calendar]")) void perform("refresh");
+  }
   const same = (attempt, epoch) => attempt === serial && epoch === accountVersion() && host.isDialogOpen("[data-phone-calendar]");
   const owned = path => path + "?owner=" + encodeURIComponent(session.user.id);
   const when = value => new Date(value * 1000).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
@@ -10,7 +15,10 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   const appleNeedsHttps = () => platform !== "android" && location.protocol !== "https:";
   function reset() {
     serial++;
-    state = fresh = pairing = null;
+    clearTimeout(expiryTimer);
+    document.removeEventListener("visibilitychange", returnedToPage);
+    state = dav = feedKey = pairing = null;
+    mode = "dav";
     busy = false;
     stale = false;
     confirm = error = errorAt = "";
@@ -30,7 +38,17 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   function steps() {
     if (platform === "apple") return "用 Safari 下载配置描述文件，然后在系统设置中打开「已下载描述文件」。按系统提示粘贴日历专用密码。";
     if (platform === "mac") return "下载描述文件后，在「系统设置」中搜索「描述文件」并安装，按提示输入日历专用密码。也可以在「日历 → 添加账户」中选择 CalDAV。";
-    return "在系统日历的账户设置中添加 CalDAV，填写服务器、用户名和专用密码。改期回写需要系统日历支持编辑外部日历。如果日历只显示作业，可以在网页改期。";
+    return '在系统日历的账户设置中添加 CalDAV。华为鸿蒙 6/7 可从「添加 → 导入日程 → 添加 CalDAV 日历」进入。其他机型请查看日历的账户设置。';
+  }
+  function readStatus(key) {
+    if (key?.lastWrite) return "日历已写回 · " + when(key.lastWrite);
+    if (key?.lastRead) return "日历已读取 · " + when(key.lastRead);
+    return key?.lastContact ? "设备已连接，等待日历读取作业" : "等待日历首次读取";
+  }
+  function platformChoices() {
+    const platforms = [["android","安卓"],["apple","iPhone / iPad"],["mac","Mac"]];
+    return `<div class="phone-platform" role="group" aria-label="选择设备">${platforms.map(([key,label]) =>
+      button("platform", label, "", `data-platform="${key}" aria-pressed="${platform === key}"`)).join("")}</div>`;
   }
   function deletionOptions(name, enabled, disabled, legend = "从设备日历删除作业时") {
     return `<fieldset class="phone-deletion" ${disabled || busy ? "disabled" : ""}>
@@ -42,60 +60,57 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     </fieldset>`;
   }
   function connectionForm() {
-    const platforms = [["android","安卓"],["apple","iPhone / iPad"],["mac","Mac"]];
-    const tabs = platforms.map(([key,label]) => button("platform", label, "", `data-platform="${key}" aria-pressed="${platform === key}"`)).join("");
+    const apple = platform !== "android";
     let body = button("dav", "生成日历专用密码", "primary", state?.secure ? "" : "disabled");
-    if (fresh?.kind === "dav") {
-      const apple = platform !== "android";
-      const recorded = state.connections.find(connection => connection.id === fresh.id)?.lastRead;
-      body = `<div class="phone-setup">${field("password","专用密码",fresh.password)}
-        ${apple ? `<a class="btn primary" href="${esc(fresh.profile)}">下载日历描述文件</a>` : ""}
-        <details data-phone-fold="manual" ${apple ? "" : "open"}><summary>手动填写服务器和用户名</summary>
-        ${field("server","服务器",fresh.server)}${field("username","用户名",fresh.username)}</details>
-        <p class="status-note">密码仅在此处显示一次。设置失败时可继续使用这些信息。</p>
-        <div class="phone-row phone-link-status"><small role="status">${recorded ? "日历已读取 · " + when(recorded) : "等待日历首次读取"}</small>${button("refresh","刷新状态","quiet")}</div>
+    if (dav) {
+      const key = state.connections.find(connection => connection.id === dav.id);
+      const credentials = field("server","服务器",dav.server) + field("username","用户名",dav.username);
+      body = `<div class="phone-setup"><div class="phone-row phone-link-status"><strong role="status">${readStatus(key)}</strong>${button("refresh","刷新状态","quiet")}</div>
         ${feedback("list")}
-        <p class="status-note">首次连接可能需要等一会。看到读取时间后，可以在设备日历里查看「牛马作业」。</p></div>`;
+        ${apple ? `${field("password","专用密码",dav.password)}<a class="btn primary" href="${esc(dav.profile)}">下载日历描述文件</a>
+          <details data-phone-fold="manual"><summary>手动填写服务器和用户名</summary>${credentials}</details>` :
+          credentials + field("password","专用密码",dav.password)}
+        <p class="status-note">关闭设置后无法再查看专用密码。首次连接可能需要等一会，返回此页可查看进度。</p></div>`;
     }
+    const choices = dav || appleNeedsHttps() ? "" : deletionOptions("phone-create-deletion", syncDeletions, !state?.secure);
     const setup = appleNeedsHttps()
       ? '<p class="status-note">Apple 日历需要 HTTPS 才会发送登录凭据。请从本站的 HTTPS 地址设置双向连接。当前可以下载 .ics 导入。</p>'
-      : `<p class="phone-instruction">${steps()}</p>${body}${feedback("dav")}`;
-    const choices = fresh?.kind === "dav" ? "" :
-      deletionOptions("phone-create-deletion", syncDeletions, !state?.secure || appleNeedsHttps());
-    return `<section class="phone-section"><h3>双向连接</h3><p>本站改期会同步到日历。在日历里移动作业的开始时间，也会更新本站截止时间。</p>
-      <div class="phone-platform" role="group" aria-label="选择设备">${tabs}</div>
-      ${choices}${setup}</section>`;
+      : `${dav ? body : ""}<p class="phone-instruction">${steps()}</p>${choices}${dav ? "" : body}${feedback("dav")}`;
+    return `<section class="phone-section" aria-label="双向连接"><p>在支持编辑的系统日历里，新增、改名和改期都会写回本站。</p>
+      ${setup}${!apple ? '<p class="phone-edit-help">详情里没有编辑按钮？可<a href="/?page=tasks&amp;scope=all&amp;view=list">在网页编辑作业</a>，日历下次同步会显示更新。</p>' : ""}</section>`;
   }
   function subscriptionPairing() {
-    if (!state?.secure || loopback() || location.protocol !== "https:" || /Android|iPhone|iPad|iPod|HarmonyOS/i.test(navigator.userAgent)) return "";
-    if (!pairing) return button("pair", "扫码订阅");
+    if (!state?.secure || loopback() || location.protocol !== "https:" || isIPad() || /Android|iPhone|iPod|HarmonyOS/i.test(navigator.userAgent)) return "";
+    if (!pairing) return button("pair", "扫码订阅", "primary");
     const claimed = state.connections.find(key => key.id === pairing.id);
-    if (claimed) return `<p class="status-note">手机已领取订阅。${claimed.lastRead ? "日历已读取 · " + when(claimed.lastRead) : "等待日历首次读取。"}</p>${button("pair", "生成新订阅码", "quiet")}`;
-    return `<div class="phone-subscribe-code"><canvas data-phone-subscribe-code aria-label="只读日历订阅二维码"></canvas>
-      <p>用手机相机扫码，确认后打开日历。二维码 10 分钟内限用一次。</p>
-      ${button("pair", "更新订阅码", "quiet")}${!state.connections.length ? button("refresh", "查看订阅状态", "quiet") : ""}</div>`;
+    if (claimed) return `<p class="status-note" role="status">手机已领取订阅。${readStatus(claimed)}</p>${button("pair", "生成新订阅码", "quiet")}${button("refresh","查看订阅状态","quiet")}`;
+    const expired = pairing.expires * 1000 <= Date.now();
+    return `<div class="phone-subscribe-code">${expired ? '<p role="status">订阅码已过期，请更新后再扫码。</p>' :
+      '<canvas data-phone-subscribe-code aria-label="只读日历订阅二维码"></canvas><p>用手机相机扫码，确认后添加订阅。订阅码在 10 分钟内限用一次。</p>'}
+      ${button("pair", "更新订阅码", "quiet")}${button("refresh","查看订阅状态","quiet")}</div>`;
   }
   function alternatives() {
     let feed = button("feed","创建只读订阅","", state?.secure ? "" : "disabled");
-    if (fresh?.kind === "feed") {
+    if (feedKey) {
       let start;
       if (platform === "android") {
-        const webcal = fresh.url.replace(/^https:/, "webcals:").replace(/^http:/, "webcal:");
-        start = `<a class="btn primary" href="${esc(webcal)}">在支持订阅的日历中打开</a><p>复制完整地址，在日历中选择「订阅日历」或「URL 日历」。若该入口无法读取，可下载下方 .ics 文件一次导入。</p>`;
+        const webcal = feedKey.url.replace(/^https:/, "webcals:").replace(/^http:/, "webcal:");
+        start = `<p>复制地址，在日历中选择「订阅日历」或「URL 日历」。也可以<a href="${esc(webcal)}">尝试打开系统日历</a>。</p>`;
+      } else if (platform === "apple" && !appleNeedsHttps()) {
+        start = `<a class="btn primary" href="${esc(feedKey.url)}?profile=1">下载只读订阅描述文件</a><p>在 Safari 下载后，前往系统设置安装。也可以复制地址，在日历中添加订阅。</p>`;
       } else {
-        const menu = platform === "mac" ? "日历 → 文件 → 新建日历订阅" : "日历 → 日历 → 添加日历 → 添加订阅日历";
-        start = `<p>复制完整地址后，打开「${menu}」，粘贴并确认。${platform === "mac" ? "测试私有网络地址时，位置请选择「Mac」。" : ""}</p>`;
+        start = '<p>复制地址，在「日历 → 文件 → 新建日历订阅」中粘贴并确认。测试私有网络地址时，位置请选择「Mac」。</p>';
       }
-      feed = `${start}${field("url","订阅地址",fresh.url)}<p class="status-note">持有此地址即可读取作业，请保存在自己的日历中。</p>`;
+      feed = `${start}${field("url","订阅地址",feedKey.url)}<p class="status-note">持有此地址即可读取作业。</p>`;
     }
-    return `<details data-phone-fold="alternatives" class="phone-disclosure"><summary>只读订阅或一次导入</summary>
-      <p>没有 CalDAV 入口时，可订阅本站更新。手机端修改不会回写，刷新间隔由日历应用决定。</p>${feed}${feedback("feed")}
-      ${subscriptionPairing()}${feedback("pair")}
-      <div class="phone-download"><a class="btn" href="${esc(owned(base + "/export.ics"))}" download="assignments.ics">下载 .ics 文件</a><small>仅导入当前作业。可导入到一个单独的日历，以后需要时可整组移除。重复导入有时会产生副本。</small></div></details>`;
+    return `<section class="phone-section" aria-label="只读订阅或一次导入">
+      <p>只想在日历里看作业，可以订阅本站更新。刷新间隔由日历应用决定。</p>
+      <div class="phone-subscribe-actions">${subscriptionPairing()}${feed}</div>${feedback("pair")}${feedback("feed")}${pairing ? feedback("list") : ""}
+      <div class="phone-download"><strong>无法添加网址订阅？</strong><a class="btn" href="${esc(owned(base + "/export.ics"))}" download="assignments.ics">下载 .ics 文件</a><small>仅导入这一次的作业。可导入到一个单独的日历，以后需要时可整组移除。重复导入可能产生副本。</small></div></section>`;
   }
   function connections() {
     if (!state?.connections.length) return "";
-    const checkingNewConnection = fresh?.kind === "dav" && !appleNeedsHttps();
+    const checkingNewConnection = mode === "dav" && dav && !appleNeedsHttps() || mode === "feed" && pairing;
     return `<section class="phone-connections"><div class="phone-row"><h3>已有连接</h3>${checkingNewConnection ? "" : button("refresh","刷新状态","quiet")}</div>${checkingNewConnection ? "" : feedback("list")}
       ${state.connections.map(key => {
         const attrs = `data-key="${esc(key.id)}"`;
@@ -107,7 +122,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           ? "在手机的系统账号设置或日历账号列表，移除这次添加的 CalDAV 账号。"
           : "在手机日历的日历列表中取消「牛马作业」订阅。如果只有显示开关，可以先隐藏这一项。";
         const label = key.syncDeletions ? "日历删除会移到站内回收站" : "日历删除时保留站内作业";
-        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${isDav ? `<small>${label}</small>` : ""}</div>
+        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastWrite ? "上次写回 " + when(key.lastWrite) : key.lastRead ? "上次读取 " + when(key.lastRead) : key.lastContact ? "设备已连接，尚未读取作业" : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${isDav ? `<small>${label}</small>` : ""}</div>
           <div class="phone-key-actions">${confirming ?
             button("remove","确认撤销","",`${attrs} aria-describedby="${removalNote}"`) + button("cancel","取消","quiet",attrs) :
             (isDav && !editing ? button("edit-deletion","更改删除行为","quiet",attrs + (state.secure ? "" : " disabled")) : "") + button("confirm","撤销","quiet",attrs)}</div>
@@ -130,7 +145,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   function focusKey(element) {
     if (!element?.closest?.("[data-phone-calendar]")) return null;
     if (element.dataset.accountAction) {
-      return {action:element.dataset.accountAction, platform:element.dataset.platform, key:element.dataset.key, field:element.dataset.field};
+      return {action:element.dataset.accountAction, platform:element.dataset.platform, key:element.dataset.key, field:element.dataset.field, mode:element.dataset.mode};
     }
     return element.matches("summary") ? {fold:element.parentElement.dataset.phoneFold} : null;
   }
@@ -141,9 +156,9 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     host.openDialog(`<div class="phone-calendar" data-phone-calendar><header class="dialog-header"><h2 tabindex="-1">手机日历</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon("close")}</button></header>
       <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步有截止时间的待办作业</small></div></div>
       ${loopback() ? '<p class="phone-local-note"><strong>当前是本机预览。</strong> 这里生成的连接和订阅地址只在本机可用。要连手机，请先在手机浏览器打开可访问的站点 HTTPS 地址，再到「手机日历」生成地址。直接下载 .ics 文件可转到其他设备导入。</p>' : ""}
-      ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}${connectionForm()}${alternatives()}${connections()}${cleanupHelp()}
+      ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}<div class="phone-modes" role="group" aria-label="连接方式">${button("mode","双向连接","",`data-mode="dav" aria-pressed="${mode === "dav"}"`)}${button("mode","只读订阅或一次导入","",`data-mode="feed" aria-pressed="${mode === "feed"}"`)}</div>${platformChoices()}${mode === "dav" ? connectionForm() : alternatives()}${connections()}${cleanupHelp()}
         <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>发布标题和任务时间。只有日期的显示为全天，明确时段保留起止。有时刻的作业按北京时间换算。作业完成、取消或移入回收站后，下次同步会移除。通知和无日期事项不进入日历。</p>
-        <p>请在本站新增或改名。日历可写回开始日期或时刻。开启删除同步后，从日历删除会将作业移到站内回收站。遇到版本冲突，请先重新同步再操作。</p></details>`
+        <p>在可编辑的「牛马作业」日历中新增、改名或移动开始时间，本站同步更新。已有来源时段会保留原时长。开启删除同步后，从日历删除会将作业移到站内回收站。遇到版本冲突，请先重新同步再操作。</p></details>`
         : busy ? '<p class="status-note" role="status">正在读取日历连接…</p>' : stale ? button("reload","刷新页面") : button("refresh","重新读取")}
       <span data-phone-status class="status-note" role="status"></span></div>`);
     const panel = document.querySelector("[data-phone-calendar]");
@@ -159,13 +174,17 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       const control = focus.fold ? panel.querySelector(`[data-phone-fold="${focus.fold}"] summary`) :
         Array.from(panel.querySelectorAll("button:not(:disabled)")).find(el => el.dataset.accountAction === focus.action &&
           (!focus.platform || el.dataset.platform === focus.platform) && (!focus.key || el.dataset.key === focus.key) &&
-          (!focus.field || el.dataset.field === focus.field));
+          (!focus.field || el.dataset.field === focus.field) && (!focus.mode || el.dataset.mode === focus.mode));
       (control || panel.querySelector("h2")).focus({preventScroll:true});
     } else if (!panel.contains(document.activeElement)) {
       panel.querySelector("h2").focus({preventScroll:true});
     }
     const canvas = panel.querySelector("[data-phone-subscribe-code]");
+    clearTimeout(expiryTimer);
     if (canvas) {
+      expiryTimer = setTimeout(() => {
+        if (canvas.isConnected) paint();
+      }, Math.max(0, pairing.expires * 1000 - Date.now()));
       const url = pairing.url;
       import("qrcode").then(({default: QRCode}) => QRCode.toCanvas(canvas, url, {width:176, margin:4})).catch(() => {
         if (canvas.isConnected) canvas.replaceWith("二维码未能显示，请更新订阅码或复制订阅地址。");
@@ -184,7 +203,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         const result = await api(owned(base));
         if (same(attempt,epoch)) {
           state = result;
-          if (fresh && !result.connections.some(item => item.id === fresh.id)) fresh = null;
+          if (dav && !result.connections.some(item => item.id === dav.id)) dav = null;
+          if (feedKey && !result.connections.some(item => item.id === feedKey.id)) feedKey = null;
           if (editingDeletion) {
             const updated = result.connections.find(item => item.id === editingDeletion);
             if (updated && updated.deletionPolicyVersion !== deletionPolicyVersion) {
@@ -201,7 +221,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         await api(owned(base + "/revoke"), {id:key});
         if (same(attempt,epoch)) {
           state.connections = state.connections.filter(item => item.id !== key);
-          if (fresh?.id === key) fresh = null;
+          if (dav?.id === key) dav = null;
+          if (feedKey?.id === key) feedKey = null;
           if (pairing?.id === key) pairing = null;
           confirm = "";
         }
@@ -216,7 +237,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       } else {
         const result = await api(owned(base),action === "dav" ? {kind:action, syncDeletions} : {kind:action});
         if (same(attempt,epoch)) {
-          fresh = result;
+          if (action === "dav") dav = result;
+          else feedKey = result;
           state.connections.unshift(result);
           if (action === "dav") syncDeletions = false;
         }
@@ -224,7 +246,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     } catch (e) {
       if (same(attempt,epoch)) {
         if (e.status === 401 || e.status === 409 && e.message.includes("账号")) {
-          fresh = state = pairing = null;
+          dav = feedKey = state = pairing = null;
           stale = true;
           confirm = editingDeletion = "";
         }
@@ -235,7 +257,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       if (same(attempt,epoch)) {
         busy = false;
         const focus = error ? previousFocus : action === "dav" || action === "feed" ?
-          {action:"phone-copy", field:action === "dav" ? "password" : "url"} :
+          {action:"phone-copy", field:action === "dav" ? platform === "android" ? "server" : "password" : "url"} :
           action === "remove" ? {fold:"cleanup"} :
           action === "save-deletion" ? {action:"phone-edit-deletion", key} : previousFocus;
         const showFold = action === "feed" || action === "pair" ? "alternatives" : action === "remove" && !error ? "cleanup" : null;
@@ -245,8 +267,9 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   }
   function open() {
     reset();
+    document.addEventListener("visibilitychange", returnedToPage);
     const ua = navigator.userAgent;
-    platform = /iPhone|iPad|iPod/.test(ua) || /Mac/.test(ua) && navigator.maxTouchPoints > 1 ? "apple" :
+    platform = /iPhone|iPod/.test(ua) || isIPad() ? "apple" :
       /Mac/.test(ua) ? "mac" : "android";
     return perform("refresh");
   }
@@ -264,7 +287,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       if (status.isConnected) host.toast(status.textContent);
       return;
     }
-    if (action === "platform") platform = buttonEl.dataset.platform;
+    if (action === "mode") mode = buttonEl.dataset.mode;
+    else if (action === "platform") platform = buttonEl.dataset.platform;
     else if (action === "edit-deletion") {
       editingDeletion = buttonEl.dataset.key;
       const connection = state.connections.find(item => item.id === editingDeletion);

@@ -11,7 +11,14 @@
 .phone-row > .btn { margin-inline-start: auto; }
 .phone-calendar-icon { width: 40px; height: 40px; border-radius: var(--radius-small); color: var(--action-text); background: var(--action-soft); display: grid; place-items: center; flex: none; }
 .phone-calendar-icon .icon { width: 22px; height: 22px; }
-.phone-section, .phone-connections { margin: 20px 0 16px; }
+.phone-section, .phone-connections { margin: 14px 0 16px; }
+.phone-modes { display: grid; grid-template-columns: auto auto; gap: 3px; padding: 3px; margin-top: 14px; background: var(--rail); border: 1px solid var(--control-border); border-radius: var(--radius); }
+.phone-modes .btn { padding-inline: 6px; border: 1px solid transparent; background: transparent; color: var(--muted); }
+.phone-modes .btn[aria-pressed="true"] { background: var(--action-soft); border-color: var(--action-border); color: var(--action-text); font-weight: 650; }
+.phone-calendar h2[tabindex="-1"]:focus { outline: none; }
+.phone-calendar a:not(.btn) { color: var(--action-text); text-underline-offset: 2px; }
+.phone-subscribe-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.phone-subscribe-actions :is(p,.phone-field,.phone-subscribe-code) { flex-basis: 100%; }
 .phone-platform { display: flex; border-bottom: 1px solid var(--line); gap: 2px; margin: 12px 0; }
 .phone-platform .btn { background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 7px 11px; }
 .phone-platform [aria-pressed="true"] { border-color: var(--action-text); color: var(--action-text); }
@@ -25,7 +32,8 @@
 .phone-key-actions { display: flex; gap: 4px; margin-inline-start: auto; flex-wrap: wrap; }
 .phone-key-deletion { flex-basis: 100%; border-top: 1px solid var(--line); padding-top: 10px; }
 .phone-setup details { margin-top: 14px; }
-.phone-link-status { flex-wrap: wrap; gap: 4px 12px; }
+.phone-link-status { flex-wrap: wrap; gap: 4px 12px; padding: 4px 10px; margin-bottom: 10px; background: var(--rail); border-inline-start: 3px solid var(--action-border); }
+.phone-link-status strong { font-size: 14px; }
 .phone-calendar summary { cursor: pointer; font-size: 14px; font-weight: 600; padding: 10px 0; }
 .phone-calendar summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .phone-disclosure { border-top: 1px solid var(--line); }
@@ -36,15 +44,25 @@
 .phone-field input { display: block; margin-top: 4px; width: 100%; min-width: 0; padding: 7px; font: inherit; }
 .phone-subscribe-code { margin: 12px 0; }
 .phone-subscribe-code canvas { display: block; width: 176px; height: 176px; }
-.phone-download { margin: 14px 0; }
+.phone-download { margin: 14px 0; padding-top: 14px; border-top: 1px solid var(--line); }
+.phone-download strong { display: block; font-size: 14px; margin-bottom: 8px; }
 .phone-download small { margin-top: 4px; }
 @media(max-width: 700px) {
-  .phone-calendar .btn, .phone-calendar summary { min-height: 42px; }
+  .phone-calendar .btn, .phone-calendar summary { min-height: 44px; }
   .phone-intro { flex-wrap: wrap; }
 }
 
 .phone-key .phone-error, .phone-key .phone-key-confirm { flex-basis: 100%; margin: 0; }
 
-.phone-subscribe-page { width: min(calc(100% - 32px), 480px); margin: max(32px, 10vh) auto; }
+.phone-subscribe-page { width: min(calc(100% - 32px), 440px); margin: max(32px, 10vh) auto; }
+.phone-subscribe-page h1 { font-size: 26px; letter-spacing: -.03em; margin-bottom: 12px; }
+.phone-subscribe-page label { display: block; font-size: 14px; margin-top: 12px; }
+.phone-subscribe-page .btn { display: inline-flex; align-items: center; justify-content: center; font: inherit; font-size: 14px; min-height: 44px; box-sizing: border-box; padding: 8px 14px; border-radius: var(--radius); border: 1px solid var(--control-border); background: white; color: var(--ink); cursor: pointer; }
+.phone-subscribe-page .btn.primary { background: var(--action); border-color: var(--action); color: var(--action-ink); }
+.phone-subscribe-page [hidden] { display: none; }
+.phone-subscribe-page :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.phone-subscribe-page .btn:disabled { opacity: .6; }
+.phone-subscribe-page [role="status"] { color: var(--muted); }
+.phone-subscribe-page input { box-sizing: border-box; border: 1px solid var(--control-border); border-radius: var(--radius-small); color: var(--ink); background: var(--rail); min-height: 44px; }
 .phone-subscribe-page [data-subscribe-options] { margin-top: 18px; }
 .phone-subscribe-page [data-subscribe-url] { display: block; width: 100%; margin: 12px 0; padding: 8px; }

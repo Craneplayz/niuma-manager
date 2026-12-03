@@ -6,18 +6,23 @@
     <meta name="referrer" content="no-referrer" />
     <title>订阅牛马作业</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/src/theme.css" />
+    <link rel="stylesheet" href="/src/phone-calendar.css" />
   </head>
   <body>
     <main class="phone-calendar phone-subscribe-page">
       <h1>订阅牛马作业</h1>
-      <p>将作业更新同步到设备日历。刷新间隔由日历 App 决定。</p>
+      <p>把有截止时间的作业订阅到日历，本站更新后由日历 App 按自己的频率刷新。</p>
       <button type="button" class="btn primary" data-subscribe-claim hidden>领取订阅地址</button>
       <section data-subscribe-options hidden>
-        <a class="btn primary" data-subscribe-open>在日历中打开</a>
-        <p>没有打开日历时，可以复制地址，在系统日历的「订阅日历」或「URL 日历」中粘贴。</p>
+        <p data-subscribe-guide></p>
+        <a class="btn" data-subscribe-open hidden>尝试打开系统日历</a>
         <label>订阅地址<input type="url" readonly data-subscribe-url /></label>
         <button type="button" class="btn" data-subscribe-copy>复制订阅地址</button>
+        <div class="phone-download"><strong>日历提示网络错误，或找不到订阅入口？</strong>
+          <a class="btn" data-subscribe-download download="assignments.ics">下载 .ics 文件</a>
+          <small>文件只导入这一次的作业。选一个独立日历保存，之后可以整组移除。</small>
+        </div>
       </section>
       <p class="status-note" data-subscribe-status role="status"></p>
     </main>

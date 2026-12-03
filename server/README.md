@@ -21,7 +21,7 @@ server/
 ├── test_course_context.py     课程/学期隔离、取段、预算、标题、周次与增量回归。
 ├── test_course_context_http.py HTTP证据、自动入库、人工决定和迟到结果回归。
 ├── run_course_context_smoke.py 真实合成DOCX、真实模型、HTTP入库及重复同步验收。
-├── phone_calendar.py        日历凭证、日历事件映射与截止改期持久化。
+├── phone_calendar.py        日历凭证、日程映射及新增、改名和改期持久化。
 ├── phone_caldav.py          作业集合发现、查询、增量同步与条件写入。
 ├── test_phone_calendar.py   真实 HTTP 与开源 CalDAV 客户端互操作回归。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。

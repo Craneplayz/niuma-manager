@@ -3,9 +3,9 @@
   "$defs": {
     "connection": {
       "type":"object", "required":["id","kind","created","lastRead"],
-      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"kind":{"enum":["dav","feed"]},"created":{"type":"integer"},"lastRead":{"type":["integer","null"]}},
+      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"kind":{"enum":["dav","feed"]},"created":{"type":"integer"},"lastRead":{"type":["integer","null"]},"lastContact":{"type":["integer","null"]}},
       "if":{"properties":{"kind":{"const":"dav"}}},
-      "then":{"properties":{"syncDeletions":{"type":"boolean"},"deletionPolicyVersion":{"type":"integer","minimum":0}},"required":["syncDeletions","deletionPolicyVersion"]}
+      "then":{"properties":{"lastWrite":{"type":["integer","null"]},"syncDeletions":{"type":"boolean"},"deletionPolicyVersion":{"type":"integer","minimum":0}},"required":["syncDeletions","deletionPolicyVersion"]}
     },
     "state": {
       "type":"object", "required":["connections","secure"], "additionalProperties":false,

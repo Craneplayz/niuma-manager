@@ -1,6 +1,6 @@
 # 牛马管理器前端
 
-「账号 → 手机日历」可选择安卓、iPhone / iPad 或 Mac。可从电脑生成只读订阅码，手机扫码后领取订阅地址。[桌面设置](docs/screenshots/2026-12-01-phone-calendar-desktop.png)、[手机设置](docs/screenshots/2026-12-01-phone-calendar-mobile.png)均来自隔离测试账号。
+「账号 → 手机日历」可选择安卓、iPhone / iPad 或 Mac。可选双向修改或只读订阅，电脑生成订阅码后，手机可直接领取只读地址或下载 .ics。[桌面设置](docs/screenshots/2026-12-01-phone-calendar-desktop.png)、[手机设置](docs/screenshots/2026-12-01-phone-calendar-mobile.png)均来自隔离测试账号。
 
 当前网页围绕两件事组织：导入通知，以及查询和处理任务。全部任务标题右侧的双段开关切换清单与日历，不再单设标签栏；导入与任务共用最大宽度 1450px 的页面容器，统一移除顶部浅色辅助标注及独立占位行。桌面标题与日期位于同一行，“添加任务”在日期左侧，二者整体靠右；手机将导航、操作与日期置于首行，正式标题与视图切换置于次行。清单、日历和导入正文共用页面左右边界。临近截止与已完成固定使用清单；账号入口固定在侧栏底部。当前界面规格见 [设计说明](docs/design.md)，模块边界见 [维护指南](docs/maintenance.md)。
 
@@ -141,7 +141,7 @@ frontend/
 │   ├── browser/task-journal.spec.js  真实 HTTP/SQLite 与浏览器刷新、进程强制退出、回执丢失回归
 │   ├── app-date.test.js      跨日更新、草稿保留和拖放日期保存
 │   ├── browser/render-latency.spec.js 日历独立读取、后台输入保持与原文复用
-│   ├── phone-calendar-browser.mjs 真实登录、网页与 CalDAV 改期往返及撤销验收
+│   ├── phone-calendar-browser.mjs 真实登录、CalDAV 新增改名改期、订阅交接与撤销验收
 │   ├── phone-calendar-proxy.test.js 原生日历能力查询与浏览器跨域预检的代理回归
 │   ├── admin-evaluations-browser.mjs 独立后台报告的多视口浏览器检查
 │   ├── admin-evaluations.test.js 评测指标汇总与 CSV 导出检查

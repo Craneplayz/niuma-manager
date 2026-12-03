@@ -6,7 +6,7 @@ import time
 from datetime import date, datetime, timedelta
 from functools import cached_property
 from itertools import islice
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from xml.etree import ElementTree as ET
 
 from defusedxml.ElementTree import fromstring
@@ -146,13 +146,22 @@ class Assignments(caldav.Calendar):
             statement += ' AND day <= ? AND (day >= ? OR ends_at >= ?)'
             args += (last, first, first)
         for row in self.db.execute(statement, args):
-            yield row['name'] + '.ics', Assignment(row)
+            yield row['href'] or row['name'] + '.ics', Assignment(row)
 
     def subcollections(self):
         return ()
 
     def calendar_query(self, create_filter):
         query = create_filter(lambda default_zone: CalendarFilter(self.query_zone or default_zone))
+        if len(query.children) == 1:
+            root = query.children[0]
+            if root.name == 'VCALENDAR' and not root.is_not_defined and not root.time_range and (
+                    not root.children or len(root.children) == 1 and isinstance(root.children[0], ComponentFilter)
+                    and root.children[0].name == 'VEVENT' and not root.children[0].children
+                    and not root.children[0].is_not_defined and not root.children[0].time_range):
+                # Every member is a single VEVENT, so no iCalendar parsing is needed here.
+                yield from self.members()
+                return
         for name, obj in self.members(assignment_days(query)):
             if query.check(name, ICalendarFile([obj.data], obj.content_type)):
                 yield name, obj
@@ -183,6 +192,8 @@ class Privileges(webdav.Property):
         names = ['read']
         if isinstance(resource, (Assignment, Assignments)):
             names.append('write-content')
+        if isinstance(resource, Assignments):
+            names.append('bind')
         if isinstance(resource, Assignments) and resource.sync_deletions:
             names.append('unbind')
         for name in names:
@@ -216,7 +227,7 @@ class ChangeReport(sync.SyncCollectionReporter):
                 token = book.prefix + str(previous['revision']) + '/' + previous['name']
                 break
             previous = row
-            subhref = href.rstrip('/') + '/' + row['name'] + '.ics'
+            subhref = href.rstrip('/') + '/' + (row['href'] or row['name'] + '.ics')
             if row['day'] is None:
                 yield webdav.Status(subhref, '404 Not Found')
             else:
@@ -239,6 +250,17 @@ class Backend(webdav.Backend):
         self.principal = Principal(self.path, self.book)
         self.root = Folder(pc.NAME, {self.path.split('/')[-2]: self.principal})
 
+    def assignment_filename(self, path):
+        if not path.startswith(self.collection):
+            return None
+        filename = path[len(self.collection):]
+        # Individual resources are direct children. Accept common client-generated names
+        # including UUIDs, domain-qualified UIDs and encoded Unicode names.
+        if (not filename.lower().endswith('.ics') or not 4 < len(filename.encode('utf-8')) <= 255
+                or filename.startswith('.') or any(c in '/\\%?#:' or ord(c) < 32 or ord(c) == 127 for c in filename)):
+            return None
+        return filename
+
     def get_resource(self, path):
         slash = path.rstrip('/') + '/'
         if slash == pc.DAV + '/':
@@ -247,18 +269,24 @@ class Backend(webdav.Backend):
             return self.principal
         if slash == self.collection:
             return self.book
-        if not path.startswith(self.collection):
+        filename = self.assignment_filename(path)
+        if filename is None:
             return None
-        filename = path[len(self.collection):]
-        if not re.fullmatch(r'[a-f0-9-]{36}\.ics', filename):
-            return None
-        row = self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND name=? AND day IS NOT NULL',
-                              (self.uid, filename[:-4])).fetchone()
+        row = self.db.execute("""SELECT * FROM phone_calendar_events WHERE user_id=?
+            AND coalesce(href, name || '.ics')=? AND day IS NOT NULL""", (self.uid, filename)).fetchone()
         return Assignment(row) if row else None
 
 
+class CalendarDAVApp(webdav.WebDAVApp):
+    def _get_resource_from_environ(self, request, environ):
+        # Xandikos quotes DAV hrefs when emitting XML. Give it the same decoded
+        # path used for lookup so an already-escaped filename is quoted just once.
+        _, path, resource = super()._get_resource_from_environ(request, environ)
+        return path, path, resource
+
+
 def discovery(backend, handler, path, origin, content):
-    app = webdav.WebDAVApp(backend)
+    app = CalendarDAVApp(backend)
     app.register_reporters([caldav.CalendarMultiGetReporter(), caldav.CalendarQueryReporter(), ChangeReport()])
     app.register_properties([
         webdav.ResourceTypeProperty(), webdav.DisplayNameProperty(), webdav.PrincipalURLProperty(),
@@ -289,6 +317,25 @@ def require_current_version(match, resource, error):
         raise error(412, '作业已变化，请重新同步')
 
 
+def cache_matches(condition, tag):
+    return any(part == '*' or part.removeprefix('W/') == tag for part in
+               (entry.strip() for entry in condition.split(',')))
+
+
+def record_activity(db, key, *, read=False, written=False):
+    now = int(time.time())
+    columns = ['last_read']  # Historical column records contact, including discovery.
+    if read:
+        columns.append('last_data_read')
+    if written:
+        columns.append('last_write')
+    due = [column for column in columns if key[column] is None or key[column] <= now - 60]
+    if due:
+        assignments = ', '.join(f'{column}=max(coalesce({column}, 0), ?)' for column in due)
+        db.execute('UPDATE phone_calendar_keys SET ' + assignments + ' WHERE id=?',
+                   (*[now for _ in due], key['id']))
+
+
 def handle(handler, path, connection, origins, error):
     is_dav = path == pc.DAV or path.startswith(pc.DAV + '/')
     is_feed = path.startswith(pc.FEED)
@@ -298,6 +345,7 @@ def handle(handler, path, connection, origins, error):
         pc.raw(handler, 301, headers={'Location': pc.DAV + '/'})
         return True
     method = handler.command
+    feed_options = parse_qs(urlsplit(handler.path).query) if is_feed else {}
     origin = pc.public_origin(handler, origins)
     if not origin:
         raise error(403, '日历连接需要本站 HTTPS 地址')
@@ -338,6 +386,13 @@ def handle(handler, path, connection, origins, error):
             except (ET.ParseError, ValueError):
                 raise error(400, '日历查询格式无效') from None
         uid = key['user_id']
+        if is_feed and feed_options.get('profile') == ['1']:
+            if not origin.startswith('https://'):
+                raise error(403, '只读描述文件需要 HTTPS 地址')
+            data = pc.apple_profile(origin, key['id'], feed_url=origin + path) if method == 'GET' else None
+            pc.raw(handler, 200, data, 'application/x-apple-aspen-config',
+                   {'Content-Disposition': 'attachment; filename="niuma-subscription.mobileconfig"'})
+            return True
         if method in ('PUT', 'DELETE'):
             db.execute('BEGIN IMMEDIATE')
             state = pc.refresh_locked(db, uid)
@@ -347,8 +402,11 @@ def handle(handler, path, connection, origins, error):
         if not key:
             return True
         backend = Backend(db, uid, state, bool(key['sync_deletions']))
-        resource = backend.get_resource(path) if is_dav else None
+        decoded_path = unquote(path)
+        resource = backend.get_resource(decoded_path) if is_dav else None
         headers = {}
+        read = written = False
+        downloading = is_feed and feed_options.get('download') == ['1']
         if method == 'REPORT' and content and root.tag == '{urn:ietf:params:xml:ns:caldav}calendar-query':
             zone = root.find('{urn:ietf:params:xml:ns:caldav}timezone')
             if zone is not None:
@@ -360,16 +418,27 @@ def handle(handler, path, connection, origins, error):
                 root.remove(zone)
                 content = ET.tostring(root, encoding='utf-8')
         if is_feed:
-            tag = '"' + backend.book.get_ctag() + '"'
+            latest = db.execute('SELECT max(revision) FROM phone_calendar_events WHERE user_id=?', (uid,)).fetchone()[0]
+            tag = f'"{backend.book.prefix}{latest or 0}"'
             headers['ETag'] = tag
-            cached = webdav.etag_matches(handler.headers.get('If-None-Match',''), tag)
-            status, data, mime = (304,b'',None) if cached else (200,pc.export(db,uid),'text/calendar; charset=utf-8')
+            if downloading:
+                headers['Content-Disposition'] = 'attachment; filename="assignments.ics"'
+            cached = cache_matches(handler.headers.get('If-None-Match', ''), tag)
+            status, mime = (304, None) if cached else (200, 'text/calendar; charset=utf-8')
+            read = method == 'GET' and not downloading and (not cached or key['last_data_read'] is not None)
+            data = pc.export(db, uid) if method == 'GET' and not cached else None
         elif method == 'PUT':
-            if not isinstance(resource, Assignment):
-                raise error(403, '请在牛马管理器新增作业')
-            require_current_version(handler.headers.get('If-Match', ''), resource, error)
-            pc.reschedule(db, uid, resource.row, content, error)
-            status, data, mime = 204, b'', None
+            filename = backend.assignment_filename(decoded_path)
+            if not filename:
+                raise error(403, '只能在本账号的作业日历内新增或修改日程')
+            if resource:
+                if cache_matches(handler.headers.get('If-None-Match', ''), pc.etag(resource.row)):
+                    raise error(412, '此日程已存在，请重新同步')
+                require_current_version(handler.headers.get('If-Match', ''), resource, error)
+            elif handler.headers.get('If-Match'):
+                raise error(412, '此作业已移除，请重新同步')
+            written = pc.put_assignment(db, uid, resource.row if resource else None, filename, content, error)
+            status, data, mime = 204 if resource else 201, b'', None
         elif method == 'DELETE':
             if not key['sync_deletions'] or resource is not None and not isinstance(resource, Assignment):
                 pc.raw(handler, 405, headers={'Allow': ALLOW})
@@ -379,6 +448,7 @@ def handle(handler, path, connection, origins, error):
                 return True
             require_current_version(handler.headers.get('If-Match', ''), resource, error)
             pc.trash_assignment(db, uid, resource.row, error)
+            written = True
             status, data, mime = 204, b'', None
         elif resource is None:
             status, data, mime = 404, b'', None
@@ -388,18 +458,23 @@ def handle(handler, path, connection, origins, error):
             else:
                 tag = pc.etag(resource.row)
                 headers['ETag'] = tag
-                cached = webdav.etag_matches(handler.headers.get('If-None-Match',''), tag)
-                status, data, mime = (304,b'',None) if cached else (200,resource.data,'text/calendar; charset=utf-8')
+                cached = cache_matches(handler.headers.get('If-None-Match', ''), tag)
+                status, mime = (304, None) if cached else (200, 'text/calendar; charset=utf-8')
+                read = method == 'GET' and (not cached or key['last_data_read'] is not None)
+                data = resource.data if method == 'GET' and not cached else None
         else:
             if handler.headers.get('Depth','1') not in ('0','1','infinity'):
                 raise error(400, '无效的日历查询深度')
             status, data, mime = discovery(backend, handler, path, origin, content)
+            if method == 'REPORT' and status == 207 and resource is backend.book and content:
+                # A property-only discovery or sync never establishes that an event was downloaded.
+                read = (root.find('{DAV:}prop/{urn:ietf:params:xml:ns:caldav}calendar-data') is not None
+                        and b'BEGIN:VCALENDAR' in data)
+        if written:
+            record_activity(db, key, written=True)
         db.commit()
-        if status < 400 and (is_feed or method not in ('PUT', 'DELETE') and path.startswith(backend.collection)):
-            now = int(time.time())
-            if key['last_read'] is None or now - key['last_read'] >= 60:
-                db.execute('UPDATE phone_calendar_keys SET last_read=? WHERE id=? AND (last_read IS NULL OR last_read<=?)',
-                           (now,key['id'],now-60))
-                db.commit()
+        if status < 400 and not written and not downloading:
+            record_activity(db, key, read=read)
+            db.commit()
     pc.raw(handler, status, data, mime, headers)
     return True

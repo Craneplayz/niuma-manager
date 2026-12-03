@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from server import operations
+from server import operations, task_operations
 from icalendar import Calendar, Event
 from icalendar.parser.ical.component import ComponentIcalParser
 
@@ -49,11 +49,21 @@ def initialize(db):
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN sync_deletions INTEGER NOT NULL DEFAULT 0')
     if 'deletion_policy_version' not in columns:
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN deletion_policy_version INTEGER NOT NULL DEFAULT 0')
+    if 'last_data_read' not in columns:
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN last_data_read INTEGER')
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN last_write INTEGER')
     event_columns = {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_events)')}
     if 'ends_at' not in event_columns:
         db.execute('ALTER TABLE phone_calendar_events ADD COLUMN ends_at TEXT')
         # Old clients must fetch the revised representation, including unchanged tasks.
         db.execute('UPDATE phone_calendar_state SET version=-1, epoch=lower(hex(randomblob(12)))')
+    if 'href' not in event_columns:
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN href TEXT')
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN ical_uid TEXT')
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS phone_calendar_href
+                  ON phone_calendar_events(user_id, coalesce(href, name || '.ics'))""")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS phone_calendar_uid
+                  ON phone_calendar_events(user_id, coalesce(ical_uid, name || '@tasks.niuma'))""")
     db.commit()
 
 
@@ -98,19 +108,25 @@ def credential(db, headers, feed=None):
 
 
 def visible_key(row):
-    value = dict(id=row['id'], kind=row['kind'], created=row['created'], lastRead=row['last_read'])
+    value = dict(id=row['id'], kind=row['kind'], created=row['created'], lastContact=row['last_read'], lastRead=row['last_data_read'])
     if row['kind'] == 'dav':
+        value['lastWrite'] = row['last_write']
         value['syncDeletions'] = bool(row['sync_deletions'])
         value['deletionPolicyVersion'] = row['deletion_policy_version']
     return value
 
 
-def apple_profile(origin, key, uid):
-    parsed = urlsplit(origin)
+def apple_profile(origin, key, uid=None, feed_url=None):
     def payload(kind, suffix):
         identifier = 'org.niuma.phone-calendar.' + key + suffix
         return dict(PayloadType=kind, PayloadVersion=1, PayloadIdentifier=identifier,
                     PayloadUUID=str(uuid.uuid5(uuid.NAMESPACE_URL, identifier)).upper(), PayloadDisplayName=NAME)
+    if feed_url:
+        account = dict(payload('com.apple.subscribedcalendar.account', '.subscription'),
+                       SubCalAccountDescription=NAME, SubCalAccountHostName=feed_url, SubCalAccountUseSSL=True)
+        return plistlib.dumps(dict(payload('Configuration', ''), PayloadContent=[account],
+                                    PayloadDescription='订阅只读的牛马作业日历。'))
+    parsed = urlsplit(origin)
     account = dict(payload('com.apple.caldav.account', '.account'), CalDAVAccountDescription=NAME,
                    CalDAVHostName=parsed.hostname, CalDAVUsername=key, CalDAVUseSSL=parsed.scheme == 'https',
                    CalDAVPort=parsed.port or (443 if parsed.scheme == 'https' else 80),
@@ -197,9 +213,9 @@ def route(handler, db, uid, path, body, origins, error):
         now = int(time.time())
         db.execute('''INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created,sync_deletions)
                       VALUES(?,?,?,?,?,?)''', (key, uid, kind, sha(secret), now, sync_deletions))
-        result = dict(id=key, kind=kind, created=now, lastRead=None)
+        result = dict(id=key, kind=kind, created=now, lastContact=None, lastRead=None)
         if kind == 'dav':
-            result.update(server=origin + DAV + '/', username=key, password=secret,
+            result.update(lastWrite=None, server=origin + DAV + '/', username=key, password=secret,
                           profile=BASE + '/profile/' + key + '.mobileconfig?' + urlencode({'owner':uid}),
                           syncDeletions=sync_deletions, deletionPolicyVersion=0)
         else:
@@ -263,7 +279,7 @@ def raw(handler, status, data=b'', mime=None, headers=None):
         handler.send_header('Content-Type', mime)
     for key, value in (headers or {}).items():
         handler.send_header(key, value)
-    if status not in (204, 304):
+    if status not in (204, 304) and data is not None:
         handler.send_header('Content-Length', str(len(data)))
     handler.end_headers()
     if data and handler.command != 'HEAD':
@@ -331,6 +347,10 @@ def project(db, uid):
     return db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
 
 
+def assignment_name(uid, tid):
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, tid])))
+
+
 def refresh_locked(db, uid):
     current = version(db, uid)
     state = db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
@@ -352,7 +372,7 @@ def refresh_locked(db, uid):
         old = active.pop(tid, None)
         if old and not skipped_versions and (old['title'], old['day'], old['clock'], old['ends_at']) == (title, day, clock, ends_at):
             continue
-        name = str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, tid])))
+        name = assignment_name(uid, tid)
         db.execute('''INSERT INTO phone_calendar_events(user_id,name,task_id,title,day,clock,revision,modified,ends_at)
             VALUES(?,?,?,?,?,?,?,?,?)
             ON CONFLICT(user_id,name) DO UPDATE SET task_id=excluded.task_id,title=excluded.title,
@@ -368,7 +388,7 @@ def refresh_locked(db, uid):
 
 def event(row):
     item = Event()
-    item.add('uid', row['name'] + '@tasks.niuma')
+    item.add('uid', row['ical_uid'] or row['name'] + '@tasks.niuma')
     item.add('summary', row['title'])
     item.add('sequence', row['revision'])
     item.add('dtstamp', datetime.fromtimestamp(row['modified'], timezone.utc))
@@ -401,7 +421,13 @@ def calendar(rows, named=False):
 
 
 def export(db, uid):
-    return calendar(db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL ORDER BY name', (uid,)), named=True)
+    # Serialize one event at a time so a whole term's component trees never coexist.
+    closing = b'END:VCALENDAR\r\n'
+    data = bytearray(calendar((), named=True).removesuffix(closing))
+    for row in db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL ORDER BY name', (uid,)):
+        data.extend(event(row).to_ical())
+    data.extend(closing)
+    return data
 
 
 def etag(row):
@@ -448,42 +474,115 @@ def deadline_datetime(cal, prop):
     return start.replace(tzinfo=timezone_info)
 
 
-def reschedule(db, uid, row, content, error):
+def calendar_interval(cal, item, start):
+    if 'DTEND' not in item and 'DURATION' not in item:
+        return None
+    if 'DTEND' in item and 'DURATION' in item:
+        raise ValueError()
+    timed = isinstance(start, datetime)
+    if 'DURATION' in item:
+        duration = item.decoded('DURATION')
+        if not isinstance(duration, timedelta) or not timed and duration.seconds:
+            raise ValueError()
+        end = start + duration
+    else:
+        end = item['DTEND'].dt
+        if not isinstance(end, date) or isinstance(end, datetime) != timed:
+            raise ValueError()
+        if timed:
+            end = deadline_datetime(cal, item['DTEND']).astimezone(BEIJING)
+    if end < start:
+        raise ValueError()
+    if timed:
+        if end - start <= timedelta(seconds=1):
+            return None
+        if end.second or end.microsecond:
+            raise ValueError()
+    else:
+        if end - start <= timedelta(days=1):
+            return None
+        end -= timedelta(days=1)
+    return dict(start=start.isoformat(), end=end.isoformat(), precision='datetime' if timed else 'date',
+                timezone='Asia/Shanghai')
+
+
+def read_assignment(content, row, error):
     try:
         cal = parse_request_calendar(content)
-        items = [x for x in cal.subcomponents if x.name != 'VTIMEZONE']
-        if cal.name != 'VCALENDAR' or len(items) != 1 or items[0].name != 'VEVENT' or cal.get('METHOD'):
-            raise ValueError()
-        item = items[0]
-        if (item.errors or str(item.get('UID')) != row['name'] + '@tasks.niuma'
-                or str(item.get('SUMMARY')) != row['title'] or
-                any(key in item for key in ('RRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID', 'ATTENDEE', 'ORGANIZER'))
+        item, = (part for part in cal.subcomponents if part.name != 'VTIMEZONE')
+        if (item.name != 'VEVENT' or item.errors or cal.get('METHOD')
+                or any(key in item for key in ('RRULE', 'EXRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID', 'ATTENDEE', 'ORGANIZER'))
                 or str(item.get('STATUS', '')).upper() == 'CANCELLED'):
+            raise ValueError()
+        title, event_uid = item['SUMMARY'], item['UID']
+        if not isinstance(title, str) or not isinstance(event_uid, str) or not 0 < len(event_uid) <= 512:
+            raise ValueError()
+        if not row or title != row['title']:
+            title = title.strip()
+            if not 0 < len(title) <= 200 or any(ord(c) < 32 for c in title):
+                raise ValueError()
+        if any(ord(c) < 32 for c in event_uid) or row and event_uid != (row['ical_uid'] or row['name'] + '@tasks.niuma'):
             raise ValueError()
         start = item['DTSTART'].dt
         if isinstance(start, datetime):
+            start = deadline_datetime(cal, item['DTSTART']).astimezone(BEIJING)
             if start.second or start.microsecond:
                 raise ValueError()
-            local = deadline_datetime(cal, item['DTSTART']).astimezone(BEIJING)
-            due = dict(date=local.date().isoformat(), precision='datetime', time=local.strftime('%H:%M'))
+            due = dict(date=start.date().isoformat(), precision='datetime', time=start.strftime('%H:%M'))
         elif isinstance(start, date):
             due = dict(date=start.isoformat(), precision='date')
         else:
             raise ValueError()
+        # Source assignments keep their original duration as evidence when rescheduled.
+        check_source_end = (row and not row['ical_uid'] and row['title'] == title
+                            and (row['day'], row['clock']) == (due['date'], due.get('time', '')))
+        span = calendar_interval(cal, item, start) if not row or row['ical_uid'] or check_source_end else None
+        if check_source_end and ('DTEND' in item or 'DURATION' in item):
+            if interval_end({'sourceTimeRange': span}, row['day'], row['clock']) != row['ends_at']:
+                raise error(409, '来源作业保留原时长，可以移动开始时间')
+        return str(event_uid), str(title), due, span, 'DTEND' in item or 'DURATION' in item
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-        raise error(409, '仅支持修改现有作业的开始日期或时刻（精确到分钟）') from None
-    if (row['day'], row['clock']) == (due['date'], due.get('time','')):
-        return
-    saved = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
-    tasks = json.loads(saved[0])
-    for task in tasks:
-        if task.get('id') == row['task_id']:
-            task['due'] = due
-            break
+        raise error(409, '请使用有标题和日期的单次日程，时刻精确到分钟') from None
+
+
+def put_assignment(db, uid, row, filename, content, error):
+    event_uid, title, due, span, has_end = read_assignment(content, row, error)
+    workspace = task_operations.workspace(db, uid)
+    tasks = workspace['value']
+    if row is None:
+        collision = db.execute("""SELECT 1 FROM phone_calendar_events WHERE user_id=? AND
+            (coalesce(href, name || '.ics')=? OR coalesce(ical_uid, name || '@tasks.niuma')=?)""",
+                               (uid, filename, event_uid)).fetchone()
+        if collision:
+            raise error(409, '此日程标识已使用，请重新同步')
+        tid = str(uuid.uuid4())
+        name = assignment_name(uid, tid)
+        # The internal name survives completion and restore; the client owns its href and UID.
+        db.execute("""INSERT INTO phone_calendar_events(user_id,name,href,ical_uid,revision,modified)
+                      VALUES(?,?,?,?,?,?)""", (uid, name, filename, event_uid, workspace['version'] + 1, int(time.time())))
+        task = dict(id=tid, title=title, due=due, status='not_started', plans=[], subtasks=[],
+                    createdAt=datetime.now(timezone.utc).isoformat())
+        if span:
+            task['sourceTimeRange'] = span
+        tasks.append(task)
     else:
-        raise error(409, '作业已变化，请重新同步')
-    db.execute("UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name='tasks'", (json.dumps(tasks,ensure_ascii=False),uid))
+        task = next((task for task in tasks if task.get('id') == row['task_id']), None)
+        if fields(task) is None:
+            raise error(409, '作业已变化，请重新同步')
+        day, clock = due['date'], due.get('time', '')
+        resize = bool(row['ical_uid'] and has_end and interval_end(task, day, clock) !=
+                      interval_end({'sourceTimeRange': span}, day, clock))
+        if (row['title'], row['day'], row['clock']) == (title, day, clock) and not resize:
+            return False
+        task.update(title=title, due=due)
+        if resize:
+            if span:
+                task['sourceTimeRange'] = span
+            else:
+                task.pop('sourceTimeRange', None)
+    task_operations.write_tasks(db, uid, tasks, workspace['version'] + 1)
     refresh_locked(db, uid)
+    return True
 
 
 def trash_assignment(db, uid, row, error):
