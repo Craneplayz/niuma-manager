@@ -711,6 +711,17 @@ class TeachingIntegrationTests(unittest.TestCase):
         _,again=self.capture(('unread-supplement','yearless-current-assignment-term','yearless-unknown-age'))
         self.assertEqual(again['summary'],dict(total=3,skipped=3,pending=0))
 
+    def test_saved_success_reuses_result_without_reading_attachment_context(self):
+        _, sync = self.capture(('explicit-complete',))
+        view = sync['requests'][0]
+        saved = self.run_request(view)
+        with patch.object(teaching, 'attachment_context') as attachments, patch.object(teaching, 'recognize') as model:
+            status, result = self.call('/recognition/retry',
+                                       dict(contract_version=teaching.RUN, request_id=view['request_id']))
+        self.assertEqual((status, result), (200, [saved]))
+        attachments.assert_not_called()
+        model.assert_not_called()
+
     def test_stored_unknown_age_card_refreshes_date_without_changing_user_state(self):
         _,sync=self.capture(('yearless-unknown-age',))
         batch=self.run_request(sync['requests'][0]); item=batch['items'][0]

@@ -157,6 +157,10 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
                 if name=='broken-docx':
                     self.assertEqual(batch['omittedAttachments'][batch['request']['records'][0]['input_id']],
                                      [dict(ref_id='file:1',kind='attachment',label='合成作业.docx',excluded=True)])
+                    from server import operations
+                    with operations.connection(app.DB) as db:
+                        event=db.execute("SELECT result,code FROM events WHERE stage='attachment_read' ORDER BY id DESC LIMIT 1").fetchone()
+                    self.assertEqual(tuple(event),('failed','attachment_metadata_mismatch'))
 
     def test_bad_attachment_does_not_hide_another_readable_attachment(self):
         request,_=example();record=request['records'][0]['record']
