@@ -70,7 +70,7 @@ test("teaching submissions show every action and save against the visible snapsh
   await dialog.getByRole("button", { name: detail.label }).click();
   await dialog.getByText("查看原文与附件", { exact: true }).click();
   await expect(dialog.getByText("合成附件.pdf · 未读取")).toBeVisible();
-  await expect(dialog.getByRole("option", { name: "全部任务都随作业提交" })).toBeDisabled();
+  await expect(dialog.getByRole("option", { name: "全部任务都随作业提交" })).toHaveAttribute("disabled", "");
   const assignmentLink = dialog.getByRole("combobox", { name: "提交第二次作业的提交关系" });
   const independentLink = dialog.getByRole("combobox", { name: "准备下次讨论的提交关系" });
   await expect(independentLink).toHaveValue("other");
