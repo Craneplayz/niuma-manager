@@ -15,7 +15,7 @@ test.beforeAll(async ({ baseURL }) => {
     NIUMA_DB: join(folder, "niuma.sqlite3"), NIUMA_ALLOWED_ORIGINS: baseURL, NIUMA_ENABLE_SCHEDULED_SYNC: "0" };
   delete env.NIUMA_ENVIRONMENT;
   child = spawn(process.env.NIUMA_TEST_PYTHON || "python3", ["-u", "-c", `
-import app, json, public_sources, time
+import app, json, public_sources, sys, threading
 from pathlib import Path
 from auth_test_support import seed_legacy_account
 app.initialize(recover=False)
@@ -24,14 +24,21 @@ for name in ('owner','other','poll'):
 capture=json.loads(Path('contracts/examples/public-import-v01.json').read_text())['capture']
 capture['pages_failed']=1
 capture['events'][0]['end_time']='2099-10-20T10:00:00+08:00'
+# Each worker owns this process and semaphore; only the test can finish a capture.
+collection_release=threading.Semaphore(0)
+def release_collections():
+    for line in sys.stdin:
+        if line.strip()=='release':collection_release.release()
+threading.Thread(target=release_collections,daemon=True).start()
 def collect(source):
-    time.sleep(4.6)
+    if not collection_release.acquire(timeout=60):
+        raise TimeoutError('synthetic collection was not released by the test')
     return capture
 public_sources.collect=collect
 server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
 print(server.server_port,flush=True)
 server.serve_forever()
-`], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
+`], { cwd: root, env, stdio: ["pipe", "pipe", "pipe"] });
   const port = await new Promise((resolve, reject) => {
     let errors = "";
     const deadline = setTimeout(() => reject(new Error(errors || "公开活动测试 API 启动超时")), 45000);
@@ -51,6 +58,12 @@ test.afterAll(async () => {
   }
   if (folder) await rm(folder, { recursive: true, force: true });
 });
+
+async function releaseCollection() {
+  await new Promise((resolve, reject) => {
+    child.stdin.write("release\n", error => error ? reject(error) : resolve());
+  });
+}
 
 async function passToAPI(page) {
   await page.route("**/api/**", route => {
@@ -95,10 +108,16 @@ test("public activities preview, reload and import selected notices without dead
   const polled = page.waitForResponse(response => response.request().method() === "GET" &&
     /^\/api\/sources\/public\/runs\/[^/]+\/status$/.test(new URL(response.url()).pathname));
   await page.reload();
+  await expect(row.getByRole("heading")).toContainText("采集中");
   const latestStatus = await (await polled).json();
   expect(latestStatus.state).toBe("running");
   expect(latestStatus).not.toHaveProperty("result");
+  // Keep collecting through another poll, regardless of reload or machine speed.
+  const stillRunning = await page.waitForResponse(response => response.request().method() === "GET" &&
+    /^\/api\/sources\/public\/runs\/[^/]+\/status$/.test(new URL(response.url()).pathname));
+  expect((await stillRunning.json()).state).toBe("running");
   expect(listReads).toBe(1);
+  await releaseCollection();
   await expect(row.getByRole("heading")).toContainText("采集完成", { timeout: 12000 });
   expect(listReads).toBe(2);
   await expect(panel.getByText("1 个页面未能读取。")).toBeVisible();
@@ -153,6 +172,8 @@ test("historical notices can be imported while status is pending and after runni
   await expect(start).toBeEnabled();
   await start.click();
   const history = panel.locator("article").last();
+  await expect(history.getByRole("heading")).toContainText("采集中");
+  await releaseCollection();
   await expect(history.getByRole("heading")).toContainText("采集完成", { timeout: 12000 });
   const historyId = await history.getAttribute("data-public-run");
   const historical = panel.locator(`[data-public-run="${historyId}"]`);
@@ -196,6 +217,7 @@ test("historical notices can be imported while status is pending and after runni
   expect(listReads).toBe(0);
   await add.click();
   await expect(panel.getByRole("status")).toHaveText("已加入 0 条通知，1 条此前已加入。");
+  await releaseCollection();
   await expect(panel.locator("article").filter({ hasText: "采集中" })).toHaveCount(0, { timeout: 12000 });
   await expect(panel.locator("article")).toHaveCount(2);
   expect(listReads).toBe(1);
