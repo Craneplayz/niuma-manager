@@ -1,5 +1,7 @@
 # 模块交接契约
 
+[手机作业日历](docs/phone-calendar.md)约定账号连接、订阅、文件与 CalDAV 作业写回。
+
 课表上传、学期与单双周展开、账号保存及规划固定占用见 [课表导入](timetable/README.md)。
 
 识别结果直接保存、历史数据迁移及旧客户端回执见 [识别结果与旧操作](docs/review-task-actions.md)。
@@ -10,6 +12,9 @@
 
 ```text
 contracts/
+├── docs/phone-calendar.md           # 设备连接、作业字段映射和 CalDAV 改期约定
+├── schemas/phone-calendar-v0.1.schema.json # 账号连接状态、申请和凭证响应格式
+├── examples/phone-calendar-v01.json  # 全天、带时刻及应从日历排除的合成样例
 ├── docs/system-push.md             作业系统通知、设备绑定和接收回执约定
 ├── schemas/system-push.schema.json # 账号提醒规则、设备列表与当前测试状态结构
 ├── examples/system-push.json       # 服务已接收且浏览器尚未回执的设置示例

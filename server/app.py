@@ -32,6 +32,8 @@ import reprocessing
 import runtime_environment
 import usage
 import error_reports
+import phone_calendar
+import phone_caldav
 import account_avatar
 import timetable
 import email_verification
@@ -93,6 +95,7 @@ def initialize_accounts(db):
     email_verification.initialize(db)
     task_operations.initialize(db)
     task_bulk.initialize(db)
+    phone_calendar.initialize(db)
 
 def initialize(recover=True):
     runtime_environment.validate_storage(DB)
@@ -243,6 +246,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.command!='GET' and origin and origin not in allowed_origins():
             raise ApiError(403,'不允许的请求来源')
         path=self.path.split('?')[0]
+        if phone_caldav.handle(self,path,connection,allowed_origins(),ApiError): return
+        if path==phone_calendar.PAIR+'/claim':
+            length=int(self.headers.get('Content-Length','0'))
+            if self.headers.get('Transfer-Encoding') or not 0 <= length <= 512:
+                self.close_connection=True
+                raise ApiError(413,'订阅二维码请求过大')
         if path=='/api/error-reports' and int(self.headers.get('Content-Length','0'))>4096:
             self.close_connection=True
             raise ApiError(413,'问题报告过大')
@@ -338,6 +347,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM push_expirations WHERE user_id=?', (row['id'],))
                 db.execute('DELETE FROM push_devices WHERE user_id=?', (row['id'],))
                 db.execute('DELETE FROM sessions WHERE user_id=?', (row['id'],))
+                db.execute('DELETE FROM phone_calendar_keys WHERE user_id=?', (row['id'],))
                 email_verification.invalidate_account_codes(db, row['id'])
                 return self.reply(200, dict(reset=True))
             if path in ['/api/auth/register','/api/auth/login','/api/admin/auth/login'] and self.command=='POST':
@@ -396,6 +406,8 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),row['id'],time.time()+86400))
                 usage.record(db,row['id'],'register' if path.endswith('register') else 'login')
                 return self.reply(200,dict(user=public_user(db, row)),session_cookie(token,86400,administrator))
+            if path==phone_calendar.PAIR+'/claim' and self.command=='POST':
+                return phone_calendar.claim_pair(self,db,body,allowed_origins(),ApiError)
             bearer=wechat_media.bearer_user(db,self.headers) if path.startswith('/api/sources/wechat/') and self.headers.get('Authorization') else None
             if bearer:
                 uid,token,user=bearer,None,None
@@ -418,6 +430,7 @@ class Handler(BaseHTTPRequestHandler):
             if timetable.route(self,db,uid,path,body,ApiError): return
             if wechat_enabled() and wechat_media.route(self,db,uid,path,body,DB.parent): return
             if manual_materials.route(self,db,uid,path,body,DB.parent): return
+            if phone_calendar.route(self,db,uid,path,body,allowed_origins(),ApiError): return
             if source_jobs.route(self,db,uid,path,body,ApiError,DB): return
             if source_schedule.route(self,db,uid,path,body,ApiError): return
             if public_sources.route(self,db,uid,path,body,ApiError,DB): return
@@ -450,6 +463,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?',(salt,password_hash(new,salt),uid))
                 db.execute('DELETE FROM push_devices WHERE user_id=? AND browser_key!=?',(uid,push_reminders.digest(push_reminders.browser_cookie(self))))
                 db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?',(uid,token))
+                db.execute('DELETE FROM phone_calendar_keys WHERE user_id=?', (uid,))
                 email_verification.invalidate_account_codes(db, uid)
                 return self.reply(200,{})
             if path=='/api/tasks/reconcile' and self.command=='POST':
@@ -678,6 +692,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,dict(value=tasks,version=row['version']+1))
             raise ApiError(404,'接口不存在')
 
+    def handle_calendar_method(self):
+        path = self.path.split('?',1)[0]
+        if path == '/.well-known/caldav' or path == phone_calendar.DAV or path.startswith((phone_calendar.DAV+'/', phone_calendar.FEED)):
+            return self.handle_request()
+        self.send_error(501, 'Unsupported method')
+
+    do_PROPFIND = do_REPORT = do_OPTIONS = do_HEAD = handle_calendar_method
     def do_GET(self): self.handle_request()
     def do_POST(self): self.handle_request()
     def do_PUT(self): self.handle_request()

@@ -1,5 +1,7 @@
 # 牛马管理器前端
 
+「账号 → 手机日历」可选择安卓、iPhone / iPad 或 Mac。绑定时选择保留站内事项或同步删除到回收站，连接状态可查看设备上次读取、成功写回及失败原因。设备可编辑有日期的任务及各类通知，Mac 配有刷新和拷贝说明。清空任务日期后，网页清单保留它，设备下次同步时移除它。电脑生成订阅码后，手机可领取只读地址或下载 .ics。[桌面设置](docs/screenshots/2026-12-01-phone-calendar-desktop.png)、[手机设置](docs/screenshots/2026-12-01-phone-calendar-mobile.png)均来自隔离测试账号。
+
 当前网页围绕两件事组织：导入通知，以及查询和处理任务。全部任务标题右侧的双段开关切换清单与日历，不再单设标签栏；导入与任务共用最大宽度 1450px 的页面容器，统一移除顶部浅色辅助标注及独立占位行。桌面标题与日期位于同一行，“添加任务”在日期左侧，二者整体靠右；手机将导航、操作与日期置于首行，正式标题与视图切换置于次行。清单、日历和导入正文共用页面左右边界。临近截止与已完成固定使用清单；账号入口固定在侧栏底部。当前界面规格见 [设计说明](docs/design.md)，模块边界见 [维护指南](docs/maintenance.md)。
 
 界面采用纯白背景、珊瑚桃色主操作、深棕按钮文字、细描边与 12px 圆润控件，普通应用和独立后台共用 `src/theme.css`；侧栏品牌区、后台顶栏与后台登录使用同一扫描牛图标，底部小幅探头保留为牛马点缀，并在折叠栏、手机和矮窗口中隐藏。
@@ -67,6 +69,7 @@ frontend/
 ├── CONTRIBUTIONS.md          历史贡献与当前设计来源
 ├── index.html                应用、通用弹窗和任务抽屉
 ├── admin.html                独立管理员入口
+├── calendar-subscribe.html   手机扫码领取只读日历订阅
 ├── favicon.svg              嵌入确认品牌图的主站与后台标签页图标
 ├── package.json / package-lock.json
 ├── playwright.config.js      隔离浏览器显示与反馈交互检查
@@ -87,6 +90,9 @@ frontend/
 │   ├── page-layout.js        共用标题、导航、控件、操作与日期区域渲染器
 │   ├── account-avatar.js     头像选图校验、圆形预览裁切与共用显示
 │   ├── account-ui.js         可选环境账号工具及登录、验证码注册、邮箱补验证、密码找回、昵称、密码及教学网连接管理入口
+│   ├── phone-calendar.js     设备交接、专用密码、订阅和撤销
+│   ├── calendar-subscribe.js  领取一次性只读订阅并交给设备日历
+│   ├── phone-calendar.css    日历连接表单、状态与窄屏布局
 │   ├── user-errors.js        共用用户报错、反馈入口和提交状态
 │   ├── error-reports-view.js 管理员错误报告列表
 │   ├── usage-feedback.js     账号中的主动反馈与非阻塞评分
@@ -135,6 +141,8 @@ frontend/
 │   ├── browser/task-journal.spec.js  真实 HTTP/SQLite 与浏览器刷新、进程强制退出、回执丢失回归
 │   ├── app-date.test.js      跨日更新、草稿保留和拖放日期保存
 │   ├── browser/render-latency.spec.js 日历独立读取、后台输入保持与原文复用
+│   ├── phone-calendar-browser.mjs 真实登录、CalDAV 新增改名改期、订阅交接与撤销验收
+│   ├── phone-calendar-proxy.test.js 原生日历能力查询与浏览器跨域预检的代理回归
 │   ├── admin-evaluations-browser.mjs 独立后台报告的多视口浏览器检查
 │   ├── admin-evaluations.test.js 评测指标汇总与 CSV 导出检查
 │   ├── browser/import-latency.spec.js 旧导入链接回退与教学网独立加载
@@ -181,6 +189,8 @@ frontend/
     ├── design.md             当前产品规格
     ├── maintenance.md        模块职责与验证要求
     ├── screenshots/
+    │   ├── 2026-12-01-phone-calendar-desktop.png 桌面安卓连接设置
+    │   ├── 2026-12-01-phone-calendar-mobile.png 安卓手机的连接方式和删除选项
     │   ├── study-availability-mobile.png 手机学习时间设置
     │   ├── data-quality-trend.png 教学网阶段失败率、漂移门槛及样本不足示例
     │   ├── task-filters-desktop.png 桌面来源与日期范围筛选
@@ -341,5 +351,7 @@ npm run build
 清空入口与手机确认界面的合成账号截图：`docs/screenshots/test-account-reset.png`、`docs/screenshots/test-account-reset-mobile.png`。
 
 浏览器回归可用 `NIUMA_BROWSER_TEST_PORT` 指定本任务独立端口；`tests/browser/task-save-queue.spec.js` 用延迟与失败的合成 API 检查不同任务连续处理、排队保存、冲突重读、撤销恢复及未提交草稿保护。
+
+`tests/phone-calendar-browser.mjs` 在独立 test 实例通过真实登录、网页加任务 / 改期、vdirsyncer 同步、iPhone 描述文件交接、订阅、导出和撤销。给 `NIUMA_PHONE_TEST_ACCOUNT` 提供仅本地可读的 JSON（合成账号的 email、password、回环测试地址 mobile），安装 `vdirsyncer==0.21.0` 后可设置 `NIUMA_PHONE_TEST_ORIGIN`、`NIUMA_VDIRSYNCER`、`NIUMA_PHONE_SCREENSHOTS` 后在仓库根执行 `node frontend/tests/phone-calendar-browser.mjs`。依赖 Playwright Chromium 与 vdirsyncer 0.21；每轮保留本轮创建的合成作业供回读。
 
 登录后从任务首页打开「作业提醒」，勾选或添加提前量，核对示例后保存；在同一窗口启用或测试本机通知，展开「已连接设备」可解绑。账号面板也提供「设置提醒」入口。通知设置与侧栏教学通知列表独立。见 [接口与提醒时间](../contracts/docs/system-push.md)。
