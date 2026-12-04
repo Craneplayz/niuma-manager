@@ -119,12 +119,15 @@ async function main() {
     await fs.writeFile(config,`[general]\nstatus_path = "${run}/status"\n[pair phone]\na = "remote"\nb = "local"\ncollections = [["assignments", "assignments", "assignments"]]\n[storage remote]\ntype = "caldav"\nurl = "${server}"\nusername = "${username}"\npassword = "${password}"\n${verify}[storage local]\ntype = "filesystem"\npath = "${run}/calendars"\nfileext = ".ics"\n`,{mode:0o600});
     vdir("discover"); vdir("sync");
     async function localEvent() {
+      const matching=[];
       for (const filename of await fs.readdir(dir)) {
         const file=path.join(dir,filename);
-        if ((await fs.readFile(file,"utf8")).includes(title)) return file;
+        if ((await fs.readFile(file,"utf8")).includes(title)) matching.push(file);
       }
+      assert.ok(matching.length <= 1,"the synced calendar contains one copy per task");
+      return matching[0];
     }
-    const item=await localEvent();
+    let item=await localEvent();
     assert.ok(item);
     assert.match(await fs.readFile(item,"utf8"),/DTSTART;VALUE=DATE:20270119/);
     assert.match(await fs.readFile(item,"utf8"),/DTEND;VALUE=DATE:20270120/);
@@ -162,6 +165,8 @@ async function main() {
     await page.locator('[data-action="drawer-edit"]').click();
     await save(page,"2027-01-21");
     vdir("sync");
+    item=await localEvent();
+    assert.ok(item);
     let body=await fs.readFile(item,"utf8");
     assert.equal(body.match(/^UID:([^\r\n]+)/m)[1],uid);
     assert.match(body,/DTSTART;VALUE=DATE:20270121/);
