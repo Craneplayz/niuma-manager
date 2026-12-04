@@ -420,7 +420,7 @@ def check_device_version(db, key, resource, headers, error, target, *, deleting=
     if seen:
         if seen[0] != resource.row['revision']:
             raise error(412, '事项已变化，请重新读取')
-        return not deleting  # An untagged edit must also echo the version in the iCalendar content.
+        return not deleting  # An untagged edit must echo the server version in the iCalendar content.
     raise error(428, '请先读取此事项的当前版本')
 
 
@@ -570,15 +570,15 @@ def route_request(handler, path, connection, origins, error):
             filename = backend.assignment_filename(decoded_path)
             if not filename:
                 raise error(403, '只能在本账号的作业日历内新增或修改日程')
-            require_sequence = False
+            require_marker = False
             if resource:
                 if cache_matches(handler.headers.get('If-None-Match', ''), pc.etag(resource.row, book.todo)):
                     raise error(412, '此日程已存在，请重新同步')
-                require_sequence = check_device_version(db, key, resource, handler.headers, error, origin + path)
+                require_marker = check_device_version(db, key, resource, handler.headers, error, origin + path)
             elif handler.headers.get('If-Match') is not None or handler.headers.get('If') is not None:
                 raise error(412, '此作业已移除，请重新同步')
             written = pc.put_assignment(db, uid, resource.row if resource else None, filename, content,
-                                        error, book.todo, require_sequence, book.zone)
+                                        error, book.todo, require_marker, book.zone)
             status, data, mime = 204 if resource else 201, b'', None
         elif method == 'DELETE':
             if not key['sync_deletions'] or resource is not None and not isinstance(resource, Assignment):

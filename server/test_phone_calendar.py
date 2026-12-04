@@ -759,7 +759,15 @@ class PhoneCalendarTests(unittest.TestCase):
         self.write_tasks(2)
         self.tasks[1]['status']='not_started'
         self.write_tasks(3)
-        self.req(href,user=None,headers=auth)
+        _, latest, _ = self.req(href,user=None,headers=auth)
+        self.assertEqual(self.req(href,'PUT',raw,None,auth)[0],412)
+        stale = Calendar.from_ical(raw)
+        old = stale.walk('VEVENT')[0]
+        old.pop('X-NIUMA-VERSION')
+        old['SEQUENCE'] = Calendar.from_ical(latest).walk('VEVENT')[0]['SEQUENCE']
+        old['SUMMARY'] = '排队的旧标题'
+        self.assertEqual(self.req(href,'PUT',stale.to_ical(),None,auth)[0],428)
+        self.assertEqual(self.json('/api/workspace')['tasks']['value'][1]['title'],'客户端改名')
         self.assertEqual(self.req(href,'PUT',raw,None,auth)[0],412)
         self.assertEqual(next(k for k in self.json(pc.BASE)['connections'] if k['id']==key['id'])['writeProblem']['reason'],'changed')
         for version, enabled in enumerate((False,True)):

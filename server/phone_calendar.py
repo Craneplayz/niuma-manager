@@ -675,22 +675,22 @@ def calendar_interval(cal, item, start, zone=BEIJING):
                 timezone=zone.key)
 
 
-def read_assignment(content, row, error, todo=False, require_sequence=False, default_zone=BEIJING):
+def read_assignment(content, row, error, todo=False, require_marker=False, default_zone=BEIJING):
     try:
         cal = parse_request_calendar(content)
         item, = (part for part in cal.subcomponents if part.name != 'VTIMEZONE')
-        if require_sequence:
+        if require_marker:
             marker = item.get('X-NIUMA-VERSION')
-            if marker is not None and str(marker) != etag(row, todo).strip('"'):
+            if marker is None:
+                # Clients can increment SEQUENCE locally. Even a numerically equal
+                # sequence cannot distinguish a queued edit from the version just read.
+                raise error(428, '设备未回传服务端版本，请重新读取事项')
+            if str(marker) != etag(row, todo).strip('"'):
                 raise error(412, '日历事项已变化，请重新读取')
             sequence = item.get('SEQUENCE')
-            if sequence is None and marker is None:
-                raise error(428, '请重新读取此事项的版本再保存')
             # Editors may increment SEQUENCE on save. In that case only an echoed
             # server version pins the edit to the representation actually read.
-            valid_sequences = {str(row['revision'])}
-            if marker is not None:
-                valid_sequences.add(str(row['revision'] + 1))
+            valid_sequences = {str(row['revision']), str(row['revision'] + 1)}
             if sequence is not None and str(sequence) not in valid_sequences:
                 raise error(412, '日历事项已变化，请重新读取')
         if (item.name != ('VTODO' if todo else 'VEVENT') or item.errors or cal.get('METHOD')
@@ -753,8 +753,8 @@ def projected_range(day, clock, end, zone):
     return value
 
 
-def put_assignment(db, uid, row, filename, content, error, todo=False, require_sequence=False, default_zone=BEIJING):
-    event_uid, title, due, span, has_end, zone, completed = read_assignment(content, row, error, todo, require_sequence, default_zone)
+def put_assignment(db, uid, row, filename, content, error, todo=False, require_marker=False, default_zone=BEIJING):
+    event_uid, title, due, span, has_end, zone, completed = read_assignment(content, row, error, todo, require_marker, default_zone)
     workspace = task_operations.workspace(db, uid)
     tasks = workspace['value']
     if row is None:

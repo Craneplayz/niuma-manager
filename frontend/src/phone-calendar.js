@@ -51,7 +51,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     if (!problem) return "";
     const advice = {
       deleteDisabled: "这次删除已被保留设置拦下。要同步删除，请在此连接选择「移到站内回收站」，再让设备刷新。",
-      versionRequired: "设备未提供可核对的版本。请在设备上刷新，打开这条事项后再试。",
+      versionRequired: "设备未回传可核对的版本。请在设备上刷新，重新打开这条事项后再试。若持续失败，可在网页编辑任务或通知。",
       changed: "这条事项的版本已变化。请在设备刷新，核对最新内容后再修改。",
       unsupported: "请使用带标题的单次事项。只有时刻的任务请移动开始时间。",
     }[problem.reason];
