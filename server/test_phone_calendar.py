@@ -88,6 +88,14 @@ class PhoneCalendarTests(unittest.TestCase):
         h = {'Authorization':'Basic '+base64.b64encode((key['username']+':'+key['password']).encode()).decode()}
         return key,h
 
+    def sync_report(self, book, auth, token='', limit=None):
+        limit_xml = f'<D:limit><D:nresults>{limit}</D:nresults></D:limit>' if limit else ''
+        report = (f'<D:sync-collection xmlns:D="DAV:"><D:sync-token>{token}</D:sync-token>'
+                  f'<D:sync-level>1</D:sync-level>{limit_xml}<D:prop><D:getetag/></D:prop></D:sync-collection>')
+        status, body, _ = self.req(book,'REPORT',report.encode(),None,{**auth,'Content-Type':'application/xml','Depth':'1'})
+        self.assertEqual(status,207,body)
+        return ET.fromstring(body)
+
     def test_subscription_snapshot_and_revocation(self):
         for name in ('state','issued','issue','deletionPolicy'):
             self.check_schema(name,EXAMPLE[name])
@@ -98,9 +106,9 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertNotIn('仅在本站保留'.encode(),data)
         events=Calendar.from_ical(data).walk('VEVENT')
-        self.assertEqual({str(e['SUMMARY']) for e in events},{'实验报告，第一章','交论文','课程通知','未排期 · 待定'})
+        self.assertEqual({str(e['SUMMARY']) for e in events},{'实验报告，第一章','交论文','课程通知'})
         dates={e.decoded('DTSTART') for e in events}
-        self.assertEqual(dates,{date(2027,1,18),date(2027,1,10),date(2027,1,4),datetime(2027,1,11,16,15,tzinfo=timezone.utc)})
+        self.assertEqual(dates,{date(2027,1,18),date(2027,1,10),datetime(2027,1,11,16,15,tzinfo=timezone.utc)})
         state=self.json(pc.BASE)
         self.check_schema('state',state)
         self.assertIsInstance(state['connections'][0]['lastRead'],int)
@@ -110,7 +118,7 @@ class PhoneCalendarTests(unittest.TestCase):
         self.tasks[1]['status']='completed'
         self.write_tasks(1)
         latest=Calendar.from_ical(self.req(url,user=None)[1]).walk('VEVENT')
-        self.assertEqual(len(latest),3)
+        self.assertEqual(len(latest),2)
         self.assertIn(str(latest[0]['UID']),{str(e['UID']) for e in events})
         self.json(pc.BASE+'/revoke','POST',{'id':key['id']},user='bob')
         self.assertEqual(self.req(url,user=None)[0],200)
@@ -143,7 +151,7 @@ class PhoneCalendarTests(unittest.TestCase):
             receipt = next(json.loads(body) for status,body,_ in claims if status==201)
             self.check_schema('pairingReceipt',receipt)
             path = receipt['url'].removeprefix('https://calendar.example.test')
-            self.assertEqual(len(Calendar.from_ical(self.req(path,user=None)[1]).walk('VEVENT')),4)
+            self.assertEqual(len(Calendar.from_ical(self.req(path,user=None)[1]).walk('VEVENT')),3)
             connection, = self.json(pc.BASE)['connections']
             self.assertEqual((connection['id'],connection['kind']),(identity,'feed'))
             self.assertEqual(self.req(path,'PUT',data=b'',user=None)[0],405)
@@ -306,19 +314,15 @@ class PhoneCalendarTests(unittest.TestCase):
         _,h=self.dav()
         book=pc.principal_path('alice')+'assignments/'
         def sync(token='', limit=None):
-            requested = f'<D:limit><D:nresults>{limit}</D:nresults></D:limit>' if limit else ''
-            data=f'<D:sync-collection xmlns:D="DAV:"><D:sync-token>{token}</D:sync-token><D:sync-level>1</D:sync-level>{requested}<D:prop><D:getetag/></D:prop></D:sync-collection>'.encode()
-            status,body,_=self.req(book,'REPORT',data,None,dict(h,**{'Content-Type':'application/xml','Depth':'1'}))
-            self.assertEqual(status,207,body)
-            return ET.fromstring(body)
+            return self.sync_report(book,h,token,limit)
         initial=sync()
         hrefs=[item.text for item in initial.findall('{DAV:}response/{DAV:}href')]
-        self.assertEqual(len(hrefs),4)
-        self.assertEqual(len(sync(limit=100).findall('{DAV:}response')),4)
+        self.assertEqual(len(hrefs),3)
+        self.assertEqual(len(sync(limit=100).findall('{DAV:}response')),3)
         pages, cursor = [], ''
-        for number in range(4):
+        for number in range(len(hrefs)):
             page = sync(cursor, limit=1)
-            if number < 3:
+            if number < len(hrefs) - 1:
                 self.assertIn('507',page.findtext('{DAV:}response/{DAV:}status'))
             pages.append(page.findtext('{DAV:}response/{DAV:}href'))
             cursor = page.findtext('{DAV:}sync-token')
@@ -329,7 +333,7 @@ class PhoneCalendarTests(unittest.TestCase):
         self.tasks.clear()
         self.write_tasks(1)
         changes=sync(token)
-        self.assertEqual(len(changes.findall('{DAV:}response')),4)
+        self.assertEqual(len(changes.findall('{DAV:}response')),3)
         self.assertTrue(all('404' in e.text for e in changes.findall('{DAV:}response/{DAV:}status')))
         self.assertEqual(self.req(book,'PROPFIND',user=None)[0],401)
         self.assertEqual(self.req(pc.principal_path('bob'),'PROPFIND',user=None,headers=h)[0],404)
@@ -676,6 +680,8 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertEqual([e['UID'] for e in items()],[activity['UID']])
 
     def test_todo_collection_is_per_device_and_persists_dated_client_writes(self):
+        self.tasks[2]['content_type'] = 'notice'
+        self.write_tasks(1)
         key, todo_device = self.dav(syncDeletions=True)
         _, events_only = self.dav()
         principal = pc.principal_path('alice')
@@ -710,7 +716,8 @@ class PhoneCalendarTests(unittest.TestCase):
         workspace = self.json('/api/workspace')['tasks']
         task = next(t for t in workspace['value'] if t['id']=='undated')
         self.assertEqual(task['status'],'completed')
-        self.assertEqual(self.req(native,user=None,headers=todo_device)[0],404)
+        read_notice = Calendar.from_ical(self.req(native,user=None,headers=todo_device)[1]).walk('VTODO')[0]
+        self.assertEqual((read_notice['UID'],read_notice['STATUS']),(uid,'COMPLETED'))
         task['status']='not_started'
         self.tasks = workspace['value']
         self.write_tasks(workspace['version'])
@@ -723,10 +730,123 @@ class PhoneCalendarTests(unittest.TestCase):
             entry.add('summary','设备新事项')
             if cls is Event:
                 entry.add('dtstart',date(2027,2,10))
+            else:
+                entry.add('due',date(2027,2,10))
             cal.add_component(entry)
             href = principal+book+'/1.ics'
             self.assertEqual(self.req(href,'PUT',cal.to_ical(),None,{**todo_device,'If-None-Match':'*'})[0],201)
             self.assertEqual(self.req(href,user=None,headers=todo_device)[0],200)
+
+    def test_upgrade_removes_undated_tasks_using_existing_sync_tokens(self):
+        task = self.tasks[2]
+        # The previous release published identical undated representations for tasks and notices.
+        task['content_type'] = 'notice'
+        self.tasks.append(dict(task,id='notice-no-date',title='讲义更新'))
+        self.write_tasks(1)
+        _, events_auth = self.dav()
+        _, todos_auth = self.dav(syncDeletions=True)
+        events, todos = (pc.principal_path('alice') + part + '/' for part in ('assignments','todos'))
+        filename = pc.assignment_name('alice',task['id']) + '.ics'
+        _, raw, old = self.req(events+filename,user=None,headers=events_auth)
+        uid = Calendar.from_ical(raw).walk('VEVENT')[0]['UID']
+        self.assertEqual(self.req(todos+filename,user=None,headers=todos_auth)[0],200)
+        books = [(events,events_auth),(todos,todos_auth)]
+        tokens = [self.sync_report(book,auth).findtext('{DAV:}sync-token') for book,auth in books]
+        feed = self.issue('feed')['url'].removeprefix(self.origin)
+        _, _, old_feed = self.req(feed,user=None)
+        del task['content_type']
+        with app.connection() as db:
+            # Recreate the old schema and its already current workspace checkpoint.
+            db.execute("UPDATE workspace SET value=? WHERE user_id='alice' AND name='tasks'", (json.dumps(self.tasks),))
+            db.execute('ALTER TABLE phone_calendar_state DROP COLUMN workspace_version')
+            db.commit()
+            pc.initialize(db)
+        for (book,auth), token in zip(books,tokens):
+            change = self.sync_report(book,auth,token)
+            response, = change.findall('{DAV:}response')
+            self.assertEqual(response.findtext('{DAV:}href'),book+filename)
+            self.assertIn('404',response.findtext('{DAV:}status'))
+            after = change.findtext('{DAV:}sync-token')
+            self.assertFalse(self.sync_report(book,auth,after).findall('{DAV:}response'))
+            self.assertEqual(self.req(book+filename,user=None,headers=auth)[0],404)
+        status, data, headers = self.req(feed,user=None,headers={'If-None-Match':old_feed['ETag']})
+        self.assertEqual(status,200)
+        self.assertEqual(self.req(pc.BASE+'/export.ics')[1],data)
+        published = {str(e['SUMMARY']) for e in Calendar.from_ical(data).walk('VEVENT')}
+        self.assertNotIn('未排期 · 待定',published)
+        self.assertIn('未排期 · 讲义更新',published)
+        self.assertEqual(self.req(feed,user=None,headers={'If-None-Match':headers['ETag']})[0],304)
+        workspace = self.json('/api/workspace')['tasks']
+        self.assertEqual((workspace['version'],workspace['value']),(2,self.tasks))
+        task['eventAt'] = dict(date='2027-01-29',precision='date')
+        self.write_tasks(2)
+        resource = self.req(events+filename,user=None,headers=events_auth)
+        updated = Calendar.from_ical(resource[1])
+        restored, = updated.walk('VEVENT')
+        self.assertEqual((restored['UID'],restored.decoded('DTSTART')),(uid,date(2027,1,29)))
+        self.assertEqual(self.req(events+filename,'PUT',raw,None,{**events_auth,'If-Match':old['ETag']})[0],412)
+        self.assertEqual(self.req(todos+filename,user=None,headers=todos_auth)[0],404)
+        restored['SUMMARY'] = '已排期的作业'
+        self.assertEqual(self.req(events+filename,'PUT',updated.to_ical(),None,{**events_auth,'If-Match':resource[2]['ETag']})[0],204)
+        self.assertEqual(self.json(pc.BASE+'/changes')['version'],4)
+
+    def test_fresh_task_uses_a_real_activity_date_but_never_its_creation_day(self):
+        unscheduled = self.tasks[2]
+        self.tasks = [unscheduled, dict(unscheduled,id='empty-activity',publicEvent={'start_time':None}),
+                      dict(unscheduled,id='open-day',title='开放日',publicEvent={'start_time':'2027-02-06T10:30:00+08:00'})]
+        self.write_tasks(1)
+        _, auth = self.dav()
+        principal = pc.principal_path('alice')
+        entry, = self.sync_report(principal+'assignments/',auth).findall('{DAV:}response')
+        event, = Calendar.from_ical(self.req(entry.findtext('{DAV:}href'),user=None,headers=auth)[1]).walk('VEVENT')
+        self.assertEqual((event['SUMMARY'],event.decoded('DTSTART')),('开放日（活动）',datetime(2027,2,6,2,30,tzinfo=timezone.utc)))
+        self.assertFalse(self.sync_report(principal+'todos/',auth).findall('{DAV:}response'))
+        self.assertEqual(self.json('/api/workspace')['tasks']['value'],self.tasks)
+
+    def test_device_todo_can_drop_and_regain_its_date_at_its_original_address(self):
+        key, auth = self.dav(syncDeletions=True)
+        book = pc.principal_path('alice')+'todos/'
+        href = book+'client-list-item.ics'
+        feed = self.issue('feed')['url'].removeprefix(self.origin)
+        cal = Calendar()
+        cal.add('version','2.0')
+        todo = Todo()
+        todo.add('uid','mobile-list-item@test')
+        todo.add('summary','设备上的新待办')
+        cal.add_component(todo)
+        create = {**auth,'If-None-Match':'*'}
+        self.assertEqual(self.req(href,'PUT',cal.to_ical(),None,create)[0],422)
+        self.assertEqual(self.json('/api/workspace')['tasks']['value'],self.tasks)
+        state = self.json(pc.BASE)
+        self.check_schema('state',state)
+        self.assertEqual(next(k for k in state['connections'] if k['id']==key['id'])['writeProblem']['reason'],'dateRequired')
+        todo.add('due',date(2027,2,10))
+        self.assertEqual(self.req(href,'PUT',cal.to_ical(),None,create)[0],201)
+        self.assertEqual(self.req(href,'PUT',cal.to_ical(),None,create)[0],412)
+        _, raw, meta = self.req(href,user=None,headers=auth)
+        token = self.sync_report(book,auth).findtext('{DAV:}sync-token')
+        cleared = Calendar.from_ical(raw)
+        del cleared.walk('VTODO')[0]['DUE']
+        self.assertEqual(self.req(href,'PUT',cleared.to_ical(),None,{**auth,'If-Match':meta['ETag']})[0],204)
+        self.assertEqual(self.req(href,user=None,headers=auth)[0],404)
+        delta, = self.sync_report(book,auth,token).findall('{DAV:}response')
+        self.assertEqual(delta.findtext('{DAV:}href'),href)
+        self.assertIn('404',delta.findtext('{DAV:}status'))
+        self.assertEqual(self.req(href,'DELETE',user=None,headers=auth)[0],404)
+        self.assertEqual(self.req(href,'PUT',raw,None,create)[0],409)
+        for path,user in ((feed,None),(pc.BASE+'/export.ics','alice')):
+            rows = Calendar.from_ical(self.req(path,user=user)[1]).walk('VEVENT')
+            self.assertNotIn(todo['UID'],[e['UID'] for e in rows])
+        workspace = self.json('/api/workspace')['tasks']
+        self.tasks = workspace['value']
+        saved, = [t for t in self.tasks if t['title']==todo['SUMMARY']]
+        self.assertEqual((saved['due'],saved['status']),(None,'not_started'))
+        self.assertNotIn('recycleBin',saved)
+        saved['due'] = dict(date='2027-02-12',precision='date')
+        self.write_tasks(workspace['version'])
+        restored, = Calendar.from_ical(self.req(href,user=None,headers=auth)[1]).walk('VTODO')
+        self.assertEqual((restored['UID'],restored.decoded('DUE')),(todo['UID'],date(2027,2,12)))
+        self.assertEqual([r.findtext('{DAV:}href') for r in self.sync_report(book,auth).findall('{DAV:}response')],[href])
 
     def test_partial_and_full_reports_policy_and_stale_writes(self):
         key, auth = self.dav(syncDeletions=True)

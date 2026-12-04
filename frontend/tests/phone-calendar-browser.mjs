@@ -94,8 +94,13 @@ async function main() {
     await expect(deletion.getByRole("radio",{name:/保留站内事项/})).toBeChecked();
     await expect(by(page,"手机扫码设置")).toHaveCount(0);
     await expect(page.locator("[data-phone-qr]")).toHaveCount(0);
+    await expect(page.locator(".phone-intro")).toContainText("有日期的任务");
     await expect(page.getByText(/当前是本机预览/)).toHaveCount(loopback ? 1 : 0);
     await shot(page,"phone-calendar-desktop");
+    const coverage = page.locator('[data-phone-fold="coverage"]');
+    await coverage.locator("summary").click();
+    await expect(coverage.getByText(/没有日期的任务只保留在网页清单/)).toBeVisible();
+    await coverage.locator("summary").click();
     await by(page,"生成日历专用密码").click();
     const input=field=>page.locator(`[data-phone-value="${field}"]`).inputValue();
     const server=await input("server"), username=await input("username"), password=await input("password");
@@ -147,9 +152,18 @@ async function main() {
     await by(page,"关闭").click();
     await page.locator('[data-task-open]').filter({hasText:title}).first().click();
     await page.locator('[data-action="drawer-edit"]').click();
+    await save(page,"");
+    vdir("sync");
+    assert.equal(await localEvent(),undefined);
+    await page.reload();
+    const retained=page.locator('[data-task-open]').filter({hasText:title});
+    await expect(retained).toHaveCount(1);
+    await retained.click();
+    await page.locator('[data-action="drawer-edit"]').click();
     await save(page,"2027-01-21");
     vdir("sync");
     let body=await fs.readFile(item,"utf8");
+    assert.equal(body.match(/^UID:([^\r\n]+)/m)[1],uid);
     assert.match(body,/DTSTART;VALUE=DATE:20270121/);
     await fs.writeFile(item,body.replace("DTSTART;VALUE=DATE:20270121","DTSTART:20270123T151500Z")
       .replace("DTEND;VALUE=DATE:20270122","DTEND:20270123T151501Z"));
@@ -303,6 +317,7 @@ async function main() {
       const pickup=await guest.newPage();
       await pickup.goto(pair.url);
       await expect(pickup.getByRole("heading",{name:"订阅牛马作业",exact:true})).toBeVisible();
+      await expect(pickup.getByText(/无日期任务留在网页清单/)).toBeVisible();
       assert.equal(new URL(pickup.url()).hash,"");
       await shot(pickup,"calendar-subscribe-mobile");
       await by(pickup,"领取订阅地址").click();

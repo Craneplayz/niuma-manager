@@ -45,8 +45,13 @@ def initialize(db):
     """)
     # Account provisioning also initializes the schema, so serialize this one-time upgrade.
     db.execute('BEGIN IMMEDIATE')
-    if 'last_write_version' not in {c[1] for c in db.execute('PRAGMA table_info(phone_calendar_state)')}:
+    state_columns = {c[1] for c in db.execute('PRAGMA table_info(phone_calendar_state)')}
+    if 'last_write_version' not in state_columns:
         db.execute('ALTER TABLE phone_calendar_state ADD COLUMN last_write_version INTEGER NOT NULL DEFAULT 0')
+    if 'workspace_version' not in state_columns:
+        # A NULL checkpoint reprojects each existing account on its next read. Its
+        # old sync token stays valid and receives removals without a workspace edit.
+        db.execute('ALTER TABLE phone_calendar_state ADD COLUMN workspace_version INTEGER')
     columns = {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_keys)')}
     if 'sync_deletions' not in columns:
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN sync_deletions INTEGER NOT NULL DEFAULT 0')
@@ -59,7 +64,7 @@ def initialize(db):
     if 'ends_at' not in event_columns:
         db.execute('ALTER TABLE phone_calendar_events ADD COLUMN ends_at TEXT')
         # Old clients must fetch the revised representation, including unchanged tasks.
-        db.execute('UPDATE phone_calendar_state SET version=-1, epoch=lower(hex(randomblob(12)))')
+        db.execute('UPDATE phone_calendar_state SET workspace_version=NULL, epoch=lower(hex(randomblob(12)))')
     if 'content_revision' not in event_columns:
         db.execute('ALTER TABLE phone_calendar_events ADD COLUMN content_revision INTEGER NOT NULL DEFAULT 0')
         db.execute('UPDATE phone_calendar_events SET content_revision=revision')
@@ -92,7 +97,7 @@ def initialize(db):
         db.execute('ALTER TABLE phone_calendar_events ADD COLUMN todo_revision INTEGER NOT NULL DEFAULT 0')
         db.execute('UPDATE phone_calendar_events SET dated_revision=revision')
         # Force existing calendars to discover newly visible items, retaining each original UID and href.
-        db.execute('UPDATE phone_calendar_state SET version=-1, epoch=lower(hex(randomblob(12)))')
+        db.execute('UPDATE phone_calendar_state SET workspace_version=NULL, epoch=lower(hex(randomblob(12)))')
     db.execute("""CREATE TABLE IF NOT EXISTS phone_calendar_seen(
         key_id TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL, policy INTEGER NOT NULL,
         PRIMARY KEY(key_id,name))""")
@@ -426,10 +431,7 @@ def public_interval(task, zone):
         return None
 
 
-def schedule(task, zone, anchor):
-    timing = task.get(task_bulk.date_field(task))
-    if not timing:
-        return anchor, '', None, True
+def schedule(task, timing, zone):
     try:
         day = date.fromisoformat(timing['date']).isoformat()
         clock = '' if timing.get('precision') == 'date' else timing.get('time') or ''
@@ -460,7 +462,7 @@ def project(db, uid):
     if not db.in_transaction:
         db.execute('BEGIN')
     state = db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
-    if state and state['version'] == version(db, uid):
+    if state and state['workspace_version'] == version(db, uid):
         return state
     # Callers that already hold a write lock use refresh_locked directly.
     db.rollback()
@@ -476,13 +478,16 @@ def assignment_name(uid, tid):
 
 
 def refresh_locked(db, uid):
-    current = version(db, uid)
-    state = db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
-    if state and state['version'] == current:
+    workspace_version = version(db, uid)
+    state = db.execute('''SELECT *, coalesce(workspace_version,version) AS previous_workspace_version
+                          FROM phone_calendar_state WHERE user_id=?''', (uid,)).fetchone()
+    if state and state['workspace_version'] == workspace_version:
         return state
+    # Calendar changes can now advance independently of writes to the website.
+    current = max(workspace_version, state['version'] + 1) if state else workspace_version
     # A task may have been removed and restored between two projections.
     # Expire old versions when the intermediate workspace state was not observed.
-    skipped_versions = state and current > state['version'] + 1
+    skipped_versions = state and workspace_version > state['previous_workspace_version'] + 1
     data = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
     active = {(row['task_id'],row['role']): row for row in db.execute(
         'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL', (uid,))}
@@ -497,6 +502,11 @@ def refresh_locked(db, uid):
     for task in json.loads(data[0]) if data else ():
         if not visible_task(task):
             continue
+        date_value = task.get(task_bulk.date_field(task))
+        notice = task.get('content_type') == 'notice'
+        has_activity = not task.get('calendarActivityHidden') and (task.get('calendarActivityTime') or task.get('publicEvent'))
+        if not (date_value or notice or has_activity):
+            continue
         tid = task['id']
         old = active.get((tid, 'primary'))
         name = old['name'] if old else assignment_name(uid, tid)
@@ -505,17 +515,19 @@ def refresh_locked(db, uid):
         zone = task_zone(db, uid, task, saved)
         fallback = saved['first_day'] if saved and saved['first_day'] else datetime.fromtimestamp(now, zone).date().isoformat()
         anchor = creation_day(task, zone, fallback)
-        timing = schedule(task, zone, anchor)
-        activity = None if task.get('calendarActivityHidden') else public_interval(task, zone)
+        timing = schedule(task, date_value, zone) if date_value else None
+        activity = public_interval(task, zone) if has_activity else None
+        if notice and not date_value and not activity:
+            timing = (anchor, '', None, True)
         entries = []
-        if timing and (not activity or (not timing[3] and timing[:2] != activity[:2])):
+        if timing and (not activity or timing[:2] != activity[:2]):
             entries.append(('primary', name, timing))
         if activity:
             entries.append(('activity', assignment_name(uid, [tid, 'activity']), (*activity, False)))
         for role, name, timing in entries:
             old = active.get((tid, role))
             day, clock, ends_at, undated = timing
-            notice_read = task.get('content_type') == 'notice' and task.get('status') in ('completed','done')
+            notice_read = notice and task.get('status') in ('completed','done')
             in_todos = undated or (role == 'primary' and task.get('calendarTodo') is True)
             values = (task['title'], day, clock, ends_at, zone.key, undated, in_todos, notice_read)
             active.pop((tid, role), None)
@@ -537,9 +549,9 @@ def refresh_locked(db, uid):
                       todo_revision=CASE WHEN in_todos=1 THEN ? ELSE todo_revision END,
                       revision=?,content_revision=?,modified=? WHERE user_id=? AND name=?''',
                    ((current,current,current,current,now,uid,row['name']) for row in active.values()))
-    db.execute('''INSERT INTO phone_calendar_state(user_id,version,epoch) VALUES(?,?,?)
-                  ON CONFLICT(user_id) DO UPDATE SET version=excluded.version''',
-               (uid, current, secrets.token_hex(12)))
+    db.execute('''INSERT INTO phone_calendar_state(user_id,version,epoch,workspace_version) VALUES(?,?,?,?)
+                  ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,workspace_version=excluded.workspace_version''',
+               (uid, current, secrets.token_hex(12), workspace_version))
     return db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
 
 
@@ -755,6 +767,8 @@ def projected_range(day, clock, end, zone):
 
 def put_assignment(db, uid, row, filename, content, error, todo=False, require_marker=False, default_zone=BEIJING):
     event_uid, title, due, span, has_end, zone, completed = read_assignment(content, row, error, todo, require_marker, default_zone)
+    if todo and row is None and due is None:
+        raise error(422, '请给设备上的新待办填写日期后再同步')
     workspace = task_operations.workspace(db, uid)
     tasks = workspace['value']
     if row is None:

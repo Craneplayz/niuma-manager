@@ -457,7 +457,7 @@ def handle(handler, path, connection, origins, error):
     try:
         return route_request(handler, path, connection, origins, error)
     except error as exc:
-        reasons = {409:'unsupported', 412:'changed', 428:'versionRequired'}
+        reasons = {409:'unsupported', 412:'changed', 422:'dateRequired', 428:'versionRequired'}
         if (handler.command in ('PUT','DELETE') and path.startswith(pc.DAV + '/')
                 and exc.status in reasons and pc.public_origin(handler, origins)):
             with connection() as db:
@@ -618,7 +618,7 @@ def route_request(handler, path, connection, origins, error):
                         and b'BEGIN:VCALENDAR' in data)
         if written:
             record_activity(db, key, written=True)
-            db.execute('UPDATE phone_calendar_state SET last_write_version=version WHERE user_id=?', (uid,))
+            db.execute('UPDATE phone_calendar_state SET last_write_version=workspace_version WHERE user_id=?', (uid,))
         if method in ('PUT','DELETE') and status < 300 and key['write_problem']:
             db.execute('UPDATE phone_calendar_keys SET write_problem=NULL,write_problem_at=NULL WHERE id=?', (key['id'],))
         db.commit()

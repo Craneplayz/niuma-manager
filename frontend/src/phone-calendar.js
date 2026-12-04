@@ -53,6 +53,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       deleteDisabled: "这次删除已被保留设置拦下。要同步删除，请在此连接选择「移到站内回收站」，再让设备刷新。",
       versionRequired: "设备未回传可核对的版本。请在设备上刷新，重新打开这条事项后再试。若持续失败，可在网页编辑任务或通知。",
       changed: "这条事项的版本已变化。请在设备刷新，核对最新内容后再修改。",
+      dateRequired: "请在设备上给新待办填上日期，再同步一次。也可以先把它记在网页清单里。",
       unsupported: "请使用带标题的单次事项。只有时刻的任务请移动开始时间。",
     }[problem.reason];
     return advice ? `<p class="status-note" role="status">${advice}</p>` : "";
@@ -144,7 +145,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           ? "在设备的系统账号设置或日历账号列表，移除这次添加的 CalDAV 账号。"
           : "在设备的日历列表中取消「牛马作业」订阅。如果只有显示开关，可以先隐藏这一项。";
         const label = key.syncDeletions ? "日历删除会移到站内回收站" : "日历删除时保留站内事项";
-        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : key.lastContact ? "设备已连接，尚未读取事项" : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${key.lastWrite ? `<small>上次写回 ${when(key.lastWrite)}</small>` : ""}${isDav ? `<small>${label}</small>${key.usesTodos ? "<small>无日期事项显示在「牛马待办」</small>" : ""}` : ""}</div>
+        return `<div class="phone-key"><div><strong>${isDav ? "双向日历" : "只读订阅"} · ${esc(key.id.slice(-4))}</strong><small>${key.lastRead ? "上次读取 " + when(key.lastRead) : key.lastContact ? "设备已连接，尚未读取事项" : "尚无读取记录"} · 创建于 ${when(key.created)}</small>${key.lastWrite ? `<small>上次写回 ${when(key.lastWrite)}</small>` : ""}${isDav ? `<small>${label}</small>${key.usesTodos ? "<small>此设备已使用「牛马待办」</small>" : ""}` : ""}</div>
           <div class="phone-key-actions">${confirming ?
             button("remove","确认撤销","",`${attrs} aria-describedby="${removalNote}"`) + button("cancel","取消","quiet",attrs) :
             (isDav && !editing ? button("edit-deletion","更改删除行为","quiet",attrs + (state.secure ? "" : " disabled")) : "") + button("confirm","撤销","quiet",attrs)}</div>
@@ -176,11 +177,11 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     const folds = new Map(Array.from(previous?.querySelectorAll("[data-phone-fold]") || [], el => [el.dataset.phoneFold,el.open]));
     const errorText = feedback("panel");
     host.openDialog(`<div class="phone-calendar" data-phone-calendar><header class="dialog-header"><h2 tabindex="-1">手机日历</h2><button type="button" class="icon-button" data-account-action="close" aria-label="关闭">${host.icon("close")}</button></header>
-      <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步任务、通知和未排期事项</small></div></div>
+      <div class="phone-intro"><span class="phone-calendar-icon">${host.icon("calendar")}</span><div><strong>牛马作业</strong><small>同步有日期的任务和各类通知</small></div></div>
       ${loopback() ? '<p class="phone-local-note"><strong>当前是本机预览。</strong> 这里生成的连接和订阅地址只在本机可用。要连手机，请先在手机浏览器打开可访问的站点 HTTPS 地址，再到「手机日历」生成地址。直接下载 .ics 文件可转到其他设备导入。</p>' : ""}
       ${errorText}${state ? `${!state.secure ? '<p class="error">请使用本站 HTTPS 地址创建连接。当前仍可下载 .ics 文件。</p>' : ""}<div class="phone-modes" role="group" aria-label="连接方式">${button("mode","双向连接","",`data-mode="dav" aria-pressed="${mode === "dav"}"`)}${button("mode","只读订阅或一次导入","",`data-mode="feed" aria-pressed="${mode === "feed"}"`)}</div>${platformChoices()}${mode === "dav" ? connectionForm() : alternatives()}${connections()}${cleanupHelp()}
         <details data-phone-fold="coverage" class="phone-disclosure"><summary>哪些变更会同步？</summary><p>任务和通知按各自的关键日期显示。只有日期时显示全天，单个时刻显示在同一分钟，明确的时段保留起止。任务完成或移入回收站后，下次同步会移除；通知标为已读后仍可查看。</p>
-        <p>没有日期的事项，支持待办的客户端可启用「牛马待办」。设备读取待办后，它们从该连接的全天栏移出。只看日程或网址订阅时，它们标为「未排期」，放在创建日。缺少创建日期的旧事项放在首次同步日，移动到其他日期即可排期。</p><p>在可编辑的「牛马作业」日历中新增、改名或移动开始时间，本站同步更新。单个时刻始终保持为一个时间点，已有时段可以调整结束时间。每台设备可分别创建连接。开启删除同步后，删除事项会移到站内回收站。通知同时有关键日期和活动时，单独删除「（活动）」只收起该时段，可在网页通知详情恢复。遇到版本冲突，请先重新同步再操作。</p></details>`
+        <p>没有日期的任务只保留在网页清单，填上日期后就会同步。清空日期后，设备会在下次同步时移除该任务。设备上新建的待办也需要填写日期。没有日期的通知会标为「未排期」，放在创建日；启用「牛马待办」的设备会在待办列表显示这类通知。</p><p>在可编辑的「牛马作业」日历中新增、改名或移动开始时间，本站同步更新。单个时刻始终保持为一个时间点，已有时段可以调整结束时间。每台设备可分别创建连接。开启删除同步后，删除事项会移到站内回收站。通知同时有关键日期和活动时，单独删除「（活动）」只收起该时段，可在网页通知详情恢复。遇到版本冲突，请先重新同步再操作。</p></details>`
         : busy ? '<p class="status-note" role="status">正在读取日历连接…</p>' : stale ? button("reload","刷新页面") : button("refresh","重新读取")}
       <span data-phone-status class="status-note" role="status"></span></div>`);
     const panel = document.querySelector("[data-phone-calendar]");

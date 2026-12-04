@@ -132,7 +132,7 @@ server/
 └── data/                     本地 SQLite 数据目录，不提交数据库文件。
 ```
 
-手机日历使用 Xandikos 和 icalendar，按账号映射任务、通知和独立的活动时间，按设备保护写回版本。安装本模块测试依赖后执行 `PYTHONPATH=.:server python -m unittest server.test_phone_calendar` 验证真实 DAV 客户端、订阅和账号边界。见[协议与写回边界](../contracts/docs/phone-calendar.md)。
+手机日历使用 Xandikos 和 icalendar，按账号映射有日期的任务、通知和独立的活动时间，按设备保护写回版本。旧连接下次同步时会移除无日期任务，网页任务数据保留。安装本模块测试依赖后执行 `PYTHONPATH=.:server python -m unittest server.test_phone_calendar` 验证真实 DAV 客户端、订阅和账号边界。见[协议与写回边界](../contracts/docs/phone-calendar.md)。
 
 课表导入使用 [课表契约](../contracts/timetable/README.md)，原文件仅处理时读取，确认的课程保存在本人 SQLite 工作区；安装 `requirements.txt`，课表回归另安装 `requirements-test.txt` 后执行 `PYTHONPATH=.:server python -m unittest server.test_timetable`。
 
