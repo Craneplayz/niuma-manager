@@ -90,8 +90,8 @@ async function main() {
     await by(android,"关闭").click();
     await panel();
     await expect(by(page,"安卓")).toBeFocused();
-    const deletion = page.getByRole("group",{name:"从设备日历删除作业时"});
-    await expect(deletion.getByRole("radio",{name:/保留站内作业/})).toBeChecked();
+    const deletion = page.getByRole("group",{name:"从设备日历删除事项时"});
+    await expect(deletion.getByRole("radio",{name:/保留站内事项/})).toBeChecked();
     await expect(by(page,"手机扫码设置")).toHaveCount(0);
     await expect(page.locator("[data-phone-qr]")).toHaveCount(0);
     await expect(page.getByText(/当前是本机预览/)).toHaveCount(loopback ? 1 : 0);
@@ -123,9 +123,27 @@ async function main() {
     assert.ok(item);
     assert.match(await fs.readFile(item,"utf8"),/DTSTART;VALUE=DATE:20270119/);
     assert.match(await fs.readFile(item,"utf8"),/DTEND;VALUE=DATE:20270120/);
-    await by(page,"刷新状态").click();
+    await by(page,"查看连接状态").click();
     await expect(syncedRow).toContainText("上次读取");
     await expect(page.getByText(/日历已读取 ·/)).toBeVisible();
+    await by(page,"Mac").click();
+    await page.getByText("Mac 怎样刷新、写回已有日程？",{exact:true}).click();
+    await expect(page.locator('[data-phone-fold="mac-refresh"]')).toContainText("显示 → 刷新日历");
+    await expect(page.locator('[data-phone-fold="mac-refresh"]')).toContainText("⌘V");
+    await by(page,"安卓").click();
+    const authHeaders = {Authorization:"Basic " + Buffer.from(username+":"+password).toString("base64")};
+    const props = await page.request.fetch(server,{method:"PROPFIND",headers:{...authHeaders,Depth:"0","Content-Type":"application/xml"},
+      data:'<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>'});
+    assert.equal(props.status(),207);
+    const home = await page.evaluate(xml => new DOMParser().parseFromString(xml,"text/xml")
+      .getElementsByTagNameNS("DAV:","current-user-principal")[0].textContent.trim(),await props.text());
+    const uid = (await fs.readFile(item,"utf8")).match(/^UID:([^\r\n]+)/m)[1];
+    const remoteItem = new URL(home+"assignments/"+uid.split("@")[0]+".ics",origin).href;
+    const refuse = await page.request.fetch(remoteItem,{method:"DELETE",headers:authHeaders});
+    assert.equal(refuse.status(),405);
+    await by(page,"查看连接状态").click();
+    await expect(page.locator(".phone-setup")).toContainText("上次写回未完成");
+    await expect(page.locator(".phone-setup")).toContainText("移到站内回收站");
     await by(page,"关闭").click();
     await page.locator('[data-task-open]').filter({hasText:title}).first().click();
     await page.locator('[data-action="drawer-edit"]').click();
@@ -136,7 +154,13 @@ async function main() {
     await fs.writeFile(item,body.replace("DTSTART;VALUE=DATE:20270121","DTSTART:20270123T151500Z")
       .replace("DTEND;VALUE=DATE:20270122","DTEND:20270123T151501Z"));
     vdir("sync"); vdir("sync");
-    await page.reload();
+    // Returning to the task list should load the remote edit even with the settings open on return.
+    await panel();
+    await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
+    const fetched = page.waitForResponse(r=>r.url().includes("/api/phone-calendar/changes") && r.ok());
+    await by(page,"关闭").click();
+    await fetched;
+    await expect(page.locator(".task-row").filter({hasText:title}).locator(".task-deadline")).toContainText("23");
     await page.locator('[data-task-open]').filter({hasText:title}).first().click();
     await page.locator('[data-action="drawer-edit"]').click();
     await expect(page.locator('#task-edit-form [name="due"]')).toHaveValue("2027-01-23");
@@ -144,7 +168,7 @@ async function main() {
     await page.locator('[data-action="drawer-close"]').click();
 
     await panel();
-    await expect(syncedRow).toContainText("日历删除时保留站内作业");
+    await expect(syncedRow).toContainText("日历删除时保留站内事项");
     await by(syncedRow,"更改删除行为").click();
     await syncedRow.getByRole("radio",{name:/移到站内回收站/}).check();
     await by(syncedRow,"保存删除设置").click();
@@ -185,7 +209,8 @@ async function main() {
     await android.goto(origin+"/?phoneCalendar=1");
     await expect(android.getByRole("heading",{name:"手机日历",exact:true})).toBeVisible();
     await expect(by(android,"手机扫码设置")).toHaveCount(0);
-    await expect(android.getByRole("link",{name:"在网页编辑作业"})).toHaveAttribute("href",/page=tasks/);
+    await expect(android.getByRole("link",{name:"任务",exact:true})).toHaveAttribute("href",/scope=all/);
+    await expect(android.getByRole("link",{name:"通知",exact:true})).toHaveAttribute("href",/scope=notices/);
     await by(android,"生成日历专用密码").click();
     for (const name of ["复制服务器", "复制用户名", "复制专用密码"]) {
       await expect(by(android,name)).toBeVisible();
@@ -206,7 +231,7 @@ async function main() {
     await expect(androidRow.getByText(/移除这次添加的 CalDAV 账号/)).toBeVisible();
     await by(androidRow,"确认撤销").click();
     await expect(androidRow).toHaveCount(0);
-    const cleanup = android.getByText("移除设备上的作业",{exact:true});
+    const cleanup = android.getByText("移除设备上的事项",{exact:true});
     await expect(cleanup).toBeFocused();
     await expect(android.getByText(/用服务器、用户名和专用密码连接/)).toBeVisible();
 

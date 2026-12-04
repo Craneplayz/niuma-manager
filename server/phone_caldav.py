@@ -4,13 +4,14 @@ import logging
 import re
 import time
 from datetime import date, datetime, timedelta
-from functools import cached_property
+from functools import cached_property, lru_cache
 from itertools import islice
 from urllib.parse import parse_qs, unquote, urlsplit
 from xml.etree import ElementTree as ET
 
 from defusedxml.ElementTree import fromstring
-from xandikos import caldav, sync, webdav
+from icalendar import Calendar, Timezone
+from xandikos import access, caldav, sync, webdav
 from xandikos.icalendar import CalendarFilter, ComponentFilter, ICalendarFile
 
 import phone_calendar as pc
@@ -22,14 +23,20 @@ _dav_log.addHandler(logging.NullHandler())
 _dav_log.propagate = False
 
 ALLOW = 'OPTIONS, PROPFIND, REPORT, GET, HEAD, PUT'
-ZONE = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:Asia/Shanghai\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0800\r\nTZOFFSETTO:+0800\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n'
+@lru_cache(maxsize=32)
+def collection_timezone(zone):
+    calendar = Calendar()
+    calendar.add('version', '2.0')
+    calendar.add('prodid', '-//Niuma Manager//Calendar//ZH')
+    calendar.add_component(Timezone.from_tzinfo(zone))
+    return calendar.to_ical().decode('utf-8')
 
 
 class Assignment(webdav.Resource):
     content_type = 'text/calendar'
 
-    def __init__(self, row):
-        self.row = row
+    def __init__(self, row, book):
+        self.row, self.book = row, book
 
     def get_displayname(self):
         return self.row['title']
@@ -39,7 +46,14 @@ class Assignment(webdav.Resource):
 
     @cached_property
     def data(self):
-        return pc.calendar([self.row])
+        return pc.calendar([self.row], todo=self.book.todo)
+
+    @property
+    def receipt_name(self):
+        return self.book.component + '/' + self.row['name']
+
+    def downloaded(self):
+        self.book.received[self.receipt_name] = self.row['revision']
 
     async def get_body(self):
         return [self.data]
@@ -48,7 +62,31 @@ class Assignment(webdav.Resource):
         return ICalendarFile([self.data], self.content_type)
 
     async def get_etag(self):
-        return pc.etag(self.row)
+        return pc.etag(self.row, self.book.todo)
+
+
+class CalendarData(caldav.CalendarDataProperty):
+    async def get_value_ext(self, href, resource, el, environ, requested):
+        await super().get_value_ext(href, resource, el, environ, requested)
+        if not isinstance(resource, Assignment):
+            return
+        if not len(requested):
+            resource.downloaded()
+            return
+        ns = '{urn:ietf:params:xml:ns:caldav}'
+        component = requested.find(f"{ns}comp[@name='VCALENDAR']/{ns}comp[@name='{resource.book.component}']")
+        if component is None:
+            return
+        needed = {'UID', 'SUMMARY', 'SEQUENCE'}
+        if resource.book.todo:
+            needed.add('STATUS')
+            if not resource.row['undated']:
+                needed.add('DUE')
+        else:
+            needed.update(('DTSTART', 'DTEND'))
+        selected = {prop.get('name') for prop in component.findall(ns+'prop') if prop.get('novalue') != 'yes'}
+        if component.find(ns+'allprop') is not None or needed <= selected:
+            resource.downloaded()
 
 
 class Folder(webdav.Collection):
@@ -74,8 +112,8 @@ class Folder(webdav.Collection):
 class Principal(Folder):
     resource_types = [webdav.COLLECTION_RESOURCE_TYPE, webdav.PRINCIPAL_RESOURCE_TYPE]
 
-    def __init__(self, path, book):
-        super().__init__(pc.NAME, {'assignments': book})
+    def __init__(self, path, book, todos):
+        super().__init__(pc.NAME, {'assignments': book, 'todos': todos})
         self.path = path
 
     def get_principal_url(self):
@@ -100,7 +138,7 @@ def assignment_days(query):
         return None
     if start.utcoffset() != timedelta(0) or end.utcoffset() != timedelta(0):
         return None
-    # The projection stores a Beijing wall date. All-day dates can be interpreted in
+    # The projection stores the task's local date. All-day dates can be interpreted in
     # the client's time zone and last one day. Keep those boundaries for the DAV filter.
     first = max(1, start.toordinal() - 2)
     last = min(date.max.toordinal(), end.toordinal() + 2)
@@ -108,24 +146,39 @@ def assignment_days(query):
 
 
 class Assignments(caldav.Calendar):
-    def __init__(self, db, uid, state, sync_deletions):
+    def __init__(self, db, uid, state, key, received, *, todo=False):
         self.db, self.uid = db, uid
-        self.sync_deletions = sync_deletions
+        self.sync_deletions = bool(key['sync_deletions'])
+        self.zone = pc.time_zone(key['time_zone'])
+        self.received, self.todo = received, todo
+        self.href_column = 'todo_href' if todo else 'href'
+        self.dated_only = not todo and bool(key['uses_todos'])
+        self.component = 'VTODO' if todo else 'VEVENT'
+        self.member_filter = 'in_todos=1' if todo else 'in_todos=0' if self.dated_only else '1'
+        self.revision_column = 'todo_revision' if todo else 'dated_revision' if self.dated_only else 'revision'
         self.prefix = 'urn:niuma:' + state['epoch'] + ':'
+        if todo:
+            self.prefix += 'todos:'
+        elif self.dated_only:
+            self.prefix += 'dated:'
+        self.policy = key['deletion_policy_version']
         self.version = state['version']
         self.query_zone = None
 
     def get_displayname(self):
-        return pc.NAME
+        return '牛马待办' if self.todo else pc.NAME
+
+    def get_owner(self):
+        return pc.principal_path(self.uid)
 
     def get_content_type(self):
         raise KeyError
 
     def get_calendar_timezone(self):
-        return ZONE
+        return collection_timezone(self.zone)
 
     def get_supported_calendar_components(self):
-        return ['VEVENT']
+        return [self.component]
 
     def get_supported_calendar_data_types(self):
         return [('text/calendar', '2.0')]
@@ -133,20 +186,21 @@ class Assignments(caldav.Calendar):
     def get_sync_token(self):
         return self.prefix + str(self.version)
 
-    get_ctag = get_sync_token
+    def get_ctag(self):
+        return self.get_sync_token() + '/p' + str(self.policy)
 
     async def get_etag(self):
         raise KeyError
 
     def members(self, days=None):
-        statement = 'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL'
+        statement = 'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL AND ' + self.member_filter
         args = (self.uid,)
         if days:
             first, last = days
             statement += ' AND day <= ? AND (day >= ? OR ends_at >= ?)'
             args += (last, first, first)
         for row in self.db.execute(statement, args):
-            yield row['href'] or row['name'] + '.ics', Assignment(row)
+            yield row[self.href_column] or row['name'] + '.ics', Assignment(row, self)
 
     def subcollections(self):
         return ()
@@ -157,9 +211,9 @@ class Assignments(caldav.Calendar):
             root = query.children[0]
             if root.name == 'VCALENDAR' and not root.is_not_defined and not root.time_range and (
                     not root.children or len(root.children) == 1 and isinstance(root.children[0], ComponentFilter)
-                    and root.children[0].name == 'VEVENT' and not root.children[0].children
+                    and root.children[0].name == self.component and not root.children[0].children
                     and not root.children[0].is_not_defined and not root.children[0].time_range):
-                # Every member is a single VEVENT, so no iCalendar parsing is needed here.
+                # All members have the collection's component type.
                 yield from self.members()
                 return
         for name, obj in self.members(assignment_days(query)):
@@ -168,20 +222,20 @@ class Assignments(caldav.Calendar):
 
     def changed_rows(self, token):
         params = [self.uid]
-        where = 'day IS NOT NULL'
+        where = 'day IS NOT NULL AND ' + self.member_filter
         if token:
             suffix = token.removeprefix(self.prefix)
             cursor = re.fullmatch(r'(\d{1,19})(?:/([a-f0-9-]{36}))?', suffix)
             if suffix == token or not cursor or int(cursor[1]) > self.version:
                 raise webdav.PreconditionFailure('{DAV:}valid-sync-token', 'Invalid calendar sync token')
             if cursor[2]:
-                where = '(revision,name)>(?,?)'
-                params.extend([int(cursor[1]),cursor[2]])
+                where = f'revision>=? AND ({self.revision_column},name)>(?,?)'
+                params.extend([int(cursor[1]),int(cursor[1]),cursor[2]])
             else:
-                where = 'revision>?'
-                params.append(int(cursor[1]))
+                where = 'revision>? AND ' + self.revision_column + '>?'
+                params.extend([int(cursor[1]),int(cursor[1])])
         return self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND ' + where +
-                               ' ORDER BY revision,name', params)
+                               f' ORDER BY {self.revision_column},name', params)
 
 
 class Privileges(webdav.Property):
@@ -217,24 +271,28 @@ class ChangeReport(sync.SyncCollectionReporter):
             max_rows = int(value)
             rows = islice(rows, max_rows + 1)
         props = dict(properties)
-        data = caldav.CalendarDataProperty()
+        data = CalendarData()
         props[data.name] = data
         requested = body.findall('{DAV:}prop/*')
         token = book.get_sync_token()
         for index, row in enumerate(rows):
             if index == max_rows:
                 yield webdav.Status(href, '507 Insufficient Storage', error=ET.Element('{DAV:}number-of-matches-within-limits'))
-                token = book.prefix + str(previous['revision']) + '/' + previous['name']
+                token = book.prefix + str(previous[book.revision_column]) + '/' + previous['name']
                 break
             previous = row
-            subhref = href.rstrip('/') + '/' + (row['href'] or row['name'] + '.ics')
-            if row['day'] is None:
+            subhref = href.rstrip('/') + '/' + (row[book.href_column] or row['name'] + '.ics')
+            if row['day'] is None or (book.todo and not row['in_todos']) or (book.dated_only and row['in_todos']):
                 yield webdav.Status(subhref, '404 Not Found')
             else:
-                item = Assignment(row)
+                item = Assignment(row, book)
                 selected = [await webdav.get_property_from_element(subhref,item,props,environ,prop) for prop in requested]
                 yield webdav.Status(subhref, propstat=selected)
         yield sync.SyncToken(token)
+
+
+class CalendarOwner(access.OwnerProperty):
+    resource_type = caldav.CALENDAR_RESOURCE_TYPE
 
 
 class Token(sync.SyncTokenProperty):
@@ -242,18 +300,25 @@ class Token(sync.SyncTokenProperty):
 
 
 class Backend(webdav.Backend):
-    def __init__(self, db, uid, state, sync_deletions=False):
+    def __init__(self, db, uid, state, key):
         self.db, self.uid = db, uid
-        self.book = Assignments(db, uid, state, sync_deletions)
+        self.received = {}
+        self.book = Assignments(db, uid, state, key, self.received)
+        self.todos = Assignments(db, uid, state, key, self.received, todo=True)
         self.path = pc.principal_path(uid)
         self.collection = self.path + 'assignments/'
-        self.principal = Principal(self.path, self.book)
+        self.todo_collection = self.path + 'todos/'
+        self.principal = Principal(self.path, self.book, self.todos)
         self.root = Folder(pc.NAME, {self.path.split('/')[-2]: self.principal})
 
+    def calendar_for(self, path):
+        return self.todos if path.startswith(self.todo_collection) else self.book
+
     def assignment_filename(self, path):
-        if not path.startswith(self.collection):
+        collection = self.todo_collection if path.startswith(self.todo_collection) else self.collection
+        if not path.startswith(collection):
             return None
-        filename = path[len(self.collection):]
+        filename = path[len(collection):]
         # Individual resources are direct children. Accept common client-generated names
         # including UUIDs, domain-qualified UIDs and encoded Unicode names.
         if (not filename.lower().endswith('.ics') or not 4 < len(filename.encode('utf-8')) <= 255
@@ -267,14 +332,17 @@ class Backend(webdav.Backend):
             return self.root
         if slash == self.path:
             return self.principal
+        if slash == self.todo_collection:
+            return self.todos
         if slash == self.collection:
             return self.book
         filename = self.assignment_filename(path)
         if filename is None:
             return None
-        row = self.db.execute("""SELECT * FROM phone_calendar_events WHERE user_id=?
-            AND coalesce(href, name || '.ics')=? AND day IS NOT NULL""", (self.uid, filename)).fetchone()
-        return Assignment(row) if row else None
+        book = self.calendar_for(path)
+        row = self.db.execute(f"""SELECT * FROM phone_calendar_events WHERE user_id=?
+            AND coalesce({book.href_column}, name || '.ics')=? AND day IS NOT NULL AND """ + book.member_filter, (self.uid, filename)).fetchone()
+        return Assignment(row, book) if row else None
 
 
 class CalendarDAVApp(webdav.WebDAVApp):
@@ -287,12 +355,14 @@ class CalendarDAVApp(webdav.WebDAVApp):
 
 def discovery(backend, handler, path, origin, content):
     app = CalendarDAVApp(backend)
-    app.register_reporters([caldav.CalendarMultiGetReporter(), caldav.CalendarQueryReporter(), ChangeReport()])
+    multiget, query = caldav.CalendarMultiGetReporter(), caldav.CalendarQueryReporter()
+    multiget.data_property = query.data_property = CalendarData()
+    app.register_reporters([multiget, query, ChangeReport()])
     app.register_properties([
         webdav.ResourceTypeProperty(), webdav.DisplayNameProperty(), webdav.PrincipalURLProperty(),
         webdav.CurrentUserPrincipalProperty(lambda _: backend.path), webdav.GetETagProperty(),
         webdav.GetContentTypeProperty(), webdav.SupportedReportSetProperty(app.reporters),
-        webdav.AppleGetCTagProperty(), Token(), Privileges(), caldav.CalendarHomeSetProperty(),
+        webdav.AppleGetCTagProperty(), Token(), Privileges(), CalendarOwner(), caldav.CalendarTimezoneProperty(), caldav.CalendarHomeSetProperty(),
         caldav.SupportedCalendarComponentSetProperty(), caldav.SupportedCalendarDataProperty(),
     ])
     parsed = urlsplit(origin)
@@ -313,8 +383,55 @@ def discovery(backend, handler, path, origin, content):
 def require_current_version(match, resource, error):
     if not re.fullmatch(r' *"[^":, ]+"(?: *, *"[^":, ]+")* *', match):
         raise error(428, '请先读取此作业的当前版本')
-    if not webdav.etag_matches(match, pc.etag(resource.row)):
+    if not webdav.etag_matches(match, pc.etag(resource.row, resource.book.todo)):
         raise error(412, '作业已变化，请重新同步')
+
+
+def matches_target(tag, target):
+    try:
+        expected, actual = urlsplit(target), urlsplit(tag)
+        if actual.netloc or actual.scheme:
+            if (actual.scheme != expected.scheme or actual.hostname != expected.hostname or actual.username is not None
+                    or (actual.port or (443 if actual.scheme == 'https' else 80)) !=
+                       (expected.port or (443 if expected.scheme == 'https' else 80))):
+                return False
+        return not actual.query and not actual.fragment and unquote(actual.path) == unquote(expected.path)
+    except ValueError:
+        return False
+
+
+def check_device_version(db, key, resource, headers, error, target, *, deleting=False):
+    match = headers.get('If-Match')
+    dav_if = headers.get('If')
+    if dav_if is not None:
+        # Accept one positive entity-tag condition for the resource being written (RFC 4918).
+        condition = re.fullmatch(r'\s*(?:<([^>]+)>\s*)?\(\s*\[("[^"\[\]]+")\]\s*\)\s*', dav_if)
+        if not condition:
+            raise error(412, '请重新读取事项后再修改')
+        if condition[1] and not matches_target(condition[1], target):
+            raise error(412, '条件中的事项与请求不符')
+        require_current_version(condition[2], resource, error)
+    if match is not None or dav_if is not None:
+        if match is not None:
+            require_current_version(match, resource, error)
+        return False
+    seen = db.execute('SELECT revision FROM phone_calendar_seen WHERE key_id=? AND name=? AND policy=?',
+                      (key['id'],resource.receipt_name,key['deletion_policy_version'])).fetchone()
+    if seen:
+        if seen[0] != resource.row['revision']:
+            raise error(412, '事项已变化，请重新读取')
+        return not deleting  # An untagged edit must also echo the version in the iCalendar content.
+    raise error(428, '请先读取此事项的当前版本')
+
+
+def remember_downloads(db, key, received):
+    # A late read can neither re-create a revoked credential nor replace a newer receipt.
+    db.executemany('''INSERT INTO phone_calendar_seen(key_id,name,revision,policy)
+        SELECT id,?,?,deletion_policy_version FROM phone_calendar_keys
+        WHERE id=? AND deletion_policy_version=?
+        ON CONFLICT(key_id,name) DO UPDATE SET revision=excluded.revision,policy=excluded.policy
+        WHERE excluded.policy>policy OR (excluded.policy=policy AND excluded.revision>revision)''',
+        ((name,revision,key['id'],key['deletion_policy_version']) for name,revision in received.items()))
 
 
 def cache_matches(condition, tag):
@@ -337,6 +454,27 @@ def record_activity(db, key, *, read=False, written=False):
 
 
 def handle(handler, path, connection, origins, error):
+    try:
+        return route_request(handler, path, connection, origins, error)
+    except error as exc:
+        reasons = {409:'unsupported', 412:'changed', 428:'versionRequired'}
+        if (handler.command in ('PUT','DELETE') and path.startswith(pc.DAV + '/')
+                and exc.status in reasons and pc.public_origin(handler, origins)):
+            with connection() as db:
+                key = pc.credential(db, handler.headers)
+                if key:
+                    write_problem(db, key, reasons[exc.status])
+        raise
+
+
+def write_problem(db, key, reason):
+    now = int(time.time())
+    db.execute('''UPDATE phone_calendar_keys SET write_problem=?,write_problem_at=?
+                  WHERE id=? AND (write_problem IS NOT ? OR write_problem_at<=?)''',
+               (reason,now,key['id'],reason,now-60))
+
+
+def route_request(handler, path, connection, origins, error):
     is_dav = path == pc.DAV or path.startswith(pc.DAV + '/')
     is_feed = path.startswith(pc.FEED)
     if not is_dav and not is_feed and path != '/.well-known/caldav':
@@ -354,7 +492,7 @@ def handle(handler, path, connection, origins, error):
         if path.endswith('.ics') and handler.headers.get('Authorization'):
             with connection() as db:
                 key = pc.credential(db, handler.headers)
-                if key and key['sync_deletions'] and path.startswith(pc.principal_path(key['user_id']) + 'assignments/'):
+                if key and key['sync_deletions'] and path.startswith(pc.principal_path(key['user_id'])):
                     allow += ', DELETE'
         pc.raw(handler, 200, headers={'Allow': allow, 'DAV': '1, calendar-access, sync-collection'})
         return True
@@ -401,9 +539,10 @@ def handle(handler, path, connection, origins, error):
         key = authorized(db)
         if not key:
             return True
-        backend = Backend(db, uid, state, bool(key['sync_deletions']))
+        backend = Backend(db, uid, state, key)
         decoded_path = unquote(path)
         resource = backend.get_resource(decoded_path) if is_dav else None
+        book = backend.calendar_for(decoded_path)
         headers = {}
         read = written = False
         downloading = is_feed and feed_options.get('download') == ['1']
@@ -412,7 +551,7 @@ def handle(handler, path, connection, origins, error):
             if zone is not None:
                 try:
                     definition, = pc.parse_request_calendar(zone.text or '').walk('VTIMEZONE')
-                    backend.book.query_zone = definition.to_tz(lookup_tzid=False)
+                    book.query_zone = definition.to_tz(lookup_tzid=False)
                 except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
                     raise error(400, '日历查询的时区定义无效') from None
                 root.remove(zone)
@@ -431,22 +570,27 @@ def handle(handler, path, connection, origins, error):
             filename = backend.assignment_filename(decoded_path)
             if not filename:
                 raise error(403, '只能在本账号的作业日历内新增或修改日程')
+            require_sequence = False
             if resource:
-                if cache_matches(handler.headers.get('If-None-Match', ''), pc.etag(resource.row)):
+                if cache_matches(handler.headers.get('If-None-Match', ''), pc.etag(resource.row, book.todo)):
                     raise error(412, '此日程已存在，请重新同步')
-                require_current_version(handler.headers.get('If-Match', ''), resource, error)
-            elif handler.headers.get('If-Match'):
+                require_sequence = check_device_version(db, key, resource, handler.headers, error, origin + path)
+            elif handler.headers.get('If-Match') is not None or handler.headers.get('If') is not None:
                 raise error(412, '此作业已移除，请重新同步')
-            written = pc.put_assignment(db, uid, resource.row if resource else None, filename, content, error)
+            written = pc.put_assignment(db, uid, resource.row if resource else None, filename, content,
+                                        error, book.todo, require_sequence, book.zone)
             status, data, mime = 204 if resource else 201, b'', None
         elif method == 'DELETE':
             if not key['sync_deletions'] or resource is not None and not isinstance(resource, Assignment):
+                if not key['sync_deletions'] and isinstance(resource, Assignment):
+                    write_problem(db, key, 'deleteDisabled')
+                    db.commit()
                 pc.raw(handler, 405, headers={'Allow': ALLOW})
                 return True
             if resource is None:
                 pc.raw(handler, 404)
                 return True
-            require_current_version(handler.headers.get('If-Match', ''), resource, error)
+            check_device_version(db, key, resource, handler.headers, error, origin + path, deleting=True)
             pc.trash_assignment(db, uid, resource.row, error)
             written = True
             status, data, mime = 204, b'', None
@@ -456,25 +600,39 @@ def handle(handler, path, connection, origins, error):
             if not isinstance(resource, Assignment):
                 status, data, mime = 405, b'', None
             else:
-                tag = pc.etag(resource.row)
+                tag = pc.etag(resource.row, book.todo)
                 headers['ETag'] = tag
                 cached = cache_matches(handler.headers.get('If-None-Match', ''), tag)
                 status, mime = (304, None) if cached else (200, 'text/calendar; charset=utf-8')
                 read = method == 'GET' and (not cached or key['last_data_read'] is not None)
                 data = resource.data if method == 'GET' and not cached else None
+                if data:
+                    resource.downloaded()
         else:
             if handler.headers.get('Depth','1') not in ('0','1','infinity'):
                 raise error(400, '无效的日历查询深度')
             status, data, mime = discovery(backend, handler, path, origin, content)
-            if method == 'REPORT' and status == 207 and resource is backend.book and content:
+            if method == 'REPORT' and status == 207 and resource is book and content:
                 # A property-only discovery or sync never establishes that an event was downloaded.
                 read = (root.find('{DAV:}prop/{urn:ietf:params:xml:ns:caldav}calendar-data') is not None
                         and b'BEGIN:VCALENDAR' in data)
         if written:
             record_activity(db, key, written=True)
+            db.execute('UPDATE phone_calendar_state SET last_write_version=version WHERE user_id=?', (uid,))
+        if method in ('PUT','DELETE') and status < 300 and key['write_problem']:
+            db.execute('UPDATE phone_calendar_keys SET write_problem=NULL,write_problem_at=NULL WHERE id=?', (key['id'],))
         db.commit()
+        if is_dav and status < 400:
+            if backend.received:
+                remember_downloads(db, key, backend.received)
+            # Mere collection discovery does not demonstrate that the device displays tasks.
+            # Switch this credential only after explicit VTODO use, leaving other devices alone.
+            if book.todo and not key['uses_todos'] and (backend.received or written or
+                    (method == 'REPORT' and content and root.tag == '{urn:ietf:params:xml:ns:caldav}calendar-query'
+                     and any(el.get('name') == 'VTODO' for el in root.iter('{urn:ietf:params:xml:ns:caldav}comp-filter')))):
+                db.execute('UPDATE phone_calendar_keys SET uses_todos=1 WHERE id=?', (key['id'],))
         if status < 400 and not written and not downloading:
             record_activity(db, key, read=read)
-            db.commit()
+        db.commit()
     pc.raw(handler, status, data, mime, headers)
     return True

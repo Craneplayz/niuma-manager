@@ -54,7 +54,7 @@ claim.addEventListener("click", async () => {
       guide.textContent = "在 Safari 下载后，到系统设置安装。也可以复制下方地址，在日历中添加订阅。";
     } else {
       copy.classList.add("primary");
-      guide.textContent = /Mac/.test(ua) ? "复制地址，在「日历 → 文件 → 新建日历订阅」中粘贴。私有网络地址请选择「Mac」作为位置。" :
+      guide.textContent = /Mac/.test(ua) ? "复制地址，在「日历 → 文件 → 新建日历订阅」中粘贴。私有网络地址请选择「我的 Mac」作为位置。" :
         "复制地址，在系统日历的「订阅日历」或「URL 日历」中粘贴。";
       if (/Android|HarmonyOS/i.test(ua)) {
         openCalendar.href = feed.href.replace(/^https:/, "webcals:");

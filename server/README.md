@@ -22,7 +22,7 @@ server/
 ├── test_course_context_http.py HTTP证据、自动入库、人工决定和迟到结果回归。
 ├── run_course_context_smoke.py 真实合成DOCX、真实模型、HTTP入库及重复同步验收。
 ├── phone_calendar.py        日历凭证、日程映射及新增、改名和改期持久化。
-├── phone_caldav.py          作业集合发现、查询、增量同步与条件写入。
+├── phone_caldav.py          日程及待办集合发现、增量同步、版本核对与写回。
 ├── test_phone_calendar.py   真实 HTTP 与开源 CalDAV 客户端互操作回归。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。
 ├── test_timetable.py        合成二进制XLS、真实HTTP/SQLite及课程排程冲突回归。
@@ -132,7 +132,7 @@ server/
 └── data/                     本地 SQLite 数据目录，不提交数据库文件。
 ```
 
-手机日历使用 Xandikos 和 icalendar；安装本模块测试依赖后执行 `PYTHONPATH=.:server python -m unittest server.test_phone_calendar` 验证真实 DAV 客户端、订阅和账号边界。见[协议与写回边界](../contracts/docs/phone-calendar.md)。
+手机日历使用 Xandikos 和 icalendar，按账号映射任务、通知和独立的活动时间，按设备保护写回版本。安装本模块测试依赖后执行 `PYTHONPATH=.:server python -m unittest server.test_phone_calendar` 验证真实 DAV 客户端、订阅和账号边界。见[协议与写回边界](../contracts/docs/phone-calendar.md)。
 
 课表导入使用 [课表契约](../contracts/timetable/README.md)，原文件仅处理时读取，确认的课程保存在本人 SQLite 工作区；安装 `requirements.txt`，课表回归另安装 `requirements-test.txt` 后执行 `PYTHONPATH=.:server python -m unittest server.test_timetable`。
 

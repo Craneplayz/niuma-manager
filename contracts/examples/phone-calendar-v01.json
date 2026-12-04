@@ -1,12 +1,12 @@
 {
   "state": {"secure": true, "connections": [{"id": "nm-0123456789abcdef", "kind": "dav", "created": 1800000000, "lastRead": null, "syncDeletions": true, "deletionPolicyVersion": 0}]},
-  "issue": {"kind": "dav", "syncDeletions": true},
+  "issue": {"kind": "dav", "syncDeletions": true, "timeZone": "Asia/Shanghai"},
   "deletionPolicy": {"id": "nm-0123456789abcdef", "syncDeletions": false, "expectedPolicyVersion": 0},
   "issued": {"id": "nm-0123456789abcdef", "kind": "dav", "created": 1800000000, "lastRead": null, "syncDeletions": true, "deletionPolicyVersion": 0, "server": "https://calendar.example.test/api/caldav/", "username": "nm-0123456789abcdef", "password": "example-only", "profile": "/api/phone-calendar/profile/nm-0123456789abcdef.mobileconfig?owner=example"},
   "tasks": [
     {"id":"lab","title":"实验报告，第一章","status":"not_started","due":{"date":"2027-01-12","time":"00:15","precision":"datetime"},"plans":[],"subtasks":[],"description":"仅在本站保留"},
     {"id":"essay","status":"not_started","title":"交论文","due":{"date":"2027-01-18","precision":"date"},"plans":[],"subtasks":[]},
-    {"id":"undated","status":"not_started","title":"待定","due":null,"plans":[],"subtasks":[]},
+    {"id":"undated","createdAt":"2027-01-04T00:00:00+08:00","status":"not_started","title":"待定","due":null,"plans":[],"subtasks":[]},
     {"id":"done","title":"已完成作业","status":"completed","due":{"date":"2027-01-10","precision":"date"},"plans":[],"subtasks":[]},
     {"id":"notice","status":"not_started","title":"课程通知","content_type":"notice","due":{"date":"2027-01-10","precision":"date"},"plans":[],"subtasks":[]}
   ]

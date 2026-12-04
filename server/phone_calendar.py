@@ -1,4 +1,4 @@
-"""Account-scoped credentials and a versioned projection of dated assignments."""
+"""Account-scoped credentials and a versioned projection of tasks and notices."""
 import base64
 import hashlib
 import hmac
@@ -15,8 +15,8 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from server import operations, task_operations
-from icalendar import Calendar, Event
+from server import operations, task_bulk, task_operations
+from icalendar import Calendar, Event, Todo
 from icalendar.parser.ical.component import ComponentIcalParser
 
 BASE = '/api/phone-calendar'
@@ -26,6 +26,7 @@ PAIR = BASE + '/pair'
 PAIR_WINDOW = 600
 NAME = '牛马作业'
 BEIJING = ZoneInfo('Asia/Shanghai')
+UNSCHEDULED = '未排期 · '
 
 
 def initialize(db):
@@ -44,6 +45,8 @@ def initialize(db):
     """)
     # Account provisioning also initializes the schema, so serialize this one-time upgrade.
     db.execute('BEGIN IMMEDIATE')
+    if 'last_write_version' not in {c[1] for c in db.execute('PRAGMA table_info(phone_calendar_state)')}:
+        db.execute('ALTER TABLE phone_calendar_state ADD COLUMN last_write_version INTEGER NOT NULL DEFAULT 0')
     columns = {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_keys)')}
     if 'sync_deletions' not in columns:
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN sync_deletions INTEGER NOT NULL DEFAULT 0')
@@ -69,6 +72,32 @@ def initialize(db):
                   ON phone_calendar_events(user_id, coalesce(href, name || '.ics'))""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS phone_calendar_uid
                   ON phone_calendar_events(user_id, coalesce(ical_uid, name || '@tasks.niuma'))""")
+    if 'uses_todos' not in columns:
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN uses_todos INTEGER NOT NULL DEFAULT 0')
+    if 'time_zone' not in columns:
+        db.execute("ALTER TABLE phone_calendar_keys ADD COLUMN time_zone TEXT NOT NULL DEFAULT 'Asia/Shanghai'")
+    if 'write_problem' not in columns:
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN write_problem TEXT')
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN write_problem_at INTEGER')
+    if 'zone' not in event_columns:
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN zone TEXT')
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN undated INTEGER NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN in_todos INTEGER NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN notice_read INTEGER NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN first_day TEXT')
+        db.execute("ALTER TABLE phone_calendar_events ADD COLUMN role TEXT NOT NULL DEFAULT 'primary'")
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN todo_href TEXT')
+        db.execute("CREATE UNIQUE INDEX phone_calendar_todo_href ON phone_calendar_events(user_id,coalesce(todo_href,name || '.ics'))")
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN dated_revision INTEGER NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN todo_revision INTEGER NOT NULL DEFAULT 0')
+        db.execute('UPDATE phone_calendar_events SET dated_revision=revision')
+        # Force existing calendars to discover newly visible items, retaining each original UID and href.
+        db.execute('UPDATE phone_calendar_state SET version=-1, epoch=lower(hex(randomblob(12)))')
+    db.execute("""CREATE TABLE IF NOT EXISTS phone_calendar_seen(
+        key_id TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL, policy INTEGER NOT NULL,
+        PRIMARY KEY(key_id,name))""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS phone_calendar_forget_key AFTER DELETE ON phone_calendar_keys
+                  BEGIN DELETE FROM phone_calendar_seen WHERE key_id=OLD.id; END""")
     db.commit()
 
 
@@ -116,6 +145,10 @@ def visible_key(row):
     value = dict(id=row['id'], kind=row['kind'], created=row['created'], lastContact=row['last_read'], lastRead=row['last_data_read'])
     if row['kind'] == 'dav':
         value['lastWrite'] = row['last_write']
+        value['usesTodos'] = bool(row['uses_todos'])
+        value['timeZone'] = row['time_zone']
+        if row['write_problem']:
+            value['writeProblem'] = dict(reason=row['write_problem'], at=row['write_problem_at'])
         value['syncDeletions'] = bool(row['sync_deletions'])
         value['deletionPolicyVersion'] = row['deletion_policy_version']
     return value
@@ -203,26 +236,32 @@ def route(handler, db, uid, path, body, origins, error):
     if path == BASE and handler.command == 'GET':
         rows = db.execute("SELECT * FROM phone_calendar_keys WHERE user_id=? AND kind!='pair' ORDER BY created DESC, id", (uid,))
         handler.reply(200, dict(connections=[visible_key(row) for row in rows], secure=bool(origin)))
+    elif path == BASE + '/changes' and handler.command == 'GET':
+        row = db.execute('SELECT last_write_version FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
+        handler.reply(200, {'version':row[0] if row else 0})
     elif path == PAIR and handler.command == 'POST':
         issue_pair(handler, db, uid, origin, body, error)
     elif path == BASE and handler.command == 'POST':
         kind = body.get('kind')
         sync_deletions = body.get('syncDeletions', False)
-        fields = {'kind', 'syncDeletions'} if kind == 'dav' else {'kind'}
+        fields = {'kind', 'syncDeletions', 'timeZone'} if kind == 'dav' else {'kind'}
         if kind not in ('dav', 'feed') or set(body) - fields or type(sync_deletions) is not bool:
             raise error(400, '请选择双向连接或只读订阅')
         if not origin:
             raise error(403, '请从本站 HTTPS 地址打开手机日历设置')
+        zone = body.get('timeZone', BEIJING.key)
+        if time_zone(zone).key != zone:
+            raise error(400, '设备时区无效，请重新选择连接')
         require_capacity(db, uid, error)
         key, secret = 'nm-' + secrets.token_hex(8), secrets.token_urlsafe(32)
         now = int(time.time())
-        db.execute('''INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created,sync_deletions)
-                      VALUES(?,?,?,?,?,?)''', (key, uid, kind, sha(secret), now, sync_deletions))
+        db.execute('''INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created,sync_deletions,time_zone)
+                      VALUES(?,?,?,?,?,?,?)''', (key, uid, kind, sha(secret), now, sync_deletions, zone))
         result = dict(id=key, kind=kind, created=now, lastContact=None, lastRead=None)
         if kind == 'dav':
             result.update(lastWrite=None, server=origin + DAV + '/', username=key, password=secret,
                           profile=BASE + '/profile/' + key + '.mobileconfig?' + urlencode({'owner':uid}),
-                          syncDeletions=sync_deletions, deletionPolicyVersion=0)
+                          syncDeletions=sync_deletions, deletionPolicyVersion=0, timeZone=zone)
         else:
             result['url'] = origin + FEED + secret + '.ics'
         handler.reply(201, result)
@@ -254,6 +293,19 @@ def route(handler, db, uid, path, body, origins, error):
                        (choice, uid, key))
             current.update(syncDeletions=choice, deletionPolicyVersion=expected + 1)
         handler.reply(200, current)
+    elif path == BASE + '/restore-activity' and handler.command == 'POST':
+        if not isinstance(body.get('taskId'), str) or type(body.get('expectedHidden')) is not int:
+            raise error(400, '请选择要恢复的活动')
+        workspace = task_operations.workspace(db, uid)
+        task = next((t for t in workspace['value'] if t.get('id') == body.get('taskId') and visible_task(t)), None)
+        if not task:
+            raise error(404, '通知已移除，请重新读取')
+        if task.get('calendarActivityHidden') and task['calendarActivityHidden'] != body['expectedHidden']:
+            raise error(409, '活动已变化，请重新读取后再恢复')
+        if task.pop('calendarActivityHidden', None):
+            task_operations.write_tasks(db, uid, workspace['value'], workspace['version'] + 1)
+            refresh_locked(db, uid)
+        handler.reply(200, {'restored':True})
     elif path == BASE + '/export.ics' and handler.command == 'GET':
         project(db, uid)
         data = export(db, uid)
@@ -291,28 +343,46 @@ def raw(handler, status, data=b'', mime=None, headers=None):
         handler.wfile.write(data)
 
 
-def fields(task):
-    if (not isinstance(task, dict) or not isinstance(task.get('id'), str) or not task['id']
-            or task.get('content_type', 'task') != 'task' or task.get('status') in ('cancelled', 'completed', 'done')
-            or task.get('recycleBin') or not isinstance(task.get('title'), str)):
-        return None
-    due = task.get('due')
-    if not isinstance(due, dict):
-        return None
+def visible_task(task):
+    return (isinstance(task, dict) and isinstance(task.get('id'), str) and bool(task['id'])
+            and isinstance(task.get('title'), str) and not task.get('recycleBin')
+            and task.get('status') != 'cancelled' and (task.get('content_type') == 'notice'
+            or task.get('status') not in ('completed', 'done')))
+
+
+def time_zone(value):
     try:
-        day = date.fromisoformat(due['date']).isoformat()
-        clock = due.get('time') or ''
-        if clock:
-            datetime.strptime(clock, '%H:%M')
-            if not re.fullmatch(r'\d\d:\d\d', clock):
-                return None
-    except (KeyError, TypeError, ValueError):
-        return None
-    return (task['id'], task['title'], day, clock)
+        return ZoneInfo(value) if isinstance(value, str) and 0 < len(value) <= 128 else BEIJING
+    except (KeyError, ValueError, OSError):
+        return BEIJING
 
 
-def interval_end(task, day, clock):
-    source = task.get('sourceTimeRange')
+def task_zone(db, uid, task, old):
+    span = task.get('sourceTimeRange') or {}
+    explicit = task.get('timeZone') or (span.get('timezone') if isinstance(span, dict) else None)
+    if explicit:
+        return time_zone(explicit)
+    if old and old['zone']:
+        return time_zone(old['zone'])
+    # Older quick-entry tasks stored the wall clock but kept its IANA zone on the
+    # original input. Resolve the task's own candidate once, without loading private text.
+    if task.get('source') == '一句话添加':
+        for entry in reversed(task.get('recognitionHistory') or []):
+            if not isinstance(entry, dict) or entry.get('action') not in ('create','update','postpone'):
+                continue
+            zone = db.execute("""SELECT json_extract(record.value,'$.timezone')
+                FROM recognition_candidates c JOIN recognition_batches b USING(user_id,request_id),
+                     json_each(b.request,'$.records') record
+                WHERE c.user_id=? AND c.id=? AND c.request_id=?
+                  AND json_extract(record.value,'$.input_id')=json_extract(c.candidate,'$.input_id')""",
+                (uid,entry.get('storageId'),entry.get('requestId'))).fetchone()
+            if zone and zone[0]:
+                return time_zone(zone[0])
+    return BEIJING
+
+
+def interval_end(task, day, clock, zone=BEIJING):
+    source = task.get('calendarTimeRange', task.get('sourceTimeRange'))
     if not isinstance(source, dict) or source.get('precision') != ('datetime' if clock else 'date'):
         return None
     try:
@@ -320,15 +390,64 @@ def interval_end(task, day, clock):
             first, last = (datetime.fromisoformat(source[key]) for key in ('start','end'))
             if first.utcoffset() is None or last.utcoffset() is None or last <= first:
                 return None
-            current = datetime.fromisoformat(f'{day}T{clock}').replace(tzinfo=BEIJING)
-            return (current + (last - first)).isoformat()
+            current = datetime.fromisoformat(f'{day}T{clock}').replace(tzinfo=zone)
+            duration = last.astimezone(timezone.utc) - first.astimezone(timezone.utc)
+            return (current.astimezone(timezone.utc) + duration).astimezone(zone).isoformat()
         first, last = (date.fromisoformat(source[key]) for key in ('start','end'))
         if last > first:
-            # Source date ranges include their end day, while iCalendar excludes DTEND.
             return (date.fromisoformat(day) + (last - first) + timedelta(days=1)).isoformat()
     except (KeyError, TypeError, ValueError, OverflowError):
         pass
     return None
+
+
+def public_interval(task, zone):
+    override = task.get('calendarActivityTime')
+    event = task.get('publicEvent')
+    if isinstance(override, dict):
+        try:
+            if override['precision'] == 'date':
+                day = date.fromisoformat(override['start']).isoformat()
+                return day, '', interval_end({'sourceTimeRange':override}, day, '', zone)
+            event = {'start_time':override['start'],'end_time':override.get('end')}
+        except (ValueError, TypeError, KeyError):
+            return None
+    if not isinstance(event, dict):
+        return None
+    try:
+        start = datetime.fromisoformat(event['start_time'])
+        if start.utcoffset() is None:
+            return None
+        start = start.astimezone(zone)
+        end = datetime.fromisoformat(event['end_time']) if event.get('end_time') else None
+        end = end.astimezone(zone) if end and end.utcoffset() is not None and end > start else None
+        return start.date().isoformat(), start.strftime('%H:%M'), end.isoformat() if end else None
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def schedule(task, zone, anchor):
+    timing = task.get(task_bulk.date_field(task))
+    if not timing:
+        return anchor, '', None, True
+    try:
+        day = date.fromisoformat(timing['date']).isoformat()
+        clock = '' if timing.get('precision') == 'date' else timing.get('time') or ''
+        if clock and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', clock):
+            return None
+        return day, clock, interval_end(task, day, clock, zone), False
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
+def creation_day(task, zone, fallback):
+    try:
+        created = datetime.fromisoformat(task['createdAt'])
+        if created.tzinfo:
+            created = created.astimezone(zone)
+        return created.date().isoformat()
+    except (TypeError, KeyError, ValueError, OverflowError):
+        return fallback
 
 
 def version(db, uid):
@@ -365,46 +484,84 @@ def refresh_locked(db, uid):
     # Expire old versions when the intermediate workspace state was not observed.
     skipped_versions = state and current > state['version'] + 1
     data = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
-    active = {row['task_id']: row for row in db.execute(
+    active = {(row['task_id'],row['role']): row for row in db.execute(
         'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL', (uid,))}
     if skipped_versions:
         # Invalidate stale device edits even for a task completed and restored between reads.
         # This guard changes DAV ETags, while unchanged iCalendar bytes keep their sequence.
-        db.execute('UPDATE phone_calendar_events SET revision=? WHERE user_id=? AND day IS NOT NULL', (current, uid))
+        db.execute('''UPDATE phone_calendar_events SET revision=:v,
+            dated_revision=CASE WHEN in_todos=0 THEN :v ELSE dated_revision END,
+            todo_revision=CASE WHEN in_todos=1 THEN :v ELSE todo_revision END
+            WHERE user_id=:uid AND day IS NOT NULL''', {'v':current,'uid':uid})
     now = int(time.time())
     for task in json.loads(data[0]) if data else ():
-        values = fields(task)
-        if values is None:
+        if not visible_task(task):
             continue
-        tid, title, day, clock = values
-        ends_at = interval_end(task, day, clock)
-        old = active.pop(tid, None)
-        if old and (old['title'], old['day'], old['clock'], old['ends_at']) == (title, day, clock, ends_at):
-            continue
-        name = assignment_name(uid, tid)
-        db.execute('''INSERT INTO phone_calendar_events(user_id,name,task_id,title,day,clock,revision,modified,ends_at,content_revision)
-            VALUES(?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(user_id,name) DO UPDATE SET task_id=excluded.task_id,title=excluded.title,
-            day=excluded.day,clock=excluded.clock,revision=excluded.revision,modified=excluded.modified,
-            ends_at=excluded.ends_at,content_revision=excluded.content_revision''',
-                   (uid, name, *values, current, now, ends_at, current))
+        tid = task['id']
+        old = active.get((tid, 'primary'))
+        name = old['name'] if old else assignment_name(uid, tid)
+        saved = old or active.get((tid, 'activity')) or db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND name=?',
+                                   (uid, name)).fetchone()
+        zone = task_zone(db, uid, task, saved)
+        fallback = saved['first_day'] if saved and saved['first_day'] else datetime.fromtimestamp(now, zone).date().isoformat()
+        anchor = creation_day(task, zone, fallback)
+        timing = schedule(task, zone, anchor)
+        activity = None if task.get('calendarActivityHidden') else public_interval(task, zone)
+        entries = []
+        if timing and (not activity or (not timing[3] and timing[:2] != activity[:2])):
+            entries.append(('primary', name, timing))
+        if activity:
+            entries.append(('activity', assignment_name(uid, [tid, 'activity']), (*activity, False)))
+        for role, name, timing in entries:
+            old = active.get((tid, role))
+            day, clock, ends_at, undated = timing
+            notice_read = task.get('content_type') == 'notice' and task.get('status') in ('completed','done')
+            in_todos = undated or (role == 'primary' and task.get('calendarTodo') is True)
+            values = (task['title'], day, clock, ends_at, zone.key, undated, in_todos, notice_read)
+            active.pop((tid, role), None)
+            if old and tuple(old[k] for k in ('title','day','clock','ends_at','zone','undated','in_todos','notice_read')) == values:
+                continue
+            db.execute('''INSERT INTO phone_calendar_events(user_id,name,role,task_id,title,day,clock,ends_at,zone,
+                undated,in_todos,notice_read,first_day,revision,modified,content_revision,dated_revision,todo_revision)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(user_id,name) DO UPDATE SET task_id=excluded.task_id,title=excluded.title,
+                day=excluded.day,clock=excluded.clock,revision=excluded.revision,modified=excluded.modified,
+                ends_at=excluded.ends_at,zone=excluded.zone,undated=excluded.undated,in_todos=excluded.in_todos,notice_read=excluded.notice_read,
+                first_day=excluded.first_day,content_revision=excluded.content_revision,
+                dated_revision=max(dated_revision,excluded.dated_revision),todo_revision=max(todo_revision,excluded.todo_revision)''',
+                       (uid, name, role, tid, *values, anchor, current, now, current,
+                        current if not in_todos or old and not old['in_todos'] else 0,
+                        current if in_todos or old and old['in_todos'] else 0))
     db.executemany('''UPDATE phone_calendar_events SET task_id=NULL,title=NULL,day=NULL,clock=NULL,ends_at=NULL,
+                      dated_revision=CASE WHEN in_todos=0 THEN ? ELSE dated_revision END,
+                      todo_revision=CASE WHEN in_todos=1 THEN ? ELSE todo_revision END,
                       revision=?,content_revision=?,modified=? WHERE user_id=? AND name=?''',
-                   ((current,current,now,uid,row['name']) for row in active.values()))
-    db.execute('''INSERT INTO phone_calendar_state VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET version=excluded.version''',
+                   ((current,current,current,current,now,uid,row['name']) for row in active.values()))
+    db.execute('''INSERT INTO phone_calendar_state(user_id,version,epoch) VALUES(?,?,?)
+                  ON CONFLICT(user_id) DO UPDATE SET version=excluded.version''',
                (uid, current, secrets.token_hex(12)))
     return db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
 
 
-def event(row):
-    item = Event()
+def event(row, todo=False, dav=False):
+    item = Todo() if todo else Event()
     item.add('uid', row['ical_uid'] or row['name'] + '@tasks.niuma')
-    item.add('summary', row['title'])
-    item.add('sequence', row['content_revision'])
+    item.add('summary', (UNSCHEDULED if row['undated'] and not todo else '') + row['title'] + ('（活动）' if row['role'] == 'activity' else ''))
+    item.add('sequence', row['revision'] if dav else row['content_revision'])
+    if dav:
+        item.add('x-niuma-version', etag(row, todo).strip('"'))
     item.add('dtstamp', datetime.fromtimestamp(row['modified'], timezone.utc))
+    if todo:
+        if not row['undated']:
+            due = date.fromisoformat(row['day'])
+            if row['clock']:
+                due = datetime.fromisoformat(row['day'] + 'T' + row['clock']).replace(tzinfo=time_zone(row['zone'])).astimezone(timezone.utc)
+            item.add('due', due)
+        item.add('status', 'COMPLETED' if row['notice_read'] else 'NEEDS-ACTION')
+        return item
     ends_at = row['ends_at']
     if row['clock']:
-        start = datetime.fromisoformat(row['day'] + 'T' + row['clock']).replace(tzinfo=BEIJING).astimezone(timezone.utc)
+        start = datetime.fromisoformat(row['day'] + 'T' + row['clock']).replace(tzinfo=time_zone(row['zone'])).astimezone(timezone.utc)
         # The two timestamps display in the same minute. An explicit positive end
         # avoids clients extending a timed task to midnight when DTEND is absent.
         end = datetime.fromisoformat(ends_at).astimezone(timezone.utc) if ends_at else start + timedelta(seconds=1)
@@ -419,14 +576,14 @@ def event(row):
     return item
 
 
-def calendar(rows, named=False):
+def calendar(rows, named=False, todo=False):
     cal = Calendar()
     cal.add('prodid', '-//Niuma Manager//Assignments//ZH')
     cal.add('version', '2.0')
     if named:
         cal.add('x-wr-calname', NAME)
     for row in rows:
-        cal.add_component(event(row))
+        cal.add_component(event(row, todo, dav=True))
     return cal.to_ical()
 
 
@@ -440,8 +597,9 @@ def export(db, uid):
     return data
 
 
-def etag(row):
-    return f'"{row["name"]}-{row["revision"]}-v2"'
+def etag(row, todo=False):
+    representation = 'todo-v3' if todo else 'v3'
+    return f'"{row["name"]}-{row["revision"]}-{representation}"'
 
 
 class RequestCalendarParser(ComponentIcalParser):
@@ -469,11 +627,11 @@ def parse_request_calendar(content):
     return cal
 
 
-def deadline_datetime(cal, prop):
+def deadline_datetime(cal, prop, zone=BEIJING):
     start = prop.dt
     tzid = prop.params.get('TZID')
     if not tzid:
-        return start if start.tzinfo else start.replace(tzinfo=BEIJING)
+        return start if start.tzinfo else start.replace(tzinfo=zone)
     zones = [zone for zone in cal.walk('VTIMEZONE') if str(zone.get('TZID')) == tzid]
     if zones:
         zone, = zones
@@ -484,7 +642,7 @@ def deadline_datetime(cal, prop):
     return start.replace(tzinfo=timezone_info)
 
 
-def calendar_interval(cal, item, start):
+def calendar_interval(cal, item, start, zone=BEIJING):
     if 'DTEND' not in item and 'DURATION' not in item:
         return None
     if 'DTEND' in item and 'DURATION' in item:
@@ -500,11 +658,12 @@ def calendar_interval(cal, item, start):
         if not isinstance(end, date) or isinstance(end, datetime) != timed:
             raise ValueError()
         if timed:
-            end = deadline_datetime(cal, item['DTEND']).astimezone(BEIJING)
-    if end < start:
+            end = deadline_datetime(cal, item['DTEND'], zone).astimezone(zone)
+    elapsed = (end.astimezone(timezone.utc) - start.astimezone(timezone.utc)) if timed else end - start
+    if elapsed < timedelta(0):
         raise ValueError()
     if timed:
-        if end - start <= timedelta(seconds=1):
+        if elapsed <= timedelta(seconds=1):
             return None
         if end.second or end.microsecond:
             raise ValueError()
@@ -513,96 +672,158 @@ def calendar_interval(cal, item, start):
             return None
         end -= timedelta(days=1)
     return dict(start=start.isoformat(), end=end.isoformat(), precision='datetime' if timed else 'date',
-                timezone='Asia/Shanghai')
+                timezone=zone.key)
 
 
-def read_assignment(content, row, error):
+def read_assignment(content, row, error, todo=False, require_sequence=False, default_zone=BEIJING):
     try:
         cal = parse_request_calendar(content)
         item, = (part for part in cal.subcomponents if part.name != 'VTIMEZONE')
-        if (item.name != 'VEVENT' or item.errors or cal.get('METHOD')
+        if require_sequence:
+            marker = item.get('X-NIUMA-VERSION')
+            if marker is not None and str(marker) != etag(row, todo).strip('"'):
+                raise error(412, '日历事项已变化，请重新读取')
+            sequence = item.get('SEQUENCE')
+            if sequence is None and marker is None:
+                raise error(428, '请重新读取此事项的版本再保存')
+            # Editors may increment SEQUENCE on save. In that case only an echoed
+            # server version pins the edit to the representation actually read.
+            valid_sequences = {str(row['revision'])}
+            if marker is not None:
+                valid_sequences.add(str(row['revision'] + 1))
+            if sequence is not None and str(sequence) not in valid_sequences:
+                raise error(412, '日历事项已变化，请重新读取')
+        if (item.name != ('VTODO' if todo else 'VEVENT') or item.errors or cal.get('METHOD')
                 or any(key in item for key in ('RRULE', 'EXRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID', 'ATTENDEE', 'ORGANIZER'))
                 or str(item.get('STATUS', '')).upper() == 'CANCELLED'):
             raise ValueError()
         title, event_uid = item['SUMMARY'], item['UID']
         if not isinstance(title, str) or not isinstance(event_uid, str) or not 0 < len(event_uid) <= 512:
             raise ValueError()
+        if row and row['role'] == 'activity':
+            title = title.removesuffix('（活动）')
+        if row and row['undated'] and not todo:
+            title = title.removeprefix(UNSCHEDULED)
         if not row or title != row['title']:
             title = title.strip()
             if not 0 < len(title) <= 200 or any(ord(c) < 32 for c in title):
                 raise ValueError()
         if any(ord(c) < 32 for c in event_uid) or row and event_uid != (row['ical_uid'] or row['name'] + '@tasks.niuma'):
             raise ValueError()
-        start = item['DTSTART'].dt
-        if isinstance(start, datetime):
-            start = deadline_datetime(cal, item['DTSTART']).astimezone(BEIJING)
-            if start.second or start.microsecond:
+        prop = (item.get('DUE') or item.get('DTSTART')) if todo else item['DTSTART']
+        zone = time_zone(row['zone']) if row else default_zone
+        if not row and prop is not None:
+            hint = prop.params.get('TZID') or cal.get('X-WR-TIMEZONE')
+            if hint and time_zone(hint).key == hint:
+                zone = time_zone(hint)
+        due = span = None
+        if prop is not None:
+            start = prop.dt
+            if isinstance(start, datetime):
+                start = deadline_datetime(cal, prop, zone).astimezone(zone)
+                if start.second or start.microsecond:
+                    raise ValueError()
+                due = dict(date=start.date().isoformat(), precision='datetime', time=start.strftime('%H:%M'))
+            elif isinstance(start, date):
+                due = dict(date=start.isoformat(), precision='date')
+            else:
                 raise ValueError()
-            due = dict(date=start.date().isoformat(), precision='datetime', time=start.strftime('%H:%M'))
-        elif isinstance(start, date):
-            due = dict(date=start.isoformat(), precision='date')
-        else:
-            raise ValueError()
-        # Source assignments keep their original duration as evidence when rescheduled.
-        check_source_end = (row and not row['ical_uid'] and row['title'] == title
-                            and (row['day'], row['clock']) == (due['date'], due.get('time', '')))
-        span = calendar_interval(cal, item, start) if not row or row['ical_uid'] or check_source_end else None
-        if check_source_end and ('DTEND' in item or 'DURATION' in item):
-            if interval_end({'sourceTimeRange': span}, row['day'], row['clock']) != row['ends_at']:
-                raise error(409, '来源作业保留原时长，可以移动开始时间')
-        return str(event_uid), str(title), due, span, 'DTEND' in item or 'DURATION' in item
+            if not todo:
+                # Target calendars sometimes send their own default DTEND when a point event moves.
+                # A source item's duration always comes from its explicit time range.
+                check_point = row and not row['ical_uid'] and not row['ends_at'] and row['title'] == title and (
+                    row['day'], row['clock']) == (due['date'], due.get('time', ''))
+                if not row or row['ical_uid'] or row['ends_at'] or check_point:
+                    span = calendar_interval(cal, item, start, zone)
+                if check_point and span:
+                    raise error(409, '此事项只有一个时刻，请移动开始时间')
+                if row and row['undated'] and (due['date'], due.get('time')) == (row['day'], None):
+                    due = None
+        completed = todo and str(item.get('STATUS', '')).upper() == 'COMPLETED'
+        return str(event_uid), str(title), due, span, 'DTEND' in item or 'DURATION' in item, zone, completed
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         raise error(409, '请使用有标题和日期的单次日程，时刻精确到分钟') from None
 
 
-def put_assignment(db, uid, row, filename, content, error):
-    event_uid, title, due, span, has_end = read_assignment(content, row, error)
+def projected_range(day, clock, end, zone):
+    start = datetime.fromisoformat(day + 'T' + clock).replace(tzinfo=zone).isoformat() if clock else day
+    value = dict(start=start, precision='datetime' if clock else 'date', timezone=zone.key)
+    if end:
+        value['end'] = end if clock else (date.fromisoformat(end) - timedelta(days=1)).isoformat()
+    return value
+
+
+def put_assignment(db, uid, row, filename, content, error, todo=False, require_sequence=False, default_zone=BEIJING):
+    event_uid, title, due, span, has_end, zone, completed = read_assignment(content, row, error, todo, require_sequence, default_zone)
     workspace = task_operations.workspace(db, uid)
     tasks = workspace['value']
     if row is None:
-        collision = db.execute("""SELECT 1 FROM phone_calendar_events WHERE user_id=? AND
-            (coalesce(href, name || '.ics')=? OR coalesce(ical_uid, name || '@tasks.niuma')=?)""",
+        if completed:
+            raise error(409, '请先创建未完成的待办')
+        href_column = 'todo_href' if todo else 'href'
+        collision = db.execute(f"""SELECT 1 FROM phone_calendar_events WHERE user_id=? AND
+            (coalesce({href_column}, name || '.ics')=? OR coalesce(ical_uid, name || '@tasks.niuma')=?)""",
                                (uid, filename, event_uid)).fetchone()
         if collision:
             raise error(409, '此日程标识已使用，请重新同步')
         tid = str(uuid.uuid4())
         name = assignment_name(uid, tid)
         # The internal name survives completion and restore; the client owns its href and UID.
-        db.execute("""INSERT INTO phone_calendar_events(user_id,name,href,ical_uid,revision,modified)
+        db.execute(f"""INSERT INTO phone_calendar_events(user_id,name,{href_column},ical_uid,revision,modified)
                       VALUES(?,?,?,?,?,?)""", (uid, name, filename, event_uid, workspace['version'] + 1, int(time.time())))
         task = dict(id=tid, title=title, due=due, status='not_started', plans=[], subtasks=[],
-                    createdAt=datetime.now(timezone.utc).isoformat())
+                    timeZone=zone.key, createdAt=datetime.now(timezone.utc).isoformat())
         if span:
             task['sourceTimeRange'] = span
         tasks.append(task)
     else:
         task = next((task for task in tasks if task.get('id') == row['task_id']), None)
-        if fields(task) is None:
+        if not visible_task(task):
             raise error(409, '作业已变化，请重新同步')
-        day, clock = due['date'], due.get('time', '')
-        resize = bool(row['ical_uid'] and has_end and interval_end(task, day, clock) !=
-                      interval_end({'sourceTimeRange': span}, day, clock))
-        if (row['title'], row['day'], row['clock']) == (title, day, clock) and not resize:
+        day, clock = (due['date'], due.get('time','')) if due else (row['day'], '')
+        previous = projected_range(row['day'], row['clock'], row['ends_at'], zone)
+        moved_end = interval_end({'sourceTimeRange':previous}, day, clock, zone)
+        requested_end = interval_end({'sourceTimeRange':span}, day, clock, zone)
+        resize = bool(due and has_end and (row['ical_uid'] or row['ends_at']) and moved_end != requested_end)
+        changed_time = (row['day'], row['clock'], bool(row['undated'])) != (day, clock, due is None)
+        if row['title'] == title and not changed_time and not resize and (not todo or bool(row['notice_read']) == completed):
             return False
-        task.update(title=title, due=due)
-        if resize:
-            if span:
-                task['sourceTimeRange'] = span
+        task['title'] = title
+        if row['role'] == 'activity' and (changed_time or resize):
+            task['calendarActivityTime'] = projected_range(day, clock, requested_end if has_end else moved_end, zone)
+        elif changed_time:
+            task[task_bulk.date_field(task)] = due
+            if zone != BEIJING or 'timeZone' in task:
+                task['timeZone'] = zone.key
+        if resize and row['role'] != 'activity':
+            if row['ical_uid']:
+                if span:
+                    task['sourceTimeRange'] = span
+                else:
+                    task.pop('sourceTimeRange', None)
             else:
-                task.pop('sourceTimeRange', None)
+                task['calendarTimeRange'] = span
+    if todo and (row is None or due):
+        task['calendarTodo'] = True
+    if completed:
+        task.update(status='completed', completedAt=datetime.now(zone).date().isoformat())
+    elif todo and row and row['notice_read']:
+        task.update(status='not_started', completedAt='')
     task_operations.write_tasks(db, uid, tasks, workspace['version'] + 1)
     refresh_locked(db, uid)
     return True
 
 
 def trash_assignment(db, uid, row, error):
-    saved = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
-    tasks = json.loads(saved['value']) if saved else []
+    workspace = task_operations.workspace(db, uid)
+    tasks = workspace['value']
     task = next((item for item in tasks if isinstance(item, dict) and item.get('id') == row['task_id']), None)
-    if fields(task) is None:
+    if not visible_task(task):
         raise error(409, '作业已变化，请重新同步')
-    task['recycleBin'] = dict(deletedAt=datetime.now(timezone.utc).isoformat(), status=task.get('status', 'not_started'))
-    task['status'] = 'cancelled'
-    db.execute("UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name='tasks'",
-               (json.dumps(tasks, ensure_ascii=False), uid))
+    if row['role'] == 'activity' and task.get(task_bulk.date_field(task)):
+        task['calendarActivityHidden'] = workspace['version'] + 1
+    else:
+        task['recycleBin'] = dict(deletedAt=datetime.now(timezone.utc).isoformat(), status=task.get('status', 'not_started'))
+        task['status'] = 'cancelled'
+    task_operations.write_tasks(db, uid, tasks, workspace['version'] + 1)
     refresh_locked(db, uid)
