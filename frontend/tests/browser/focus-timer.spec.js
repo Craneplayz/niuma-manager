@@ -384,7 +384,13 @@ test("keeps a task open after a failed completion write and retries through the 
   await page.getByRole("button", { name: "重试保存", exact: true }).click();
   await expect.poll(async () => (await request(page, "workspace")).value.tasks.value[0].status)
     .toBe("completed");
-  await page.clock.fastForward(8000);
+  // The task is committed before the frontend refresh and success toast.
+  // Start the virtual timeout only once that toast actually exists.
+  const toast = page.locator("#toast");
+  await expect(toast).toHaveClass(/\bvisible\b/);
+  await expect(toast).toHaveText("已保存");
+  await page.clock.fastForward(4000);
+  await expect(toast).not.toHaveClass(/\bvisible\b/);
   await openTimer(page);
   await expect(panel.getByLabel("实际用时（分钟）")).toHaveValue("1");
   const completed = (await request(page, "workspace")).value;
