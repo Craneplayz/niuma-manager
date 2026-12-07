@@ -20,8 +20,10 @@ function deferred() {
   let resolve;
   return { promise: new Promise(done => { resolve = done; }), resolve: () => resolve() };
 }
-async function fixture(page, baseURL) {
-  let version = 1, dropReply = false, held = null, applied = 0;
+async function fixture(page, baseURL, { taskWriteDelta = false } = {}) {
+  let version = 1, dropReply = false, held = null, pendingJob = null, applied = 0;
+  const acceptJob = deferred();
+  const createdTaskId = 'synthetic-created';
   let tasks = [{ id: 'existing', title: marker + '-existing', description: marker + '-notes',
     course: null, content_type: 'task', status: 'not_started', completedAt: '', due: null,
     source: '手动添加', plans: [], subtasks: [] }];
@@ -52,14 +54,15 @@ async function fixture(page, baseURL) {
     const path = url.pathname, body = request.postDataJSON();
     let value;
     if (path === '/api/auth/me') value = { user: { id: 'insecure-synthetic', name: '合成 HTTP 账号', emailVerified: true } };
-    else if (path === '/api/workspace') value = { taskWriteOwner: 'insecure-synthetic', taskWriteGeneration: 0, tasks: { value: tasks, version } };
+    else if (path === '/api/workspace') value = { taskWriteOwner: 'insecure-synthetic',
+      taskWriteGeneration: 0, taskWriteDelta, tasks: { value: tasks, version } };
     else if (path === '/api/recognition/batches') value = [];
     else if (path === '/api/tasks/reconcile') {
       reconciliations.push(clone(body));
       value = { applied: body.operations.filter(operation => receipts.has(operation.id)).map(operation => operation.id),
         tasks: { value: tasks, version }, generation: 0,
         candidates: [] };
-    } else if (path === '/api/data/tasks') {
+    } else if (path === (taskWriteDelta ? '/api/tasks/delta' : '/api/data/tasks')) {
       const operation = body.operation, identity = JSON.stringify(operation);
       mutations.push({ path, body: clone(body) });
       const replayed = receipts.has(operation.id);
@@ -67,7 +70,12 @@ async function fixture(page, baseURL) {
       else {
         expect(operation.owner).toBe('insecure-synthetic');
         expect(body.version).toBe(version);
-        tasks = clone(body.value); version++;
+        if (taskWriteDelta) {
+          const changed = new Map(body.changes.map(task => [task.id, task]));
+          expect([...changed.keys()]).toEqual([createdTaskId]);
+          tasks = tasks.map(task => clone(changed.get(task.id) ?? task));
+        } else tasks = clone(body.value);
+        version++;
         receipts.set(operation.id, identity); applied++;
       }
       value = { operationId: operation.id, version, replayed, ...(replayed ? { value: tasks } : {}) };
@@ -75,7 +83,15 @@ async function fixture(page, baseURL) {
       if (waiting) { waiting.entered.resolve(); await waiting.gate.promise; }
       if (dropReply) { dropReply = false; return route.abort('failed'); }
     } else if (path === '/api/recognition/task-evidence') value = { evidence: [] };
-    else if (path === '/api/recognition/text-jobs') value = { jobs: [] };
+    else if (path === '/api/recognition/text-jobs') {
+      if (request.method() === 'POST') {
+        expect(pendingJob).toBeNull();
+        expect(body.records[0].text).toBe(marker + '-new');
+        pendingJob = { request_id: body.request_id, state: 'queued' };
+        await acceptJob.promise;
+      }
+      value = { jobs: pendingJob ? [pendingJob] : [] };
+    }
     else if (path === '/api/sources/credentials') value = { configured: false };
     else if (path === '/api/sources/sync-runs') value = { contract_version: 'source-sync/0.1', runs: [] };
     else if (path === '/api/version') value = { environment: 'production', revision: 'synthetic-http' };
@@ -89,7 +105,15 @@ async function fixture(page, baseURL) {
   expect(await page.evaluate(() => ({ origin: location.origin, secure: isSecureContext, subtle: Boolean(crypto.subtle) })))
     .toEqual({ origin, secure: false, subtle: false });
   return {
-    mutations, reconciliations, receipts,
+    mutations, reconciliations, receipts, createdTaskId, get jobArrived() { return pendingJob !== null; },
+    acceptJob: acceptJob.resolve,
+    finishJob() {
+      expect(pendingJob.state).toBe('queued');
+      pendingJob = { ...pendingJob, state: 'success' };
+      tasks.push({ ...clone(tasks[0]), id: createdTaskId, title: marker + '-new', description: '',
+        recognitionHistory: [{ requestId: pendingJob.request_id }] });
+      version++;
+    },
     get tasks() { return tasks; }, get version() { return version; }, get applied() { return applied; },
     dropNextReply() { dropReply = true; },
     holdNextReply() {
@@ -118,20 +142,26 @@ async function edit(page, id, title) {
 }
 
 test('ordinary HTTP supports task CRUD and restoration without local plaintext or early UI success', async ({ page, baseURL }, info) => {
-  const f = await fixture(page, baseURL), slowCreate = f.holdNextReply();
+  const f = await fixture(page, baseURL, { taskWriteDelta: true });
+  const id = f.createdTaskId;
   try {
     await page.locator('[data-action="task-new"]').click();
     const drawer = page.locator('#task-drawer');
     await drawer.locator('#quick-text').fill(marker + '-new');
     await drawer.getByRole('button', { name: '加入', exact: true }).click();
-    await slowCreate.entered;
-    const id = f.mutations[0].body.operation.intent.draft.id;
+    // The drawer only leaves the pending submission state once it gets a receipt.
+    await expect.poll(() => f.jobArrived).toBe(true);
     await expect(drawer).toBeVisible();
     await expect(row(page, id)).toHaveCount(0);
     await noLocalOperationContent(page);
     await page.screenshot({ path: info.outputPath('http-online-saving.png'), fullPage: true });
-    slowCreate.release();
+    f.acceptJob();
     await expect(drawer).not.toBeVisible();
+    await expect(page.getByText('已收到，正在排队等待识别…')).toBeVisible();
+    await expect(row(page, id)).toHaveCount(0);
+    expect(f.mutations).toHaveLength(0);
+    await noLocalOperationContent(page);
+    f.finishJob();
     await expect(row(page, id)).toContainText(marker + '-new');
     await edit(page, id, marker + '-edited');
     await expect(row(page, id)).toContainText(marker + '-edited');
@@ -160,9 +190,10 @@ test('ordinary HTTP supports task CRUD and restoration without local plaintext o
     expect(f.tasks.find(task => task.id === id).status).toBe('not_started');
     expect(f.tasks.find(task => task.id === id).title).toBe(marker + '-edited');
     expect(f.version).toBe(7);
-    expect(f.applied).toBe(6);
+    expect(f.applied).toBe(5);
+    expect(f.mutations.map(write => write.path)).toEqual(Array(5).fill('/api/tasks/delta'));
     await noLocalOperationContent(page);
-  } finally { slowCreate.release(); }
+  } finally { f.acceptJob(); }
 });
 
 test('ordinary HTTP retries a lost reply with the original operation identity and no duplicate mutation', async ({ page, baseURL }) => {
