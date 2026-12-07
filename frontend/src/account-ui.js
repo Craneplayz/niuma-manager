@@ -9,7 +9,18 @@ import { describeUserError, userErrorMarkup } from "./user-errors.js";
 import { createPushPanel } from "./system-push.js";
 import { avatarContent, readAvatarFile, drawAvatar } from "./account-avatar.js";
 
+import { createPhoneCalendar } from "./phone-calendar.js";
+
 export function createAccountUI(host) {
+  const phone = createPhoneCalendar(host, {api, session, accountVersion});
+  function openCalendarHandoff() {
+    const url = new URL(location.href);
+    if (url.searchParams.get("phoneCalendar") !== "1") return;
+    if (!session.user) { show("login"); return; }
+    url.searchParams.delete("phoneCalendar");
+    history.replaceState(null, "", url);
+    void phone.open();
+  }
   const esc = host.escapeHtml;
   const push = createPushPanel(host);
   const formIsOpen = (form) => form?.isConnected !== false && form?.closest?.("dialog")?.open !== false;
@@ -43,6 +54,7 @@ export function createAccountUI(host) {
     selecting = false;
   }
   function reset() {
+    phone.reset();
     push.close();
     clearAvatarDraft();
     if (!registering) clearVerification();
@@ -70,7 +82,7 @@ export function createAccountUI(host) {
   }
   function render() {
     if (mode === "summary" && session.user)
-      return `${header("账号")}<div class="account-summary"><button type="button" class="avatar account-avatar" data-account-action="avatar" aria-label="更改头像" ${busy ? "disabled" : ""}>${avatarContent(session.user, esc)}<span class="account-avatar-overlay" aria-hidden="true">更改头像</span></button><div class="account-summary-copy"><h3>${esc(session.user.name || "我的账号")}</h3><p class="status-note">${esc(session.user.email)}</p><p class="status-note">${session.user.emailVerified ? "邮箱已验证" : '邮箱未验证，现有功能可正常使用。<button type="button" class="btn quiet" data-account-action="verify-email">验证邮箱</button>'}</p></div></div><div class="account-actions"><button type="button" class="btn" data-account-action="profile" ${busy ? "disabled" : ""}>修改昵称</button><button type="button" class="btn" data-account-action="password" ${busy ? "disabled" : ""}>修改密码</button><button type="button" class="btn" data-action="open-study-availability" aria-haspopup="dialog" ${busy ? "disabled" : ""}>学习时间</button></div>${teachingAccount()}<section class="account-connection" aria-label="系统通知设置"><div><h3>作业提醒</h3><p class="status-note">设置提醒时间和接收设备</p></div><button type="button" class="btn quiet" data-account-action="system-push" data-from-account aria-haspopup="dialog">设置提醒</button></section>${host.accountTools?.render(busy) || ""}${host.feedbackBox?.() || ""}${errorMarkup()}<div class="dialog-actions"><button type="button" class="btn quiet" data-account-action="logout" ${busy ? "disabled" : ""}>${busy ? "正在退出…" : "退出登录"}</button></div>`;
+      return `${header("账号")}<div class="account-summary"><button type="button" class="avatar account-avatar" data-account-action="avatar" aria-label="更改头像" ${busy ? "disabled" : ""}>${avatarContent(session.user, esc)}<span class="account-avatar-overlay" aria-hidden="true">更改头像</span></button><div class="account-summary-copy"><h3>${esc(session.user.name || "我的账号")}</h3><p class="status-note">${esc(session.user.email)}</p><p class="status-note">${session.user.emailVerified ? "邮箱已验证" : '邮箱未验证，现有功能可正常使用。<button type="button" class="btn quiet" data-account-action="verify-email">验证邮箱</button>'}</p></div></div><div class="account-actions"><button type="button" class="btn" data-account-action="profile" ${busy ? "disabled" : ""}>修改昵称</button><button type="button" class="btn" data-account-action="password" ${busy ? "disabled" : ""}>修改密码</button><button type="button" class="btn" data-action="open-study-availability" aria-haspopup="dialog" ${busy ? "disabled" : ""}>学习时间</button></div>${teachingAccount()}<section class="account-connection"><div><h3>手机日历</h3><p class="status-note">在系统日历查看和编辑任务、通知</p></div><button type="button" class="btn quiet" data-account-action="phone-open" ${busy ? "disabled" : ""}>设置日历</button></section><section class="account-connection" aria-label="系统通知设置"><div><h3>作业提醒</h3><p class="status-note">设置提醒时间和接收设备</p></div><button type="button" class="btn quiet" data-account-action="system-push" data-from-account aria-haspopup="dialog">设置提醒</button></section>${host.accountTools?.render(busy) || ""}${host.feedbackBox?.() || ""}${errorMarkup()}<div class="dialog-actions"><button type="button" class="btn quiet" data-account-action="logout" ${busy ? "disabled" : ""}>${busy ? "正在退出…" : "退出登录"}</button></div>`;
     if (mode === "avatar")
       return `<form data-account-form="avatar">${header("更改头像")}<div class="avatar-editor"><div class="avatar-editor-preview"><div class="avatar avatar-editor-current">${avatarContent(session.user, esc)}</div><canvas data-avatar-preview width="256" height="256" role="img" aria-label="头像裁切预览" hidden></canvas></div><button type="button" class="btn" data-account-action="avatar-choose">选择图片</button><input type="file" data-avatar-file accept="image/png,image/jpeg,image/webp" aria-label="选择头像图片" hidden><p class="status-note">支持 JPG、PNG、WebP，最大 5 MB</p><p class="status-note" data-avatar-selection-status role="status" hidden></p></div><div class="avatar-crop-controls" data-avatar-controls hidden><label>缩放<input type="range" name="zoom" min="1" max="3" step="0.01" value="1"></label><label>水平位置<input type="range" name="x" min="-100" max="100" value="0"></label><label>垂直位置<input type="range" name="y" min="-100" max="100" value="0"></label></div>${errorMarkup()}<div class="avatar-editor-actions">${session.user?.avatar ? '<button type="button" class="btn quiet" data-account-action="avatar-reset">恢复默认头像</button>' : ""}<div class="dialog-actions"><button type="button" class="btn quiet" data-account-action="avatar-cancel">取消</button><button type="submit" class="btn primary" disabled>保存头像</button></div></div></form>`;
     if (mode === "verify-email")
@@ -217,6 +229,10 @@ export function createAccountUI(host) {
       return true;
     }
     if (busy) return true;
+    if (action.startsWith("phone-") && session.user) {
+      await phone.click(button);
+      return true;
+    }
     if (action === "system-push" && session.user) {
       mode = "system-push";
       push.open(button.dataset.fromAccount !== undefined);
@@ -341,6 +357,7 @@ export function createAccountUI(host) {
         host.closeDialog();
         host.render();
         host.toast("已登录");
+        if (globalThis.location) openCalendarHandoff();
         email = "";
       } else if (kind === "reset-password") {
         const result = await api("/api/auth/reset-password", { email: normalizedEmail(values.email), challengeId: values.challengeId, code: values.code, newPassword: values.newPassword });
@@ -491,6 +508,7 @@ export function createAccountUI(host) {
     return true;
   }
   function closed() {
+    phone.reset();
     push.close();
     if (mode === "avatar") {
       clearAvatarDraft();
@@ -499,5 +517,5 @@ export function createAccountUI(host) {
       busy = false;
     }
   }
-  return { click, submit, input, change, closed };
+  return { click, submit, input, change, closed, openCalendarHandoff };
 }

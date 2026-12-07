@@ -12,6 +12,7 @@ import {
   dismissRecoveredDraft,
   reloadStore,
   refreshStore,
+  getTaskVersion,
   saveStoredTask,
   setStoredTaskStatus,
   flushStore,
@@ -362,6 +363,7 @@ dialog.addEventListener("close", () => {
     trashBulkMode = false;
     trashBulkSelection.clear();
     account.closed?.();
+    if (dialog.querySelector("[data-phone-calendar]")) dialog.replaceChildren();
   }
 });
 async function refresh() {
@@ -1191,6 +1193,30 @@ const actions = {
     } else closeDrawer();
   },
   "drawer-trash": trashTask,
+  "restore-calendar-activity": async () => {
+    const id = drawerId, epoch = accountVersion();
+    if (!canChangeTask(id) || !requireAccount()) return;
+    const task = editableTask(id);
+    if (!task?.calendarActivityHidden) return;
+    const owner = session.user.id;
+    busyTasks.add(id);
+    updateDrawer();
+    try {
+      await flushStore();
+      if (epoch !== accountVersion()) return;
+      await api("/api/phone-calendar/restore-activity?owner=" + encodeURIComponent(owner),
+        {taskId:id, expectedHidden:task.calendarActivityHidden});
+      const next = await refreshStore();
+      if (epoch === accountVersion()) {
+        state = next;
+        toast("活动时段已恢复到日历");
+      }
+    } catch (error) {
+      if (epoch === accountVersion()) toastError(error, "tasks_restore");
+    } finally {
+      finishTask(id, epoch, true);
+    }
+  },
   "filter-toggle": () => {
     ui.filterOpen = !ui.filterOpen;
     render();
@@ -1711,10 +1737,53 @@ matchMedia("(max-width: 700px)").addEventListener("change", () => {
   ui.mobileMenu = false;
   render();
 });
+let calendarCheck = null, lastCalendarCheck = 0, calendarCheckTimer, calendarViewPending = false;
+function canReadCalendarChanges() {
+  return !demo && !loading && session.user && !session.changing && ui.page === "tasks" &&
+    !document.hidden && !dialog.open && !drawer.open && !busyTasks.size && session.sync === "saved";
+}
+async function readCalendarChanges() {
+  if (demo || !session.user || document.hidden || ui.page !== "tasks") return;
+  calendarViewPending = true;
+  if (!canReadCalendarChanges() || calendarCheck) return;
+  clearTimeout(calendarCheckTimer);
+  const delay = lastCalendarCheck + 1500 - Date.now();
+  if (delay > 0) {
+    calendarCheckTimer = setTimeout(readCalendarChanges, delay);
+    return;
+  }
+  calendarViewPending = false;
+  const epoch = accountVersion(), owner = session.user.id;
+  lastCalendarCheck = Date.now();
+  try {
+    calendarCheck = api("/api/phone-calendar/changes?owner=" + encodeURIComponent(owner));
+    const {version} = await calendarCheck;
+    if (epoch !== accountVersion() || version <= getTaskVersion()) return;
+    if (!canReadCalendarChanges()) {
+      calendarViewPending = true;
+      return;
+    }
+    const next = await refreshStore();
+    if (epoch === accountVersion()) {
+      state = next;
+      if (canReadCalendarChanges()) render();
+    }
+  } catch {
+    // Returning from a calendar app may precede the network reconnecting. Retry on the next visit.
+  } finally {
+    calendarCheck = null;
+    if (calendarViewPending && canReadCalendarChanges()) void readCalendarChanges();
+  }
+}
+for (const surface of [drawer, dialog]) surface.addEventListener("close", () => {
+  if (calendarViewPending) void readCalendarChanges();
+});
 document.addEventListener("visibilitychange", () => {
   syncToday();
+  void readCalendarChanges();
 });
 window.addEventListener("focus", syncToday);
+window.addEventListener("focus", readCalendarChanges);
 window.addEventListener("pageshow", syncToday);
 syncNavigation("replace");
 render();
@@ -1758,6 +1827,7 @@ async function initialize() {
     } finally {
       loading = false;
       render();
+      account.openCalendarHandoff();
       void openReminder();
       if (ui.page === "import") void imports.load();
     }

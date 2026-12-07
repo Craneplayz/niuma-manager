@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>订阅牛马作业</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/src/theme.css" />
+    <link rel="stylesheet" href="/src/phone-calendar.css" />
+  </head>
+  <body>
+    <main class="phone-calendar phone-subscribe-page">
+      <h1>订阅牛马作业</h1>
+      <p>订阅有日期的任务和各类通知。无日期任务留在网页清单，填上日期后会在日历下次刷新时出现。</p>
+      <button type="button" class="btn primary" data-subscribe-claim hidden>领取订阅地址</button>
+      <section data-subscribe-options hidden>
+        <p data-subscribe-guide></p>
+        <a class="btn" data-subscribe-open hidden>尝试打开系统日历</a>
+        <label>订阅地址<input type="url" readonly data-subscribe-url /></label>
+        <button type="button" class="btn" data-subscribe-copy>复制订阅地址</button>
+        <div class="phone-download"><strong>日历提示网络错误，或找不到订阅入口？</strong>
+          <a class="btn" data-subscribe-download download="assignments.ics">下载 .ics 文件</a>
+          <small>文件只导入当前的任务和通知。选一个独立日历保存，之后可以整组移除。</small>
+        </div>
+      </section>
+      <p class="status-note" data-subscribe-status role="status"></p>
+    </main>
+    <script type="module" src="/src/calendar-subscribe.js"></script>
+  </body>
+</html>

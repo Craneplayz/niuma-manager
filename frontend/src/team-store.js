@@ -147,6 +147,7 @@ function toView(task) {
 function toCanonical(task, previous = {}) {
   return {
     ...previous,
+    ...(!previous.id ? {timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone} : {}),
     id: task.id,
     title: task.title,
     description: task.notes || "",
