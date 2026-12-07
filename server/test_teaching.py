@@ -192,6 +192,12 @@ class TeachingIntegrationTests(unittest.TestCase):
             second=self.run_request(sync['requests'][1])['items'][0]
             self.assertEqual(selected,[base['model'],alternate])
             self.assertEqual(second['state'],'applied')
+            # Even-numbered results that still need review must not claim an invitation.
+            with app.connection() as db:
+                db.execute("UPDATE recognition_candidates SET state='pending' WHERE id=?", (second['id'],))
+            self.assertIsNone(self.call(prompt,{})[1]['result'])
+            with app.connection() as db:
+                db.execute("UPDATE recognition_candidates SET state='applied' WHERE id=?", (second['id'],))
             preview=self.call(prompt,{})[1]['result']
             self.assertEqual(preview['ordinal'],2)
             self.assertEqual([card['title'] for card in preview['preview']],[second['candidate']['title']])
