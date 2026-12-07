@@ -17,9 +17,13 @@
 
 前端工程现位于 `frontend/`，npm 命令在该目录执行。潘勇圳的实现作为前端主版本，独有服务端功能经适配层接入；来源与改写见 [前端贡献说明](../frontend/CONTRIBUTIONS.md)。本次不改动文本识别 v0.2 或规划 2.0 的模型协议。
 
-新增账号工作区数据：`courses` 为 `{id,name,teacher,notes,url,color?}[]`（名称/编号唯一，HTTP(S) 无凭据链接）；`materials` 为参考版课程资料列表；`focus` 为 `{duration,remaining,running,endsAt,taskId}`（秒单位 duration/remaining，duration 为 1500 或 3000，endsAt 为 Unix 毫秒，taskId 可空）。沿用 `PUT /api/data/:name` 的版本校验，关联任务必须属于当前账号；无数据的旧账号使用空课程及默认暂停计时，无须迁移已有任务。
+账号工作区的 `courses` 为 `{id,name,teacher,notes,url,color?}[]`，名称和编号唯一，链接为不带凭据的 HTTP(S) 地址。`materials` 为参考版课程资料列表。
 
-计时只在开始、暂停、重置、选择任务或时长时保存，不每秒写数据库；界面按 endsAt 计算剩余秒数。多窗口不实时推送，冲突后可读取服务器最新计时。到时不自动生成完成反馈，避免将经过时间当成真实投入。课程名称与 Task.course 精确匹配，课程改名不批量改写任务。
+专注计时 `focus` 的字段和示例见 [Schema](../contracts/schemas/focus-timer-v0.1.schema.json) 和 [样例](../contracts/examples/focus-timer-v01.json)。时长为 1–5999 秒，`endsAt` 为 Unix 毫秒。提前结束时记录实际走过的秒数 `elapsedSeconds`，此时 `running` 为 `false`、`remaining` 为 `0`，`endsAt` 为结束时间。自然结束保留原数据格式。已有计时无需迁移，无计时记录时显示默认 25 分钟。
+
+`PUT /api/data/focus` 沿用工作区版本校验，关联任务须属于当前账号，传入 `owner` 时须与当前账号一致。计时在开始、暂停、继续或提前结束时保存，运行中按 `endsAt` 计算剩余秒数。多窗口发生冲突时重新读取最新状态。完成关联任务后，用时表单以本轮和之前各轮的总秒数预填，经用户确认后写入 `feedback`。
+
+可选字段 `settledSecondsByTask` 记录此前各轮的累计秒数，按任务 ID 保存，最多为 JavaScript 最大安全整数 `9007199254740991`。旧客户端省略该字段时保留已有累计值，显式传入空对象会清空累计。新增或修改的累计值须对应当前账号的任务。已永久删除任务的原累计值仍可随现有记录原样保存。课程名称与 `Task.course` 精确匹配，课程改名不批量改写任务。
 
 设置页 JSON 导出 workspace 与当前用户识别批次，不包含密码/会话；ICS 导出任务 DDL 和计划，不包含已取消任务，不改变数据库。仅本地下载，无外部日历授权/同步或 JSON 恢复导入。
 
