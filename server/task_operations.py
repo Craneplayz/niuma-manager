@@ -87,12 +87,17 @@ def identity(operation, uid, ApiError):
     if not isinstance(operation['id'], str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,100}', operation['id']):
         raise ApiError(400, '任务保存操作编号无效')
     intent = operation['intent']
-    if not isinstance(intent, dict) or intent.get('kind') not in ('save', 'status', 'deadline', 'trash', 'restore', 'review'):
+    if not isinstance(intent, dict) or intent.get('kind') not in ('save', 'status', 'deadline', 'trash', 'restore', 'review', 'bulk'):
         raise ApiError(400, '任务保存操作类型无效')
     if type(intent.get('workspaceGeneration', 0)) is not int or intent.get('workspaceGeneration', 0) < 0:
         raise ApiError(400, '任务保存代次无效')
     if intent['kind'] == 'review':
         validate_review(intent, ApiError)
+    if intent['kind'] == 'bulk':
+        from contracts.task_bulk import check
+        from jsonschema import ValidationError
+        try: check('intent', intent)
+        except (ValueError, TypeError, ValidationError): raise ApiError(400, '批量操作格式不正确') from None
     encoded = json.dumps(intent, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
     if len(encoded.encode()) > 100000:
         raise ApiError(400, '单条待保存操作过大')
@@ -141,8 +146,90 @@ def workspace(db, uid):
     return dict(value=json.loads(row['value']) if row else [], version=row['version'] if row else 0)
 
 
+def validate_task_rows(tasks, ApiError):
+    ids = set()
+    for task in tasks:
+        if (not isinstance(task, dict) or not isinstance(task.get('id'), str)
+                or not isinstance(task.get('title'), str) or not isinstance(task.get('plans'), list)
+                or not isinstance(task.get('subtasks'), list)):
+            raise ApiError(400, '任务格式不正确')
+        if task.get('content_type', 'task') not in ('task', 'notice'):
+            raise ApiError(400, '内容类型必须是任务或通知')
+        if task['id'] in ids:
+            raise ApiError(400, '任务编号重复')
+        ids.add(task['id'])
+    return ids
+
+
+def write_tasks(db, uid, tasks, version):
+    db.execute('''INSERT INTO workspace VALUES(?,'tasks',?,?)
+        ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version''',
+        (uid, json.dumps(tasks), version))
+
+
+def delta_targets(intent, ApiError):
+    kind = intent['kind']
+    if kind == 'save':
+        draft = intent.get('draft')
+        targets = [draft.get('id')] if isinstance(draft, dict) else []
+        if 'expected' not in intent:
+            raise ApiError(400, '缺少任务编辑前值')
+    elif kind in ('status', 'deadline'):
+        targets = [intent.get('id')]
+    elif kind in ('trash', 'restore'):
+        targets = intent.get('ids')
+    else:
+        raise ApiError(400, '此操作必须使用专用入口')
+    if not isinstance(targets, list) or not targets or any(not isinstance(item, str) for item in targets):
+        raise ApiError(400, '任务变更范围不正确')
+    return set(targets)
+
+
+def prepare_delta(db, uid, body, ApiError):
+    if set(body) != {'version', 'operation', 'changes'} or type(body['version']) is not int or body['version'] < 0:
+        raise ApiError(400, '任务变更请求格式不正确')
+    changes, operation = body['changes'], body['operation']
+    identity(operation, uid, ApiError)
+    intent = operation['intent']
+    targets = delta_targets(intent, ApiError)
+    if not isinstance(changes, list) or validate_task_rows(changes, ApiError) != targets:
+        raise ApiError(400, '修改的任务与操作范围不一致')
+
+    db.execute('BEGIN IMMEDIATE')
+    replayed = acknowledged(db, uid, operation, ApiError)
+    current = workspace(db, uid)
+    if replayed:
+        return current, None, None
+    if body['version'] != current['version']:
+        raise ApiError(409, '数据已在其他窗口修改，请刷新后重试')
+
+    previous = [task for task in current['value'] if task['id'] in targets]
+    creating = intent['kind'] == 'save' and intent['expected'] is None
+    if creating:
+        if previous:
+            raise ApiError(409, '任务已存在，请重新读取后核对')
+        updated = current['value'] + changes
+    else:
+        if len(previous) != len(targets):
+            raise ApiError(409, '任务不存在，请重新读取后核对')
+        by_id = {task['id']: task for task in changes}
+        updated = [by_id.get(task['id'], task) for task in current['value']]
+    return current, updated, previous
+
+
 def candidate_states(db, uid, operations, tasks):
     ids = dict.fromkeys(operation['intent']['candidateId'] for operation in operations if operation['intent']['kind'] == 'review')
+    for operation in operations:
+        intent = operation['intent']
+        if intent['kind'] != 'bulk': continue
+        if intent['action'] == 'undo':
+            row = db.execute('SELECT inverse FROM task_bulk_undo WHERE user_id=? AND operation_id=?', (uid, intent['undoOf'])).fetchone()
+            if row:
+                for entry in json.loads(row['inverse'])['candidates']: ids[entry['id']] = None
+        else:
+            for entry in intent['candidates']: ids[entry['id']] = None
+    if not ids:
+        return []
     task_ids = {event.get('storageId'): task['id'] for task in tasks
                 for event in task.get('recognitionHistory', []) if isinstance(event, dict)}
     result = []
@@ -160,6 +247,20 @@ def snapshot(db, uid, operations):
     return dict(tasks=tasks, candidates=candidate_states(db, uid, operations, tasks['value']), generation=generation(db, uid))
 
 
+def bulk_results(db, uid, operations, applied):
+    current_generation = generation(db, uid)
+    applied = set(applied)
+    result = []
+    for operation in operations:
+        intent = operation['intent']
+        if intent['kind'] != 'bulk' or operation['id'] not in applied: continue
+        row = db.execute('SELECT generation FROM task_bulk_undo WHERE user_id=? AND operation_id=?', (uid, operation['id'])).fetchone()
+        undo = (dict(kind='bulk', action='undo', undoOf=operation['id'], workspaceGeneration=current_generation)
+                if intent['action'] != 'undo' and row and row['generation'] == current_generation else None)
+        result.append(dict(operationId=operation['id'], undo=undo))
+    return result
+
+
 def reconcile(handler, db, uid, body, ApiError):
     if set(body) != {'owner', 'operations'}:
         raise ApiError(400, '待恢复操作请求格式不正确')
@@ -171,4 +272,5 @@ def reconcile(handler, db, uid, body, ApiError):
     # One read transaction pairs receipts with task and candidate versions.
     db.execute('BEGIN')
     applied = [operation['id'] for operation in operations if acknowledged(db, uid, operation, ApiError)]
-    return handler.reply(200, dict(applied=applied, **snapshot(db, uid, operations)))
+    return handler.reply(200, dict(applied=applied, bulkResults=bulk_results(db, uid, operations, applied),
+                                 **snapshot(db, uid, operations)))

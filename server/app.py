@@ -7,6 +7,7 @@ import math
 import re
 import secrets
 import sqlite3
+import sys
 import time
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
@@ -21,10 +22,12 @@ import source_jobs
 import submission_runtime
 import public_sources
 import source_schedule
+import push_reminders
 import wechat_media
 import manual_materials
 import task_decomposition
 import task_operations
+import task_bulk
 import reprocessing
 import runtime_environment
 import usage
@@ -43,6 +46,13 @@ class ThreadingHTTPServer(_ThreadingHTTPServer):
 
 DB = runtime_environment.database_path()
 TZ = timezone(timedelta(hours=8))
+MAX_FOCUS_SETTLED_SECONDS = 2**53 - 1
+
+def valid_focus_totals(totals):
+    return isinstance(totals,dict) and all(
+        task_id and type(seconds) is int and 0<=seconds<=MAX_FOCUS_SETTLED_SECONDS
+        for task_id,seconds in totals.items()
+    )
 
 def environment_tools():
     # Optional source-only tools: shared release images intentionally omit them.
@@ -82,6 +92,7 @@ def initialize_accounts(db):
     ''')
     email_verification.initialize(db)
     task_operations.initialize(db)
+    task_bulk.initialize(db)
 
 def initialize(recover=True):
     runtime_environment.validate_storage(DB)
@@ -91,12 +102,15 @@ def initialize(recover=True):
     with connection() as db:
         initialize_accounts(db)
         recognition.initialize(db)
-        text_jobs.initialize(db, recover=recover)
+        # Legacy jobs only refined already-saved tasks. Keep those tasks and their original text.
+        db.execute("DROP TABLE IF EXISTS quick_task_jobs")
+        text_waiting = text_jobs.initialize(db, recover=recover, resume_queued=runtime_environment.allow_background_recovery())
         usage.initialize(db)
         error_reports.initialize(db)
         source_sync.initialize(db)
         source_jobs.initialize(db, recover=recover)
         source_schedule.initialize(db)
+        push_reminders.initialize(db)
         public_sources.initialize(db,recover=recover)
         reprocessing.initialize(db,recover=recover)
         if wechat_enabled() or manual_materials.enabled():
@@ -104,6 +118,9 @@ def initialize(recover=True):
         if manual_materials.enabled():
             manual_materials.initialize(db,recover=recover and not wechat_enabled())
         task_decomposition.initialize(db)
+        recognition.publish_legacy_pending(db, ApiError)
+    if text_waiting:
+        text_jobs.dispatch(DB, ApiError)
     if recover and wechat_enabled() and runtime_environment.allow_background_recovery():
         wechat_media.resume(DB)
 
@@ -278,6 +295,13 @@ class Handler(BaseHTTPRequestHandler):
                     if error.status!=401: raise
                     report_user=None
                 return self.reply(200,error_reports.save(db,body,report_user['id'] if report_user else None,self.client_address[0],ApiError))
+            if push_reminders.worker_route(self,db,path,body,ApiError): return
+            if path=='/api/auth/logout' and self.command=='POST':
+                db.execute('BEGIN IMMEDIATE')
+                push_reminders.switch_account(db,self)
+                raw=SimpleCookie(self.headers.get('Cookie','')).get(runtime_environment.cookie_name())
+                if raw: db.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(raw.value.encode()).hexdigest(),))
+                return self.reply(200,{},session_cookie('',0))
             if path=='/api/auth/email-code' and self.command=='POST':
                 purpose = body.get('purpose')
                 if purpose == 'register':
@@ -311,6 +335,8 @@ class Handler(BaseHTTPRequestHandler):
                                                 DB.parent / 'email-verification.key', credentials=row if eligible else None)
                 salt = secrets.token_hex(16)
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?', (salt, password_hash(new, salt), row['id']))
+                db.execute('DELETE FROM push_expirations WHERE user_id=?', (row['id'],))
+                db.execute('DELETE FROM push_devices WHERE user_id=?', (row['id'],))
                 db.execute('DELETE FROM sessions WHERE user_id=?', (row['id'],))
                 email_verification.invalidate_account_codes(db, row['id'])
                 return self.reply(200, dict(reset=True))
@@ -359,8 +385,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(401, '邮箱或密码不正确')
                     row = current
                 administrator=path.startswith('/api/admin/')
-                if administrator and not usage.admin(row['id'],db): raise ApiError(403,'此账号没有后台访问权限')
                 token=secrets.token_urlsafe(32)
+                if not administrator:
+                    push_reminders.switch_account(db,self,row['id'],hashlib.sha256(token.encode()).hexdigest())
+                    previous=SimpleCookie(self.headers.get('Cookie','')).get(runtime_environment.cookie_name())
+                    if previous:
+                        db.execute('DELETE FROM sessions WHERE token=?',(hashlib.sha256(previous.value.encode()).hexdigest(),))
+                if administrator and not usage.admin(row['id'],db): raise ApiError(403,'此账号没有后台访问权限')
                 db.execute('DELETE FROM sessions WHERE expires<?',(time.time(),))
                 db.execute('INSERT INTO sessions VALUES(?,?,?)',(hashlib.sha256(token.encode()).hexdigest(),row['id'],time.time()+86400))
                 usage.record(db,row['id'],'register' if path.endswith('register') else 'login')
@@ -382,6 +413,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/admin/auth/logout' and self.command=='POST':
                 db.execute('DELETE FROM sessions WHERE token=?',(token,))
                 return self.reply(200,{},session_cookie('',0,True))
+            if push_reminders.route(self,db,uid,path,body,ApiError): return
             if usage.route(self,db,uid,path,body,ApiError): return
             if timetable.route(self,db,uid,path,body,ApiError): return
             if wechat_enabled() and wechat_media.route(self,db,uid,path,body,DB.parent): return
@@ -396,9 +428,6 @@ class Handler(BaseHTTPRequestHandler):
             if recognition.route(self,db,uid,path,body,ApiError): return
             if task_decomposition.route(self,db,uid,path,body,ApiError): return
             if path=='/api/auth/me' and self.command=='GET': return self.reply(200,dict(user=user))
-            if path=='/api/auth/logout' and self.command=='POST':
-                db.execute('DELETE FROM sessions WHERE token=?',(token,))
-                return self.reply(200,{},session_cookie('',0))
             if path=='/api/auth/profile' and self.command=='POST':
                 name=str(body.get('name','')).strip()
                 if not name or len(name)>40: raise ApiError(400,'昵称需要 1–40 个字符')
@@ -419,16 +448,33 @@ class Handler(BaseHTTPRequestHandler):
                 if not hmac.compare_digest(row['hash'],password_hash(current,row['salt'])): raise ApiError(400,'当前密码不正确')
                 salt=secrets.token_hex(16)
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?',(salt,password_hash(new,salt),uid))
+                db.execute('DELETE FROM push_devices WHERE user_id=? AND browser_key!=?',(uid,push_reminders.digest(push_reminders.browser_cookie(self))))
                 db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?',(uid,token))
                 email_verification.invalidate_account_codes(db, uid)
                 return self.reply(200,{})
             if path=='/api/tasks/reconcile' and self.command=='POST':
                 return task_operations.reconcile(self,db,uid,body,ApiError)
+            if path=='/api/tasks/delta' and self.command=='PUT':
+                current, updated, previous = task_operations.prepare_delta(db,uid,body,ApiError)
+                operation = body['operation']
+                if updated is None:
+                    return self.reply(200,dict(current,replayed=True,operationId=operation['id']))
+                version = current['version'] + 1
+                submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
+                task_operations.write_tasks(db,uid,updated,version)
+                task_operations.record(db,uid,operation,version,ApiError)
+                usage.workspace_changes(db,uid,previous,body['changes'])
+                return self.reply(200,dict(version=version,operationId=operation['id']))
+            if path=='/api/tasks/bulk' and self.command=='POST':
+                result=task_bulk.apply(db,uid,body,ApiError,
+                                       include_history=self.headers.get('Prefer') != 'return=minimal')
+                return self.reply(200,result)
             if path=='/api/workspace' and self.command=='GET':
                 rows=db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,)).fetchall()
                 snapshot={r['name']:dict(value=json.loads(r['value']),version=r['version']) for r in rows}
                 snapshot['taskWriteGeneration']=task_operations.generation(db,uid)
                 snapshot['taskWriteOwner']=uid
+                snapshot['taskWriteDelta']=True
                 return self.reply(200,snapshot)
             if path=='/api/data/tasks' and self.command=='DELETE':
                 ids=body.get('ids')
@@ -457,6 +503,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/data/') and self.command=='PUT':
                 name=path.rsplit('/',1)[1]
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
+                if name in ('availability','focus','feedback') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')
@@ -473,43 +520,90 @@ class Handler(BaseHTTPRequestHandler):
                         except ValueError: raise ApiError(400,'资料链接必须是不带账号密码的 HTTP(S) 地址')
                         ids.add(course['id']);names.add(course['name'].strip())
                 if name=='focus':
-                    if type(value.get('duration'))!=int or value['duration'] not in [1500,3000] or type(value.get('remaining'))!=int or not 0<=value['remaining']<=value['duration'] or type(value.get('running'))!=bool or type(value.get('endsAt')) not in [int,float] or not math.isfinite(value['endsAt']) or value['endsAt']<0 or not isinstance(value.get('taskId'),str): raise ApiError(400,'专注计时格式不正确')
-                    if value['running'] and not 0<value['endsAt']<=time.time()*1000+value['duration']*1000+60000: raise ApiError(400,'计时结束时间无效')
-                    if value['taskId']:
-                        taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                        if not any(t['id']==value['taskId'] for t in json.loads(taskrow['value'] if taskrow else '[]')): raise ApiError(400,'关联任务不存在或不属于当前账号')
-                if name=='tasks':
-                    ids=[]
-                    for task in value:
-                        if not isinstance(task,dict) or not isinstance(task.get('id'),str) or not isinstance(task.get('title'),str) or not isinstance(task.get('plans'),list) or not isinstance(task.get('subtasks'),list): raise ApiError(400,'任务格式不正确')
-                        if task.get('content_type','task') not in ('task','notice'): raise ApiError(400,'内容类型必须是任务或通知')
-                        ids.append(task['id'])
-                    if len(ids)!=len(set(ids)): raise ApiError(400,'任务编号重复')
-                if name=='feedback':
-                    taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                    completed={t['id'] for t in json.loads(taskrow['value'] if taskrow else '[]') if t['status']=='completed'}
-                    if any(not isinstance(f,dict) or f.get('taskId') not in completed or not isinstance(f.get('actualMinutes'),(int,float)) or not 0<f['actualMinutes']<=100000 for f in value): raise ApiError(400,'只能记录已完成任务的有效用时')
+                    duration=value.get('duration')
+                    remaining=value.get('remaining')
+                    running=value.get('running')
+                    ends_at=value.get('endsAt')
+                    if (type(duration) is not int or not 1<=duration<=5999
+                            or type(remaining) is not int or not 0<=remaining<=duration
+                            or type(running) is not bool or type(ends_at) not in (int,float)
+                            or not 0<=ends_at<=sys.float_info.max or not isinstance(value.get('taskId'),str)):
+                        raise ApiError(400,'专注计时格式不正确')
+                    if running and not 0<ends_at<=time.time()*1000+duration*1000+60000:
+                        raise ApiError(400,'计时结束时间无效')
+                    if 'elapsedSeconds' in value:
+                        elapsed=value['elapsedSeconds']
+                        if type(elapsed) is not int or not 0<=elapsed<duration or running or remaining!=0 or ends_at<=0:
+                            raise ApiError(400,'提前结束计时格式不正确')
+                    if 'settledSecondsByTask' in value and not valid_focus_totals(value['settledSecondsByTask']):
+                        raise ApiError(400,'专注累计用时格式不正确')
+                if name=='tasks': task_operations.validate_task_rows(value,ApiError)
                 if name=='availability':
                     try:
                         start=datetime.strptime(value['startTime'],'%H:%M')
                         end=datetime.strptime(value['endTime'],'%H:%M')
-                        if start>=end or not value['weekdays'] or any(type(d)!=int or d not in range(7) for d in value['weekdays']): raise ValueError()
+                        days=value['weekdays']
+                        if start>=end or not isinstance(days,list) or not days or any(type(d)!=int or d not in range(7) for d in days) or len(set(days))!=len(days): raise ValueError()
+                        value=dict(startTime=start.strftime('%H:%M'),endTime=end.strftime('%H:%M'),weekdays=days)
                     except (ValueError,KeyError,TypeError): raise ApiError(400,'可用时间格式不正确')
                 db.execute('BEGIN IMMEDIATE')
                 operation=body.get('operation') if name=='tasks' else None
                 if operation is not None:
                     task_operations.identity(operation,uid,ApiError)
                     if operation['intent']['kind']=='review': raise ApiError(400,'候选操作必须通过核对接口提交')
+                    if operation['intent']['kind']=='bulk': raise ApiError(400,'批量任务操作须使用专用入口')
                 if operation is not None and task_operations.acknowledged(db,uid,operation,ApiError):
                     return self.reply(200,dict(task_operations.workspace(db,uid),replayed=True,operationId=operation['id']))
+                if operation and 'quickRecognition' in operation['intent']:
+                    raise ApiError(400,'一句话添加页面已更新，请刷新任务页后重新提交原句')
                 row=db.execute('SELECT version FROM workspace WHERE user_id=? AND name=?',(uid,name)).fetchone()
                 version=row['version'] if row else 0
-                if body.get('version')!=version: raise ApiError(409,'数据已在其他窗口修改，请刷新后重试')
+                if body.get('version')!=version:
+                    raise ApiError(409,'数据已在其他窗口修改，请刷新后重试')
+                if name=='focus':
+                    previous=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="focus"',(uid,)).fetchone()
+                    stored_focus=json.loads(previous['value']) if previous else {}
+                    stored_totals=stored_focus.get('settledSecondsByTask')
+                    if valid_focus_totals(stored_totals):
+                        value.setdefault('settledSecondsByTask',stored_totals)
+                    else:
+                        stored_totals={}
+                    linked=value['taskId']
+                    changed_totals={task_id for task_id,seconds in value.get('settledSecondsByTask',{}).items()
+                                    if stored_totals.get(task_id)!=seconds}
+                    if linked or changed_totals:
+                        taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
+                        owned={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]')}
+                        if linked and linked not in owned:
+                            raise ApiError(400,'关联任务不存在或不属于当前账号')
+                        if not changed_totals.issubset(owned):
+                            raise ApiError(400,'累计用时的任务不存在或不属于当前账号')
+                if name=='feedback':
+                    taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
+                    completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if task.get('status')=='completed'}
+                    history=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
+                    by_task={}
+                    for saved in json.loads(history['value'] if history else '[]'):
+                        by_task.setdefault(saved['taskId'], []).append(saved)
+                    for index,entry in enumerate(value):
+                        task_id=entry.get('taskId') if isinstance(entry,dict) else None
+                        if not isinstance(task_id,str):
+                            raise ApiError(400,'只能记录已完成任务的有效用时')
+                        minutes=entry.get('actualMinutes')
+                        if task_id in completed and type(minutes) in (int,float) and 0<minutes<=100000:
+                            continue
+                        # Reopening a task preserves past feedback. Each stored row can be carried forward once.
+                        saved=by_task.get(task_id, [])
+                        if entry not in saved:
+                            raise ApiError(400,'只能记录已完成任务的有效用时')
+                        value[index]=saved.pop(saved.index(entry))
                 if name=='tasks':
                     old=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     self.usage_tasks=json.loads(old['value']) if old else []
-                    submission_runtime.manual_task_write(db,uid,value)
-                db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,name,json.dumps(value),version+1))
+                    submission_runtime.manual_task_write(db,uid,value,previous=self.usage_tasks)
+                    task_operations.write_tasks(db,uid,value,version+1)
+                else:
+                    db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,name,json.dumps(value),version+1))
                 if operation is not None: task_operations.record(db,uid,operation,version+1,ApiError)
                 return self.reply(200,dict(version=version+1,**({'operationId':operation['id']} if operation is not None else {})))
             if path=='/api/planning/proposals' and self.command=='POST':
@@ -537,7 +631,8 @@ class Handler(BaseHTTPRequestHandler):
                 payload['completionHistory']=[dict(f,task=next(t for t in tasks if t['id']==f['taskId'])) for f in payload['completionHistory'] if any(t['id']==f['taskId'] for t in tasks)]
                 for task in payload['tasks']:
                     task.pop('estimatedMinutes',None)
-                result=planning.plan(payload,ApiError)
+                from server import model_experiment
+                result, exposure=model_experiment.run(db,uid,'estimation',planning.plan,payload,ApiError)
                 try:
                     scheduled={block['taskId'] for block in result.get('blocks',[])}
                     payload['existingPlans'].extend(dict(plan,taskId=task['id']) for task in tasks if task['id'] not in scheduled for plan in task['plans'] if plan['id'] in replace_plans.get(task['id'],[]))
@@ -550,7 +645,9 @@ class Handler(BaseHTTPRequestHandler):
                 result['replannedTaskIds']=list(replace_plans)
                 if timetable_version!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
                 result['timetableVersion']=timetable_version
-                db.execute('INSERT INTO proposals VALUES(?,?,?,?,0)',(payload['requestId'],uid,rows['tasks']['version'],json.dumps(dict(result,replacePlanIds=replace_plans))))
+                availability_version=rows['availability']['version'] if 'availability' in rows else 0
+                db.execute('INSERT INTO proposals VALUES(?,?,?,?,0)',(payload['requestId'],uid,rows['tasks']['version'],json.dumps(dict(result,replacePlanIds=replace_plans,availabilityVersion=availability_version))))
+                model_experiment.accept(db,exposure,'success')
                 return self.reply(200,result)
             if path=='/api/planning/apply' and self.command=='POST':
                 db.execute('BEGIN IMMEDIATE')
@@ -563,6 +660,10 @@ class Handler(BaseHTTPRequestHandler):
                 tasks=json.loads(row['value'])
                 result=json.loads(proposal['result'])
                 if result.get('timetableVersion',0)!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
+                if 'availabilityVersion' in result:
+                    availability=db.execute('SELECT version FROM workspace WHERE user_id=? AND name="availability"',(uid,)).fetchone()
+                    if result['availabilityVersion']!=(availability['version'] if availability else 0):
+                        raise ApiError(409,'学习时间已变化，请重新规划')
                 timetable.assert_no_conflicts(result['blocks'],db,uid,ApiError)
                 for task in tasks:
                     if any(plan['id'] in result.get('replacePlanIds',{}).get(task['id'],[]) and datetime.fromisoformat(plan['startAt'])<=datetime.now(TZ) for plan in task['plans']): raise ApiError(409,'原安排已经开始，请重新生成提案')
@@ -700,6 +801,9 @@ if __name__=='__main__':
         with ThreadingHTTPServer((host,port),Handler) as server:
             initialize()
             scheduler_stop=source_schedule.start_worker(DB,ApiError)
+            push_stop=push_reminders.start_worker(DB)
             print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)
             try: server.serve_forever()
-            finally: scheduler_stop.set()
+            finally:
+                scheduler_stop.set()
+                push_stop.set()

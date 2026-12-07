@@ -12,6 +12,8 @@ const {
   authenticate,
   initSession,
   readStore,
+  readSavedTasks,
+  readProjectedStore,
   readCancelledTasks,
   saveStore,
   saveStoredTask,
@@ -68,6 +70,58 @@ function fixture(user, initialTasks, otherRows = {}) {
   };
   return { writes, get tasks() { return tasks; } };
 }
+
+test("durable task edits send only affected rows to a delta-capable server", async () => {
+  const original = [task("active", { source: "教学网", serverMetadata: { retained: true } }), task("other")];
+  let sent;
+  const f = fixture("incremental", original, { taskWriteDelta: true });
+  const normal = globalThis.fetch;
+  globalThis.fetch = async (path, options) => {
+    if (path !== "/api/tasks/delta") return normal(path, options);
+    sent = JSON.parse(options.body);
+    assert.equal(options.method, "PUT");
+    return reply({ version: 2, operationId: sent.operation.id });
+  };
+  const state = await initSession();
+  const expected = taskEditSnapshot(state.tasks[0]);
+  await saveStoredTask({ ...state.tasks[0], title: "只发送修改过的任务" }, expected);
+  assert.equal(sent.changes.length, 1);
+  assert.equal(sent.changes[0].id, "active");
+  assert.equal(sent.changes[0].title, "只发送修改过的任务");
+  assert.deepEqual(sent.changes[0].serverMetadata, { retained: true });
+  assert.equal(f.writes.length, 0);
+  assert.equal(readProjectedStore().tasks[1].id, "other");
+});
+
+test("delta capability fallback keeps the originally queued operation id", async () => {
+  const original = [task("active"), task("other")];
+  const f = fixture("delta-fallback", original, { taskWriteDelta: true });
+  const normal = globalThis.fetch;
+  let delta;
+  globalThis.fetch = async (path, options) => {
+    if (path !== "/api/tasks/delta") return normal(path, options);
+    delta = JSON.parse(options.body);
+    return { ok: false, status: 404, json: async () => ({ error: "接口不存在" }) };
+  };
+  const state = await initSession();
+  await saveStoredTask({ ...state.tasks[0], title: "回退保留操作" }, taskEditSnapshot(state.tasks[0]));
+  assert.deepEqual(f.writes[0].operation, delta.operation);
+  assert.equal(f.writes[0].value.length, 2);
+});
+
+test("refreshes from the same turn share a request and return independent views", async () => {
+  fixture("refresh-together", [task("task")]);
+  await initSession();
+  const normal = globalThis.fetch, requested = [];
+  globalThis.fetch = async (path, options) => {
+    requested.push(path);
+    return normal(path, options);
+  };
+  const [first, second] = await Promise.all([refreshStore(), refreshStore()]);
+  assert.deepEqual(requested, ["/api/auth/me", "/api/workspace"]);
+  first.tasks[0].title = "first caller only";
+  assert.equal(second.tasks[0].title, "任务 task");
+});
 
 test("current task edits preserve server metadata and never write unrelated workspace rows", async () => {
   const original = [
@@ -878,4 +932,23 @@ test('logout waits for all queued mutations and none reaches the next account', 
   const next = fixture('after-queue-logout', [task('new')]);
   await initSession(); await retrySave();
   assert.equal(next.writes.length, 0);
+});
+
+
+test('calendar activity reads confirmed tasks until the pending completion receives a receipt', async () => {
+  fixture('calendar-confirmed', [task('a'), task('cancelled', { status: 'cancelled' })]);
+  await initSession();
+  const gate = holdFirstWrite();
+  const completion = setStoredTaskStatus('a', { status: 'done', completedAt: '2026-10-29' }, { status: 'todo', completedAt: '' });
+  try {
+    await gate.entered;
+    assert.equal(readProjectedStore().tasks[0].status, 'done');
+    assert.equal(readSavedTasks().length, 1);
+    assert.equal(readSavedTasks()[0].status, 'todo');
+    readSavedTasks()[0].title = 'caller-only';
+    assert.equal(readSavedTasks()[0].title, '任务 a');
+  } finally { gate.release(); }
+  await completion;
+  assert.equal(readSavedTasks()[0].status, 'done');
+  assert.equal(readSavedTasks()[0].completedAt, '2026-10-29');
 });

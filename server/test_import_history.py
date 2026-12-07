@@ -5,6 +5,7 @@ import unittest
 from types import SimpleNamespace
 
 import recognition
+from server import text_jobs
 
 
 class ImportHistoryTests(unittest.TestCase):
@@ -12,6 +13,7 @@ class ImportHistoryTests(unittest.TestCase):
         self.db = sqlite3.connect(':memory:')
         self.db.row_factory = sqlite3.Row
         recognition.initialize(self.db)
+        text_jobs.initialize(self.db)
         self.db.execute('CREATE TABLE workspace(user_id TEXT,name TEXT,value TEXT,version INTEGER)')
         self.db.execute('INSERT INTO workspace VALUES(?,?,?,?)', ('owner', 'tasks', '[{"id":"existing-task"}]', 1))
         for uid, rid in [('owner', 'first'), ('owner', 'second'), ('other', 'foreign')]:
@@ -44,11 +46,38 @@ class ImportHistoryTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM recognition_batches WHERE user_id="owner"').fetchone()[0], 2)
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM recognition_candidates WHERE user_id="owner" AND state="pending"').fetchone()[0], 0)
 
+    def test_index_upgrade_keeps_order_and_scopes_candidates_with_shared_request_ids(self):
+        self.db.execute('DROP INDEX recognition_candidates_request_owner')
+        self.db.executemany('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',
+                            [('foreign-shared', 'other', 'first', '{}'), ('extra', 'owner', 'first', '{}')])
+        recognition.initialize(self.db)
+        history = recognition.batches(self.db, 'owner')
+        self.assertEqual([batch['importId'] for batch in history], ['second', 'first'])
+        self.assertEqual([item['id'] for item in history[1]['items']], ['first', 'extra'])
+        columns = self.db.execute("PRAGMA index_info('recognition_candidates_request_owner')")
+        self.assertEqual([row['name'] for row in columns], ['request_id', 'user_id'])
+
     def test_foreign_batch_cannot_be_archived_and_rolls_back_entire_request(self):
         with self.assertRaises(ValueError):
             self.call('/api/recognition/imports/archive', {'request_ids': ['first', 'foreign']})
         self.assertEqual(len(recognition.batches(self.db, 'owner')), 2)
         self.assertEqual(self.db.execute('SELECT state FROM recognition_candidates WHERE id="first"').fetchone()[0], 'pending')
+
+
+    def test_active_text_job_blocks_archive_and_terminal_job_can_be_archived_without_batch(self):
+        created = '2026-10-09T13:00:00Z'
+        self.db.execute('INSERT INTO text_import_jobs VALUES(?,?,?,?,?,?,?,?,?,?)',
+                        ('owner','job','fingerprint','{}','queued',1,None,created,created,'instance'))
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError, '完成或停止后再归档'):
+            self.call('/api/recognition/imports/archive', {'request_ids':['first','job']})
+        self.assertEqual(len(recognition.batches(self.db,'owner')), 2)
+        self.db.execute("UPDATE text_import_jobs SET state='stopped' WHERE request_id='job'")
+        self.db.commit()
+        self.call('/api/recognition/imports/archive', {'request_ids':['job']})
+        self.assertEqual(text_jobs.listing(self.db,'owner')['jobs'], [])
+        self.assertEqual(self.db.execute("SELECT state FROM text_import_jobs WHERE request_id='job'").fetchone()[0], 'stopped')
+
 
 class TaskEvidenceTests(ImportHistoryTests):
     def test_archived_evidence_remains_available_and_owned(self):

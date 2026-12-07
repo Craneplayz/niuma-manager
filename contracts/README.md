@@ -2,12 +2,23 @@
 
 课表上传、学期与单双周展开、账号保存及规划固定占用见 [课表导入](timetable/README.md)。
 
-待核对任务通过普通完成和编辑操作确认的接口约定见 [待核对任务用户操作](docs/review-task-actions.md)，包含可选 `complete`、原子保存及重试规则。
+识别结果直接保存、历史数据迁移及旧客户端回执见 [识别结果与旧操作](docs/review-task-actions.md)。
+
+专注计时工作区数据见 [Schema](schemas/focus-timer-v0.1.schema.json) 和 [样例](examples/focus-timer-v01.json)。服务端校验剩余秒数不超过计划时长，提前结束时已用秒数小于计划时长。`settledSecondsByTask` 可选，按任务存储此前各轮的累计秒数。本轮计时单独保存。旧客户端省略此字段时，服务端保留已有累计值。
 
 账号头像上传、恢复默认、用户返回字段及图片边界见 [账号头像](docs/account-avatar.md)。
 
 ```text
 contracts/
+├── docs/system-push.md             作业系统通知、设备绑定和接收回执约定
+├── schemas/system-push.schema.json # 账号提醒规则、设备列表与当前测试状态结构
+├── examples/system-push.json       # 服务已接收且浏览器尚未回执的设置示例
+├── time_range.py                  # 校验识别时段的起止顺序与精度
+├── task_bulk.py                   # 任务批量操作与旧版候选的兼容请求、回复及语义校验
+├── docs/task-bulk-v0.1.md          # 批量完成、改期、回收、恢复与整批撤销约定
+├── schemas/task-bulk-v0.1.schema.json # 可独立校验的批量操作 Schema
+├── examples/task-bulk-v01.json     # 混合任务、无日期、清空日期与撤销共享样例
+├── tests/test_task_bulk.py         # 批量契约、恢复 Schema 对齐和非法选择回归
 ├── course_context.py                # 课程上下文版本、证据预算与出处校验
 ├── course_facts.py                  # 标题事实、课程周次及固定行动旁证补充的共享 Schema
 ├── examples/course-context-v01.json # 跨文件、无日期、三交付、冲突及教学周的合成输入与独立预期
@@ -31,6 +42,8 @@ contracts/
 ├── examples/collection-failures-v01.json # 凭据、浏览器、登录、页面与导出失败共享样例
 ├── tests/test_collection_failure.py   # 旧生产方兼容、边界和敏感字段拒绝回归
 ├── README.md                         # 交接方向、样例用途及校验入口
+├── schemas/focus-timer-v0.1.schema.json # 专注计时、提前结束和按任务累计的数据格式
+├── examples/focus-timer-v01.json      # 旧计时兼容、自定义时长、提前结束和多轮累计样例
 ├── docs/account-avatar.md            # 当前账号头像、服务端持久化与图片校验约定
 ├── docs/email-auth-v0.1.md            # 邮箱验证码注册、补验证、密码找回及会话字段约定
 ├── schemas/email-auth-v0.1.schema.json # 邮箱验证/密码找回请求、验证码句柄及公开响应独立根

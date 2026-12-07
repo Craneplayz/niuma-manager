@@ -147,7 +147,7 @@ test("combined query, course, source, and inclusive date filters preserve deadli
 
 test("grouping uses all six deadline buckets across a year boundary and sorting never mutates input", () => {
   const originalIds = ids(tasks);
-  const grouped = groupTasks(filterTasks(tasks, { today }), today);
+  const grouped = groupTasks(filterTasks(tasks, { today }), today, new Date(`${today}T00:00:00`));
   assert.deepEqual(
     grouped.map((group) => group.tone),
     ["overdue", "today", "tomorrow", "upcoming", "future", "undated"],
@@ -276,6 +276,32 @@ test("task and day renderers use string ids, expose completion, and keep complet
   assert.doesNotMatch(undated, /data-task-open="today-early"/);
 });
 
+test("day panels show all due content and actual completion records without colour-priority controls", () => {
+  const day = "2026-10-29", now = new Date(`${day}T12:00:00`);
+  const record = (id, fields = {}) => ({ id, title: id, status: "todo", due: day, ...fields });
+  const records = [
+    record("later", { dueTime: "15:00" }),
+    record("done-on-other-day", { status: "done", completedAt: "2026-10-28" }),
+    record("read-note", { content_type: "notice", status: "done", dueTime: "10:00" }),
+    record("date-only"),
+    record("late", { dueTime: "09:00" }),
+    record("done-today", { status: "done", completedAt: day, due: "2026-11-12", dueTime: "18:00" }),
+    record("unknown-completion-day", { status: "done" }),
+  ];
+  const html = renderDayPanel({ tasks: records, activityTasks: records, selectedDate: day, today: day, now, allowDateDrag: true });
+  const due = html.match(/<section class="day-panel-due"[\s\S]*?<\/section>/)?.[0] || "";
+  const completed = html.match(/<section class="day-panel-completed"[\s\S]*?<\/section>/)?.[0] || "";
+  const rowIds = markup => [...markup.matchAll(/data-task-id="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(rowIds(due), ["late", "later", "date-only", "read-note"]);
+  assert.deepEqual(rowIds(completed), ["done-today"]);
+  assert.match(html, /待完成 2 项，已完成 1 项，已逾期 1 项/);
+  assert.match(due.match(/<article[^>]*data-task-id="late"/)?.[0] || "", /is-overdue/);
+  assert.doesNotMatch(due.match(/<article[^>]*data-task-id="later"/)?.[0] || "", /is-overdue/);
+  assert.doesNotMatch(due.match(/<article[^>]*data-task-id="date-only"/)?.[0] || "", /is-overdue/);
+  assert.doesNotMatch(completed, /data-calendar-drag-task|18:00/);
+  assert.doesNotMatch(html, /calendar-priority|data-calendar-priority|优先显示|data-activity-group/);
+});
+
 test("near and completed scopes include notices while all tasks remains task-only", () => {
   const mixed = [
     { id: "undated-task", title: "加群", status: "todo", due: "" },
@@ -351,7 +377,7 @@ test("month, week and day panels distinguish dated notices and retain undated no
     const markup = renderCalendar({ tasks: mixed, anchorDate: today, today, mode });
     assert.match(markup, /calendar-task is-notice/);
     assert.match(markup, /通知关键时间：考试地点/);
-    assert.match(markup, /任务截止：提交实验/);
+    assert.match(markup, /任务时间：提交实验/);
     assert.doesNotMatch(markup, /data-task-open="undated-notice"/);
   }
   const panel = renderDayPanel({ tasks: mixed, selectedDate: today, today });
@@ -390,6 +416,26 @@ test("tasks and notices share overdue styling for valid unread dates and clear i
   }
 });
 
+test("list rows and groups move confirmed tasks at the deadline minute and keep date-only and unconfirmed items in today", () => {
+  const now = new Date(`${today}T12:00:00`);
+  const task = (id, props = {}) => ({ id, title: id, status: "todo", due: today, dueTime: "12:00", ...props });
+  const records = [
+    task("deadline"), task("later", { dueTime: "12:01" }), task("date-only", { dueTime: "" }),
+    task("notice", { content_type: "notice" }), task("review", { reviewCandidateId: "candidate" }),
+  ];
+  const groups = groupTasks(records, today, now);
+  assert.deepEqual(groups.map(group => group.tone), ["overdue", "today"]);
+  assert.deepEqual(ids(groups[0].tasks), ["deadline"]);
+  const mixed = renderTaskList(records, { today, now });
+  assert.match(mixed, /时间已过<span>1/);
+  assert.doesNotMatch(mixed, /早于今天/);
+  assert.match(mixed, /class="task-row is-overdue" data-task-id="deadline"/);
+  assert.equal(mixed.match(/is-overdue/g).length, 1);
+  assert.doesNotMatch(renderTaskList([task("finished", { status: "done" })], { today, now }), /is-overdue|已逾期/);
+  const earlier = renderTaskList(records, { today, now: new Date(`${today}T11:59:59`) });
+  assert.doesNotMatch(earlier, /时间已过|is-overdue/);
+});
+
 test("calendar and day panels put unread notices before read notices even when their key time is later", () => {
   const notices = [
     { id: "read", title: "早间已读", content_type: "notice", status: "done", due: today, dueTime: "08:00" },
@@ -412,4 +458,25 @@ test('task edits reject changed or removed records while allowing independent st
   assert.throws(()=>assertCurrentTaskEdit({...original,...change},snapshot),/内容已变化/);
  }
  assert.throws(()=>assertCurrentTaskEdit(undefined,snapshot),/内容已变化/);
+});
+
+test("a dated schedule change is visible in the task list and notices", () => {
+  const event = { id: "rescheduled", status: "todo", content_type: "notice", recognitionHistory: [{noticeType:"postpone"}], due: today };
+  const info = { id: "info", status: "todo", content_type: "notice" };
+  assert.deepEqual(ids(filterTasks([info, event], { today })), [event.id]);
+  assert.deepEqual(ids(filterTasks([info, event], { scope: "notices", today })), [event.id, info.id]);
+  assert.deepEqual(ids(filterTasks([{ ...event, status: "done" }], { today })), []);
+});
+
+test("task ranges and single times share ordering and become overdue at their displayed time", () => {
+  const day = "2026-11-26";
+  const shift = {id:"shift", status:"todo", due:day, dueTime:"14:00",
+    sourceTimeRange:{start:"2026-11-26T14:00:00+08:00",end:"2026-11-26T18:00:00+08:00"}};
+  const later = {id:"submit", status:"todo", due:day, dueTime:"15:00"};
+  const before = groupTasks([later, shift], day, new Date(2026, 10, 26, 13, 59));
+  assert.deepEqual(before.map(g => [g.label, ids(g.tasks)]), [["今天", ["shift", "submit"]]]);
+  const atStart = groupTasks([later, shift], day, new Date(2026, 10, 26, 14, 0));
+  assert.deepEqual(atStart.map(g => [g.label, ids(g.tasks)]), [["已逾期", ["shift"]], ["今天", ["submit"]]]);
+  assert.deepEqual(ids(filterTasks([later, shift], {scope:"near", today:day})), ["shift","submit"]);
+  assert.equal(deadlineLabel(shift, day), "今天 14:00");
 });
