@@ -1621,6 +1621,8 @@ dialog p {
   }
 }
 @media (max-width: 360px) {
+  .bulk-toggle { width: 96px; }
+  .bulk-toggle .icon { display: none; }
   .filter-from { display: inline; }
   .filter-range {
     grid-template-columns: auto minmax(0, 1fr);
@@ -1934,7 +1936,7 @@ dialog p {
   .bulk-toolbar.is-trash .bulk-actions { grid-template-columns: minmax(0, 1fr); }
   .task-page.is-bulk-mode { padding-bottom: 220px; }
   body:has(.bulk-toolbar:not(.is-trash)) #toast { bottom: calc(220px + env(safe-area-inset-bottom)); }
-  .bulk-toggle { margin-left: auto; font-size: 12px; width: 118px; }
+  .bulk-toggle { margin-left: auto; font-size: 12px; width: 112px; }
   .trash-list > .trash-row { gap: 8px; }
 }
 

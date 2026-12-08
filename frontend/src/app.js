@@ -422,9 +422,11 @@ function taskCounts() {
 }
 function navItem(key, count) {
   const { label, icon: name } = navTargets[key], active = activeNav() === key;
+  if (!demo && !session.user) count = null; // Counts mean nothing before signing in.
   return `<button type="button" class="nav-item${active ? " active" : ""}" data-nav="${key}" aria-label="${label}" data-sidebar-label="${label}"${active ? ' aria-current="page"' : ""}>${icon(name)}<span class="nav-text">${label}</span>${count == null ? "" : `<span class="nav-count">${loading ? "…" : count}</span>`}</button>`;
 }
 function toolItem(attributes, label, name, count) {
+  if (!demo && !session.user) count = null;
   return `<button type="button" class="nav-item" ${attributes} aria-label="${label}" data-sidebar-label="${label}">${icon(name)}<span class="nav-text">${label}</span>${count == null ? "" : `<span class="nav-count">${loading ? "…" : count}</span>`}</button>`;
 }
 function accountEntry() {
