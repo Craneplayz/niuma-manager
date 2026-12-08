@@ -339,15 +339,22 @@ export function createImportUI(host) {
     `;
   }
   function render() {
-    const actions = session.user && !demo()
+    const publicView = source() === "public";
+    const actions = session.user && !demo() && !publicView
       ? '<button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
       : "";
+    // Wide layouts switch sources from the sidebar; the segmented control serves narrow layouts.
     const tabs = [["teaching", "教学网"], ["public", "公开活动"]].map(([key, label]) =>
-      `<button type="button" class="btn ${source() === key ? "selected" : "quiet"}" data-import-source="${key}" aria-pressed="${source() === key}">${label}</button>`).join("");
-    return `${(host.renderPageHeading || renderPageHeading)({ title: "导入", actions, escapeHtml: esc })}<div class="page-reading">
-      <div class="import-source-tabs" role="group" aria-label="导入来源">${tabs}<button type="button" class="btn quiet" disabled title="邮箱尚未接入">邮箱 <span class="status-note">尚未接入</span></button></div>
-      ${source() === "public" ? publicSources.render() : renderTeaching()}
+      `<button type="button" data-import-source="${key}" aria-pressed="${source() === key}">${label}</button>`).join("");
+    const intro = publicView ? "获取学校公开讲座与活动，识别后加入任务清单。" : "连接教学网账号，同步课程作业与通知；同步与导入结果都记录在下方。";
+    return `${(host.renderPageHeading || renderPageHeading)({ title: publicView ? "公开活动" : "教学网", actions, escapeHtml: esc })}<div class="page-reading">
+      <div class="segmented import-source-switch" role="group" aria-label="导入来源">${tabs}</div>
+      <p class="page-intro">${intro}</p>
+      ${publicView ? publicSources.render() : renderTeaching()}
     </div>`;
+  }
+  function switchSource() {
+    sourceSync.dismissRecoveryHighlight();
   }
   function dialogHeader(title) {
     return `<header class="dialog-header"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-import-action="close" aria-label="关闭">${host.icon("close")}</button></header>`;
@@ -666,6 +673,6 @@ export function createImportUI(host) {
     publicSources.schedule();
   }
   const input = event => publicSources.input(event.target) || schedule.input(event);
-  return { render, click, submit, input, reset, load,
+  return { render, click, submit, input, reset, load, switchSource,
     setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
 }

@@ -875,7 +875,7 @@ body.is-calendar-dragging * {
 .calendar-activity-legend { display: flex; align-items: center; flex-wrap: wrap; flex: none; gap: 6px 18px; margin: -5px 0 12px; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .calendar-activity-keys { display: flex; align-items: center; gap: 14px; }
 .calendar-activity-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.calendar-activity-legend p { display: flex; flex-wrap: wrap; gap: 0 12px; margin: 0; }
+.calendar-activity-legend p { margin: 0; cursor: help; }
 .calendar-activity-cell { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 2px; }
 .calendar-activity-cell[data-activity="overdue"], .calendar-day[data-activity-kind="overdue"] { --activity-rgb: 255 77 87; }
 .calendar-activity-cell[data-activity="pending"], .calendar-day[data-activity-kind="pending"] { --activity-rgb: 22 155 255; }
@@ -885,7 +885,7 @@ body.is-calendar-dragging * {
 .calendar-activity-cell[data-level="3"], .calendar-day[data-activity-level="3"] { --activity-alpha: .26; }
 .calendar-activity-cell[data-level="4"], .calendar-day[data-activity-level="4"] { --activity-alpha: .34; }
 .calendar-activity-cell { background: rgb(var(--activity-rgb) / var(--activity-alpha)); }
-.calendar-view .calendar-day.is-selected { background: #fff; box-shadow: inset 0 0 0 1px var(--action-text, var(--ink)); }
+.calendar-view .calendar-day.is-selected { background: #fff; box-shadow: inset 0 0 0 1.5px var(--ink); }
 .calendar-view .calendar-day.is-drop-target { box-shadow: inset 0 0 0 2px var(--blue); }
 .calendar-view .calendar-day[data-activity-kind] { background: rgb(var(--activity-rgb) / var(--activity-alpha)); --muted: #45535f; }
 .calendar-view .calendar-day[data-activity-kind] .calendar-date-button:not(:disabled):hover,
@@ -919,7 +919,6 @@ body.is-calendar-dragging * {
 @media (max-width: 700px) {
   .calendar-activity-legend { gap: 4px; margin: -2px 0 12px; }
   .calendar-activity-keys { gap: 12px; }
-  .calendar-activity-legend p { gap: 0 8px; }
   .calendar-view.calendar-month .calendar-day-number { width: 24px; height: 24px; font-size: 12px; }
 }
 @media (max-width: 900px) {
@@ -998,7 +997,6 @@ body.is-calendar-dragging * {
 .task-select input:disabled + span { opacity: .45; }
 .task-row.is-bulk-selected { background: #f0f3f5; }
 @media (max-width: 700px) { .task-row:not(.is-compact) .task-select { margin-left: -3px; } }
-.timetable-toolbar { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 dialog:has([data-timetable-panel]) { width: min(760px, calc(100vw - 32px)); }
 [data-timetable-panel] .form-error { color: var(--danger); font-size: 13px; }
 .timetable-file { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }

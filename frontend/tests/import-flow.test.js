@@ -10,6 +10,7 @@ globalThis.CustomEvent ||= class extends Event {constructor(type,options){super(
 globalThis.FormData=class {constructor(form){this.values=form.values;}*[Symbol.iterator](){yield* Object.entries(this.values);}};
 
 const store=await import('../src/team-store.js');
+const {renderSettingsPage}=await import('../src/settings-page.js');
 const {createImportUI,buildRecognitionRequest,describeImportError}=await import('../src/import-ui.js');
 const {buildTextImport,shanghaiNow}=await import('../src/quick-import-data.js');
 const {createAccountUI}=await import('../src/account-ui.js');
@@ -302,12 +303,13 @@ test('a missing crawler component offers user guidance and an error report witho
  assert.doesNotMatch(html,/采集服务尚未就绪/);
 });
 
-test('account management opens the existing teaching connection form before visiting import',async t=>{
+test('the settings page opens the existing teaching connection form before visiting import',async t=>{
  const f=fixture();await f.login();
  const ui=createImportUI(f.host),account=createAccountUI(f.host);t.after(()=>ui.reset());
- await account.click({dataset:{accountAction:'open'}});
- assert.match(f.dialog,/aria-label="教学网账号管理"/);
- assert.match(f.dialog,/data-import-action="credentials"/);
+ const page=renderSettingsPage({heading:({title})=>`<h1>${title}</h1>`,escapeHtml:value=>String(value??''),icon:()=>'',mascot:'',demo:false,
+  user:store.session.user,profile:()=>account.profile(),tools:()=>'',feedback:()=>'',signingOut:false});
+ assert.match(page,/教学网账号/);
+ assert.match(page,/data-import-action="credentials"/);
  await ui.click({dataset:{importAction:'credentials'},textContent:'管理连接'});
  assert.match(f.dialog,/data-import-form="credentials"/);
  assert.match(f.dialog,/value="A-campus"/);

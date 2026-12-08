@@ -8,7 +8,7 @@ const DAY_MS = 86400000;
 const ACTIVITY_KINDS = [["overdue", "已逾期"], ["pending", "待完成"], ["done", "已完成"]];
 
 export function renderCalendarActivityLegend() {
-  return `<div class="calendar-activity-legend" aria-label="任务活动图例"><div class="calendar-activity-keys">${ACTIVITY_KINDS.map(([kind, label]) => `<span class="calendar-activity-key"><span class="calendar-activity-cell" data-activity="${kind}" data-level="3" aria-hidden="true"></span>${label}</span>`).join("")}</div><p>数量越多，颜色越浓<span>逾期优先，其次待办、完成；完成按完成日，其余按截止日</span></p></div>`;
+  return `<div class="calendar-activity-legend" aria-label="任务活动图例"><div class="calendar-activity-keys">${ACTIVITY_KINDS.map(([kind, label]) => `<span class="calendar-activity-key"><span class="calendar-activity-cell" data-activity="${kind}" data-level="3" aria-hidden="true"></span>${label}</span>`).join("")}</div><p title="一天同时有多种状态时，按逾期、待完成、已完成的顺序取色；已完成按完成日，其余按截止日">颜色越深，当天越多</p></div>`;
 }
 
 function readDate(value) {

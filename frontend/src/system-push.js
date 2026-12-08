@@ -233,7 +233,7 @@ export function createPushPanel(host) {
     panel = editor = actionFocus = null;
   }
   const onFocus = () => { if (!busy && current()) void run('refresh'); };
-  function open(fromAccount = false) {
+  function open() {
     close();
     owner = session.user?.id;
     if (!owner) return;
@@ -246,10 +246,9 @@ export function createPushPanel(host) {
       <div class="push-content"><section class="push-local" data-push-local></section>
       <form id="push-rules" data-push-schedule novalidate hidden></form>
       <details class="push-devices"><summary>已连接设备 <span data-device-count>…</span>${host.icon('chevron')}</summary><div data-device-list></div></details></div>
-      <footer class="push-footer" data-push-footer hidden>${fromAccount ? '<button type="button" class="btn quiet" data-account-action="summary">返回账号</button>' : ''}
+      <footer class="push-footer" data-push-footer hidden>
       <span data-save-note role="status" tabindex="-1"></span><button type="submit" class="btn primary" form="push-rules" disabled>保存提醒时间</button></footer></div>`);
     panel = document.querySelector('[data-push-panel]');
-    if (fromAccount) panel.querySelector('[data-account-action="close"]').focus();
     window.addEventListener('focus', onFocus);
     void run('refresh');
   }

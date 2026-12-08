@@ -48,6 +48,7 @@ import { createQuickAddJobs } from "./quick-add-jobs.js";
 import { submitMaterialFiles } from "./quick-import-data.js";
 import { renderTaskDrawer } from "./task-drawer.js";
 import { renderPageHeading } from "./page-layout.js";
+import { renderSettingsPage } from "./settings-page.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
@@ -166,7 +167,6 @@ const ui = {
   dateTo: "",
   filterOpen: false,
   sidebarCollapsed: preferences.sidebarCollapsed === true,
-  mobileMenu: false,
 };
 const host = {
   escapeHtml: esc,
@@ -196,6 +196,8 @@ const host = {
   },
   openDialog,
   closeDialog,
+  toastError,
+  showSettings: () => navigatePage("settings"),
   isDialogOpen: selector => dialog.open && Boolean(dialog.querySelector(selector)),
   refresh,
   openTask(id) {
@@ -387,30 +389,60 @@ const courses = () =>
   );
 const sources = () =>
   [...new Set(state.tasks.map((t) => t.source || "手动添加"))].sort();
-function sidebar() {
-  const mobile = matchMedia("(max-width: 700px)").matches;
-  const expanded = mobile ? ui.mobileMenu : !ui.sidebarCollapsed;
-  const toggleLabel = mobile ? "关闭侧栏" : expanded ? "收起侧栏" : "展开侧栏";
-  const counts = {
+const navTargets = {
+  all: { label: "全部任务", icon: "tasks" },
+  calendar: { label: "日历", icon: "calendar" },
+  near: { label: "临近截止", icon: "clock" },
+  notices: { label: "通知", icon: "info" },
+  done: { label: "已完成", icon: "check" },
+  teaching: { label: "教学网", icon: "import" },
+  public: { label: "公开活动", icon: "megaphone" },
+  settings: { label: "设置", icon: "settings" },
+};
+function activeNav() {
+  if (ui.page === "settings") return "settings";
+  if (ui.page === "import") return ui.importSource === "public" ? "public" : "teaching";
+  if (ui.scope === "all") return ui.view === "calendar" ? "calendar" : "all";
+  return ui.scope;
+}
+function taskCounts() {
+  return {
     all: filterTasks(state.tasks, { scope: "all", today }).length,
     near: filterTasks(state.tasks, { scope: "near", today }).length,
     done: filterTasks(state.tasks, { scope: "done", today }).length,
     notices: filterTasks(state.tasks, { scope: "notices", today }).length,
   };
-  return `<aside id="sidebar" class="sidebar" aria-label="主导航" ${mobile && !ui.mobileMenu ? "inert" : ""}><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${expanded}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary import-entry" data-page="import" aria-label="导入内容" data-sidebar-label="导入内容">${icon("plus")}<span>导入内容</span></button><nav class="task-nav"><span class="nav-label">任务</span>${[
-    ["all", "全部任务", "tasks"],
-    ["notices", "通知", "info"],
-    ["near", "临近截止", "clock"],
-    ["done", "已完成", "check"],
-  ]
-    .map(
-      ([scope, label, name]) =>
-        `<button type="button" class="nav-item ${ui.page === "tasks" && ui.scope === scope ? "active" : ""}" data-scope="${scope}" aria-label="${label}" data-sidebar-label="${label}" ${ui.page === "tasks" && ui.scope === scope ? 'aria-current="page"' : ""}>${icon(name)}<span class="nav-text">${label}</span><span class="nav-count">${loading ? '…' : counts[scope]}</span></button>`,
-    )
-    .join(
-      "",
-    )}</nav><div class="sidebar-mascots" aria-hidden="true"><img src="${esc(mascotPeek)}" width="156" height="84" alt="" decoding="async" loading="lazy"></div><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}<button type="button" class="account-entry" data-account-action="open" aria-label="账号与数据" data-sidebar-label="账号与数据"><span class="avatar">${avatarContent(session.user, esc)}</span><span class="account-name">${esc(session.user?.name || "登录账号")}<small id="save-status">${demo ? "示例数据" : saveLabel()}</small>${!demo && session.user && !session.user.emailVerified ? '<small class="account-verification-hint">邮箱待验证</small>' : ""}</span>${icon("chevron")}</button></div></aside>`;
 }
+function navItem(key, count) {
+  const { label, icon: name } = navTargets[key], active = activeNav() === key;
+  return `<button type="button" class="nav-item${active ? " active" : ""}" data-nav="${key}" aria-label="${label}" data-sidebar-label="${label}"${active ? ' aria-current="page"' : ""}>${icon(name)}<span class="nav-text">${label}</span>${count == null ? "" : `<span class="nav-count">${loading ? "…" : count}</span>`}</button>`;
+}
+function toolItem(attributes, label, name, count) {
+  return `<button type="button" class="nav-item" ${attributes} aria-label="${label}" data-sidebar-label="${label}">${icon(name)}<span class="nav-text">${label}</span>${count == null ? "" : `<span class="nav-count">${loading ? "…" : count}</span>`}</button>`;
+}
+function accountEntry() {
+  const label = session.user ? "账号与设置" : "登录账号";
+  const active = ui.page === "settings";
+  return `<button type="button" class="account-entry${active ? " active" : ""}" ${session.user ? 'data-nav="settings"' : 'data-account-action="open"'} aria-label="${label}" data-sidebar-label="${label}"${active ? ' aria-current="page"' : ""}><span class="avatar">${avatarContent(session.user, esc)}</span><span class="account-name">${esc(session.user?.name || "登录账号")}<small id="save-status">${demo ? "示例数据" : saveLabel()}</small>${!demo && session.user && !session.user.emailVerified ? '<small class="account-verification-hint">邮箱待验证</small>' : ""}</span>${icon("chevron")}</button>`;
+}
+function sidebar() {
+  const toggleLabel = ui.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+  const counts = taskCounts();
+  return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务" data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group" role="group" aria-labelledby="nav-label-tasks"><span class="nav-label" id="nav-label-tasks">任务</span>${navItem("all", counts.all)}${navItem("calendar")}${navItem("near", counts.near)}${navItem("notices", counts.notices)}${navItem("done", counts.done)}${toolItem('data-action="open-trash"', "回收站", "trash", state.trash.length)}</div><div class="nav-group" role="group" aria-labelledby="nav-label-sources"><span class="nav-label" id="nav-label-sources">导入来源</span>${navItem("teaching")}${navItem("public")}</div><div class="nav-group" role="group" aria-labelledby="nav-label-tools"><span class="nav-label" id="nav-label-tools">工具</span>${toolItem('data-action="open-focus" aria-haspopup="dialog"', "专注计时", "timer")}${toolItem('data-action="open-reminders" aria-haspopup="dialog"', "作业提醒", "bell")}</div></nav><div class="sidebar-mascots" aria-hidden="true"><img src="${esc(mascotPeek)}" width="156" height="84" alt="" decoding="async" loading="lazy"></div><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
+}
+function tabBar() {
+  const active = activeNav();
+  const tasksActive = ui.page === "tasks" && active !== "calendar";
+  const tab = (key, label, markup, isActive) => `<button type="button" class="tab-item${isActive ? " active" : ""}" data-nav="${key}"${isActive ? ' aria-current="page"' : ""}>${markup}<span>${label}</span></button>`;
+  return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), tasksActive)}${tab("calendar", "日历", icon("calendar"), active === "calendar")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务">${icon("plus")}</button>${tab(ui.importSource === "public" ? "public" : "teaching", "导入", icon("import"), ui.page === "import")}${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), ui.page === "settings")}</nav>`;
+}
+function scopeChips() {
+  const counts = taskCounts(), active = activeNav();
+  const chips = [["all", "全部"], ["near", "临近截止"], ["notices", "通知"], ["done", "已完成"]]
+    .map(([key, label]) => `<button type="button" class="scope-chip" data-nav="${key}" aria-pressed="${active === key}">${label}<span>${loading ? "…" : counts[key]}</span></button>`).join("");
+  return `<div class="scope-chips" role="group" aria-label="任务范围">${chips}<button type="button" class="scope-chip" data-action="open-trash" aria-haspopup="dialog">回收站<span>${state.trash.length}</span></button></div>`;
+}
+const mobileLayout = () => matchMedia("(max-width: 700px)").matches;
 function hideSidebarTooltip() {
   clearTimeout(sidebarTooltipTimer);
   sidebarTooltipTarget?.removeAttribute("aria-describedby");
@@ -418,7 +450,7 @@ function hideSidebarTooltip() {
   sidebarTooltip.hidden = true;
 }
 function hasSidebarTooltip(button) {
-  return button?.isConnected && !matchMedia("(max-width: 700px)").matches &&
+  return button?.isConnected && !mobileLayout() &&
     (ui.sidebarCollapsed || button.id === "sidebar-toggle") &&
     !dialog.open && !drawer.open;
 }
@@ -435,35 +467,28 @@ function showSidebarTooltip(button) {
 }
 function updateSidebarState() {
   hideSidebarTooltip();
-  const mobile = matchMedia("(max-width: 700px)").matches;
-  const expanded = mobile ? ui.mobileMenu : !ui.sidebarCollapsed;
-  const toggleLabel = mobile ? "关闭侧栏" : expanded ? "收起侧栏" : "展开侧栏";
-  const workspace = document.querySelector(".workspace");
-  workspace.classList.toggle("sidebar-collapsed", ui.sidebarCollapsed);
-  workspace.classList.toggle("menu-open", ui.mobileMenu);
-  document.querySelector("#sidebar").inert = mobile && !ui.mobileMenu;
-  document.querySelector("#main").inert = mobile && ui.mobileMenu;
+  const toggleLabel = ui.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+  document.querySelector(".workspace").classList.toggle("sidebar-collapsed", ui.sidebarCollapsed);
   const toggle = document.querySelector("#sidebar-toggle");
-  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.setAttribute("aria-expanded", String(!ui.sidebarCollapsed));
   toggle.setAttribute("aria-label", toggleLabel);
   toggle.dataset.sidebarLabel = toggleLabel;
-  document.querySelector("#sidebar-show").setAttribute("aria-expanded", String(ui.mobileMenu));
   if (environment) {
     const accountEntry = document.querySelector(".account-entry");
-    if (!mobile && ui.sidebarCollapsed) accountEntry.removeAttribute("title");
+    if (ui.sidebarCollapsed) accountEntry.removeAttribute("title");
     else accountEntry.title = environment.detail;
   }
 }
 function saveLabel() {
   if (loading) return "连接中…";
-  if (!session.user) return loadError ? "连接失败" : "管理账号";
+  if (!session.user) return loadError ? "连接失败" : "未登录";
   return (
     { saving: "正在保存…", error: "保存失败", saved: "已保存" }[session.sync] ||
     "已保存"
   );
 }
 function bulkToggle(active, trash = false) {
-  return `<button type="button" class="btn bulk-toggle ${active ? 'selected' : 'quiet'}" data-bulk-action="${active ? 'exit' : 'enter'}"${trash ? ' data-bulk-context="trash"' : ''} ${bulkRunning ? 'disabled' : ''}>${active ? '退出批量操作' : '批量操作'}</button>`;
+  return `<button type="button" class="btn bulk-toggle${active ? ' selected' : ''}" data-bulk-action="${active ? 'exit' : 'enter'}"${trash ? ' data-bulk-context="trash"' : ''} ${bulkRunning ? 'disabled' : ''}>${icon(active ? 'close' : 'check')}${active ? '退出批量操作' : '批量操作'}</button>`;
 }
 function toolbar() {
   const mixed = ui.scope === "near" || ui.scope === "done";
@@ -500,22 +525,48 @@ function monthLabel() {
   return `${d.getFullYear()}年 ${d.getMonth() + 1}月`;
 }
 function calendarTools() {
-  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options"><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
+  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options"><button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
+}
+const hasFilters = () => Boolean(ui.query || ui.course || ui.source || ui.dateFrom || ui.dateTo);
+const isFirstRun = () => !demo && !state.tasks.length && !state.trash.length;
+function listEmptyState() {
+  const noun = ui.scope === "notices" ? "通知" : ui.scope === "all" ? "任务" : "任务或通知";
+  if (hasFilters())
+    return `<div class="empty-panel" role="status"><p class="empty-title">没有符合条件的${noun}</p><p class="empty-copy">换个关键词，或清除筛选条件后再看看。</p><button type="button" class="btn" data-action="filter-reset">清除筛选</button></div>`;
+  const [title, copy] = {
+    all: ["没有待完成的任务", "完成的任务可以在「已完成」中查看。"],
+    near: ["未来 7 天没有要截止的任务", "临近截止的任务和通知会集中显示在这里。"],
+    notices: ["暂时没有通知", "教学网同步或你添加的通知会出现在这里。"],
+    done: ["还没有已完成的任务", "勾选完成的任务会保留在这里，可以随时恢复。"],
+  }[ui.scope] || ["没有任务", ""];
+  return `<div class="empty-panel" role="status"><p class="empty-title">${title}</p><p class="empty-copy">${copy}</p></div>`;
+}
+function onboardingPanel() {
+  return `<section class="onboarding" aria-labelledby="onboarding-title"><img class="onboarding-mascot" src="${esc(mascotPeek)}" width="156" height="84" alt="" aria-hidden="true" decoding="async"><h2 id="onboarding-title">从这里开始</h2><p class="onboarding-copy">任务会按截止时间集中显示在这里。选一种方式添加第一批任务：</p><div class="onboarding-actions"><button type="button" class="onboarding-card" data-nav="teaching">${icon("import")}<strong>连接教学网</strong><span>自动获取课程作业与通知，可设置定时同步</span></button><button type="button" class="onboarding-card" data-action="task-new">${icon("plus")}<strong>添加任务</strong><span>手动输入，或粘贴通知、拖入文件自动识别</span></button><button type="button" class="onboarding-card" data-timetable-open>${icon("grid")}<strong>导入课表</strong><span>上传教务系统导出的 XLS，在日历中显示课程</span></button></div></section>`;
+}
+function welcomePage() {
+  const features = [
+    ["import", "教学网同步", "连接账号后自动整理课程作业与通知"],
+    ["plus", "粘贴即识别", "粘贴通知或拖入文件，自动提取任务和截止时间"],
+    ["bell", "日历与提醒", "在日历中安排，截止前通过系统通知提醒"],
+  ].map(([name, title, copy]) => `<li>${icon(name)}<div><strong>${title}</strong><span>${copy}</span></div></li>`).join("");
+  return `<section class="welcome" aria-labelledby="page-title"><img class="welcome-mascot" src="${esc(mascotPeek)}" width="156" height="84" alt="" aria-hidden="true" decoding="async"><h1 id="page-title" tabindex="-1">把截止日期交给牛马管理器</h1><p class="welcome-copy">自动收集教学网作业与通知，所有截止日期汇总在清单和日历里，快到期时提醒你。</p><div class="welcome-actions"><button type="button" class="btn primary" data-account-action="open">登录</button><button type="button" class="btn" data-account-action="register">注册账号</button><a class="btn quiet" href="/?demo=1">先看示例 ↗</a></div><ul class="welcome-features">${features}</ul></section>`;
 }
 function taskResults() {
   const now = new Date();
   if (taskView() === "list") {
+    if (ui.scope === "all" && isFirstRun()) return onboardingPanel();
     const tasks = filtered();
     scheduleDeadlineRefresh(tasks, now);
     const recent = recentTaskId && !tasks.some(task => task.id === recentTaskId)
       ? state.tasks.find(task => task.id === recentTaskId && task.status !== "done" && !task.recycleBin) : null;
     const outsideView = recent ? `<section class="quick-outside-result"><h3>刚添加 · 当前列表之外</h3>${renderTaskRow(recent, { escapeHtml: esc, icon, today, now })}</section>` : "";
-    return `${outsideView}${renderTaskList(tasks, { escapeHtml: esc, icon, today, now, bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: taskBusy }, emptyLabel: ui.scope === "notices" ? "没有符合条件的通知" : ui.scope === "all" ? "没有符合条件的任务" : "没有符合条件的任务或通知" })}`;
+    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: taskBusy } }) : listEmptyState()}`;
   }
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
   scheduleDeadlineRefresh(activityTasks, now);
-  return `<div class="timetable-toolbar"><button type="button" class="btn" data-timetable-open>导入课表</button></div>${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
+  return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
 }
 function bulkControls(trash = false) {
   const visible = (trash ? state.trash : filtered()).filter(isBulkSelectable);
@@ -539,7 +590,6 @@ function repaintBulkControls() {
 function workspaceHeading(options) {
   return renderPageHeading({
     ...options,
-    navigation: `<button type="button" id="sidebar-show" class="icon-button" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${ui.mobileMenu}" aria-label="展开侧栏">${icon("sidebar")}</button>`,
     metadata: `<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
     escapeHtml: esc,
   });
@@ -562,23 +612,13 @@ function recoveredDraftsMarkup() {
   }).join("");
 }
 function tasksPage() {
+  if (!demo && !session.user) return welcomePage();
   const view = taskView();
-  const viewSwitch = ui.scope === "all"
-    ? `<div class="segmented task-view-switch" role="group" aria-label="任务视图"><button type="button" data-view="list" aria-pressed="${view === "list"}">${icon("tasks")}<span>清单</span></button><button type="button" data-view="calendar" aria-pressed="${view === "calendar"}">${icon("calendar")}<span>日历</span></button></div>`
-    : "";
-  const label =
-    { all: "全部任务", near: "临近截止", done: "已完成", notices: "通知" }[
-      ui.scope
-    ] || "全部任务";
-  const heading = workspaceHeading({
-    title: label,
-    count: headingCount(),
-    countId: "result-count",
-    controls: viewSwitch,
-    actions: ui.scope === "notices" ? "" : `${!demo && session.user ? `<button type="button" class="btn reminders-entry" data-account-action="system-push" aria-haspopup="dialog">${icon("bell")}作业提醒</button>` : ""}<button type="button" class="btn add-task" data-action="task-new" aria-label="添加任务">${icon("plus")}<span>添加任务</span></button>`,
-    escapeHtml: esc,
-  });
-  return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${view === "list" ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls() : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults()}</div>${state.trash.length ? `<footer class="task-page-footer"><button type="button" class="btn quiet" data-action="open-trash">${icon("trash")}回收站 <span>${state.trash.length}</span></button></footer>` : ""}<datalist id="course-options">${courses()
+  const label = view === "calendar" ? "日历"
+    : { all: "全部任务", near: "临近截止", done: "已完成", notices: "通知" }[ui.scope] || "全部任务";
+  const heading = workspaceHeading({ title: label, count: headingCount(), countId: "result-count" });
+  const firstRun = view === "list" && ui.scope === "all" && isFirstRun();
+  return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${view === "list" ? scopeChips() : ""}${view === "list" && !firstRun ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls() : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults()}</div><datalist id="course-options">${courses()
     .map((c) => `<option value="${esc(c)}">`)
     .join("")}</datalist></section>`;
 }
@@ -598,9 +638,7 @@ function focusToken(el) {
       "taskOpen",
       "taskComplete",
       "noticeRead",
-      "scope",
-      "page",
-      "view",
+      "nav",
       "calendarDay",
       "agendaDay",
       "calendarMode",
@@ -675,7 +713,11 @@ function render() {
     start = focus?.selectionStart,
     end = focus?.selectionEnd;
   const epoch = accountVersion();
-  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""} ${ui.mobileMenu ? "menu-open" : ""}">${sidebar()}<button type="button" class="sidebar-scrim" data-action="sidebar-toggle" aria-label="关闭侧栏" tabindex="-1"></button><main id="main" ${ui.mobileMenu ? "inert" : ""}><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${loading ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>` : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>` : tasksPage()}</div>${demo ? "" : `<button type="button" id="focus-launcher" class="focus-launcher" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog">${icon("clock")}<span aria-hidden="true">专注计时</span></button>`}</main></div>`, { reset: renderedAccount !== epoch });
+  const page = loading ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>`
+    : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>`
+    : ui.page === "settings" ? settingsPage()
+    : tasksPage();
+  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""}">${sidebar()}<main id="main"><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${page}</div></main>${tabBar()}</div>`, { reset: renderedAccount !== epoch });
   renderedAccount = epoch;
   if (!focusId) restoreFocus(token);
   if (focusId) {
@@ -689,7 +731,7 @@ function render() {
     }
   }
   syncTaskControls();
-  if (environment && ui.page === "tasks" && (!ui.sidebarCollapsed || matchMedia("(max-width: 700px)").matches))
+  if (environment && !ui.sidebarCollapsed)
     document.querySelector(".account-entry").title = environment.detail;
   pruneErrorFeedback();
 }
@@ -709,15 +751,32 @@ function renderResults() {
 }
 function navigatePage(page, scope = ui.scope) {
   clearBulkSelection(true);
-  const fromMobileMenu = ui.mobileMenu;
   recentTaskId = "";
   ui.page = page;
   ui.scope = scope;
-  ui.mobileMenu = false;
   syncNavigation();
   render();
   window.scrollTo(0, 0);
-  if (fromMobileMenu) document.getElementById("page-title")?.focus({ preventScroll: true });
+}
+function navigateTo(key) {
+  if (key === "calendar" || key === "all") {
+    ui.view = key === "calendar" ? "calendar" : "list";
+    remember();
+    navigatePage("tasks", "all");
+  } else if (["near", "notices", "done"].includes(key)) navigatePage("tasks", key);
+  else if (key === "teaching" || key === "public") {
+    if (ui.page === "import" && ui.importSource !== key) imports.switchSource?.(key);
+    ui.importSource = key;
+    navigatePage("import");
+    void imports.load?.();
+  } else if (key === "settings") navigatePage("settings");
+}
+function settingsPage() {
+  return renderSettingsPage({
+    heading: workspaceHeading, escapeHtml: esc, icon, mascot: mascotPeek, demo, user: session.user,
+    profile: () => account.profile(), tools: () => host.accountTools?.render(account.isBusy()) || "",
+    feedback: () => host.feedbackBox(), signingOut: account.isBusy(),
+  });
 }
 function requireAccount() {
   if (demo || session.user) return true;
@@ -1163,15 +1222,11 @@ function calendarStep(direction) {
 const actions = {
   "error-dismiss": clearUndo,
   "sidebar-toggle": () => {
-    const mobile = matchMedia("(max-width: 700px)").matches;
-    if (mobile)
-      ui.mobileMenu = !ui.mobileMenu;
-    else {
-      ui.sidebarCollapsed = !ui.sidebarCollapsed;
-      remember();
-    }
+    if (mobileLayout()) return;
+    ui.sidebarCollapsed = !ui.sidebarCollapsed;
+    remember();
     updateSidebarState();
-    document.querySelector(mobile && !ui.mobileMenu ? "#sidebar-show" : "#sidebar-toggle").focus({ preventScroll: true });
+    document.querySelector("#sidebar-toggle").focus({ preventScroll: true });
   },
   "drawer-close": closeDrawer,
   "open-change-target": () => {
@@ -1220,9 +1275,12 @@ const actions = {
   "dialog-close": closeDialog,
   "open-focus": () => {
     if (loading || session.changing || !requireAccount()) return;
-    document.querySelector("#focus-launcher").focus({ preventScroll: true });
     openDialog(`<header class="dialog-header"><h2 id="dialog-heading">专注计时</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭专注计时">${icon("close")}</button></header><div id="focus-timer"></div>`);
     return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask);
+  },
+  "open-reminders": () => {
+    if (loading || session.changing || !requireAccount()) return;
+    return account.click({ dataset: { accountAction: "system-push" } });
   },
   "open-study-availability": () => {
     if (!session.user || session.changing) return;
@@ -1332,8 +1390,14 @@ document.addEventListener("click", async (e) => {
     if (button.dataset.bulkAction) {
       await handleBulkAction(button);
     } else if (button.dataset.action === "task-new") {
+      if (!requireAccount()) return;
+      if (ui.page !== "tasks") navigatePage("tasks");
       const selected = button.dataset.quickDate || (taskView() === "calendar" && ui.pane === "day" ? ui.selectedDate : "");
       openTask(null, true, selected);
+      return;
+    }
+    if (button.dataset.nav) {
+      navigateTo(button.dataset.nav);
       return;
     }
     if (button.dataset.action && actions[button.dataset.action]) {
@@ -1354,25 +1418,6 @@ document.addEventListener("click", async (e) => {
     }
     if (button.dataset.restoreTask) {
       await restoreTask(button.dataset.restoreTask);
-      return;
-    }
-    if (button.dataset.scope) {
-      navigatePage("tasks", button.dataset.scope);
-      return;
-    }
-    if (button.dataset.page) {
-      navigatePage(button.dataset.page);
-      if (ui.page === "import") void imports.load?.();
-      return;
-    }
-    if (button.dataset.view) {
-      if (ui.scope !== "all") return;
-      recentTaskId = "";
-      clearBulkSelection(true);
-      ui.view = button.dataset.view;
-      remember();
-      syncNavigation();
-      render();
       return;
     }
     if (button.dataset.calendarMode) {
@@ -1567,31 +1612,11 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") hideSidebarTooltip();
   const modalOpen = dialog.open || drawer.open;
-  if (e.key === "Escape" && ui.filterOpen && !modalOpen && !ui.mobileMenu) {
+  if (e.key === "Escape" && ui.filterOpen && !modalOpen) {
     ui.filterOpen = false;
     render();
     document.querySelector('[data-action="filter-toggle"]')?.focus({ preventScroll: true });
     return;
-  }
-  if (e.key === "Tab" && ui.mobileMenu && !modalOpen) {
-    const focusable = [
-      ...document.querySelectorAll(".sidebar a,.sidebar button"),
-    ].filter((el) => !el.disabled && el.getClientRects().length);
-    const first = focusable[0],
-      last = focusable.at(-1);
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  }
-  if (e.key === "Escape" && ui.mobileMenu && !modalOpen) {
-    e.preventDefault();
-    ui.mobileMenu = false;
-    updateSidebarState();
-    document.querySelector("#sidebar-show").focus({ preventScroll: true });
   }
   if (
     (e.metaKey || e.ctrlKey) &&
@@ -1668,7 +1693,6 @@ window.addEventListener("popstate", () => {
   recentTaskId = "";
   clearBulkSelection(true);
   Object.assign(ui, readNavigation(new URLSearchParams(location.search), { today: todayKey(), preferences }));
-  ui.mobileMenu = false;
   imports.cancelRecoveryNavigation();
   imports.dismissRecoveryHighlight();
   closeDialog();
@@ -1708,8 +1732,7 @@ window.addEventListener('niuma:bulk-saved', event => {
   if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
 });
 matchMedia("(max-width: 700px)").addEventListener("change", () => {
-  ui.mobileMenu = false;
-  render();
+  hideSidebarTooltip();
 });
 document.addEventListener("visibilitychange", () => {
   syncToday();

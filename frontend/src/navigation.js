@@ -1,7 +1,7 @@
 import { shiftDay, todayKey } from "./task-model.js";
 
 const choices = {
-  page: ["tasks", "import"],
+  page: ["tasks", "import", "settings"],
   scope: ["all", "notices", "near", "done"],
   view: ["list", "calendar"],
   mode: ["month", "week"],

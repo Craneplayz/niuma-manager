@@ -1,10 +1,10 @@
 #task-drawer.is-quick-entry {
-  inset: clamp(60px, 9dvh, 86px) max(24px, calc((100vw - var(--page-max-width)) / 2 + 24px)) auto auto;
-  width: min(570px, calc(100vw - 48px));
+  inset: clamp(64px, 14dvh, 140px) 0 auto;
+  width: min(600px, calc(100vw - 48px));
   height: auto;
   max-height: calc(100dvh - 112px);
   padding: 16px;
-  margin: 0;
+  margin: 0 auto;
   border-radius: var(--radius-panel);
   background: #fff;
   box-shadow: 0 14px 54px #32251d29;
