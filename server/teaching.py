@@ -388,8 +388,8 @@ def run(db, uid, body, retry, ApiError, *, guard=None, diagnostic_attempt=None):
                 teaching_identity.supersede_unhandled(db,uid,request['request_id'],captured['records'][0]['record']['snapshot_id'])
             cards = [] if unchanged else teaching_identity.protect_source_changes(db,uid,request['request_id'],result_view(request,result)['tasks'])
             for card in cards:
-                db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',
-                    (secrets.token_hex(16),uid,request['request_id'],json.dumps(card)))
+                db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,feedback_receipt) VALUES(?,?,?,?,?)',
+                    (secrets.token_hex(16),uid,request['request_id'],json.dumps(card),exposure))
             submission.bind_recognition(db,uid,captured,result,teaching_assets.identity(attachments.get('files',[])))
             for saved in db.execute("SELECT id,candidate FROM recognition_candidates WHERE user_id=? AND request_id=? AND state='pending'",
                                     (uid,request['request_id'])).fetchall():

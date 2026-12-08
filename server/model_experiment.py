@@ -1,6 +1,7 @@
 """Opt-in account-level model comparison. Persist metadata, never task content."""
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -18,6 +19,7 @@ MODULES = {'text', 'teaching', 'decomposition', 'estimation'}
 B_MODELS = {'google/gemini-3.1-flash-lite'}
 ENDPOINTS = {'https://api.qnaigc.com/v1', 'https://api.modelink.ai/v1'}
 RETENTION = 30 * 86400
+BASELINE_FEEDBACK = "baseline-feedback"
 GENERATED = ('success', 'no_tasks', 'partial_success', 'ready_to_plan', 'no_split', 'needs_clarification')
 
 
@@ -32,10 +34,16 @@ def assignment(uid):
     name = os.environ.get('NIUMA_EXPERIMENT_ID', '')
     model = os.environ.get('NIUMA_EXPERIMENT_B_MODEL', '')
     endpoint = os.environ.get('NIUMA_EXPERIMENT_B_ENDPOINT', '')
+    dedicated_key = bool(os.environ.get('NIUMA_EXPERIMENT_B_KEY', '').strip())
+    same_endpoint = (os.environ.get('NIUMA_EXPERIMENT_USE_BASE_CREDENTIAL') == '1'
+                     and os.environ.get('DDL_PROVIDER') == 'qiniu'
+                     and endpoint == os.environ.get('DDL_ENDPOINT'))
+    enrolled = (os.environ.get('NIUMA_EXPERIMENT_ALL_ACCOUNTS') == '1'
+                or uid in os.environ.get('NIUMA_EXPERIMENT_ACCOUNTS', '').split())
     if (not re.fullmatch(r'[A-Za-z0-9_-]{1,48}', name)
+            or name == BASELINE_FEEDBACK
             or model not in B_MODELS or endpoint not in ENDPOINTS
-            or not os.environ.get('NIUMA_EXPERIMENT_B_KEY', '').strip()
-            or uid not in os.environ.get('NIUMA_EXPERIMENT_ACCOUNTS', '').split()):
+            or not (dedicated_key or same_endpoint) or not enrolled):
         return None
     validate_endpoint(endpoint)
     validate_provider_endpoint('qiniu', endpoint)
@@ -45,11 +53,29 @@ def assignment(uid):
                     alternative=dict(model=model, endpoint=endpoint))
 
 
+def feedback_assignment(uid):
+    entry = assignment(uid)
+    if entry or os.environ.get('NIUMA_ENABLE_MODEL_FEEDBACK') != '1':
+        return entry
+    identity = actor(uid, BASELINE_FEEDBACK)
+    if identity:
+        return dict(experiment=BASELINE_FEEDBACK, actor=identity, arm='baseline')
+
+
 def options(base):
     run = _current.get()
     if not run or base['provider'] != 'qiniu' or not base['key'].strip():
         return base
-    selected = dict(base, **run['alternative'], key=os.environ['NIUMA_EXPERIMENT_B_KEY']) if run['arm'] == 'B' else base
+    selected = base
+    if run['arm'] == 'B':
+        alternative = run['alternative']
+        key = os.environ.get('NIUMA_EXPERIMENT_B_KEY', '').strip()
+        if not key:
+            # The baseline credential may only go to the exact baseline URL.
+            if alternative['endpoint'] != base['endpoint']:
+                return base
+            key = base['key']
+        selected = dict(base, **alternative, key=key)
     run['model'] = selected['model']
     return selected
 
@@ -113,10 +139,12 @@ def persist(path, entry, status, started):
 
 
 def run(db, uid, module, function, *args, **kwargs):
-    entry = assignment(uid)
+    entry = feedback_assignment(uid)
     path = path_for(db) if entry and module in MODULES else None
     if not path:
         return function(*args, **kwargs), None
+    if entry['arm'] in ('A', 'B') and os.environ.get('NIUMA_EXPERIMENT_RANDOMIZE_RESULTS') == '1':
+        entry['arm'] = ('A', 'B')[secrets.randbelow(2)]
     entry.update(id=secrets.token_hex(16), module=module)
     token = _current.set(entry)
     started = time.monotonic()
@@ -148,11 +176,37 @@ def _accept(path, receipt, status):
         logging.getLogger(__name__).warning('model_experiment_accept_failed')
 
 
+def rateable_result(db, uid, receipt, cutoff):
+    row = db.execute('''SELECT id,module,status,at,score,ordinal,experiment,actor FROM model_exposures
+        WHERE id=? AND at>=? AND ordinal IS NOT NULL''', (receipt,cutoff)).fetchone()
+    if row:
+        owner = actor(uid,row['experiment'])
+        if owner and hmac.compare_digest(owner,row['actor']):
+            return {key: row[key] for key in ('id','module','status','at','score','ordinal')}
+
+
+def recognition_prompt(db, business_db, uid, experiment, identity, cutoff):
+    for result in db.execute('''SELECT id,module,status,at,ordinal FROM model_exposures
+        WHERE experiment=? AND actor=? AND at>=? AND ordinal IS NOT NULL
+        AND module IN ('text','teaching') AND ordinal%2=0 AND prompted=0 AND score IS NULL ORDER BY ordinal''',
+        (experiment,identity,cutoff)):
+        if result['status'] == 'no_tasks':
+            return dict(result, preview=[])
+        candidates = business_db.execute('''SELECT candidate,state,resolution FROM recognition_candidates
+            WHERE user_id=? AND feedback_receipt=? ORDER BY rowid''', (uid,result['id'])).fetchall()
+        if candidates and all(row['state']=='applied' and json.loads(row['resolution'] or '{}').get('auto_apply') is True
+                              for row in candidates):
+            return dict(result, preview=[
+                {key: card.get(key) for key in ('title','description','deadline','course_or_project','content_type')}
+                for card in (json.loads(row['candidate']) for row in candidates)
+            ])
+
+
 def route(handler, business_db, uid, path, body, error):
     if path not in ('/api/usage/model-experiment', '/api/usage/model-experiment/prompt', '/api/admin/model-experiment'):
         return False
-    name = os.environ.get('NIUMA_EXPERIMENT_ID', '')
-    identity = actor(uid, name)
+    entry = feedback_assignment(uid) or {}
+    name, identity = entry.get('experiment'), entry.get('actor')
     cutoff = time.time()-RETENTION
     with operations.connection(path_for(business_db)) as db:
         initialize(db)
@@ -170,32 +224,40 @@ def route(handler, business_db, uid, path, body, error):
             return handler.reply(200, {'rows':[dict(row) for row in rows]}) or True
         if path == '/api/usage/model-experiment' and handler.command == 'GET':
             from urllib.parse import parse_qs, urlsplit
-            before = parse_qs(urlsplit(handler.path).query).get('before', [''])[0]
+            query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+            if 'candidate' in query:
+                candidates = query['candidate']
+                if len(candidates) != 1 or not re.fullmatch(r'[0-9a-f]{32}',candidates[0]):
+                    raise error(400, '识别结果编号无效')
+                candidate = candidates[0]
+                link = business_db.execute('SELECT feedback_receipt FROM recognition_candidates WHERE id=? AND user_id=?',
+                                           (candidate,uid)).fetchone()
+                result = rateable_result(db,uid,link[0],cutoff) if link and link[0] else None
+                return handler.reply(200, {'result':result}) or True
+            before = query.get('before', [''])[0]
             if before and (not before.isascii() or not before.isdecimal() or len(before)>12):
                 raise error(400, '反馈分页编号无效')
             rows = db.execute('''SELECT id,module,status,at,score,ordinal FROM model_exposures
                 WHERE experiment=? AND actor=? AND at>=? AND ordinal<?
                 ORDER BY ordinal DESC LIMIT 21''', (name,identity,cutoff,int(before) if before else 10**12)).fetchall()
-            prompt = db.execute('''SELECT 1 FROM model_exposures WHERE experiment=? AND actor=? AND at>=?
-                AND ordinal%2=0 AND prompted=0 AND score IS NULL LIMIT 1''', (name,identity,cutoff)).fetchone()
+            prompt = recognition_prompt(db,business_db,uid,name,identity,cutoff)
             return handler.reply(200, {'results':[dict(row) for row in rows[:20]],'next':rows[19]['ordinal'] if len(rows)>20 else None,'promptDue':bool(prompt)}) or True
         if path == '/api/usage/model-experiment/prompt' and handler.command == 'POST':
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('''SELECT id,module,status,at,ordinal FROM model_exposures WHERE experiment=? AND actor=? AND at>=?
-                AND ordinal%2=0 AND prompted=0 AND score IS NULL ORDER BY ordinal LIMIT 1''', (name,identity,cutoff)).fetchone()
+            row = recognition_prompt(db,business_db,uid,name,identity,cutoff)
             if row:
                 db.execute('UPDATE model_exposures SET prompted=1 WHERE id=?', (row['id'],))
             db.commit()
-            return handler.reply(200, {'result':dict(row) if row else None}) or True
+            return handler.reply(200, {'result':row}) or True
         if path == '/api/usage/model-experiment' and handler.command == 'POST':
             receipt, score = body.get('id'), body.get('score')
             if (set(body) != {'id', 'score'} or not isinstance(receipt, str)
                     or not re.fullmatch(r'[0-9a-f]{32}',receipt) or type(score) is not int or not 1<=score<=5):
                 raise error(400, '请选择 1–5 分')
-            saved = db.execute('''UPDATE model_exposures SET score=?
-                WHERE id=? AND experiment=? AND actor=? AND at>=? AND ordinal IS NOT NULL''', (score,receipt,name,identity,cutoff))
-            if saved.rowcount != 1:
+            db.execute('BEGIN IMMEDIATE')
+            if not rateable_result(db,uid,receipt,cutoff):
                 raise error(404, '未找到这次模型结果')
+            db.execute('UPDATE model_exposures SET score=? WHERE id=?', (score,receipt))
             db.commit()
             return handler.reply(200, {'saved':True}) or True
     raise error(405, '此操作不支持当前请求方式')

@@ -121,6 +121,9 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS recognition_import_records(user_id TEXT NOT NULL,request_id TEXT NOT NULL,import_id TEXT NOT NULL,created_at TEXT NOT NULL,source TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_record_policies(user_id TEXT NOT NULL,request_id TEXT NOT NULL,input_id TEXT NOT NULL,policy TEXT,PRIMARY KEY(user_id,request_id,input_id));
     ''')
+    if not db.execute("SELECT 1 FROM pragma_table_info('recognition_candidates') WHERE name='feedback_receipt'").fetchone():
+        db.execute('ALTER TABLE recognition_candidates ADD COLUMN feedback_receipt TEXT')
+    db.execute('CREATE INDEX IF NOT EXISTS recognition_feedback_receipt ON recognition_candidates(user_id,feedback_receipt) WHERE feedback_receipt IS NOT NULL')
     if not db.execute("SELECT 1 FROM pragma_table_info('recognition_batches') WHERE name='attempt_id'").fetchone():
         db.execute('ALTER TABLE recognition_batches ADD COLUMN attempt_id TEXT')
 
@@ -283,7 +286,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             if previous is not None and json.loads(row['result'])==previous:
                 model_experiment.accept(db,exposure,result['status'])
                 db.execute('UPDATE recognition_batches SET result=?,attempt_id=? WHERE user_id=? AND request_id=?',(json.dumps(result),attempt_id,uid,request['request_id']))
-                for c in new_tasks: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c)))
+                for c in new_tasks: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,feedback_receipt) VALUES(?,?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c),exposure))
                 for record in extraction_request['records']:
                     db.execute('INSERT INTO recognition_record_policies VALUES(?,?,?,?) ON CONFLICT(user_id,request_id,input_id) DO UPDATE SET policy=excluded.policy',
                         (uid,request['request_id'],record['input_id'],json.dumps(policy) if policy is not None else None))
@@ -291,7 +294,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             model_experiment.accept(db,exposure,result['status'])
             db.execute('INSERT OR IGNORE INTO recognition_import_records VALUES(?,?,?,?,?,0)',(uid,request['request_id'],request['request_id'],datetime.now(timezone.utc).isoformat(),''))
             db.execute('INSERT INTO recognition_batches VALUES(?,?,?,?,?,?,?)',(uid,request['request_id'],fingerprint,json.dumps(request),json.dumps(result),int(demo),attempt_id))
-            for c in result['tasks']: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c)))
+            for c in result['tasks']: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,feedback_receipt) VALUES(?,?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c),exposure))
             for record in request['records']:
                 db.execute('INSERT INTO recognition_record_policies VALUES(?,?,?,?)',
                     (uid,request['request_id'],record['input_id'],json.dumps(policy) if policy is not None else None))

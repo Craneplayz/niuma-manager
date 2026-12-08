@@ -17,3 +17,13 @@
 .eval-controls{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}.eval-controls label{display:flex;flex-direction:column;gap:6px}.eval-controls select{max-width:300px;padding:8px;border:1px solid #ddd;border-radius:8px;background:#fff}.eval-cell{display:block;padding:8px;border-radius:6px;background:rgba(40,110,94,var(--eval-alpha))}#evaluations-panel svg{width:100%;height:auto}#evaluations-panel pre{max-width:600px;max-height:400px;overflow:auto;white-space:pre-wrap;word-break:break-word}#evaluations-panel article{margin-bottom:20px}#evaluations-panel th{white-space:nowrap}@media(max-width:480px){.eval-controls label{width:100%}.eval-controls select{max-width:100%;width:100%}}
 
 .eval-token-row{display:grid;gap:6px;padding:10px 0;font-size:12px}.eval-token-track{height:16px;background:#eee;display:flex;border-radius:4px;overflow:hidden}.eval-token-track i{display:block;height:100%}
+
+.admin-views { flex-wrap: wrap; }
+.feedback-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; }
+.feedback-charts section { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.feedback-charts h4 { margin: 0; }
+.feedback-bars { list-style: none; padding: 0; }
+.feedback-bars li { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 8px; margin: 8px 0; }
+.feedback-bars li div { background: var(--rail); border-radius: 4px; overflow: hidden; }
+.feedback-bars li i { display: block; height: 8px; background: var(--blue); }
+#feedback-panel [role="status"] { min-height: 1.5em; }

@@ -5,10 +5,13 @@ globalThis.window=new EventTarget();globalThis.document=new EventTarget();
 globalThis.CustomEvent=class extends Event{constructor(name){super(name);}};
 document.querySelector=()=>null;
 const {session,initSession,authenticate}=await import('../src/team-store.js');
-const {feedbackBox,usageVisit}=await import('../src/usage-feedback.js');
-test('feedback box is voluntary, login-only, and has no dashboard link',()=>{
- session.user=null;assert.equal(feedbackBox(),'');
- session.user={id:'synthetic'};const html=feedbackBox();assert.match(html,/usage-feedback-form/);assert.doesNotMatch(html,/admin|使用数据|评分/);
+const {experimentPrompt,usageVisit}=await import('../src/usage-feedback.js');
+test('anonymous sessions cannot request an experiment feedback popup',async()=>{
+ session.user=null;
+ const calls=[];
+ globalThis.fetch=async(url)=>{calls.push(url);throw new Error('unexpected API call');};
+ await experimentPrompt();
+ assert.deepEqual(calls,[]);
 });
 test('anonymous visits send no personal fields and do not show rating UI',async()=>{
  const calls=[];session.user=null;window.dispatchEvent(new Event('niuma:account-reset'));
