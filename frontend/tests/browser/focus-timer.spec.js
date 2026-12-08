@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openTool } from "./shell.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -70,7 +71,7 @@ async function startAccount(page, name) {
 }
 
 async function clickTimerEntry(page) {
-  await page.getByRole("button", { name: "专注计时", exact: true }).click();
+  await openTool(page, "open-focus");
 }
 
 function taskPicker(panel) {
@@ -127,14 +128,9 @@ test("starts, pauses, resumes and reconciles completion and feedback from anothe
   await startAccount(page, "owner");
   const initial = (await request(page, "workspace")).value;
   expect((await request(page, "data/tasks", "PUT", { value: [task], version: initial.tasks?.version || 0 })).status).toBe(200);
-  const launcher = page.locator("#focus-launcher");
-  await expect(launcher).toBeVisible();
-  await expect(page.locator("#sidebar [data-action=open-focus]")).toHaveCount(0);
-  const { x, y, width, height } = await launcher.boundingBox();
-  const viewport = page.viewportSize();
-  expect(viewport.width - x - width).toBeLessThan(40);
-  expect(viewport.height - y - height).toBeLessThan(40);
-  expect(width).toBeGreaterThanOrEqual(44);
+  // The timer is a named entry in the sidebar (and on the settings page on narrow screens), not a floating button.
+  await expect(page.locator("#focus-launcher")).toHaveCount(0);
+  await expect(page.locator("#sidebar [data-action=open-focus]")).toHaveCount(1);
   let panel = await openTimer(page);
   expect(await panel.evaluate(element => getComputedStyle(element).animationName)).toBe("focus-panel-in");
   const ready = panel.locator("#focus-stage[data-state=ready]");
@@ -583,7 +579,7 @@ test("reopening while starting waits for the pending write", async ({ page }) =>
     await intercepted;
     await page.keyboard.press("Escape");
     await expect(panel).toBeHidden();
-    await expect(page.locator("#focus-launcher")).toBeFocused();
+    await expect(page.locator('[data-action="open-focus"]').locator("visible=true")).toBeFocused();
     await clickTimerEntry(page);
     await expect(panel.locator(".focus-notice")).toHaveText("正在读取计时…");
     expect(await panel.boundingBox()).toEqual(opened);

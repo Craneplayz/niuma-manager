@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openNav } from "./shell.js";
 
 async function fixture(page, { calendar = false, holdReviews = false } = {}) {
   let releaseReviews;
@@ -37,12 +38,12 @@ test('calendar is usable without fetching import history until navigation to Imp
   const f = await fixture(page, { calendar: true, holdReviews: true });
   try {
     await expect(page.locator('.calendar-grid-wrap')).toBeVisible();
-    await expect(page.locator('[data-scope="all"] .nav-count')).toHaveText('1');
+    await expect(page.locator('.sidebar [data-nav="all"] .nav-count')).toHaveText('1');
     expect(f.historyReads).toBe(0);
     const menu = page.getByRole('button', { name: '展开侧栏', exact: true });
     if (await menu.isVisible()) await menu.click();
-    await page.getByRole('button', { name: '导入内容', exact: true }).click();
-    await expect(page.getByRole('heading', { name: '导入', exact: true })).toBeVisible();
+    await openNav(page, "teaching");
+    await expect(page.getByRole('heading', { name: '教学网', exact: true })).toBeVisible();
     await expect.poll(() => f.historyReads).toBe(1);
     const historyResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/recognition/batches');
     f.releaseReviews();
@@ -67,7 +68,7 @@ test('a status change reuses the open evidence pane and its disclosure state', a
   await drawer.getByRole('button', { name: '关闭任务详情' }).click();
   const menu = page.getByRole('button', { name: '展开侧栏', exact: true });
   if (await menu.isVisible()) await menu.click();
-  await page.locator('[data-scope="done"]').click();
+  await openNav(page, "done");
   await page.locator('[data-task-open="a"]').click();
   await expect.poll(() => f.evidenceReads).toBe(2);
 });

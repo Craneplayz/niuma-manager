@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 import { syncRun } from "../sync-fixtures.js";
 
 function failedRun(id, count, recovered) {
@@ -37,8 +38,7 @@ async function openHistory(page, runs, linked = null, { batches = [], tasks = []
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
   });
   await page.goto("/");
-  if (await page.locator("#sidebar-show").isVisible()) await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "导入内容", exact: true }).click();
+  await openNav(page, "teaching");
   await page.locator("[data-source-sync-history] > summary").click();
   return writes;
 }

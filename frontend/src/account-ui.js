@@ -344,6 +344,7 @@ export function createAccountUI(host) {
         clearVerification();
         host.setState(data);
         host.closeDialog();
+        host.afterSignIn?.();
         host.render();
         host.toast("已登录");
         email = "";

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 
 test.use({ timezoneId: "Asia/Shanghai" });
 
@@ -24,15 +25,14 @@ test("approved logo and white theme stay consistent across the workspace and adm
   await expect(page.locator("html")).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await fits();
   await page.screenshot({ path: info.outputPath("brand-list.png"), fullPage: true });
-  await page.locator('[data-view="calendar"]').click();
+  await openNav(page, "calendar");
   await expect(page.locator(".calendar-month-grid")).toBeVisible();
   await fits();
   await page.screenshot({ path: info.outputPath("brand-calendar.png"), fullPage: true });
-  if (await page.locator("#sidebar-show").isVisible()) await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "导入内容", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "导入", exact: true })).toBeVisible();
+  await openNav(page, "teaching");
+  await expect(page.getByRole("heading", { name: "教学网", exact: true })).toBeVisible();
   await fits();
-  for (const selector of [".import-source-tabs", ".teaching-source"]) {
+  for (const selector of [".teaching-source"]) {
     const bounds = await page.locator(selector).boundingBox();
     expect(bounds.x).toBeCloseTo(listBounds.x, 1);
     expect(bounds.width).toBeCloseTo(listBounds.width, 1);

@@ -1,4 +1,5 @@
 import { test as base, expect } from '@playwright/test';
+import { openNav, openTrash } from "./shell.js";
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -123,8 +124,7 @@ async function open(page, context) {
   await expect(importedRow(page)).toBeVisible();
 }
 async function navigate(page, name) {
-  if (await page.locator('#sidebar-show').isVisible()) await page.locator('#sidebar-show').click();
-  await page.getByRole('button', { name, exact: true }).click();
+  await openNav(page, { 全部任务: 'all', 通知: 'notices', 已完成: 'done', 临近截止: 'near', 日历: 'calendar' }[name] || name);
 }
 async function choose(page, ...ids) {
   if (!await action(page, 'select-all').count()) await action(page, 'enter').click();
@@ -293,7 +293,7 @@ test('mixed batch receipts and undo retain course colors and update calendar act
   await action(page, 'complete').click();
   await expect(importedRow(page)).toHaveCount(0);
   const created = confirmedTask(await snapshot(page));
-  await page.locator('[data-view="calendar"]').click();
+  await openNav(page, "calendar");
   const today = page.locator('[data-calendar-drop-date="2026-10-20"]');
   await expect(today).toHaveAttribute('data-activity-kind', 'done');
   await expect(today).toHaveAttribute('data-activity-count', '2');
@@ -305,7 +305,7 @@ test('mixed batch receipts and undo retain course colors and update calendar act
   await expect(today).toHaveAttribute('data-activity-kind', 'pending');
   await expect(today).toHaveAttribute('data-activity-count', '1');
   await expect(page.locator('.day-panel-completed .task-row')).toHaveCount(0);
-  await page.locator('[data-view="list"]').click();
+  await openNav(page, "all");
   for (const id of ['a', created.id]) {
     await expect(row(page, id).locator('.course-badge')).toHaveAttribute('data-course-tone', tone);
   }
@@ -407,7 +407,7 @@ test('trash supports selecting and restoring an entire deleted group', async ({ 
   await choose(page, 'a', 'b');
   await action(page, 'trash').click();
   await expect(row(page, 'a')).toHaveCount(0);
-  await page.locator('[data-action="open-trash"]').click();
+  await openTrash(page);
   const dialog = page.locator('#dialog');
   await dialog.locator('[data-bulk-action="enter"]').click();
   await dialog.locator('[data-bulk-action="select-all"]').click();
@@ -678,7 +678,7 @@ test('plain HTTP mixed dates, deletion, undo, and trash restoration use their pr
   await choose(page, 'a', created.id);
   await action(page, 'trash').click();
   await expect(row(page, 'a')).toHaveCount(0);
-  await page.locator('[data-action="open-trash"]').click();
+  await openTrash(page);
   const dialog = page.locator('#dialog');
   await dialog.locator('[data-bulk-action="enter"]').click();
   await dialog.locator('[data-bulk-action="select-all"]').click();

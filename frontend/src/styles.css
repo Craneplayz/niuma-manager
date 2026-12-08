@@ -1886,7 +1886,7 @@ dialog p {
 .source-disclosure summary { cursor:pointer; min-height:32px; }
 .source-disclosure p { white-space:pre-wrap; overflow-wrap:anywhere; margin:10px 0; color:#626e78; }
 .source-disclosure h4 { margin:14px 0 4px; font-weight:500; }
-.bulk-toggle { flex: none; }
+.bulk-toggle { flex: none; width: 140px; padding-inline: 0; }
 .bulk-toggle .icon { width: 16px; height: 16px; }
 .bulk-toolbar {
   position: sticky;
@@ -1934,7 +1934,7 @@ dialog p {
   .bulk-toolbar.is-trash .bulk-actions { grid-template-columns: minmax(0, 1fr); }
   .task-page.is-bulk-mode { padding-bottom: 220px; }
   body:has(.bulk-toolbar:not(.is-trash)) #toast { bottom: calc(220px + env(safe-area-inset-bottom)); }
-  .bulk-toggle { margin-left: auto; font-size: 12px; padding-inline: 10px; }
+  .bulk-toggle { margin-left: auto; font-size: 12px; width: 118px; }
   .trash-list > .trash-row { gap: 8px; }
 }
 
@@ -2088,8 +2088,11 @@ dialog p {
 .account-entry.active .account-name small { color: var(--action-text); }
 .tab-bar, .scope-chips, .import-source-switch { display: none; }
 
-/* Lists read best when titles and dates stay within one comfortable line length. */
-.task-page:not(.is-calendar), .settings-page { max-width: 1040px; }
+/* Lists, settings and import history read best within one comfortable line length. */
+.page-frame:has(> .task-page:not(.is-calendar)),
+.page-frame:has(> .settings-page),
+.page-frame:has(> .import-page),
+.page-frame:has(> .welcome) { max-width: 1040px; }
 .page-intro { margin: -6px 0 22px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .timetable-entry .icon { width: 17px; height: 17px; }
 
@@ -2244,8 +2247,8 @@ dialog p {
   .scope-chip[aria-pressed="true"] { border-color: var(--action-soft-active); background: var(--action-soft); color: var(--action-text); font-weight: 600; }
   .scope-chip[aria-pressed="true"] span { color: inherit; }
   .import-source-switch { display: flex; width: 100%; margin-bottom: 16px; }
+  .import-page .main-date { display: none; }
   .import-source-switch button { flex: 1; }
-  .calendar-options .jump-control { display: none; }
   .welcome { padding-top: 12px; }
   .welcome h1 { font-size: 26px; }
   .welcome-copy { font-size: 15px; }

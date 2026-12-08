@@ -1,4 +1,5 @@
 import { test as base, expect } from '@playwright/test';
+import { addTaskButton, openTrash } from "./shell.js";
 
 const origin = 'http://plain.niuma.test';
 // Keep Chromium's configured executable and its normal secure-context rules.
@@ -145,7 +146,7 @@ test('ordinary HTTP supports task CRUD and restoration without local plaintext o
   const f = await fixture(page, baseURL, { taskWriteDelta: true });
   const id = f.createdTaskId;
   try {
-    await page.locator('[data-action="task-new"]').click();
+    await addTaskButton(page).click();
     const drawer = page.locator('#task-drawer');
     await drawer.locator('#quick-text').fill(marker + '-new');
     await drawer.getByRole('button', { name: '加入', exact: true }).click();
@@ -183,7 +184,7 @@ test('ordinary HTTP supports task CRUD and restoration without local plaintext o
     } finally { slowDelete.release(); }
     // Trash belongs to the main page footer; the mobile navigation would cover it.
     await expect(page.locator('#main')).not.toHaveAttribute('inert', '');
-    await page.locator('[data-action="open-trash"]').click();
+    await openTrash(page);
     await page.locator(`[data-restore-task="${id}"]`).click();
     await expect(row(page, id)).toBeVisible();
     expect(f.tasks.find(task => task.id === id).recycleBin).toBeUndefined();

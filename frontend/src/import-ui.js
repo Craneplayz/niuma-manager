@@ -263,7 +263,7 @@ export function createImportUI(host) {
   }
   function teachingPanel() {
     const connected = credentials?.configured;
-    return `<section class="teaching-source"><div class="teaching-import"><div class="teaching-account"><h2>教学网</h2><div class="teaching-connection"><span class="status-note">${credentialsLoading ? "正在读取连接…" : connected ? "已连接 " + esc(credentials.username) : "连接账号，获取课程作业与通知"}</span>${connected ? `<button class="btn quiet" type="button" data-import-action="credentials" ${credentialsBlocked() ? "disabled" : ""}>管理连接</button>` : ""}</div></div>${schedule.render()}</div>${credentialsError ? `<div class="teaching-connection-error">${errorMarkup(credentialsError, 'teaching_sync')}<button class="btn quiet" type="button" data-import-action="refresh-credentials">重试读取连接</button></div>` : ''}${sourceSync.renderProgress()}${connected && !demo() ? '<button type="button" class="btn quiet" data-import-action="submissions">作业与提交状态</button>' : ""}</section>`;
+    return `<section class="teaching-source"><div class="teaching-import"><div class="teaching-account"><h2>账号连接</h2><div class="teaching-connection"><span class="status-note">${credentialsLoading ? "正在读取连接…" : connected ? "已连接 " + esc(credentials.username) : "连接账号，获取课程作业与通知"}</span>${connected ? `<button class="btn quiet" type="button" data-import-action="credentials" ${credentialsBlocked() ? "disabled" : ""}>管理连接</button>` : ""}</div></div>${schedule.render()}</div>${credentialsError ? `<div class="teaching-connection-error">${errorMarkup(credentialsError, 'teaching_sync')}<button class="btn quiet" type="button" data-import-action="refresh-credentials">重试读取连接</button></div>` : ''}${sourceSync.renderProgress()}${connected && !demo() ? '<button type="button" class="btn quiet" data-import-action="submissions">作业与提交状态</button>' : ""}</section>`;
   }
   function independentHistory() {
     const groups = new Map(), tasks = host.getState().tasks || [];
@@ -346,10 +346,10 @@ export function createImportUI(host) {
     // Wide layouts switch sources from the sidebar; the segmented control serves narrow layouts.
     const tabs = [["teaching", "教学网"], ["public", "公开活动"]].map(([key, label]) =>
       `<button type="button" data-import-source="${key}" aria-pressed="${source() === key}">${label}</button>`).join("");
-    const intro = publicView ? "获取学校公开讲座与活动，识别后加入任务清单。" : "连接教学网账号，同步课程作业与通知；同步与导入结果都记录在下方。";
+    const intro = publicView ? '<p class="page-intro">获取学校公开讲座与活动，识别后的活动会加入任务清单。</p>' : "";
     return `${(host.renderPageHeading || renderPageHeading)({ title: publicView ? "公开活动" : "教学网", actions, escapeHtml: esc })}<div class="page-reading">
       <div class="segmented import-source-switch" role="group" aria-label="导入来源">${tabs}</div>
-      <p class="page-intro">${intro}</p>
+      ${intro}
       ${publicView ? publicSources.render() : renderTeaching()}
     </div>`;
   }
@@ -673,6 +673,6 @@ export function createImportUI(host) {
     publicSources.schedule();
   }
   const input = event => publicSources.input(event.target) || schedule.input(event);
-  return { render, click, submit, input, reset, load, switchSource,
+  return { render, click, submit, input, reset, load, switchSource, credentialsBusy: () => credentialsLoading,
     setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
 }

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { addTaskButton } from "./shell.js";
 
 async function workspace(page) {
   const requests = [];
@@ -39,7 +40,7 @@ async function workspace(page) {
     }
     await route.fulfill({ status, json });
   });
-  await page.goto("/"); await page.locator(".add-task").click();
+  await page.goto("/"); await addTaskButton(page).click();
   return { requests };
 }
 
@@ -117,7 +118,7 @@ test("typed and pasted personal plans enqueue once each without provisional task
   await page.route("**/api/data/tasks", route => { taskWrites++; return route.fulfill({json: {}}); });
   for (const [i, sample] of [text, text, "买面包"].entries()) {
     if (i) {
-      await page.locator(".add-task").click();
+      await addTaskButton(page).click();
       if (i === 1) await page.locator("#quick-text").dispatchEvent("paste");
     }
     await page.locator("#quick-text").fill(sample);

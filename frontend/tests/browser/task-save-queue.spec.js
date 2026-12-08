@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addTaskButton, openTrash } from "./shell.js";
 
 async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {}) {
   let version = 1, reads = 0, release;
@@ -148,7 +149,7 @@ test('trash recovery becomes available as soon as the pending deletion is acknow
   const f = await openApp(page);
   try {
     await remove(page, 'a');
-    await page.locator('[data-action="open-trash"]').click();
+    await openTrash(page);
     const recovery = page.locator('[data-restore-task="a"]');
     await expect(recovery).toBeDisabled();
     f.release();
@@ -168,7 +169,7 @@ test('quick inputs wait for an earlier task receipt and keep independent identit
     await row(page, 'a').locator('[data-task-complete]').click();
     await expect.poll(() => f.writes.length).toBe(1);
     for (const title of ['排队添加一', '排队添加二']) {
-      await page.locator('[data-action="task-new"]').click();
+      await addTaskButton(page).click();
       await drawer(page).locator('#quick-text').fill(title);
       await drawer(page).getByRole('button', { name: '加入', exact: true }).click();
       if (!f.textRequests.length) {

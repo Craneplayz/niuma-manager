@@ -198,6 +198,13 @@ const host = {
   closeDialog,
   toastError,
   showSettings: () => navigatePage("settings"),
+  afterSignIn() {
+    // Signing in from the "我的" page leads to the tasks it unlocks.
+    if (ui.page === "settings") {
+      ui.page = "tasks";
+      syncNavigation("replace");
+    }
+  },
   isDialogOpen: selector => dialog.open && Boolean(dialog.querySelector(selector)),
   refresh,
   openTask(id) {
@@ -525,7 +532,7 @@ function monthLabel() {
   return `${d.getFullYear()}年 ${d.getMonth() + 1}月`;
 }
 function calendarTools() {
-  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options"><button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
+  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options"><button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog" aria-label="导入课表" title="导入课表">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
 }
 const hasFilters = () => Boolean(ui.query || ui.course || ui.source || ui.dateFrom || ui.dateTo);
 const isFirstRun = () => !demo && !state.tasks.length && !state.trash.length;
@@ -775,7 +782,7 @@ function settingsPage() {
   return renderSettingsPage({
     heading: workspaceHeading, escapeHtml: esc, icon, mascot: mascotPeek, demo, user: session.user,
     profile: () => account.profile(), tools: () => host.accountTools?.render(account.isBusy()) || "",
-    feedback: () => host.feedbackBox(), signingOut: account.isBusy(),
+    feedback: () => host.feedbackBox(), signingOut: account.isBusy(), readingCredentials: imports.credentialsBusy(),
   });
 }
 function requireAccount() {
@@ -1700,6 +1707,12 @@ window.addEventListener("popstate", () => {
   syncNavigation("replace");
   render();
   if (ui.page === "import") void imports.load();
+});
+// Any completed sign-in (including ones started outside the account dialog) shows the new account.
+window.addEventListener("niuma:session-ready", () => {
+  if (demo || loading || !session.user) return;
+  state = readProjectedStore();
+  render();
 });
 window.addEventListener("niuma:sync", () => {
   const label = document.querySelector("#save-status");

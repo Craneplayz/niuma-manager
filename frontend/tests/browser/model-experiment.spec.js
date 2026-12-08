@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import { openAccount } from './shell.js';
 
 test('every second result opens feedback; both results can be rated independently',async ({page},info)=>{
  await page.clock.install();
@@ -29,8 +30,7 @@ test('every second result opens feedback; both results can be rated independentl
  await expect(prompt.getByRole('textbox')).toHaveCount(0);
  await prompt.getByRole('button',{name:'2分',exact:true}).click();
  await expect(prompt).toHaveCount(0);
- if(await page.locator('#sidebar-show').isVisible()&&!await page.locator('.account-entry').isVisible())await page.locator('#sidebar-show').click();
- await page.getByRole('button',{name:'账号与数据',exact:true}).click();
+ await openAccount(page);
  await page.getByText('评价已有模型结果',{exact:true}).click();
  const history=page.locator('[data-experiment-results]');
  await expect(history.locator('form')).toHaveCount(2);

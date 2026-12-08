@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 
 const due = (date, time) => ({ date, precision: time ? "datetime" : "date", ...(time ? { time } : {}) });
 const notice = (id, title, deadline, status = "not_started") => ({
@@ -32,8 +33,7 @@ async function openApp(page, initialTasks) {
 }
 
 async function openNotices(page) {
-  if (await page.locator("#sidebar-show").isVisible()) await page.locator("#sidebar-show").click();
-  await page.locator('[data-scope="notices"]').click();
+  await openNav(page, "notices");
   await expect(page.getByRole("heading", { name: /^通知 \d+$/ })).toBeVisible();
 }
 
@@ -88,7 +88,7 @@ const calendarNotices = () => [
 ];
 
 async function openCalendar(page, mode = "month") {
-  await page.locator('[data-view="calendar"]').click();
+  await openNav(page, "calendar");
   await page.locator("#calendar-jump").fill("2026-10-16");
   await page.locator(`[data-calendar-mode="${mode}"]`).click();
 }

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addTaskButton } from "./shell.js";
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -84,7 +85,7 @@ async function open(page, context) {
   await context.addCookies([{name:cookie,value:'synthetic-browser-session',domain:'127.0.0.1',path:'/'}]);
   await page.route('**/api/**', route => route.continue({url: api + new URL(route.request().url()).pathname}));
   await page.goto('/?page=tasks&view=list');
-  await page.locator('.add-task').click();
+  await addTaskButton(page).click();
 }
 async function start(page, label = '') {
   await page.locator('#quick-text').fill(label + '本次有两项安排。请在2026年9月30日前提交需求报告。');
@@ -126,7 +127,7 @@ test('four consecutive notices can finish independently after refresh', async ({
   await open(page,context);
   const jobs = [];
   for (const label of ['A','B','C','D']) {
-    if (jobs.length) await page.locator('.add-task').click();
+    if (jobs.length) await addTaskButton(page).click();
     jobs.push(await start(page,label));
     await expect(page.locator('#quick-task-form')).toHaveCount(0);
   }

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 
 test.use({ timezoneId: "Asia/Shanghai" });
 
@@ -138,7 +139,7 @@ test("month and week agree, while clicking a date shows all its content and pres
   await page.locator("#task-search").fill("不存在的合成搜索词");
   await page.locator("#course-filter").selectOption("线性代数");
   await expect(page.locator(".task-row")).toHaveCount(0);
-  await page.locator('[data-view="calendar"]').click();
+  await openNav(page, "calendar");
   await expectStatus(page, "2026-10-30", "pending", 2);
   const grid = await page.locator(".calendar-month-grid").boundingBox();
   expect(grid.y + grid.height).toBeLessThanOrEqual(page.viewportSize().height + 1);
@@ -162,7 +163,7 @@ test("month and week agree, while clicking a date shows all its content and pres
   await expect(page.locator(".calendar-week .calendar-day")).toHaveCount(7);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("calendar-day-status-week.png"), fullPage: true });
-  await page.locator('[data-view="list"]').click();
+  await openNav(page, "all");
   await expect(page.locator("#task-search")).toHaveValue("不存在的合成搜索词");
   await expect(page.locator("#course-filter")).toHaveValue("线性代数");
   await expect(page.locator(".task-row")).toHaveCount(0);

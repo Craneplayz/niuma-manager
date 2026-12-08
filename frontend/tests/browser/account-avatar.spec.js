@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openAccount as openSettings, accountEntry } from "./shell.js";
 
 async function openApp(page, { avatar = null, failSaveOnce = false, failSaveAt = failSaveOnce ? 1 : 0, holdSave = false, holdProfile = false } = {}) {
   let user = { id: "avatar-synthetic", name: "测试账号", email: "avatar-preview@example.test", emailVerified: true, avatar };
@@ -49,14 +50,12 @@ async function openApp(page, { avatar = null, failSaveOnce = false, failSaveAt =
 }
 
 async function openAccount(page) {
-  if (await page.locator("#sidebar-show").isVisible() && !await page.locator(".account-entry").isVisible())
-    await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "账号与数据", exact: true }).click();
-  await expect(page.locator("#dialog .account-summary")).toBeVisible();
+  await openSettings(page);
+  await expect(page.locator(".settings-page .account-summary")).toBeVisible();
 }
 
 async function openAvatar(page) {
-  await page.locator('#dialog [data-account-action="avatar"]').click();
+  await page.locator('.settings-page [data-account-action="avatar"]').click();
   const form = page.locator('[data-account-form="avatar"]');
   await expect(form).toBeVisible();
   return form;
@@ -97,14 +96,14 @@ async function changeRange(locator, fraction) {
 test("avatar entry stays quiet until hover or keyboard focus and remains directly usable on touch", async ({ page }, info) => {
   await openApp(page);
   await openAccount(page);
-  const avatar = page.locator("#dialog .account-avatar");
+  const avatar = page.locator(".settings-page .account-avatar");
   const overlay = avatar.locator(".account-avatar-overlay");
   await expect(avatar).toHaveAttribute("aria-label", "更改头像");
   await expect(avatar).toContainText("测");
   await expect(avatar.locator("img, svg")).toHaveCount(0);
   await expect(overlay).toHaveText("更改头像");
   await page.mouse.move(0, 0);
-  await page.locator('#dialog [data-account-action="close"]').focus();
+  await page.locator('.sidebar .account-entry, .tab-bar [data-nav="settings"]').locator("visible=true").focus();
   await expect(overlay).toHaveCSS("opacity", "0");
   const bounds = await avatar.boundingBox();
   expect(bounds.width).toBeGreaterThanOrEqual(44);
@@ -116,7 +115,7 @@ test("avatar entry stays quiet until hover or keyboard focus and remains directl
     await expect(overlay).toHaveCSS("opacity", "1");
     await page.screenshot({ path: info.outputPath("account-avatar-hover.png"), fullPage: true });
     await page.mouse.move(0, 0);
-    await page.locator('#dialog [data-account-action="close"]').focus();
+    await page.locator('.sidebar .account-entry, .tab-bar [data-nav="settings"]').locator("visible=true").focus();
     await page.keyboard.press("Tab");
     await expect(avatar).toBeFocused();
     await expect(overlay).toHaveCSS("opacity", "1");
@@ -144,15 +143,15 @@ test("selecting and adjusting an image saves a square PNG and updates the accoun
   expect(adjusted.height).toBe(256);
   await page.screenshot({ path: info.outputPath("account-avatar-crop.png"), fullPage: true });
   await form.getByRole("button", { name: "保存头像", exact: true }).click();
-  await expect(page.locator("#dialog .account-summary")).toBeVisible();
+  await expect(page.locator(".settings-page .account-summary")).toBeVisible();
   expect(f.writes).toEqual([{ avatar: adjusted.data }]);
-  await expect(page.locator("#dialog .account-avatar img")).toHaveAttribute("src", adjusted.data);
-  await expect(page.locator(".account-entry .avatar img")).toHaveAttribute("src", adjusted.data);
+  await expect(page.locator(".settings-page .account-avatar img")).toHaveAttribute("src", adjusted.data);
+  await expect(accountEntry(page).locator(".avatar img")).toHaveAttribute("src", adjusted.data);
   await page.screenshot({ path: info.outputPath("account-avatar-saved.png"), fullPage: true });
   await page.reload();
   await openAccount(page);
-  await expect(page.locator("#dialog .account-avatar img")).toHaveAttribute("src", adjusted.data);
-  await expect(page.locator(".account-entry .avatar img")).toHaveAttribute("src", adjusted.data);
+  await expect(page.locator(".settings-page .account-avatar img")).toHaveAttribute("src", adjusted.data);
+  await expect(accountEntry(page).locator(".avatar img")).toHaveAttribute("src", adjusted.data);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
@@ -165,18 +164,18 @@ test("cancelling a selected image writes nothing and restoring the default persi
   let form = await openAvatar(page);
   await chooseImage(page, form, next);
   await form.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(page.locator("#dialog .account-summary")).toBeVisible();
-  await expect(page.locator("#dialog .account-avatar img")).toHaveAttribute("src", avatar);
+  await expect(page.locator(".settings-page .account-summary")).toBeVisible();
+  await expect(page.locator(".settings-page .account-avatar img")).toHaveAttribute("src", avatar);
   expect(f.writes).toEqual([]);
   form = await openAvatar(page);
   await form.getByRole("button", { name: "恢复默认头像", exact: true }).click();
-  await expect(page.locator("#dialog .account-summary")).toBeVisible();
+  await expect(page.locator(".settings-page .account-summary")).toBeVisible();
   expect(f.writes).toEqual([{ avatar: null }]);
-  await expect(page.locator("#dialog .account-avatar img, .account-entry .avatar img")).toHaveCount(0);
-  await expect(page.locator("#dialog .account-avatar")).toContainText("测");
+  await expect(page.locator(".settings-page .account-avatar img, .account-entry .avatar img, .tab-bar .avatar img")).toHaveCount(0);
+  await expect(page.locator(".settings-page .account-avatar")).toContainText("测");
   await page.reload();
   await openAccount(page);
-  await expect(page.locator("#dialog .account-avatar img, .account-entry .avatar img")).toHaveCount(0);
+  await expect(page.locator(".settings-page .account-avatar img, .account-entry .avatar img, .tab-bar .avatar img")).toHaveCount(0);
 });
 
 test("failed saves preserve the adjusted preview and can retry without choosing the file again", async ({ page }) => {
@@ -191,11 +190,11 @@ test("failed saves preserve the adjusted preview and can retry without choosing 
   await expect(form.locator("[data-account-error]")).toBeVisible();
   await expect(form.getByRole("button", { name: "保存头像", exact: true })).toBeEnabled();
   expect(await form.locator("canvas[data-avatar-preview]").evaluate(canvas => canvas.toDataURL("image/png"))).toBe(preview);
-  await expect(page.locator(".account-entry .avatar img")).toHaveCount(0);
+  await expect(accountEntry(page).locator(".avatar img")).toHaveCount(0);
   await form.getByRole("button", { name: "保存头像", exact: true }).click();
-  await expect(page.locator("#dialog .account-summary")).toBeVisible();
+  await expect(page.locator(".settings-page .account-summary")).toBeVisible();
   expect(f.writes).toEqual([{ avatar: preview }, { avatar: preview }]);
-  await expect(page.locator("#dialog .account-avatar img")).toHaveAttribute("src", preview);
+  await expect(page.locator(".settings-page .account-avatar img")).toHaveAttribute("src", preview);
 });
 
 test("unsupported, oversized and damaged images never enable a save or send an avatar request", async ({ page }) => {
@@ -231,7 +230,7 @@ test("a save that completes after Escape updates the avatar without closing or b
   await expect(page.locator("#dialog")).not.toBeVisible();
   try {
     await openAccount(page);
-    await page.locator("#dialog").getByRole("button", { name: "修改昵称", exact: true }).click();
+    await page.locator(".settings-page").getByRole("button", { name: "修改昵称", exact: true }).click();
     const nickname = page.locator('[data-account-form="profile"]');
     await nickname.getByLabel("昵称", { exact: true }).fill("仍在编辑的昵称");
     await nickname.getByRole("button", { name: "保存昵称", exact: true }).click();
@@ -239,14 +238,14 @@ test("a save that completes after Escape updates the avatar without closing or b
     const response = page.waitForResponse("**/api/auth/avatar");
     f.releaseSave();
     await response;
-    await expect(page.locator(".account-entry .avatar img")).toHaveAttribute("src", f.writes[0].avatar);
+    await expect(accountEntry(page).locator(".avatar img")).toHaveAttribute("src", f.writes[0].avatar);
     await expect(nickname).toBeVisible();
     await expect(nickname.getByLabel("昵称", { exact: true })).toHaveValue("仍在编辑的昵称");
     const profileResponse = page.waitForResponse("**/api/auth/profile");
     f.releaseProfile();
     await profileResponse;
     await expect(nickname).not.toBeVisible();
-    await expect(page.locator(".account-entry .avatar img")).toHaveAttribute("src", f.writes[0].avatar);
+    await expect(accountEntry(page).locator(".avatar img")).toHaveAttribute("src", f.writes[0].avatar);
     await expect(page.locator(".account-name")).toContainText("仍在编辑的昵称");
   } finally { f.releaseSave(); f.releaseProfile(); }
 });
@@ -268,7 +267,7 @@ test("closing during image decoding discards the selection and leaves a later fo
   await expect.poll(() => page.evaluate(() => window.avatarDecodePending)).toBe(true);
   await page.keyboard.press("Escape");
   await openAccount(page);
-  await page.locator("#dialog").getByRole("button", { name: "修改昵称", exact: true }).click();
+  await page.locator(".settings-page").getByRole("button", { name: "修改昵称", exact: true }).click();
   const nickname = page.locator('[data-account-form="profile"]');
   await nickname.getByLabel("昵称", { exact: true }).fill("保留我的输入");
   await page.evaluate(() => window.releaseAvatarDecode());
@@ -295,7 +294,7 @@ test("a later failed avatar choice keeps an earlier successful save visible", as
   await expect(form.locator("[data-account-error]")).toBeVisible();
   expect(f.writes).toHaveLength(2);
   expect(f.writes[0].avatar).not.toBe(f.writes[1].avatar);
-  await expect(page.locator(".account-entry .avatar img")).toHaveAttribute("src", f.writes[0].avatar);
+  await expect(accountEntry(page).locator(".avatar img")).toHaveAttribute("src", f.writes[0].avatar);
   await form.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(page.locator("#dialog .account-avatar img")).toHaveAttribute("src", f.writes[0].avatar);
+  await expect(page.locator(".settings-page .account-avatar img")).toHaveAttribute("src", f.writes[0].avatar);
 });
