@@ -47,15 +47,15 @@ test("synced tasks do not tick the task step; the step opens a ready-to-add exam
   await taskStep(page).locator("button").click();
   const input = page.locator("#quick-text");
   await expect(input).toBeFocused();
-  await expect(input).toHaveValue("明天晚上 10 点前提交高等数学第三章习题");
+  await expect(input).toHaveValue("今天只做简单尝试，明天早晨8点我想仔细瞅瞅这个牛马管理器究竟有什么厉害的功能");
   // Selected, so typing replaces the example while 加入 keeps it.
-  expect(await input.evaluate(element => [element.selectionStart, element.selectionEnd, element.value.length]))
-    .toEqual([0, 21, 21]);
+  const [start, end, length] = await input.evaluate(element => [element.selectionStart, element.selectionEnd, element.value.length]);
+  expect([start, end]).toEqual([0, length]);
 
   await page.locator(".quick-submit").click();
   await expect(page.locator("#task-drawer")).not.toBeVisible();
   expect(state.submitted).toHaveLength(1);
-  expect(state.submitted[0].text ?? JSON.stringify(state.submitted[0])).toContain("高等数学第三章习题");
+  expect(state.submitted[0].text ?? JSON.stringify(state.submitted[0])).toContain("牛马管理器究竟有什么厉害的功能");
   if (!(await taskStep(page).isVisible())) await page.locator('[data-action="guide-toggle"]').click();
   await expect(taskStep(page)).toHaveClass(/is-done/);
 

@@ -10,7 +10,7 @@ const STEPS = [
 
 // Pre-filled into the quick entry when the user opens the "task" step, so a
 // first try is one click. A relative date shows the deadline recognition.
-export const GUIDE_TASK_EXAMPLE = "明天晚上 10 点前提交高等数学第三章习题";
+export const GUIDE_TASK_EXAMPLE = "今天只做简单尝试，明天早晨8点我想仔细瞅瞅这个牛马管理器究竟有什么厉害的功能";
 
 // The "task" step counts only a task the user entered themself: teaching-web
 // or public-source sync filling the list must not tick it.
