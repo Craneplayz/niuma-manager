@@ -2435,3 +2435,57 @@ dialog p {
   color: var(--action-text); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
 }
 .guide-where:hover { text-decoration: underline; }
+
+/* Task details: a floating card on the same warm surfaces as the task list. */
+#task-drawer:not(.is-quick-entry) { background: var(--surface); box-shadow: var(--shadow-raised); }
+#task-drawer:not(.is-quick-entry)::backdrop { background: rgb(42 34 29 / 12%); backdrop-filter: none; }
+@media (min-width: 701px) {
+  #task-drawer:not(.is-quick-entry) {
+    inset: 12px 12px 12px auto;
+    height: calc(100dvh - 24px);
+    border-radius: 18px;
+    overflow: hidden;
+  }
+}
+#task-drawer .drawer-header { padding: 14px 16px 14px 24px; border-bottom: 0; font-size: 12.5px; }
+#task-drawer .drawer-body { padding: 6px 24px 24px; }
+#task-drawer .drawer-body h2 { font-size: 22px; line-height: 1.45; letter-spacing: -0.3px; margin: 0 0 18px; }
+#task-drawer .drawer-properties {
+  gap: 0;
+  padding: 4px 16px;
+  margin-bottom: 22px;
+  border: 0;
+  border-radius: var(--radius-panel);
+  background: var(--rail);
+}
+#task-drawer .drawer-properties > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 0;
+}
+#task-drawer .drawer-properties > div + div { border-top: 1px solid #efe6de; }
+#task-drawer .drawer-properties > div > span:first-child { color: var(--muted); font-size: 12.5px; }
+/* Values line up against the right edge, labels against the left. */
+#task-drawer .drawer-properties > div > :last-child { justify-self: end; text-align: right; }
+#task-drawer .drawer-properties .course-badge { max-width: 100%; }
+#task-drawer .drawer-properties strong { font-weight: 550; }
+#task-drawer .drawer-properties .task-deadline { padding: 2px 10px; border-radius: 999px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+#task-drawer .drawer-properties .task-deadline[data-urgency="overdue"] { background: var(--overdue-soft); color: var(--overdue); }
+#task-drawer .drawer-properties .task-deadline[data-urgency="today"] { background: var(--action-soft); color: var(--action-text); }
+#task-drawer .drawer-properties .task-deadline[data-urgency="soon"] { background: #fcf1dc; color: #8a5a0b; }
+#task-drawer .drawer-properties .task-deadline[data-urgency="later"] { background: var(--surface); color: var(--ink); }
+#task-drawer .drawer-properties .task-deadline[data-urgency="none"] { padding: 0; }
+#task-drawer .drawer-notes h3,
+#task-drawer .drawer-evidence h3 { font-size: 12.5px; font-weight: 600; color: var(--ink); margin: 0 0 8px; }
+#task-drawer .drawer-notes p { color: #4d433e; font-size: 14px; line-height: 1.85; }
+#task-drawer .drawer-evidence {
+  margin-top: 22px;
+  padding: 14px 16px;
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-card);
+}
+#task-drawer .drawer-footer { padding: 14px 16px 14px 12px; border-top: 1px solid var(--line); background: var(--surface); }
+#task-drawer .drawer-footer .btn { min-height: 40px; border-radius: 10px; }

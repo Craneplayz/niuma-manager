@@ -304,7 +304,7 @@ test("midnight updates deadline groups, near notices and open read details", asy
   assert.match(f.app.innerHTML, /datetime="2026-10-16"/);
   assert.match(f.app.innerHTML, /class="task-group-heading">今天<span>/);
   assert.match(f.app.innerHTML, /合成通知/);
-  assert.match(f.drawer.innerHTML, /<strong>今天<\/strong>/);
+  assert.match(f.drawer.innerHTML, /<strong[^>]*>今天<\/strong>/);
 });
 
 test("the task list moves into overdue at the exact deadline without navigation or a write", async t => {
