@@ -61,7 +61,7 @@ import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
 import { createAccountUI } from "./account-ui.js";
-import { mountFocusTimer } from "./focus-timer.js";
+import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
@@ -317,7 +317,7 @@ function clearQuickEntry() {
   readQuickDraft.dispose();
   readQuickDraft = null;
   drawer.replaceChildren();
-  drawer.classList.remove("is-quick-entry");
+  drawer.classList.remove("is-quick-entry", "is-anchored");
 }
 function resetAccountUI() {
   clearBulkSelection(true);
@@ -408,12 +408,87 @@ function openDialog(html) {
   }
   if (!dialog.open) dialog.showModal();
 }
+// The floating focus button; during a round it carries the countdown.
+function focusLauncher() {
+  const dock = focusDock(session.user?.id);
+  const state = dock ? dock.running ? " is-live" : " is-live is-paused" : "";
+  scheduleLauncherTick(dock);
+  return `<button type="button" id="focus-launcher" class="focus-launcher${state}" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog"${dock ? ` title="${dock.running ? "专注中" : "已暂停"}，剩余 ${dock.text}"` : ""}>${dock ? `<i class="focus-launcher-dot" aria-hidden="true"></i><span class="focus-launcher-time">${dock.text}</span>` : `${icon("timer")}<span>专注</span>`}</button>`;
+}
+let launcherTick;
+function scheduleLauncherTick(dock) {
+  clearTimeout(launcherTick);
+  if (!dock?.running) return;
+  launcherTick = setTimeout(() => {
+    const launcher = document.querySelector("#focus-launcher");
+    if (!launcher || dialog.open && dialog.querySelector("#focus-timer")) return scheduleLauncherTick(focusDock(session.user?.id));
+    const next = focusDock(session.user?.id);
+    const time = launcher.querySelector(".focus-launcher-time");
+    if (next?.running && time) {
+      time.textContent = next.text;
+      launcher.title = `专注中，剩余 ${next.text}`;
+      scheduleLauncherTick(next);
+    } else paintLauncher(launcher);
+  }, 1000);
+}
+// Repaints the launcher in place so it keeps keyboard focus.
+function paintLauncher(launcher) {
+  const next = document.createElement("template");
+  next.innerHTML = focusLauncher();
+  const fresh = next.content.firstElementChild;
+  launcher.className = fresh.className;
+  if (fresh.title) launcher.title = fresh.title;
+  else launcher.removeAttribute("title");
+  launcher.innerHTML = fresh.innerHTML;
+}
+// Closing a running timer shrinks the panel into the launcher, which keeps counting.
+let focusPanelRect = null;
+function rememberFocusPanel() {
+  if (dialog.open && dialog.querySelector("#focus-timer")) focusPanelRect = dialog.getBoundingClientRect();
+}
+function dockFocusPanel() {
+  const from = focusPanelRect;
+  focusPanelRect = null;
+  const launcher = document.querySelector("#focus-launcher");
+  if (!launcher) return;
+  paintLauncher(launcher);
+  const target = launcher;
+  if (!from || !target?.classList.contains("is-live") || typeof target.animate !== "function" ||
+    matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const to = target.getBoundingClientRect();
+  const ghost = document.createElement("div");
+  ghost.className = "focus-dock-ghost";
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.textContent = target.querySelector(".focus-launcher-time")?.textContent || "";
+  Object.assign(ghost.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` });
+  document.body.append(ghost);
+  const dx = to.left + to.width / 2 - (from.left + from.width / 2), dy = to.top + to.height / 2 - (from.top + from.height / 2);
+  const sx = to.width / from.width, sy = to.height / from.height;
+  target.style.visibility = "hidden";
+  const motion = ghost.animate([
+    { transform: "none", borderRadius: "18px", opacity: 1 },
+    { transform: `translate(${dx * .55}px, ${dy * .55}px) scale(${.55 + sx * .45}, ${.55 + sy * .45})`, borderRadius: "40px", opacity: 1, offset: .55 },
+    { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: "999px", opacity: .9 },
+  ], { duration: 460, easing: "cubic-bezier(.5, 0, .2, 1)" });
+  const finish = () => {
+    ghost.remove();
+    const live = document.querySelector("#focus-launcher");
+    if (!live) return;
+    live.style.visibility = "";
+    live.animate?.([{ transform: "scale(.86)" }, { transform: "scale(1.06)" }, { transform: "none" }], { duration: 260, easing: "ease-out" });
+  };
+  motion.onfinish = finish;
+  motion.oncancel = finish;
+}
 function closeDialog() {
+  rememberFocusPanel();
   dialog.close();
   trashBulkMode = false;
   trashBulkSelection.clear();
 }
+dialog.addEventListener("cancel", rememberFocusPanel);
 dialog.addEventListener("close", () => {
+  if (!dialog.open && dialog.querySelector("#focus-timer")) dockFocusPanel();
   if (!dialog.open) {
     trashBulkMode = false;
     trashBulkSelection.clear();
@@ -823,7 +898,7 @@ function render() {
     else if (teachingSummary?.epoch === epoch) syncHealth.observe(session.user, teachingSummary);
   }
   const launcher = !demo && session.user && !loading
-    ? `<button type="button" id="focus-launcher" class="focus-launcher" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog">${icon("timer")}<span>专注</span></button>` : "";
+    ? focusLauncher() : "";
   updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""}">${sidebar(counts)}<main id="main"><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${page}</div>${launcher}</main>${tabBar()}</div>`, { reset: renderedAccount !== epoch });
   renderedAccount = epoch;
   if (!focusId) restoreFocus(token);
@@ -914,6 +989,15 @@ function requireAccount() {
   account.click({ dataset: { accountAction: "open" } });
   return false;
 }
+// On wide screens quick entry opens beside the sidebar's add button instead of over the page toolbar.
+function anchorQuickEntry() {
+  const add = document.querySelector(".sidebar .sidebar-add")?.getBoundingClientRect?.();
+  const anchored = Boolean(add?.width) && window.innerWidth > 700;
+  drawer.classList.toggle("is-anchored", anchored);
+  if (!anchored) return;
+  drawer.style.setProperty("--quick-left", `${Math.round(add.right + 14)}px`);
+  drawer.style.setProperty("--quick-top", `${Math.round(add.top)}px`);
+}
 function openTask(id, editing = false, selectedDate = "", recovered = null, example = "") {
   hideSidebarTooltip();
   if (!requireAccount()) return;
@@ -925,6 +1009,7 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
   const quick = !id && editing;
   if (quick) {
     drawer.classList.add("is-quick-entry");
+    anchorQuickEntry();
     drawer.innerHTML = renderQuickEntry({ icon });
     const timetableCourses = readStoredTimetable().value.flatMap(table => table.meetings.map(meeting => meeting.title));
     readQuickDraft = bindQuickEntry(drawer.querySelector("form"), {
@@ -963,7 +1048,7 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
       courses: [...new Set([...courses(), ...timetableCourses])],
     });
   } else {
-    drawer.classList.remove("is-quick-entry");
+    drawer.classList.remove("is-quick-entry", "is-anchored");
     readQuickDraft = null;
     updateDrawer();
   }

@@ -28,6 +28,9 @@ const clone = (value) => structuredClone(value);
 let accountEpoch = 0, editRevision = 0, retrying = null;
 let staging = Promise.resolve(), journalLoaded = null, order = 0, taskGeneration = 0;
 let taskWriteDelta = false, taskUpdates = false, refreshing = null;
+// The focus round from the last workspace read, so the launcher can show a running timer.
+let workspaceFocus = null;
+export const storedFocus = userId => workspaceFocus?.owner === userId ? workspaceFocus.value : null;
 export const supportsTaskUpdates = () => taskUpdates;
 const requests = new Set();
 export const accountVersion = () => accountEpoch;
@@ -323,6 +326,7 @@ async function loadSession(discardPending = false) {
         continue;
       }
       session.user = result.user;
+      workspaceFocus = { owner: result.user.id, value: next.focus?.value || null };
       taskWriteDelta = next.taskWriteDelta === true;
       taskUpdates = next.taskUpdates === true;
       acceptStoredTimetable(next.timetable || { value: [], version: 0 });
