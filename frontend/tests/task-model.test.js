@@ -379,8 +379,8 @@ test("month, week and day panels distinguish dated notices and retain undated no
   const mixed = [tasks[2], { id: "notice", title: "考试地点", content_type: "notice", status: "done", due: today }, { id: "undated-notice", title: "上课教室", content_type: "notice", status: "todo", due: "" }];
   for (const mode of ["month", "week"]) {
     const markup = renderCalendar({ tasks: mixed, anchorDate: today, today, mode });
-    assert.match(markup, /calendar-task is-notice/);
-    assert.match(markup, /通知关键时间：考试地点/);
+    // A read notice stays out of the grid; the day panel below still lists it.
+    assert.doesNotMatch(markup, /通知关键时间：考试地点/);
     assert.match(markup, /任务时间：提交实验/);
     assert.doesNotMatch(markup, /data-task-open="undated-notice"/);
   }
@@ -438,14 +438,15 @@ test("list rows and groups move confirmed tasks at the deadline minute and keep 
   assert.doesNotMatch(earlier, /已逾期|is-overdue/);
 });
 
-test("calendar and day panels put unread notices before read notices even when their key time is later", () => {
+test("the calendar shows unread notices only, and the day panel puts unread before read", () => {
   const notices = [
     { id: "read", title: "早间已读", content_type: "notice", status: "done", due: today, dueTime: "08:00" },
     { id: "unread", title: "晚间未读", content_type: "notice", status: "todo", due: today, dueTime: "18:00" },
   ];
   for (const mode of ["month", "week"]) {
     const markup = renderCalendar({ tasks: notices, today, mode });
-    assert.ok(markup.indexOf('data-task-open="unread"') < markup.indexOf('data-task-open="read"'));
+    assert.match(markup, /class="calendar-task is-notice"[^>]*data-task-open="unread"/);
+    assert.doesNotMatch(markup, /data-task-open="read"/);
   }
   const day = renderDayPanel({ tasks: notices, selectedDate: today, today });
   assert.ok(day.indexOf('data-task-open="unread"') < day.indexOf('data-task-open="read"'));

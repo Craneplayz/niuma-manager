@@ -111,20 +111,22 @@ test("each day has one priority colour and its intensity uses only the highest-p
   const state = await workspace(page, { url: calendarURL });
   for (const [date, kind, count] of [
     [today, "overdue", 1], ["2026-10-27", "overdue", 1], ["2026-10-28", "overdue", 3],
-    ["2026-10-25", "overdue", 7], ["2026-10-26", "done", 2], ["2026-10-30", "pending", 2],
+    ["2026-10-25", "overdue", 7], ["2026-10-30", "pending", 2],
     ["2026-10-31", "pending", 4], ["2026-11-01", "pending", 7],
   ]) await expectStatus(page, date, kind, count);
   await expectStatus(page, "2026-10-24", null);
+  // Finished work no longer tints the grid; it is listed in the day panel.
+  await expectStatus(page, "2026-10-26", null);
   // Today's nine completions and eight remaining tasks cannot darken its one
   // overdue task. Another day with one overdue task has the same red.
   expect(await color(cell(page, today))).toBe(await color(cell(page, "2026-10-27")));
   expect(await color(cell(page, today))).not.toBe(await color(cell(page, "2026-10-28")));
-  const tones = await Promise.all([today, "2026-10-26", "2026-10-30"].map(date => color(cell(page, date))));
-  expect(new Set(tones).size).toBe(3);
+  const tones = await Promise.all([today, "2026-10-30"].map(date => color(cell(page, date))));
+  expect(new Set(tones).size).toBe(2);
   const channels = tones.map(tone => tone.match(/[\d.]+/g).slice(0, 3).map(Number));
   expect(channels[0][0]).toBeGreaterThan(channels[0][1]);
-  expect(channels[1][1]).toBeGreaterThan(channels[1][0]);
-  expect(channels[2][2]).toBeGreaterThan(channels[2][0]);
+  expect(channels[1][2]).toBeGreaterThan(channels[1][0]);
+  expect(["rgb(255, 255, 255)", "rgba(0, 0, 0, 0)"]).toContain(await color(cell(page, "2026-10-26")));
   for (const date of [today, "2026-10-26", "2026-10-30"]) await expect(cell(page, date)).toHaveCSS("background-image", "none");
   expect(["rgb(255, 255, 255)", "rgba(0, 0, 0, 0)"]).toContain(await color(cell(page, "2026-10-24")));
   await expect(page.locator(".calendar-surface, .calendar-activity-region, [data-calendar-priority]")).toHaveCount(0);
@@ -193,7 +195,7 @@ test("historical completion records support reopening and undo without inventing
     task("historical", "2026-10-28", { status: "completed", completedAt: "2026-10-20", title: unsafeTitle }),
     task("future", "2026-10-30"),
   ] });
-  await expectStatus(page, "2026-10-20", "done", 1);
+  await expectStatus(page, "2026-10-20", null);
   await expectStatus(page, "2026-10-28", null);
   await cell(page, "2026-10-20").locator(".calendar-date-button").click();
   const completed = page.locator(".day-panel-completed");
@@ -211,14 +213,14 @@ test("historical completion records support reopening and undo without inventing
   await page.locator("#toast-undo").click();
   await expect.poll(() => state.tasks().find(item => item.id === "historical").status).toBe("completed");
   expect(state.tasks().find(item => item.id === "historical").completedAt).toBe("2026-10-20");
-  await expectStatus(page, "2026-10-20", "done", 1);
+  await expectStatus(page, "2026-10-20", null);
   await expectStatus(page, "2026-10-28", null);
   await cell(page, "2026-10-30").locator(".calendar-date-button").click();
   await page.locator('.day-panel [data-task-complete="future"]').click();
   await expect.poll(() => state.tasks().find(item => item.id === "future").status).toBe("completed");
   expect(state.tasks().find(item => item.id === "future").completedAt).toBe(today);
   await expectStatus(page, "2026-10-30", null);
-  await expectStatus(page, today, "done", 1);
+  await expectStatus(page, today, null);
   await cell(page, today).locator(".calendar-date-button").click();
   await expect(page.locator('.day-panel-completed [data-task-id="future"]')).toBeVisible();
   await page.screenshot({ path: info.outputPath("calendar-day-status-completed-day.png"), fullPage: true });
