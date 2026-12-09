@@ -28,6 +28,7 @@ contracts/
 ├── schemas/task-writes-v0.1.schema.json # 单条操作身份与恢复请求 Schema
 ├── examples/task-writes-v01.json    # 生产方与消费方共用的保存和回执样例
 ├── docs/text-import-jobs-v0.1.md      # 文本后台作业、幂等、停止与刷新恢复约定
+├── docs/mail-import-v0.1.md          # 邮箱绑定、试跑、自动入库与忽略名单接口（需求见 docs/mail-import/）
 ├── schemas/text-import-jobs-v0.1.schema.json # 文本后台作业状态信封 Schema
 ├── examples/text-import-jobs-v01.json # 前后端共用的排队、识别及全部终态样例
 ├── recognition-errors.json          # 识别错误原因、类别、阶段及前后端共用文案
