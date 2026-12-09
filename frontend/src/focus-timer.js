@@ -1,7 +1,7 @@
 import { updateDOM } from "./dom-update.js";
 import { createFocusTaskPicker } from "./focus-task-picker.js";
 import { icon } from "./icons.js";
-import { accountVersion, api, flushStore, session } from "./team-store.js";
+import { accountVersion, api, flushStore, session, storedFocus } from "./team-store.js";
 
 const initialFocus = { duration: 1500, remaining: 1500, running: false, endsAt: 0, taskId: "" };
 const durations = [1500, 3000];
@@ -32,6 +32,20 @@ const endRound = (value, remaining, now, taskId) => ({
   elapsedSeconds: value.duration - remaining,
 });
 const phaseLabels = { running: "专注中", paused: "已暂停", finished: "本轮专注结束" };
+
+// The latest round this tab has seen, newer than the workspace read once the panel has opened.
+let live = null;
+
+// What the floating launcher shows: a running or paused round's remaining time, or nothing.
+export function focusDock(userId, now = Date.now()) {
+  const value = live?.owner === userId ? live.value : storedFocus(userId);
+  if (!value?.duration) return null;
+  const remaining = remainingAt(value, now);
+  if (remaining <= 0) return null;
+  const running = Boolean(value.running);
+  if (!running && remaining >= value.duration && !(value.endsAt > 0)) return null;
+  return { running, remaining, text: clock(remaining) };
+}
 
 export async function mountFocusTimer(panel, escape, completeTask) {
   const epoch = accountVersion(), owner = session.user.id;
@@ -178,6 +192,7 @@ export async function mountFocusTimer(panel, escape, completeTask) {
       return;
     }
     const value = focus.value, remaining = remainingAt(value, Date.now());
+    live = { owner, value };
     const state = phase(remaining);
     const duration = value.duration;
     const elapsed = roundElapsed(value);
