@@ -180,13 +180,12 @@ test("starts, pauses, resumes and reconciles completion and feedback from anothe
   await expect(panel.getByText("关闭这个窗口后，计时仍会继续。")).toHaveCount(0);
   await expect(taskPicker(panel)).toHaveCount(0);
   expect((await request(page, "workspace")).value.focus.value).toMatchObject({ running: true, duration: 1500, taskId: task.id });
-  // Closing a running round docks it into the launcher, which keeps showing the countdown.
+  // After closing a running round the launcher keeps showing the countdown.
   await panel.getByRole("button", { name: "关闭专注计时" }).click();
   const launcher = page.locator("#focus-launcher");
   await expect(launcher).toHaveClass(/is-live/);
   await expect(launcher.locator(".focus-launcher-time")).toHaveText(/^2[45]:\d\d$/);
   await expect(launcher).toBeVisible();
-  await expect(page.locator(".focus-dock-ghost")).toHaveCount(0);
   await expect(launcher).toHaveCSS("visibility", "visible");
   await captureFocus(page, info.project.name, "docked");
   await page.reload();

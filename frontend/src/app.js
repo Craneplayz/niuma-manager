@@ -464,52 +464,16 @@ function paintLauncher(launcher) {
   else launcher.removeAttribute("title");
   launcher.innerHTML = fresh.innerHTML;
 }
-// Closing a running timer shrinks the panel into the launcher, which keeps counting.
-let focusPanelRect = null;
-function rememberFocusPanel() {
-  if (dialog.open && dialog.querySelector("#focus-timer")) focusPanelRect = dialog.getBoundingClientRect();
-}
+// After the focus panel closes, the launcher picks up the round's countdown.
 function dockFocusPanel() {
-  const from = focusPanelRect;
-  focusPanelRect = null;
   const launcher = document.querySelector("#focus-launcher");
-  if (!launcher) return;
-  paintLauncher(launcher);
-  const target = launcher;
-  if (!from || !target?.classList.contains("is-live") || typeof target.animate !== "function" ||
-    matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const to = target.getBoundingClientRect();
-  const ghost = document.createElement("div");
-  ghost.className = "focus-dock-ghost";
-  ghost.setAttribute("aria-hidden", "true");
-  ghost.textContent = target.querySelector(".focus-launcher-time")?.textContent || "";
-  Object.assign(ghost.style, { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` });
-  document.body.append(ghost);
-  const dx = to.left + to.width / 2 - (from.left + from.width / 2), dy = to.top + to.height / 2 - (from.top + from.height / 2);
-  const sx = to.width / from.width, sy = to.height / from.height;
-  target.style.visibility = "hidden";
-  const motion = ghost.animate([
-    { transform: "none", borderRadius: "18px", opacity: 1 },
-    { transform: `translate(${dx * .55}px, ${dy * .55}px) scale(${.55 + sx * .45}, ${.55 + sy * .45})`, borderRadius: "40px", opacity: 1, offset: .55 },
-    { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, borderRadius: "999px", opacity: .9 },
-  ], { duration: 460, easing: "cubic-bezier(.5, 0, .2, 1)" });
-  const finish = () => {
-    ghost.remove();
-    const live = document.querySelector("#focus-launcher");
-    if (!live) return;
-    live.style.visibility = "";
-    live.animate?.([{ transform: "scale(.86)" }, { transform: "scale(1.06)" }, { transform: "none" }], { duration: 260, easing: "ease-out" });
-  };
-  motion.onfinish = finish;
-  motion.oncancel = finish;
+  if (launcher) paintLauncher(launcher);
 }
 function closeDialog() {
-  rememberFocusPanel();
   dialog.close();
   trashBulkMode = false;
   trashBulkSelection.clear();
 }
-dialog.addEventListener("cancel", rememberFocusPanel);
 dialog.addEventListener("close", () => {
   if (!dialog.open && dialog.querySelector("#focus-timer")) dockFocusPanel();
   if (!dialog.open) {
