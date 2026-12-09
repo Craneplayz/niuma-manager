@@ -1,7 +1,6 @@
 // Maps the task UI to the account workspace API.
 import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit } from "./task-model.js";
 import { appendOperation, readOperations, removeOperations, archiveQuickDrafts, readQuickDrafts, removeQuickDraft, clearJournal } from './task-journal.js';
-import { newId } from './id.js';
 export const session = {
   user: null,
   recoveredDrafts: [],

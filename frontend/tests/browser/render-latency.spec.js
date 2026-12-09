@@ -30,7 +30,8 @@ async function fixture(page, { calendar = false, holdReviews = false, updates = 
       value = { jobs: quickJobs.map(id => ({ request_id: id, state: completed ? 'success' : 'recognizing' })) };
     }
     else if (path === '/api/sources/sync-schedule') value = { contract_version: 'source-sync/0.1', enabled: false, available: false, revision: 0, interval_minutes: 60 };
-    else if (path === '/api/sources/credentials') value = { configured: false };
+    else if (path === '/api/sources/credentials') value = req.method() === 'POST'
+      ? { configured: true, username: req.postDataJSON().username } : { configured: false };
     else if (path === '/api/data/tasks') {
       const body = req.postDataJSON(); tasks = body.value; value = { version: ++version, operationId: body.operation?.id };
     } else if (path === '/api/recognition/task-evidence') {
@@ -50,7 +51,7 @@ async function fixture(page, { calendar = false, holdReviews = false, updates = 
   }, get historyReads() { return historyReads; }, get evidenceReads() { return evidenceReads; } };
 }
 
-test('calendar is usable without fetching import history until navigation to Import', async ({ page }) => {
+test('a slow import history leaves the calendar and teaching settings usable', async ({ page }) => {
   const f = await fixture(page, { calendar: true, holdReviews: true });
   try {
     await expect(page.locator('.calendar-grid-wrap')).toBeVisible();
@@ -60,7 +61,17 @@ test('calendar is usable without fetching import history until navigation to Imp
     if (await menu.isVisible()) await menu.click();
     await openNav(page, "teaching");
     await expect(page.getByRole('heading', { name: '教学网', exact: true })).toBeVisible();
+    expect(f.historyReads).toBe(0);
+    await openNav(page, "history");
     await expect.poll(() => f.historyReads).toBe(1);
+    await openNav(page, "teaching");
+    await page.getByRole("button", { name: "连接教学网", exact: true }).click();
+    const form = page.locator('[data-import-form="credentials"]');
+    await form.getByLabel('教学网账号').fill('synthetic-campus');
+    await form.getByLabel('教学网密码').fill('fixture-password');
+    await form.getByRole('button', { name: '保存连接' }).click();
+    await expect(form).not.toBeVisible();
+    await expect(page.locator('.teaching-connection')).toContainText('已连接 synthetic-campus');
     const historyResponse = page.waitForResponse(r => new URL(r.url()).pathname === '/api/recognition/batches');
     f.releaseReviews();
     expect((await historyResponse).ok()).toBe(true);

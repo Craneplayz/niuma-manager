@@ -268,7 +268,7 @@ frontend/
 - 通知先未阅读、后已阅读，同组按关键日期与时刻排序；未阅读的过去日期与任务共用红色。
 - 整轮连接失败在后续完整采集成功后标为已恢复；点击后展开、高亮全部关联批次与分类，并保留完整批次标题。
 
-浏览器合成验收脚本为 `node tests/interface-smoke.mjs`，需要前端与爬虫依赖、Playwright 浏览器和 `server/requirements-test.txt`；可通过 `NIUMA_TEST_PYTHON` 指定 Python。采集与模型均为合成替身，使用新建临时数据库，不访问私人账号或真实模型服务。
+浏览器合成验收脚本为 `node tests/interface-smoke.mjs`，需要前端依赖、Playwright 浏览器和 `server/requirements-test.txt`；可通过 `NIUMA_TEST_PYTHON` 指定 Python。采集与模型均为合成替身，使用新建临时数据库，不访问私人账号或真实模型服务。
 
 ## 本地启动
 

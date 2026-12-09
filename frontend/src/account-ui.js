@@ -184,7 +184,7 @@ export function createAccountUI(host) {
     if (busy) return;
     clearVerification();
     const attempt = ++operation;
-    busy = true;
+    busy = "logout";
     error = "";
     host.render();
     try {
@@ -192,7 +192,6 @@ export function createAccountUI(host) {
       if (attempt !== operation) return;
       busy = false;
       host.setState(data);
-      host.render();
       host.toast("已退出登录");
     } catch (e) {
       if (attempt === operation) {
@@ -258,11 +257,6 @@ export function createAccountUI(host) {
     }
     if (action === "avatar-reset") {
       await saveAvatar(button.closest("form"), null);
-      return true;
-    }
-    if (action === "summary") {
-      if (session.user) { push.close(); host.closeDialog(); host.showSettings?.(); }
-      else show("login");
       return true;
     }
     if (["login", "register", "profile", "password", "avatar", "verify-email", "reset-password"].includes(action)) {
@@ -361,14 +355,12 @@ export function createAccountUI(host) {
         session.user = { ...session.user, emailVerified: result.user.emailVerified };
         clearVerification();
         host.closeDialog();
-        host.render();
         host.toast("邮箱已验证");
       } else if (kind === "profile") {
         const result = await api("/api/auth/profile", { name: String(values.name).trim() });
         if (!current()) return true;
         session.user = { ...session.user, name: result.user.name };
         if (formIsOpen(form)) host.closeDialog();
-        host.render();
         host.toast("昵称已更新");
       } else if (kind === "password") {
         await api("/api/auth/password", { currentPassword: values.currentPassword, newPassword: values.newPassword });
@@ -385,6 +377,7 @@ export function createAccountUI(host) {
         lock(form, false);
         if (submitButton) submitButton.textContent = label;
         if (["register", "verify-email", "reset-password"].includes(kind)) updateCodeControls(form);
+        if (["profile", "password", "verify-email"].includes(kind)) host.render();
       }
     }
     return true;
@@ -505,5 +498,5 @@ export function createAccountUI(host) {
       busy = false;
     }
   }
-  return { click, submit, input, change, closed, profile, isBusy: () => busy };
+  return { click, submit, input, change, closed, profile, isBusy: () => Boolean(busy), isSigningOut: () => busy === "logout" };
 }

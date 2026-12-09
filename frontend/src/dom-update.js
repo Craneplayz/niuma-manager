@@ -1,8 +1,7 @@
 // Preserve live controls and disclosure state while updating changed regions.
 const bound = new WeakSet(), composing = new WeakSet();
 export const isComposing = node => Boolean(node && composing.has(node));
-const keys = ['id', 'data-task-id', 'data-review-id', 'data-candidate-id', 'data-material-job',
-  'data-import-history-batch-entry', 'data-source-sync-history', 'data-scope', 'data-import-source', 'data-calendar-day'];
+const keys = ['id', 'data-task-id', 'data-import-history-batch-entry', 'data-source-sync-history', 'data-calendar-day'];
 function key(node) {
   if (node.nodeType !== 1) return null;
   for (const name of keys) if (node.hasAttribute(name)) return `${node.tagName}:${name}:${node.getAttribute(name)}`;

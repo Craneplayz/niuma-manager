@@ -19,19 +19,11 @@ export const manualTask = task => MANUAL_SOURCES.has(task.source || "");
 
 const storageKey = userId => `niuma.guide.v1:${userId}`;
 export function readGuide(userId) {
-  try { return { dismissed: false, finished: false, ...JSON.parse(localStorage.getItem(storageKey(userId)) || "{}") }; }
-  catch { return { dismissed: false, finished: false }; }
+  try { return JSON.parse(localStorage.getItem(storageKey(userId))) || {}; }
+  catch { return {}; }
 }
 export function writeGuide(userId, value) {
   try { localStorage.setItem(storageKey(userId), JSON.stringify(value)); } catch {}
-}
-
-export async function reminderEnabled(env = globalThis) {
-  try {
-    if (env.Notification?.permission !== "granted" || !env.navigator?.serviceWorker) return false;
-    const registration = await env.navigator.serviceWorker.getRegistration();
-    return Boolean(await registration?.pushManager?.getSubscription());
-  } catch { return false; }
 }
 
 function card(step, done, icon) {
@@ -40,16 +32,17 @@ function card(step, done, icon) {
 
 // status: { teaching, task, reminder } booleans (null while unknown, treated as not done).
 export function renderGuide({ status, mode, expanded = false, mobile = false, mascot = "", escapeHtml: esc, icon }) {
-  const done = STEPS.filter(step => status[step.key] === true).length;
-  const cards = `<ol class="guide-steps">${STEPS.map(step => card(step, status[step.key] === true, icon)).join("")}</ol>`;
   const settingsHint = mobile ? "右下角「我的」" : "左下角的账号与设置";
   if (mode === "finished") {
     return `<section class="guide guide-finished" role="status"><span class="guide-icon" aria-hidden="true">${icon("check")}</span><p><strong>都设置好了。</strong>以后想修改教学网、提醒或学习时间，都可以在${settingsHint}里找到。</p><button type="button" class="btn quiet" data-action="guide-close">知道了</button></section>`;
   }
+  const cards = mode === "full" || expanded
+    ? `<ol class="guide-steps">${STEPS.map(step => card(step, status[step.key] === true, icon)).join("")}</ol>` : "";
   if (mode === "full") {
     return `<section class="guide guide-full" aria-labelledby="guide-title">${mascot ? `<img class="onboarding-mascot" src="${esc(mascot)}" width="156" height="84" alt="" aria-hidden="true" decoding="async">` : ""}<h2 id="guide-title">当前还没有任务</h2><p class="guide-lead">试试下面几件事，让牛马管理器帮你盯住截止日期：</p>${cards}<p class="guide-foot">这些设置以后都可以在${settingsHint}里修改。</p></section>`;
   }
-  return `<section class="guide guide-compact${expanded ? " is-open" : ""}" aria-label="开始使用"><div class="guide-bar"><button type="button" class="guide-toggle" data-action="guide-toggle" aria-expanded="${expanded}">${icon("chevron")}<strong>开始使用</strong><span class="guide-progress"><span style="--guide-done:${done / STEPS.length}"></span></span><span class="guide-count">${done}/${STEPS.length}</span></button><button type="button" class="icon-button" data-action="guide-close" aria-label="关闭开始使用">${icon("close")}</button></div>${expanded ? cards : ""}</section>`;
+  const done = STEPS.filter(step => status[step.key] === true).length;
+  return `<section class="guide guide-compact${expanded ? " is-open" : ""}" aria-label="开始使用"><div class="guide-bar"><button type="button" class="guide-toggle" data-action="guide-toggle" aria-expanded="${expanded}">${icon("chevron")}<strong>开始使用</strong><span class="guide-progress"><span style="--guide-done:${done / STEPS.length}"></span></span><span class="guide-count">${done}/${STEPS.length}</span></button><button type="button" class="icon-button" data-action="guide-close" aria-label="关闭开始使用">${icon("close")}</button></div>${cards}</section>`;
 }
 
 export const guideComplete = status => STEPS.every(step => status[step.key] === true);

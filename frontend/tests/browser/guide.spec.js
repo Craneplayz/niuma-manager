@@ -1,8 +1,10 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
+import { createHash } from "node:crypto";
 
 const teachingTask = { id: "synced-1", title: "教学网同步来的作业", due: "2026-11-02", dueTime: "23:59", course: "高等数学", category: "课程作业", priority: "medium", status: "not_started", source: "教学网", subtasks: [], plans: [], createdAt: "2026-10-28T00:00:00Z" };
 
-async function workspace(page) {
+async function workspace(page, { devices = [] } = {}) {
   await page.clock.setFixedTime(new Date("2026-10-29T04:00:00Z"));
   const unknown = [], errors = [], submitted = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -10,6 +12,10 @@ async function workspace(page) {
     const request = route.request(), path = new URL(request.url()).pathname;
     let value;
     if (path === "/api/auth/me") value = { user: { id: "guide-browser-user", name: "合成账号", email: "guide@example.test", emailVerified: true } };
+    else if (path === "/api/push/settings") {
+      expect(new URL(request.url()).searchParams.get("owner")).toBe("guide-browser-user");
+      value = { owner: "guide-browser-user", service: "ready", devices };
+    }
     else if (path === "/api/workspace") value = { tasks: { version: 1, value: [teachingTask] }, trash: { version: 1, value: [] } };
     else if (path === "/api/version") value = { environment: "test", revision: "guide-synthetic" };
     else if (path === "/api/usage/visit") value = { offerRating: false };
@@ -63,8 +69,35 @@ test("synced tasks do not tick the task step; the step opens a ready-to-add exam
   await expect(page.locator(".loading-state")).toHaveCount(0);
   await page.locator('[data-action="guide-toggle"]').click();
   await expect(taskStep(page)).toHaveClass(/is-done/);
+  await page.locator('[data-action="guide-close"]').click();
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await expect(taskStep(page)).toHaveClass(/is-done/);
   await taskStep(page).locator("button").click();
   await expect(page.locator("#quick-text")).toHaveValue("");
   expect(state.unknown).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("the guide only counts a local subscription bound to this account and device", async ({ page }) => {
+  const endpoint = "https://push.example.test/guide";
+  const endpointHash = createHash("sha256").update(endpoint).digest("hex");
+  await page.addInitScript(endpoint => {
+    Object.defineProperty(Notification, "permission", { value: "granted" });
+    navigator.serviceWorker.getRegistration = async () => ({
+      pushManager: { getSubscription: async () => ({ endpoint }) },
+    });
+  }, endpoint);
+  const devices = [{ current: false, endpointHash }, { current: true, endpointHash: "old-endpoint" }];
+  const state = await workspace(page, { devices });
+  await page.locator('[data-action="guide-toggle"]').click();
+  const reminder = page.locator(".guide-step").nth(2);
+  await expect(page.locator(".guide-count")).toHaveText("1/3");
+  await expect(reminder).not.toHaveClass(/is-done/);
+  devices[1].endpointHash = endpointHash;
+  await page.reload();
+  await page.locator('[data-action="guide-toggle"]').click();
+  await expect(reminder).toHaveClass(/is-done/);
+  await expect(page.locator(".guide-count")).toHaveText("2/3");
   expect(state.errors).toEqual([]);
 });

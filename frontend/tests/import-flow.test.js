@@ -124,9 +124,14 @@ function fixture(scenario={}){
  return {host,batch,batches,calls,messages,get dialog(){return dialog;},get state(){return state;},async login(who='A'){state=await store.authenticate('login',{email:who+'@test.local',password:'test-password'});},seedTask(task,who='A'){workspaces[who].push(structuredClone(task));},setVersion(value){taskVersion=value;},defer(){let resolve,ready;const wait=new Promise(r=>resolve=r),entered=new Promise(r=>ready=r);deferred={wait,ready};return {entered,release:resolve};}};
 }
 
-test('teaching collection starts a background run and reads its server-created tasks without planning',async()=>{
+test('teaching collection starts and reads its server-created tasks while an older history read is pending',async t=>{
  const f=fixture();await f.login();const ui=createImportUI(f.host);await ui.load();
- await new Promise(r=>setImmediate(r));await ui.click({dataset:{importAction:'sync'}});
+ f.host.importSource='history';
+ const pending=f.defer(),reading=ui.load();
+ t.after(async()=>{pending.release();await reading;ui.reset();});
+ await pending.entered;
+ f.host.importSource='teaching';await ui.load();await ui.ensureCredentials();
+ await ui.click({dataset:{importAction:'sync'}});
  const sync=f.calls.find(call=>call.path==='/api/sources/sync-runs'&&call.method==='POST');assert.deepEqual(sync.body.sources,['teaching_web']);assert.equal(sync.body.consent,true);
  assert.equal(f.calls.filter(call=>call.path==='/api/recognition/batches'&&call.method==='POST').length,0);
  assert.equal(f.calls.filter(call=>call.path.endsWith('/resolve')).length,0);
@@ -136,9 +141,11 @@ test('teaching collection starts a background run and reads its server-created t
 });
 
 test('an old account response cannot restore another account’s candidates or connection',async()=>{
- const f=fixture();await f.login();const ui=createImportUI(f.host),pending=f.defer(),loading=ui.load();await pending.entered;
+ const f=fixture();await f.login();f.host.importSource='history';
+ const ui=createImportUI(f.host),pending=f.defer(),loading=ui.load();await pending.entered;
  const old=f.calls.findLast(call=>call.path==='/api/recognition/batches');
- await f.login('B');assert.equal(old.signal.aborted,true);pending.release();await loading;await ui.load();
+ await f.login('B');assert.equal(old.signal.aborted,true);pending.release();await loading;
+ f.host.importSource='teaching';await ui.load();await ui.ensureCredentials();
  const html=ui.render();assert.doesNotMatch(html,/A 私有任务|A-campus/);
  assert.match(ui.render(),/B-campus/);
 });
@@ -149,7 +156,10 @@ test('account login survives its own reset and replaces the root account state',
  assert.equal(store.session.user.id,'B');assert.ok(f.messages.includes('已登录'));assert.equal(form.submit.disabled,false);
  await ui.click({dataset:{accountAction:'profile'}});
  assert.match(f.dialog,/data-account-form="profile"/);
+ let settingsAfterSave;
+ f.host.render = () => { settingsAfterSave = ui.profile(); };
  const profile=fakeForm('',{name:'新昵称'});profile.dataset={accountForm:'profile'};await ui.submit(profile);
+ assert.doesNotMatch(settingsAfterSave, / disabled/);
  assert.equal(store.session.user.name,'新昵称');assert.ok(f.messages.includes('昵称已更新'));
 });
 
@@ -231,7 +241,7 @@ test('hidden sync failures cannot reappear or retry through legacy history while
  assert.doesNotMatch(html,new RegExp(`data-import-retry="${managed.run.request_id}"`));
  assert.ok(html.includes(`data-import-history-retry="${legacy.run.request_id}"`));
  assert.doesNotMatch(html,/data-import-review="candidate-A"/);
- await ui.click({dataset:{importRetry:managed.run.request_id}});
+ await ui.click({dataset:{importHistoryRetry:managed.run.request_id}});
  assert.equal(f.calls.filter(call=>call.path==='/api/recognition/retry'&&call.method==='POST').length,0);
  await ui.click({dataset:{importHistoryRetry:legacy.run.request_id}});
  const retries=f.calls.filter(call=>call.path==='/api/recognition/retry'&&call.method==='POST');
@@ -241,7 +251,9 @@ test('hidden sync failures cannot reappear or retry through legacy history while
 test('sync runs and independent recognition batches share one history with in-batch errors',async t=>{
  const legacy=teachingCase('date-only'),run=syncRun({id:'sync:visible',added:1});
  const f=fixture({intercept(path,body,method){if(path==='/api/sources/sync-runs'&&method==='GET')return {contract_version:'source-sync/0.1',runs:[run]};}});f.host.importSource='history';
- f.batches.A.push({request:structuredClone(legacy.request),result:{...structuredClone(legacy.result),status:'failed',tasks:[],errors:[{code:'agent_timeout',message:'agent_timeout',retryable:true}]},items:[]});
+ const request = structuredClone(legacy.request);
+ request.records[0].source_label = '通知 <报告>';
+ f.batches.A.push({request,result:{...structuredClone(legacy.result),status:'failed',tasks:[],errors:[{code:'agent_timeout',message:'agent_timeout',retryable:true}]},items:[]});
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await ui.loadSourceSync();await new Promise(r=>setImmediate(r));
  const html=ui.render();
@@ -251,6 +263,7 @@ test('sync runs and independent recognition batches share one history with in-ba
  await ui.click({dataset:{importHistoryCategory:'error',importHistoryBatch:legacy.run.request_id}});
  await ui.click({dataset:{importHistoryItem:'0',importHistoryBatch:legacy.run.request_id}});
  assert.match(ui.render(),/sync-problem/);assert.match(ui.render(),/data-error-feedback=/);
+ assert.match(ui.render(), /通知 &lt;报告&gt;/);assert.doesNotMatch(ui.render(), /通知 <报告>/);
  await ui.load();assert.match(ui.render(),/data-source-sync-history open/);
 
 });
@@ -355,8 +368,9 @@ test('a late credential response cannot replace the next account connection stat
 test('failed candidate reads leave independent teaching reads available',async t=>{
  const f=fixture({intercept(path){if(path==='/api/recognition/batches')throw new Error('合成候选读取失败');}});
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
- f.host.importSource='history';assert.match(ui.render(),/重试读取导入历史/);
- f.host.importSource='teaching';await new Promise(setImmediate);assert.match(ui.render(),/A-campus/);
+ assert.equal(f.calls.filter(call => call.path === '/api/recognition/batches').length, 0);
+ f.host.importSource='history';await ui.load();assert.match(ui.render(),/重试读取导入历史/);
+ f.host.importSource='teaching';assert.match(ui.render(),/A-campus/);
 });
 
 test('credential storage errors remain visible in the connection dialog',async()=>{
@@ -369,7 +383,7 @@ test('credential storage errors remain visible in the connection dialog',async()
 
 test('submission directory is available without background reads before it opens',async t=>{
  const f=fixture();await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
- await ui.click({dataset:{importSource:'teaching'}});await new Promise(resolve=>setImmediate(resolve));
+ await ui.ensureCredentials();
  assert.match(ui.render(),/data-import-action="submissions">作业与提交状态/);
  assert.equal(f.calls.filter(call=>call.path.startsWith('/api/sources/submissions')).length,0);
 });
@@ -397,4 +411,32 @@ test('terminal text history without a batch archives durably while active input 
  const reopened=createImportUI(f.host);t.after(()=>reopened.reset());await reopened.load();
  assert.doesNotMatch(reopened.render(),/data-import-history-batch-entry="stopped-input"/);
  assert.match(reopened.render(),/data-import-history-batch-entry="active-input"/);
+});
+
+test('a late failed history read cannot replace a newer bulk receipt', async t => {
+ const gate = heldRequest();
+ t.after(gate.release);
+ let failNext = false;
+ const f = fixture({async intercept(path) {
+   if (failNext && path === '/api/recognition/batches') {
+     failNext = false;
+     await gate.wait();
+     throw new Error('旧导入历史请求失败');
+   }
+ }});
+ f.host.importSource = 'history';
+ await f.login();
+ const events = new EventTarget();
+ t.mock.method(window, 'addEventListener', events.addEventListener.bind(events));
+ const ui = createImportUI(f.host);
+ t.after(() => ui.reset());
+ await ui.load();
+ failNext = true;
+ events.dispatchEvent(new CustomEvent('niuma:bulk-saved', { detail: { historyChanged: true } }));
+ await gate.entered;
+ events.dispatchEvent(new CustomEvent('niuma:bulk-saved', { detail: { batches: [] } }));
+ gate.release();
+ await new Promise(setImmediate);
+ assert.match(ui.render(), /还没有导入记录/);
+ assert.doesNotMatch(ui.render(), /重试读取导入历史/);
 });
