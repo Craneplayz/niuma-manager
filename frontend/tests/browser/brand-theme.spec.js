@@ -22,7 +22,7 @@ test("approved logo and white theme stay consistent across the workspace and adm
   const logo = page.locator(".brand-logo");
   await expect.poll(() => logo.evaluate(image => image.complete && image.naturalWidth > 0)).toBe(true);
   const src = await logo.getAttribute("src");
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(250, 247, 243)");
   await fits();
   await page.screenshot({ path: info.outputPath("brand-list.png"), fullPage: true });
   await openNav(page, "calendar");
@@ -42,7 +42,7 @@ test("approved logo and white theme stay consistent across the workspace and adm
   await page.goto("/admin.html");
   await expect(page.getByRole("heading", { name: "管理后台登录" })).toBeVisible();
   await expect(page.locator(".admin-brand img")).toHaveAttribute("src", src);
-  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await expect(page.locator("html")).toHaveCSS("background-color", "rgb(250, 247, 243)");
   await fits();
   expect(unexpected).toEqual([]);
   expect(errors).toEqual([]);

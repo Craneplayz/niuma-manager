@@ -4,6 +4,14 @@
   color: var(--ink);
 }
 
+/* On the warm canvas the month sits on its own card, like the task groups. */
+.calendar-view.calendar-month {
+  padding: 12px 10px 6px;
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
 .calendar-view button {
   font: inherit;
   color: inherit;
@@ -351,48 +359,97 @@ body.is-calendar-dragging * {
   min-width: 0;
 }
 
+/* Each date group is one card: the heading sits inside as its header and rows
+   are separated by hairlines, so a long list reads as a few calm blocks. */
 .task-group {
-  margin-bottom: 32px;
+  margin-bottom: 18px;
+  padding: 4px 8px 6px;
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
 }
 
 .task-group-heading {
   display: flex;
   align-items: center;
-  gap: 9px;
-  margin: 0 0 7px;
-  color: var(--muted);
+  gap: 8px;
+  margin: 0;
+  padding: 12px 10px 6px;
+  color: var(--ink);
   font-size: 13px;
-  font-weight: 550;
+  font-weight: 650;
   line-height: 1.6;
-}
-
-.task-group-heading::after {
-  content: "";
-  height: 1px;
-  flex: 1;
-  min-width: 12px;
-  margin-left: 4px;
-  background: var(--line);
+  letter-spacing: .2px;
 }
 
 .task-group-heading > span {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--rail);
+  color: var(--muted);
   font-size: 11px;
-  font-weight: 400;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
+.task-group[data-tone="overdue"] .task-group-heading { color: var(--overdue); }
+.task-group[data-tone="overdue"] .task-group-heading > span { background: var(--overdue-soft); color: var(--overdue); }
+.task-group[data-tone="today"] .task-group-heading > span { background: var(--action-soft); color: var(--action-text); }
+
 .task-row {
+  position: relative;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: start;
   gap: 8px;
   min-width: 0;
-  padding: 5px 0;
+  padding: 3px 4px 3px 0;
   border-radius: var(--radius);
+  transition: background-color 140ms ease;
+}
+
+/* A list without date groups (finished tasks, notices only) is a single card. */
+.task-list.is-flat {
+  padding: 6px 8px;
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.task-group .task-row + .task-row::after,
+.task-list.is-flat > .task-row + .task-row::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 52px;
+  right: 10px;
+  height: 1px;
+  background: var(--line);
 }
 
 .task-row:hover {
   background: var(--rail);
+}
+
+.task-row:hover::after,
+.task-row:hover + .task-row::after {
+  opacity: 0;
+}
+
+/* An overdue task carries a thin red edge on the card it sits in. */
+.task-group .task-row.is-overdue::before,
+.task-list.is-flat > .task-row.is-overdue::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: #d4553f;
 }
 
 .task-row .task-complete,
@@ -467,9 +524,9 @@ body.is-calendar-dragging * {
 
 .task-row .task-title {
   display: block;
-  font-size: 18px;
-  font-weight: 550;
-  letter-spacing: -0.25px;
+  font-size: 16.5px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
@@ -488,19 +545,26 @@ body.is-calendar-dragging * {
   line-height: 1.6;
 }
 
+/* The deadline is a small pill whose colour says how pressing it is. */
 .task-row .task-deadline {
+  justify-self: end;
+  margin-top: 13px;
+  padding: 2px 9px;
+  border-radius: 999px;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.8;
-  padding: 13px 5px 0;
+  font-weight: 550;
+  line-height: 20px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-
-.task-row.is-overdue .task-deadline {
-  color: var(--danger);
-  font-weight: 550;
-}
+.task-row .task-deadline[data-urgency="overdue"] { background: var(--overdue-soft); color: var(--overdue); }
+.task-row .task-deadline[data-urgency="today"] { background: var(--action-soft); color: var(--action-text); }
+.task-row .task-deadline[data-urgency="soon"] { background: #fcf1dc; color: #8a5a0b; }
+.task-row .task-deadline[data-urgency="later"] { background: var(--rail); color: var(--muted); }
+.task-row .task-deadline[data-urgency="none"] { padding-inline: 4px; font-weight: 400; }
+/* An unread notice past its key time reads like an overdue task, without the pill. */
+.task-row.is-overdue .task-deadline[data-urgency="none"] { color: var(--overdue); font-weight: 550; }
 
 .task-row.is-completed .task-title {
   color: var(--muted);
@@ -678,8 +742,10 @@ body.is-calendar-dragging * {
 }
 
 .task-row.is-compact .task-deadline {
+  margin-top: 10px;
+  padding: 0;
   font-size: 11px;
-  padding-right: 0;
+  font-weight: 500;
 }
 
 .calendar-view.calendar-month .calendar-task-time {
@@ -852,11 +918,13 @@ body.is-calendar-dragging * {
 
   .task-row:not(.is-compact) .task-deadline {
     grid-column: 2;
-    padding: 0 0 4px;
+    justify-self: start;
+    margin: 0 0 8px;
   }
+  .task-row:not(.is-compact) .task-deadline[data-urgency="none"] { padding-inline: 0; }
 
   .task-row:not(.is-compact) .task-title {
-    font-size: 17px;
+    font-size: 16px;
   }
 
   .day-panel {

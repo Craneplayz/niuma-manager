@@ -179,3 +179,30 @@ export function deadlineLabel(task, today = todayKey()) {
   const time = taskDueTime(task);
   return `${label}${time ? ` ${time}` : ""}`;
 }
+
+// How pressing an open task's deadline is, for colouring its label:
+// overdue, today, soon (within three days), later, or none (undated / done / notice).
+export function deadlineUrgency(task, today = todayKey(), now = new Date()) {
+  if (isNotice(task) || ["done", "completed", "cancelled"].includes(task.status)) return "none";
+  const due = dueOf(task);
+  if (!due) return "none";
+  if (isTaskOverdue(task, today, now)) return "overdue";
+  if (due === today) return "today";
+  return due <= shiftDay(today, 3) ? "soon" : "later";
+}
+
+// Counts for the page heading: open tasks due today, due in the next seven
+// days (today included) and already overdue. Notices are not deadlines.
+export function deadlineSummary(tasks, today = todayKey(), now = new Date()) {
+  const weekEnd = shiftDay(today, 6);
+  const summary = { overdue: 0, today: 0, week: 0 };
+  for (const task of tasks) {
+    const urgency = deadlineUrgency(task, today, now);
+    if (urgency === "none") continue;
+    if (urgency === "overdue") { summary.overdue++; continue; }
+    const due = dueOf(task);
+    if (due === today) summary.today++;
+    if (due <= weekEnd) summary.week++;
+  }
+  return summary;
+}

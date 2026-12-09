@@ -53,7 +53,7 @@ test("recovery summaries and individual errors keep distinct colors on desktop a
   await expect(allCategory).toHaveText("错误 8 条");
   await expect(allCategory).toHaveAttribute("title", "已恢复 8 / 8 条；仍需处理 0 条。");
   await expect(allRow.locator(".sync-item-status-muted")).toHaveCount(8);
-  await expect(allRow.locator(".sync-item-status-muted").first()).toHaveCSS("color", "rgb(109, 116, 124)");
+  await expect(allRow.locator(".sync-item-status-muted").first()).toHaveCSS("color", "rgb(119, 108, 101)");
   await expect(allRow.getByRole("button", { name: /处理未完成/ })).toHaveCount(0);
 
   const partialRow = page.locator(`[id="sync-run-${partial.run_id}"]`);
@@ -84,7 +84,7 @@ test("a resolved whole collection exposes recovery navigation without obsolete p
   await expect(row).not.toContainText("核对密码");
   await expect(row.getByRole("button", { name: /处理未完成|处理本条/ })).toHaveCount(0);
   const link = row.getByRole("button", { name: "本轮导入：已恢复，查看后续采集批次", exact: true });
-  await expect(link).toHaveCSS("color", "rgb(109, 116, 124)");
+  await expect(link).toHaveCSS("color", "rgb(119, 108, 101)");
   await link.click();
   const target = page.locator(`[id="sync-run-${later.run_id}"]`);
   await expect(target).toBeVisible();

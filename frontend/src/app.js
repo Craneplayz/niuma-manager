@@ -39,6 +39,7 @@ import {
   taskEditSnapshot,
   assertCurrentTaskEdit,
   deadlineLabel,
+  deadlineSummary,
 } from "./task-model.js";
 import { renderTaskList, renderTaskRow, renderDayPanel } from "./task-views.js";
 import { isBulkSelectable, selectedBulkTasks, recoveredBulkTasks, renderBulkToolbar, renderBulkCheckbox, renderBulkDeadlineForm } from './task-bulk-ui.js';
@@ -707,12 +708,21 @@ function repaintBulkControls() {
   if (ui.scope === 'trash' && ui.page === 'tasks') return render();
   if (controls) updateDOM(controls, bulkMode && taskView() === 'list' ? bulkControls() : '');
 }
-function workspaceHeading(options) {
+function workspaceHeading({ summary = false, ...options }) {
   return renderPageHeading({
     ...options,
-    metadata: `<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
+    metadata: `${summary ? summaryMarkup() : ""}<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
     escapeHtml: esc,
   });
+}
+// What is due soon, at a glance, in place of a bare date.
+function summaryMarkup() {
+  const { overdue, today: dueToday, week } = deadlineSummary(state.tasks, today, new Date());
+  const parts = [];
+  if (overdue) parts.push(`<span class="is-overdue">已逾期 <b>${overdue}</b></span>`);
+  parts.push(dueToday ? `<span class="is-today">今天截止 <b>${dueToday}</b></span>` : "<span>今天没有截止</span>");
+  if (week > dueToday) parts.push(`<span>7 天内 <b>${week}</b></span>`);
+  return `<p class="deadline-summary">${parts.join("")}</p>`;
 }
 function describeRecoveredEdit(intent) {
   const actions = { save: "编辑任务", status: "更改完成状态", deadline: "更改日期", trash: "移入回收站",
@@ -739,8 +749,8 @@ function tasksPage(counts) {
   // The calendar is another way to look at all tasks, so it is a view switch, not a page.
   const viewSwitch = ui.scope === "all" ? `<div class="segmented view-switch" role="group" aria-label="显示方式"><button type="button" data-task-view="list" aria-pressed="${view === "list"}">${icon("tasks")}<span>列表</span></button><button type="button" data-task-view="calendar" aria-pressed="${view === "calendar"}">${icon("calendar")}<span>日历</span></button></div>` : "";
   const tasks = view === "list" ? filtered() : null;
-  const heading = workspaceHeading({ title: label, count: tasks?.length ?? counts.all, countId: "result-count", controls: viewSwitch });
   const firstRun = ui.scope === "all" && isFirstRun();
+  const heading = workspaceHeading({ title: label, count: tasks?.length ?? counts.all, countId: "result-count", controls: viewSwitch, summary: !firstRun && ["all", "near"].includes(ui.scope) });
   const guide = firstRun ? "" : guideMarkup(false);
   return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips(counts)}${guide}${view === "list" && !firstRun ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls() : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults(tasks)}</div><datalist id="course-options">${courses()
     .map((c) => `<option value="${esc(c)}">`)
@@ -888,6 +898,8 @@ function renderResults() {
   repaintBulkControls();
   syncTaskControls();
   document.querySelector("#result-count").textContent = tasks?.length ?? taskCounts().all;
+  const summary = document.querySelector(".deadline-summary");
+  if (summary) summary.outerHTML = summaryMarkup();
   if (restore && token) restoreFocus(token);
 }
 function navigatePage(page, scope = ui.scope) {
