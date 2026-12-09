@@ -12,6 +12,7 @@ const {
   authenticate,
   initSession,
   readStore,
+  readTaskUpdates,
   readSavedTasks,
   readProjectedStore,
   readCancelledTasks,
@@ -951,4 +952,29 @@ test('calendar activity reads confirmed tasks until the pending completion recei
   await completion;
   assert.equal(readSavedTasks()[0].status, 'done');
   assert.equal(readSavedTasks()[0].completedAt, '2026-10-29');
+});
+
+test("background updates reject different owners and reads overtaken by local edits", async () => {
+  const owner = "watch-edits";
+  fixture(owner, [task("original")], { taskUpdates: true });
+  await initSession();
+  const normal = globalThis.fetch;
+  let release, started;
+  const sent = new Promise(resolve => { started = resolve; });
+  globalThis.fetch = (path, options) => {
+    if (!path.startsWith("/api/workspace/task-updates?")) return normal(path, options);
+    started();
+    return new Promise(resolve => { release = data => resolve(reply(data)); });
+  };
+  const background = readTaskUpdates();
+  await sent;
+  await setStoredTaskStatus("original", { status: "done", completedAt: "2026-12-09" },
+    { status: "todo", completedAt: "" });
+  release({ owner, version: 3, generation: 0, tasks: [task("stale")] });
+  assert.equal(await background, null);
+  assert.equal(readProjectedStore().tasks[0].status, "done");
+  const wrong = readTaskUpdates();
+  release({ owner: "other", version: 4, generation: 0, tasks: [task("private")] });
+  await assert.rejects(wrong, /账号已切换/);
+  assert.equal(readProjectedStore().tasks[0].id, "original");
 });

@@ -469,12 +469,32 @@ class Handler(BaseHTTPRequestHandler):
                 result=task_bulk.apply(db,uid,body,ApiError,
                                        include_history=self.headers.get('Prefer') != 'return=minimal')
                 return self.reply(200,result)
+            if path=='/api/workspace/task-updates' and self.command=='GET':
+                from urllib.parse import parse_qs, urlsplit
+                query = parse_qs(urlsplit(self.path).query)
+                db.execute('BEGIN')  # Read version, generation and sync receipt from one snapshot.
+                generation = task_operations.generation(db, uid)
+                same_generation = query.get('generation') == [str(generation)]
+                known = query.get('version', [''])[0] if same_generation else ''
+                row = db.execute("""SELECT version, CASE WHEN CAST(version AS TEXT)=? THEN NULL ELSE value END AS value
+                    FROM workspace WHERE user_id=? AND name='tasks'""", (known, uid)).fetchone()
+                active = db.execute("""SELECT 1 FROM source_sync_runs WHERE user_id=?
+                    AND state IN ('queued','crawling','recognizing') LIMIT 1""", (uid,)).fetchone()
+                last = db.execute('SELECT snapshot FROM source_sync_checks WHERE user_id=?', (uid,)).fetchone()
+                result = dict(owner=uid, generation=generation, version=row['version'] if row else 0,
+                              active=bool(active), last_check=json.loads(last['snapshot']) if last else None)
+                if row and row['value'] is not None:
+                    result['tasks'] = json.loads(row['value'])
+                elif not row and known != '0':
+                    result['tasks'] = []
+                return self.reply(200, result)
             if path=='/api/workspace' and self.command=='GET':
                 rows=db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,)).fetchall()
                 snapshot={r['name']:dict(value=json.loads(r['value']),version=r['version']) for r in rows}
                 snapshot['taskWriteGeneration']=task_operations.generation(db,uid)
                 snapshot['taskWriteOwner']=uid
                 snapshot['taskWriteDelta']=True
+                snapshot['taskUpdates']=True
                 return self.reply(200,snapshot)
             if path=='/api/data/tasks' and self.command=='DELETE':
                 ids=body.get('ids')

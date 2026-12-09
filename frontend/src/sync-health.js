@@ -22,29 +22,83 @@ export function latestSyncFailure(response) {
 }
 
 export function createSyncHealth({ onChange }) {
-  let failure = null, owner = null, checkedAt = 0, reading = null;
+  let failure = null, owner = null, checkedAt = 0, reading = null, summaryKey = null;
   const dismissed = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
+  function accept(next) {
+    const changed = next?.id !== failure?.id || next?.message !== failure?.message;
+    failure = next;
+    if (changed) onChange();
+  }
+  function check(user, { force = false } = {}) {
+    if (!user) return;
+    if (owner !== user.id) { reading = null; checkedAt = 0; failure = null; owner = user.id; }
+    if (reading || !force && Date.now() - checkedAt < 120000) return reading;
+    const request = api("/api/sources/sync-runs").then(response => {
+      if (reading !== request) return;
+      checkedAt = Date.now();
+      accept(latestSyncFailure(response));
+    }, () => { if (reading === request) summaryKey = null; })
+      .finally(() => { if (reading === request) reading = null; });
+    reading = request;
+    return request;
+  }
   return {
-    check(user, { force = false } = {}) {
-      if (!user) { failure = null; owner = null; return; }
-      if (owner !== user.id) { failure = null; checkedAt = 0; }
-      if (reading || !force && owner === user.id && Date.now() - checkedAt < 120000) return;
-      owner = user.id;
-      const reader = user.id;
-      reading = api("/api/sources/sync-runs", undefined, "GET").then(response => {
-        if (owner !== reader) return;
-        const next = latestSyncFailure(response);
-        const changed = next?.id !== failure?.id;
-        failure = next;
-        checkedAt = Date.now();
-        if (changed) onChange();
-      }, () => {}).finally(() => { reading = null; });
+    check,
+    observe(user, update) {
+      const last = update.last_check;
+      const key = JSON.stringify([user.id, update.active, last?.run_id, last?.state, last?.updated_at]);
+      if (key === summaryKey) return;
+      summaryKey = key;
+      reading = null;
+      if (update.active || last && !MESSAGES[last.state]) {
+        owner = user.id;
+        accept(null);
+      } else {
+        // Recovery can hide a historical failure. Consult the authoritative
+        // history once per changed receipt (also supports pre-receipt accounts).
+        void check(user, { force: true });
+      }
     },
     alert() { return failure && failure.id !== dismissed() ? failure : null; },
     dismiss() {
       if (failure) try { localStorage.setItem(KEY, failure.id); } catch {}
       onChange();
     },
-    reset() { failure = null; owner = null; checkedAt = 0; },
+    reset() { failure = null; owner = null; checkedAt = 0; reading = null; summaryKey = null; },
+  };
+}
+
+// Only the visible task page owns this timer. Repainting must not postpone it.
+export function createTaskWatcher({ read, apply }) {
+  let owner = null, timer, visit = 0, running = false, lastStarted = 0;
+  async function poll() {
+    if (owner === null || running) return;
+    const token = visit, current = () => visit === token;
+    running = true;
+    lastStarted = Date.now();
+    let delay = 15000;
+    try {
+      const update = await read(current);
+      if (update && current()) {
+        if (update.active) delay = 1000;
+        apply(update);
+      } else delay = 1000;
+    } catch { /* A later check retries transient reads without disturbing an editor. */ }
+    finally {
+      if (current()) { running = false; timer = setTimeout(poll, delay); }
+    }
+  }
+  return function watch(next, wake = false) {
+    if (next !== owner) {
+      visit++;
+      clearTimeout(timer);
+      owner = next;
+      running = false;
+      lastStarted = 0;
+      if (owner !== null) void poll();
+    } else if (owner !== null && wake && !running && Date.now() - lastStarted >= 250) {
+      clearTimeout(timer);
+      void poll();
+    }
   };
 }

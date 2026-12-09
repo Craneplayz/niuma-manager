@@ -27,7 +27,8 @@ export function acceptStoredTimetable(value) {
 const clone = (value) => structuredClone(value);
 let accountEpoch = 0, editRevision = 0, retrying = null;
 let staging = Promise.resolve(), journalLoaded = null, order = 0, taskGeneration = 0;
-let taskWriteDelta = false, refreshing = null;
+let taskWriteDelta = false, taskUpdates = false, refreshing = null;
+export const supportsTaskUpdates = () => taskUpdates;
 const requests = new Set();
 export const accountVersion = () => accountEpoch;
 // Public HTTP origins cannot use WebCrypto; keep their writes in memory until receipt.
@@ -50,6 +51,7 @@ function resetAccount() {
   taskVersion = 0;
   taskGeneration = 0;
   taskWriteDelta = false;
+  taskUpdates = false;
   refreshing = null;
   latest = null;
   failed = false;
@@ -322,11 +324,14 @@ async function loadSession(discardPending = false) {
       }
       session.user = result.user;
       taskWriteDelta = next.taskWriteDelta === true;
+      taskUpdates = next.taskUpdates === true;
       acceptStoredTimetable(next.timetable || { value: [], version: 0 });
-      if ((next.tasks?.version || 0) >= taskVersion) {
+      const generation = next.taskWriteGeneration ?? taskGeneration;
+      if (generation > taskGeneration ||
+          generation === taskGeneration && (next.tasks?.version || 0) >= taskVersion) {
         canonicalTasks = clone(next.tasks?.value || []);
         taskVersion = next.tasks?.version || 0;
-        taskGeneration = next.taskWriteGeneration || 0;
+        taskGeneration = generation;
       }
       if (discardPending) {
         await forgetPersistedChanges(pendingChanges);
@@ -398,6 +403,28 @@ export async function reconnectStore() {
   session.conflict = false;
   return loadSession();
 }
+// A background check must never drain, acknowledge or project an in-flight edit.
+export async function readTaskUpdates(current = () => true) {
+  const idle = () => taskUpdates && session.user && !session.changing && !failed && !latest && !pendingChanges.length;
+  if (!idle()) return null;
+  const epoch = accountEpoch, revision = editRevision, version = taskVersion, generation = taskGeneration;
+  const update = await api(`/api/workspace/task-updates?version=${version}&generation=${generation}`);
+  if (!current() || !idle() || epoch !== accountEpoch || revision !== editRevision ||
+      version !== taskVersion || generation !== taskGeneration) return null;
+  if (update.owner !== session.user.id) throw new Error("账号已切换，请重新读取任务");
+  if (!Number.isSafeInteger(update.version) || !Number.isSafeInteger(update.generation) ||
+      update.generation < generation || update.generation === generation && update.version < version) return null;
+  let state = null;
+  if (update.version !== version || update.generation !== generation) {
+    if (!Array.isArray(update.tasks)) throw new Error("任务列表未读取完整");
+    canonicalTasks = update.tasks;
+    taskVersion = update.version;
+    taskGeneration = update.generation;
+    state = viewOf(canonicalTasks);
+  }
+  return { state, active: update.active, last_check: update.last_check };
+}
+
 export async function refreshStore() {
   const epoch = accountEpoch;
   await flushStore();
@@ -592,6 +619,7 @@ async function saveTaskOperation(tasks, operation, epoch) {
       // An older backend can reappear while this browser still has its last workspace capabilities.
       if (epoch !== accountEpoch || error.status !== 404) throw error;
       taskWriteDelta = false;
+  taskUpdates = false;
     }
   }
   return api('/api/data/tasks', { ...body, value: tasks }, 'PUT');

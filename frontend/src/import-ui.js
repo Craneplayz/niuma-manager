@@ -90,7 +90,8 @@ export function createImportUI(host) {
     if (superseded()) return null;
     await flushStore();
     if (!valid(stamp) || !isCurrent()) return false;
-    await host.refresh();
+    if (host.refreshSyncTasks) await host.refreshSyncTasks(() => valid(stamp) && isCurrent());
+    else await host.refresh();
     if (!valid(stamp) || !isCurrent()) return false;
     if (superseded()) return null;
     const next = await readHistory();

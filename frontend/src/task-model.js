@@ -53,6 +53,8 @@ export function shiftDay(date, days) {
     .slice(0, 10);
 }
 
+const idOrder = new Intl.Collator(undefined, { numeric: true });
+
 export function sortTasks(tasks) {
   return [...(Array.isArray(tasks) ? tasks : [])].sort((a, b) => {
     const statusOrder = Number(a.status === "done") - Number(b.status === "done");
@@ -62,11 +64,22 @@ export function sortTasks(tasks) {
     if (aDue !== bDue) return !aDue ? 1 : !bDue ? -1 : aDue.localeCompare(bDue);
     return (
       (taskDueTime(a) || "99:99").localeCompare(taskDueTime(b) || "99:99") ||
-      String(a.id ?? "").localeCompare(String(b.id ?? ""), undefined, {
-        numeric: true,
-      })
+      idOrder.compare(String(a.id ?? ""), String(b.id ?? ""))
     );
   });
+}
+
+export function countTaskScopes(tasks, today = todayKey()) {
+  const nearEnd = shiftDay(today, 7);
+  let done = 0, near = 0;
+  for (const task of tasks) {
+    if (task.status === "done") done++;
+    else {
+      const due = dueOf(task);
+      if (due && due <= nearEnd) near++;
+    }
+  }
+  return { all: tasks.length - done, near, done };
 }
 
 export function filterTasks(
@@ -121,7 +134,7 @@ export function filterTasks(
   return sortTasks(result);
 }
 
-export function groupTasks(tasks, today = todayKey(), now = new Date()) {
+export function groupTasks(tasks, today = todayKey(), now = new Date(), sorted = false) {
   const day = readDate(today) ? today : todayKey();
   const tomorrow = shiftDay(day, 1),
     nearEnd = shiftDay(day, 7);
@@ -134,7 +147,7 @@ export function groupTasks(tasks, today = todayKey(), now = new Date()) {
     { label: "之后", tone: "future", tasks: [] },
     { label: "无截止日期", tone: "undated", tasks: [] },
   ];
-  for (const task of sortTasks(tasks)) {
+  for (const task of sorted ? tasks : sortTasks(tasks)) {
     const due = dueOf(task);
     const index = !due
       ? isNotice(task) && task.status !== "done" ? 0 : 6

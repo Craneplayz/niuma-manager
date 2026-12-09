@@ -196,7 +196,12 @@ export function createSourceSyncUI(host) {
     }
   }
   async function changed(valid) {
-    const fingerprint = JSON.stringify(runs);
+    // Queue/worker progress updates the controls, but only persisted outcomes
+    // can change the workspace or the candidate history consumed by onChanged.
+    const fingerprint = JSON.stringify(runs.map(run => ACTIVE.has(run.state)
+      ? [run.run_id, run.updated_tasks, run.records.filter(record =>
+        record.state !== "queued" && record.state !== "running" || usefulRecord(record))]
+      : run));
     if (!valid() || fingerprint === consumed) return true;
     if (!runs.length && consumed === null) { consumed = fingerprint; return true; }
     const sequence = ++refreshSequence;

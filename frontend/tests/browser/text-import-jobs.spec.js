@@ -191,7 +191,7 @@ test('archiving task-page imports keeps saved tasks and evidence across reload',
   const workspace = async () => (await (await request.get(api+'/api/workspace',{headers})).json()).tasks;
   const saved = (await workspace()).value.find(task => task.recognitionHistory?.some(event => event.requestId === job.request_id));
   expect(saved).toBeTruthy();
-  await page.goto('/?page=import&importSource=teaching');
+  await page.goto('/?page=import&importSource=history');
   const row = page.locator(`[data-import-history-batch-entry="${job.request_id}"]`);
   await expect(row).toContainText('识别完成');
   await expect(page.locator('#import-text')).toHaveCount(0);
@@ -212,7 +212,7 @@ test('archiving task-page imports keeps saved tasks and evidence across reload',
   await archive.click();
   await expect(row).toHaveCount(0);
   await page.reload();
-  await expect(page.locator('.teaching-source')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '导入记录', exact: true })).toBeVisible();
   await expect(row).toHaveCount(0);
   expect((await list()).some(item => item.request.request_id === job.request_id)).toBe(false);
   expect((await workspace()).value.find(task => task.id === saved.id)).toEqual(saved);
