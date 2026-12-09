@@ -296,8 +296,8 @@ test('mixed batch receipts and undo retain course colors and update calendar act
   const created = confirmedTask(await snapshot(page));
   await openNav(page, "calendar");
   const today = page.locator('[data-calendar-drop-date="2026-10-20"]');
-  await expect(today).toHaveAttribute('data-activity-kind', 'done');
-  await expect(today).toHaveAttribute('data-activity-count', '2');
+  // Completed work leaves the grid and is listed in the day panel instead.
+  await expect(today).not.toHaveAttribute('data-activity-kind');
   await today.locator('.calendar-date-button').click();
   for (const id of ['a', created.id]) {
     await expect(page.locator(`.day-panel-completed [data-task-id="${id}"] .course-badge`)).toHaveAttribute('data-course-tone', tone);

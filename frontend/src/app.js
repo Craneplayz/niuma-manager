@@ -418,20 +418,43 @@ function focusLauncher() {
   return `<button type="button" id="focus-launcher" class="focus-launcher${state}" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog"${dock ? ` title="${dock.running ? "专注中" : "已暂停"}，剩余 ${dock.text}"` : ""}>${dock ? `<i class="focus-launcher-dot" aria-hidden="true"></i><span class="focus-launcher-time">${dock.text}</span>` : `${icon("timer")}<span>专注</span>`}</button>`;
 }
 let launcherTick;
+let trackedRound = 0;
 function scheduleLauncherTick(dock) {
   clearTimeout(launcherTick);
-  if (!dock?.running) return;
+  if (!dock?.running) {
+    // A running round that disappeared because its time ran out asks for confirmation.
+    if (!dock && trackedRound && Date.now() >= trackedRound - 1000) promptFinishedFocus(trackedRound);
+    trackedRound = 0;
+    return;
+  }
+  trackedRound = dock.endsAt;
+  // Same cadence as the panel's clock, so both show the same second.
   launcherTick = setTimeout(() => {
-    const launcher = document.querySelector("#focus-launcher");
-    if (!launcher || dialog.open && dialog.querySelector("#focus-timer")) return scheduleLauncherTick(focusDock(session.user?.id));
     const next = focusDock(session.user?.id);
-    const time = launcher.querySelector(".focus-launcher-time");
-    if (next?.running && time) {
-      time.textContent = next.text;
-      launcher.title = `专注中，剩余 ${next.text}`;
-      scheduleLauncherTick(next);
-    } else paintLauncher(launcher);
-  }, 1000);
+    const launcher = document.querySelector("#focus-launcher");
+    if (next?.running) {
+      const time = launcher?.querySelector(".focus-launcher-time");
+      if (time) {
+        if (time.textContent !== next.text) time.textContent = next.text;
+        launcher.title = `专注中，剩余 ${next.text}`;
+      } else if (launcher) paintLauncher(launcher);
+      return scheduleLauncherTick(next);
+    }
+    if (launcher) paintLauncher(launcher);
+    else scheduleLauncherTick(next);
+  }, 250);
+}
+// When a round runs out with the panel closed, reopen it so the result can be confirmed.
+let promptedRound = 0;
+function promptFinishedFocus(endsAt) {
+  if (promptedRound === endsAt) return;
+  promptedRound = endsAt;
+  if (dialog.open && dialog.querySelector("#focus-timer")) return;
+  const open = () => {
+    if (session.user && !dialog.open) void actions["open-focus"]();
+  };
+  if (dialog.open) dialog.addEventListener("close", () => setTimeout(open, 0), { once: true });
+  else open();
 }
 // Repaints the launcher in place so it keeps keyboard focus.
 function paintLauncher(launcher) {
@@ -1545,7 +1568,10 @@ const actions = {
   "open-focus": () => {
     if (loading || session.changing || !requireAccount()) return;
     openDialog(`<header class="dialog-header"><h2 id="dialog-heading">专注计时</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭专注计时">${icon("close")}</button></header><div id="focus-timer"></div>`);
-    return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask);
+    return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask, () => {
+      const launcher = document.querySelector("#focus-launcher");
+      if (launcher) paintLauncher(launcher);
+    });
   },
   "notices-toggle": () => {
     ui.noticesOpen = !ui.noticesOpen;

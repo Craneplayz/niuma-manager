@@ -5,10 +5,11 @@ import { buildCalendarActivity, calendarDayAppearance, activitySummary } from ".
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 const DAY_MS = 86400000;
-const ACTIVITY_KINDS = [["overdue", "已逾期"], ["pending", "待完成"], ["done", "已完成"]];
+// The grid shows only what is still open; finished work lives in the day panel.
+const ACTIVITY_KINDS = [["overdue", "已逾期"], ["pending", "待完成"]];
 
 export function renderCalendarActivityLegend() {
-  return `<div class="calendar-activity-legend" aria-label="任务活动图例"><div class="calendar-activity-keys">${ACTIVITY_KINDS.map(([kind, label]) => `<span class="calendar-activity-key"><span class="calendar-activity-cell" data-activity="${kind}" data-level="3" aria-hidden="true"></span>${label}</span>`).join("")}</div><p title="一天同时有多种状态时，按逾期、待完成、已完成的顺序取色；已完成按完成日，其余按截止日">颜色越深，当天越多</p></div>`;
+  return `<div class="calendar-activity-legend" aria-label="任务活动图例"><div class="calendar-activity-keys">${ACTIVITY_KINDS.map(([kind, label]) => `<span class="calendar-activity-key"><span class="calendar-activity-cell" data-activity="${kind}" data-level="3" aria-hidden="true"></span>${label}</span>`).join("")}</div><p title="一天同时有逾期和待完成时，按逾期取色；已完成和已读的内容只在右侧当天详情里显示">颜色越深，当天越多</p></div>`;
 }
 
 function readDate(value) {
@@ -98,7 +99,7 @@ export function renderCalendar({
   const activity = buildCalendarActivity(activityTasks, { today: todayISO || isoDate(anchor), now });
 
   for (const task of Array.isArray(tasks) ? tasks : []) {
-    if ((!isNotice(task) && task.status === "done") || !readDate(task.due)) continue;
+    if (task.status === "done" || task.status === "completed" || !readDate(task.due)) continue;
     if (!byDate.has(task.due)) byDate.set(task.due, []);
     byDate.get(task.due).push(task);
   }
@@ -118,7 +119,7 @@ export function renderCalendar({
     const iso = isoDate(date);
     const members = byDate.get(iso) || [];
     const lessons = classes.filter(event => event.date === iso);
-    const counts = activity.get(iso) || { pending: 0, done: 0, overdue: 0 };
+    const counts = { pending: 0, overdue: 0, ...activity.get(iso), done: 0 };
     const activityText = activitySummary(counts);
     const appearance = calendarDayAppearance(counts);
     const appearanceAttrs = appearance ? ` data-activity-kind="${appearance.kind}" data-activity-count="${appearance.count}" data-activity-level="${appearance.level}"` : "";
@@ -161,10 +162,7 @@ export function renderCalendar({
     const taskPreviews = visible.map((task) => taskButton(task, date)).join('');
     const coursePreviews = visibleLessons.map(event => classMarkup(event, escapeHtml)).join('');
     const previews = isWeek ? coursePreviews + taskPreviews : taskPreviews + coursePreviews;
-    // A tinted day with nothing listed would be a mystery: name what the colour counts.
-    const doneNote = !members.length && !lessons.length && counts.done && !counts.pending && !counts.overdue
-      ? `<p class="calendar-day-done">已完成 ${counts.done} 项</p>` : "";
-    const empty = doneNote ||
+    const empty =
       (isWeek && !members.length && !lessons.length
         ? '<p class="calendar-day-empty">无截止内容</p>'
         : "");

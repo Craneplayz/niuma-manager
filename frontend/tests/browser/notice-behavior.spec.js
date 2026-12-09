@@ -132,16 +132,8 @@ test("undated notices can acquire a date and undo it while read notices cannot d
   test.skip(info.project.name !== "desktop", "Date dragging uses the existing mouse gesture.");
   const f = await openApp(page, calendarNotices());
   await openCalendar(page);
-  const read = page.locator('.calendar-view [data-task-open="read"]');
-  await expect(read).not.toHaveAttribute("data-calendar-drag-task");
-  const from = await read.boundingBox(), to = await page.locator('[data-calendar-day="2026-10-17"]').boundingBox();
-  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 10 });
-  await expect(page.locator(".calendar-drag-preview")).toHaveCount(0);
-  await page.mouse.up();
-  expect(f.writes).toHaveLength(0);
-  await expect(page.locator('[data-calendar-drop-date="2026-10-16"] [data-task-open="read"]')).toBeVisible();
+  // Read notices stay off the grid, so they cannot be dragged there either.
+  await expect(page.locator('.calendar-view [data-task-open="read"]')).toHaveCount(0);
   await page.locator('[data-calendar-pane="undated"]').click();
   await expect(page.locator('.day-panel [data-task-open="read-undated"]')).not.toHaveAttribute("data-calendar-drag-task");
   await dragToDate(page, page.locator('.day-panel [data-calendar-drag-task="undated"]'), "2026-10-18");
