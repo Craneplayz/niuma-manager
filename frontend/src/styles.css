@@ -1687,9 +1687,6 @@ dialog p {
 .teaching-controls { max-width: 420px; min-width: 0; }
 .teaching-action-row { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; }
 .teaching-action-row .primary { min-width: 128px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-.btn.primary:has(.teaching-stop-icon) { background: var(--ink); border-color: var(--ink); color: #fff; }
-.btn.primary:has(.teaching-stop-icon):not(:disabled):hover { background: #43464d; border-color: #43464d; }
-.btn.primary:has(.teaching-stop-icon):not(:disabled):active { background: #25272b; border-color: #25272b; }
 .teaching-stop-icon { width: 9px; height: 9px; background: currentColor; border-radius: 1px; flex-shrink: 0; }
 .teaching-action-indicator { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; flex-shrink: 0; }
 .teaching-progress-outline { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -2106,7 +2103,10 @@ dialog p {
 .sidebar-nav { display: flex; flex-direction: column; gap: 16px; }
 .nav-group { display: flex; flex-direction: column; gap: 2px; }
 .sidebar .nav-item { min-height: 40px; }
+/* The account card reaches closer to the sidebar edges than the nav rows, so it reads as a footer card. */
+.workspace:not(.sidebar-collapsed) .sidebar .account-entry { width: calc(100% + 12px); margin-inline: -6px; padding-inline: 6px; height: 60px; border-radius: 12px; }
 .account-entry.active { background: var(--surface); box-shadow: var(--shadow-card); }
+.sidebar .avatar { background: #efe5dc; color: #8a5a44; }
 .account-entry.active .account-name small { color: var(--action-text); }
 .tab-bar, .scope-chips { display: none; }
 .sidebar-bottom { margin-top: auto; }
@@ -2115,7 +2115,11 @@ dialog p {
 .page-frame:has(> .task-page:not(.is-calendar)),
 .page-frame:has(> .settings-page),
 .page-frame:has(> .import-page),
-.page-frame:has(> .welcome) { max-width: 1040px; }
+.page-frame:has(> .welcome) {
+  max-width: 1040px;
+  /* Start where the wider calendar starts, so switching views never shifts the page sideways. */
+  margin-inline: max(0px, (100% - var(--page-max-width)) / 2) auto;
+}
 .page-intro { margin: -6px 0 22px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .timetable-entry .icon { width: 17px; height: 17px; }
 
