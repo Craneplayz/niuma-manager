@@ -42,3 +42,5 @@ create 提供稳定 `newTaskId`（16–100 位字母数字、下划线或连字�
 ### 任务页读取更新
 
 工作区声明 `taskUpdates: true` 时，已登录页面可请求 `GET /api/workspace/task-updates?version=N&generation=G`。响应含当前账号 `owner`、任务 `version`、清空代次 `generation`、教学网是否正在同步 `active` 及最近检查回执 `last_check`。版本或代次变化时附完整任务数组 `tasks`（清空后为空数组）。页面在账号、编辑版本和待保存队列仍匹配时接受响应；旧服务继续使用完整工作区读取。
+
+专注面板使用 `GET /api/workspace?panel=focus&version=N&generation=G` 在同一快照读取账号、计时和反馈。任务版本与清空代次都匹配时返回 `tasksUnchanged: true`，客户端复用该请求发出时的任务；否则返回当前任务记录。学习时间面板用 `?panel=availability` 仅读取账号和学习时间记录。旧服务器忽略查询参数时，两个面板均可使用完整工作区响应。

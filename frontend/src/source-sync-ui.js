@@ -500,13 +500,13 @@ export function createSourceSyncUI(host) {
     const current = currentRun(), latest = latestAttempts();
     const available = [...runs, ...[...linkedRuns.values()].filter(linked => !runs.some(run => run.run_id === linked.run_id))];
     const all = [...entries, ...(includeSync ? available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id))).map(run => ({
-      id: run.run_id, time: run.created_at, html: runMarkup(run, latest),
+      id: run.run_id, time: run.created_at, render: () => runMarkup(run, latest),
     })) : [])].sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0));
     const required = all.filter(entry => recoveryHighlight?.has(entry.id) || entry.id === locatedRun);
     const ordinary = all.filter(entry => !required.includes(entry)).slice(0, Math.max(0, 20 - required.length));
     const history = all.filter(entry => required.includes(entry) || ordinary.includes(entry));
     if (!history.length) return "";
-    return `<details class="import-history" data-sync-disclosure-open="${showHistory}" data-source-sync-history ${showHistory ? "open" : ""}><summary>历史导入 · ${history.length}</summary><button type="button" class="btn quiet" data-import-action="refresh">刷新</button>${history.map(entry => entry.html).join("")}</details>`;
+    return `<details class="import-history" data-sync-disclosure-open="${showHistory}" data-source-sync-history ${showHistory ? "open" : ""}><summary>历史导入 · ${history.length}</summary><button type="button" class="btn quiet" data-import-action="refresh">刷新</button>${history.map(entry => entry.render()).join("")}</details>`;
   }
   async function click(button) {
     const data = button?.dataset, action = data?.sourceSyncAction;

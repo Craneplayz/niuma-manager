@@ -1,3 +1,4 @@
+import { createCourseMatcher } from "./course-identity.js";
 import { analyzeQuickTask, takeCourse } from "./quick-task.js";
 import { quickAttachmentButton, bindQuickImport } from "./quick-import.js";
 import { deadlineLabel } from "./task-model.js";
@@ -77,9 +78,10 @@ export function bindQuickEntry(form, options) {
   if (recovered) input.value = recovered.quickRecognition.text;
   else if (options.example) input.value = options.example;
   let parsedText = input.value;
+  const matchCourse = createCourseMatcher(options.courses);
   const analyze = source => {
-    if (options.isDemo) return analyzeQuickTask(source, { ...options, today: referenceDay });
-    const { course, tag } = takeCourse(source, options.courses, options.defaultCourse);
+    if (options.isDemo) return analyzeQuickTask(source, { ...options, today: referenceDay, matchCourse });
+    const { course, tag } = takeCourse(source, options.courses, options.defaultCourse, matchCourse);
     return { task: { title: "", due: options.defaultDate || "", dueTime: "", course },
       spans: [], explicitCourse: Boolean(tag) };
   };

@@ -95,6 +95,10 @@ const aliases = new Map([
 // A spelling can refer to more than one section. Keep every owner so an
 // abbreviation never selects whichever class happens to be listed first.
 export function knownCourseIn(text, courses = []) {
+  return createCourseMatcher(courses)(text);
+}
+
+export function createCourseMatcher(courses) {
   const spelling = value => normalized(value).replace(/\s*\(/gu, "(");
   const terms = new Map();
   for (const name of courses) {
@@ -108,19 +112,25 @@ export function knownCourseIn(text, courses = []) {
       terms.get(key).add(name);
     }
   }
-  let remaining = spelling(text);
-  const found = new Set();
-  for (const term of [...terms.keys()].sort((a, b) => b.length - a.length)) {
+  const patterns = [...terms.keys()].sort((a, b) => b.length - a.length).map(term => {
     const literal = term.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
     const left = /^\w/u.test(term) ? "(?<![a-z0-9_])" : "";
     const right = /\w$/u.test(term) ? "(?![a-z0-9_])" : "";
     const pattern = new RegExp(left + literal + right, "gu");
-    if (!pattern.test(remaining)) continue;
-    for (const name of terms.get(term)) found.add(name);
-    if (found.size > 1) return "";
-    remaining = remaining.replace(pattern, "\n");
-  }
-  return [...found][0] || "";
+    return { pattern, names: terms.get(term) };
+  });
+  return text => {
+    let remaining = spelling(text);
+    const found = new Set();
+    for (const { pattern, names } of patterns) {
+      pattern.lastIndex = 0;
+      if (!pattern.test(remaining)) continue;
+      for (const name of names) found.add(name);
+      if (found.size > 1) return "";
+      remaining = remaining.replace(pattern, "\n");
+    }
+    return [...found][0] || "";
+  };
 }
 
 export function courseIdentity(name) {

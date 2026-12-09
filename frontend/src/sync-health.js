@@ -70,7 +70,7 @@ export function createSyncHealth({ onChange }) {
 
 // Only the visible task page owns this timer. Repainting must not postpone it.
 export function createTaskWatcher({ read, apply }) {
-  let owner = null, timer, visit = 0, running = false, lastStarted = 0;
+  let owner = null, timer, visit = 0, running = false, lastStarted = 0, queued = false;
   async function poll() {
     if (owner === null || running) return;
     const token = visit, current = () => visit === token;
@@ -85,7 +85,11 @@ export function createTaskWatcher({ read, apply }) {
       } else delay = 1000;
     } catch { /* A later check retries transient reads without disturbing an editor. */ }
     finally {
-      if (current()) { running = false; timer = setTimeout(poll, delay); }
+      if (current()) {
+        running = false;
+        timer = setTimeout(poll, queued ? 0 : delay);
+        queued = false;
+      }
     }
   }
   return function watch(next, wake = false) {
@@ -95,7 +99,11 @@ export function createTaskWatcher({ read, apply }) {
       owner = next;
       running = false;
       lastStarted = 0;
+      queued = false;
       if (owner !== null) void poll();
+    } else if (owner !== null && wake === "revision") {
+      if (running) queued = true;
+      else { clearTimeout(timer); void poll(); }
     } else if (owner !== null && wake && !running && Date.now() - lastStarted >= 250) {
       clearTimeout(timer);
       void poll();

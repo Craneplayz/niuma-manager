@@ -9,7 +9,6 @@ export function importResultStatus(item, category, host) {
     ? { label: "已恢复", tone: "muted" } : { label: "错误", tone: "error" };
   const state = host.getState?.() || {};
   const matches = task => matchesTask(item, task);
-  const candidate = item.candidate_id && host.getCandidate?.(item.candidate_id);
   const task = (state.tasks || []).find(matches);
   if (task) {
     const done = ["done", "completed"].includes(task.status);
@@ -22,6 +21,7 @@ export function importResultStatus(item, category, host) {
   const cancelled = (host.getCancelledTasks?.() || []).find(matches);
   if (cancelled) return { label: "已取消", tone: "muted", notice: cancelled.content_type === "notice",
     message: "这条任务或通知已取消" };
+  const candidate = item.candidate_id && host.getCandidate?.(item.candidate_id);
   const notice = candidate?.candidate?.content_type === "notice";
   if (candidate?.state === "ignored") return { label: "已忽略", tone: "muted", notice,
     message: "这条内容此前已忽略" };

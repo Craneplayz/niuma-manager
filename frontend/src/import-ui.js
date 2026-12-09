@@ -60,6 +60,7 @@ export function createImportUI(host) {
     batchesRevision = 0;
   let batchesRead = null, historyError = '', historyJobs = [];
   let credentialsLoading = false, credentialsLoaded = false, credentialsError = null, credentialsRead = null, credentialsRevision = 0;
+  const candidatesById = new Map();
   const historyCategories = new Map(), historyProblems = new Map();
   const jobLabels = { queued: '等待识别', recognizing: '正在识别', success: '识别完成',
     partial_success: '部分完成', no_tasks: '未识别出任务', failed: '识别失败', stopped: '已停止', interrupted: '识别中断' };
@@ -78,6 +79,10 @@ export function createImportUI(host) {
   function acceptBatches(next) {
     if (!Array.isArray(next)) throw new Error("导入结果暂时无法读取");
     acceptStoredCandidates(next.flatMap(batch => batch.items || []));
+    candidatesById.clear();
+    for (const batch of next) for (const item of batch.items || []) {
+      if (!candidatesById.has(item.id)) candidatesById.set(item.id, { ...item, batch });
+    }
     batches = next;
     batchesRevision++;
     historyError = '';
@@ -90,14 +95,15 @@ export function createImportUI(host) {
     if (superseded()) return null;
     await flushStore();
     if (!valid(stamp) || !isCurrent()) return false;
-    if (host.refreshSyncTasks) await host.refreshSyncTasks(() => valid(stamp) && isCurrent());
-    else await host.refresh();
+    const [tasks, history] = await Promise.allSettled([
+      host.refreshSyncTasks ? host.refreshSyncTasks(() => valid(stamp) && isCurrent()) : host.refresh(),
+      readHistory(),
+    ]);
     if (!valid(stamp) || !isCurrent()) return false;
     if (superseded()) return null;
-    const next = await readHistory();
-    if (!valid(stamp) || !isCurrent()) return false;
-    if (superseded()) return null;
-    acceptHistory(next); loaded = true;
+    if (tasks.status === "rejected") throw tasks.reason;
+    if (history.status === "rejected") throw history.reason;
+    acceptHistory(history.value); loaded = true;
     refresh(); return true;
   }
   const source = () => host.getImportSource?.() || "teaching";
@@ -144,11 +150,10 @@ export function createImportUI(host) {
     }
     return true;
   };
-  const allItems = () =>
-    readStoredCandidates(batches.flatMap((batch) =>
-      (batch.items || []).map((item) => ({ ...item, batch })),
-    ));
-  const itemById = (id) => allItems().find((item) => item.id === id);
+  function itemById(id) {
+    const item = candidatesById.get(id);
+    return item && readStoredCandidates([item])[0];
+  }
   function errorMarkup(value, action = "teaching_sync", context) {
     return userErrorMarkup(value, action, context);
   }
@@ -158,6 +163,7 @@ export function createImportUI(host) {
     controller = null;
     batches = [];
     historyJobs = [];
+    candidatesById.clear();
     historyError = '';
     batchesRead = null;
     credentials = null;
@@ -256,11 +262,11 @@ export function createImportUI(host) {
   async function load() {
     if (busy || !session.user || session.changing || demo()) return;
     if (source() === "public") return publicSources.load();
-    const stamp = current(), reading = loadHistory();
-    void loadCredentials().then(() => {
-      if (valid(stamp) && source() !== "public") { void refreshSourceSync(); void schedule.load(); }
-    });
-    await reading;
+    if (source() === "teaching") {
+      void loadCredentials();
+      void schedule.load();
+    }
+    await loadHistory();
   }
   function teachingPanel() {
     const connected = credentials?.configured;
@@ -278,21 +284,33 @@ export function createImportUI(host) {
       if (!groups.has(job.request_id)) groups.set(job.request_id, { id: job.request_id, batches: [], time: job.created_at });
       groups.get(job.request_id).job = job;
     }
+    // Build the joins once, keeping task order and the first matching receipt.
+    const byStorage = new Map(), byRequest = new Map();
+    for (const group of groups.values()) {
+      group.known = new Set(group.batches.flatMap(batch => (batch.items || []).map(item => item.id)));
+      group.extra = [];
+      for (const batch of group.batches) byRequest.set(batch.request.request_id, group);
+    }
+    for (const task of tasks) {
+      const matches = new Map();
+      for (const event of task.recognitionHistory || []) {
+        if (!byStorage.has(event.storageId)) byStorage.set(event.storageId, { task, event });
+        const group = byRequest.get(event.requestId);
+        if (group && !group.known.has(event.storageId))
+          matches.set(group, matches.get(group) || event.action === "create");
+      }
+      for (const [group, created] of matches) group.extra.push({ task, created });
+    }
     return [...groups.values()].map(group => {
-      const ids = new Set(group.batches.map(batch => batch.request.request_id));
       const receipts = group.batches.flatMap(batch => batch.items || []);
-      const knownCandidates = new Set(receipts.map(item => item.id));
       const added = [], updated = [];
       for (const item of receipts.filter(item => item.state === "applied")) {
-        const task = tasks.find(task => task.recognitionHistory?.some(event => event.storageId === item.id));
-        const event = task?.recognitionHistory.find(entry => entry.storageId === item.id);
+        const { task, event } = byStorage.get(item.id) || {};
         const category = event && event.action !== "create" ? updated : added;
         category.push({ label: item.candidate.title, candidate_id: item.id, task_id: task?.id });
       }
-      for (const task of tasks) {
-        const events = (task.recognitionHistory || []).filter(event => ids.has(event.requestId) && !knownCandidates.has(event.storageId));
-        if (events.some(event => event.action === "create")) added.push({ label: task.title, task_id: task.id });
-        else if (events.length) updated.push({ label: task.title, task_id: task.id });
+      for (const { task, created } of group.extra) {
+        (created ? added : updated).push({ label: task.title, task_id: task.id });
       }
       const review = group.batches.flatMap(batch => (batch.items || []).filter(item => item.state === "ignored")
         .map(item => ({ label: item.candidate.title, candidate_id: item.id })));
@@ -338,7 +356,7 @@ export function createImportUI(host) {
   // Every import — teaching sync, public activities, pasted text and files — is listed together here.
   function renderHistoryPage() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
-    const history = independentHistory().map(group => ({ time: group.time, html: independentBatchMarkup(group) }));
+    const history = independentHistory().map(group => ({ time: group.time, render: () => independentBatchMarkup(group) }));
     const list = !demo() ? sourceSync.renderHistory({ entries: history, includeSync: true }) : "";
     const empty = !list && !historyError && !loading
       ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、获取公开活动或粘贴识别后，每次导入的结果都会记录在这里。</p></div>' : "";
