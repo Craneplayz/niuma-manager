@@ -2422,7 +2422,9 @@ dialog p {
 }
 #task-drawer .drawer-properties > div + div { border-top: 1px solid #efe6de; }
 #task-drawer .drawer-properties > div > span:first-child { color: var(--muted); font-size: 12.5px; }
-#task-drawer .drawer-properties > div > :last-child { justify-self: start; }
+/* Values line up against the right edge, labels against the left. */
+#task-drawer .drawer-properties > div > :last-child { justify-self: end; text-align: right; }
+#task-drawer .drawer-properties .course-badge { max-width: 100%; }
 #task-drawer .drawer-properties strong { font-weight: 550; }
 #task-drawer .drawer-properties .task-deadline { padding: 2px 10px; border-radius: 999px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 #task-drawer .drawer-properties .task-deadline[data-urgency="overdue"] { background: var(--overdue-soft); color: var(--overdue); }
