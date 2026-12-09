@@ -86,7 +86,7 @@ async function startAccount(page, name) {
 
 
 async function openSources(page) {
-  await openNav(page, "teaching");
+  await openNav(page, "history");
   await page.getByRole("button", { name: "重新识别已保存来源", exact: true }).click();
   return page.getByRole("dialog", { name: "重新识别已保存来源" });
 }

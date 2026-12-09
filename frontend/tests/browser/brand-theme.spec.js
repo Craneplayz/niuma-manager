@@ -29,7 +29,8 @@ test("approved logo and white theme stay consistent across the workspace and adm
   await expect(page.locator(".calendar-month-grid")).toBeVisible();
   await fits();
   await page.screenshot({ path: info.outputPath("brand-calendar.png"), fullPage: true });
-  await openNav(page, "teaching");
+  // The demo has no settings page, so the teaching page is opened by address.
+  await page.goto("/?demo=1&page=import");
   await expect(page.getByRole("heading", { name: "教学网", exact: true })).toBeVisible();
   await fits();
   for (const selector of [".teaching-source"]) {

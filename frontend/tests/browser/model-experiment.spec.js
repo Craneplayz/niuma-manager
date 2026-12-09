@@ -31,6 +31,7 @@ test('every second result opens feedback; both results can be rated independentl
  await prompt.getByRole('button',{name:'2分',exact:true}).click();
  await expect(prompt).toHaveCount(0);
  await openAccount(page);
+ await page.locator('.settings-feedback > summary').click();
  await page.getByText('评价已有模型结果',{exact:true}).click();
  const history=page.locator('[data-experiment-results]');
  await expect(history.locator('form')).toHaveCount(2);

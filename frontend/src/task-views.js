@@ -63,7 +63,7 @@ export function renderTaskRow(
 
 export function renderTaskList(
   tasks,
-  { escapeHtml = escape, icon = noIcon, today = todayKey(), now = new Date(), emptyLabel = "没有符合条件的任务", bulk = null } = {},
+  { escapeHtml = escape, icon = noIcon, today = todayKey(), now = new Date(), emptyLabel = "没有符合条件的任务", bulk = null, noticesOpen = false } = {},
 ) {
   if (!tasks.length) return `<p class="task-empty">${escapeHtml(emptyLabel)}</p>`;
   const options = { escapeHtml, icon, today, now, bulk };
@@ -71,14 +71,14 @@ export function renderTaskList(
     return `<div class="task-list">${sortTasks(tasks)
       .map((task) => renderTaskRow(task, options))
       .join("")}</div>`;
-  const labels = tasks.some(isNotice)
-    ? { overdue: tasks.some(task => task.due === today && isTaskOverdue(task, today, now)) ? "时间已过" : "早于今天",
-        today: "今天", tomorrow: "明天", upcoming: "未来 7 天", future: "之后", undated: "无日期" }
-    : null;
+  // Tasks and notices share one list, so groups keep the task wording.
+  const labels = null;
   return `<div class="task-list">${groupTasks(tasks, today, now)
     .map(
-      (group) =>
-        `<section class="task-group"><h2 class="task-group-heading">${labels?.[group.tone] || group.label}<span>${group.tasks.length}</span></h2>${group.tasks.map((task) => renderTaskRow(task, options)).join("")}</section>`,
+      (group) => group.tone === "notices"
+        // Undated unread notices fold into one line so they never crowd out real work.
+        ? `<section class="task-group notice-group${noticesOpen ? " is-open" : ""}"><h2 class="task-group-heading"><button type="button" class="notice-group-toggle" data-action="notices-toggle" aria-expanded="${noticesOpen}">${icon("chevron")}<span class="notice-group-label">${group.tasks.length} 条未读通知</span></button></h2>${noticesOpen ? group.tasks.map((task) => renderTaskRow(task, options)).join("") : ""}</section>`
+        : `<section class="task-group"><h2 class="task-group-heading">${labels?.[group.tone] || group.label}<span>${group.tasks.length}</span></h2>${group.tasks.map((task) => renderTaskRow(task, options)).join("")}</section>`,
     )
     .join("")}</div>`;
 }

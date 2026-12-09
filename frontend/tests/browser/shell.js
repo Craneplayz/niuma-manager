@@ -1,26 +1,48 @@
 import { expect } from "@playwright/test";
 
-// Navigation helpers for the app shell: a sidebar on wide layouts, and a bottom
-// tab bar plus task-range chips on narrow ones.
+// Navigation helpers for the app shell. The sidebar (wide) and the task-range
+// chips (narrow) list task views; the calendar is a view switch on 全部任务;
+// import sources live under 设置, reached from the account entry or 我的 tab.
 const mobile = page => page.locator(".tab-bar").isVisible();
-const tabKeys = new Set(["all", "calendar", "teaching", "public", "settings"]);
+const settingsKeys = new Set(["teaching", "public", "history"]);
+
+async function openSettings(page) {
+  if (await mobile(page)) await page.locator('.tab-bar [data-nav="settings"]').click();
+  else {
+    await expect(page.locator(".sidebar #save-status")).not.toHaveText("连接中…");
+    await page.locator(".sidebar .account-entry").click();
+  }
+  await expect(page.locator(".settings-page")).toBeVisible();
+}
 
 export async function openNav(page, key) {
-  if (!await mobile(page)) {
-    await page.locator(`.sidebar [data-nav="${key}"]`).click();
+  if (key === "settings") return openSettings(page);
+  if (settingsKeys.has(key)) {
+    await openSettings(page);
+    await page.locator(`.settings-page [data-nav="${key}"]`).click();
     return;
   }
-  if (tabKeys.has(key)) {
-    const tab = key === "teaching" || key === "public"
-      ? page.locator('.tab-bar [data-nav="teaching"], .tab-bar [data-nav="public"]')
-      : page.locator(`.tab-bar [data-nav="${key}"]`);
-    await tab.click();
-    if ((key === "teaching" || key === "public") && !await page.locator(`.import-source-switch [data-import-source="${key}"][aria-pressed="true"]`).count())
-      await page.locator(`.import-source-switch [data-import-source="${key}"]`).click();
+  if (key === "calendar" || key === "notices") {
+    await openNav(page, "all");
+    if (key === "calendar") await page.locator('[data-task-view="calendar"]').click();
+    else {
+      if (await page.locator('[data-task-view="list"][aria-pressed="false"]').count()) await page.locator('[data-task-view="list"]').click();
+      if (!await page.locator("#kind-filter").isVisible()) await page.locator('[data-action="filter-toggle"]').click();
+      await page.locator("#kind-filter").selectOption("notice");
+      // Fold the filters again so the sticky toolbar does not cover the rows.
+      await page.locator('[data-action="filter-toggle"]').click();
+      await expect(page.locator("#kind-filter")).toHaveCount(0);
+    }
     return;
   }
-  if (!await page.locator(".scope-chips").isVisible()) await page.locator('.tab-bar [data-nav="all"]').click();
-  await page.locator(`.scope-chips [data-nav="${key}"]`).click();
+  if (!await mobile(page)) await page.locator(`.sidebar [data-nav="${key}"]`).click();
+  else {
+    if (!await page.locator(".scope-chips").isVisible()) await page.locator('.tab-bar [data-nav="all"]').click();
+    await page.locator(`.scope-chips [data-nav="${key}"]`).click();
+  }
+  // 全部任务 remembers the calendar view; callers asking for "all" mean the list.
+  const list = page.locator('[data-task-view="list"][aria-pressed="false"]');
+  if (key === "all" && await list.count()) await list.click();
 }
 
 // Signed out: opens the login dialog and returns it. Signed in: opens the
@@ -45,18 +67,10 @@ export async function openAccount(page) {
 export const accountEntry = page => page.locator(".sidebar .account-entry, .tab-bar [data-nav=settings]").locator("visible=true");
 export const addTaskButton = page => page.locator(".sidebar .sidebar-add, .tab-bar .tab-add").locator("visible=true");
 
-export async function openTrash(page) {
-  const sidebar = page.locator('.sidebar [data-action="open-trash"]');
-  if (await sidebar.isVisible()) await sidebar.click();
-  else {
-    if (!await page.locator(".scope-chips").isVisible()) await page.locator('.tab-bar [data-nav="all"]').click();
-    await page.locator('.scope-chips [data-action="open-trash"]').click();
-  }
-}
+export const openTrash = page => openNav(page, "trash");
 
 export async function openTool(page, action) {
-  const sidebar = page.locator(`.sidebar [data-action="${action}"]`);
-  if (await sidebar.isVisible()) { await sidebar.click(); return; }
-  await openNav(page, "settings");
+  if (action === "open-focus") { await page.locator("#focus-launcher").click(); return; }
+  await openSettings(page);
   await page.locator(`.settings-page [data-action="${action}"], .settings-page [data-account-action="${action === "open-reminders" ? "system-push" : action}"]`).first().click();
 }

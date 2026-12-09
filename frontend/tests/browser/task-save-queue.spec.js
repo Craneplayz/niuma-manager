@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { addTaskButton, openTrash } from "./shell.js";
+import { addTaskButton, openNav, openTrash } from "./shell.js";
 
 async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {}) {
   let version = 1, reads = 0, release;
@@ -40,6 +40,7 @@ async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {})
     else if (path === '/api/usage/guest-visit') value = {};
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/version') value = { environment: 'test', revision: 'synthetic' };
+    else if (path === '/api/sources/credentials') value = { configured: false };
     else throw new Error('Unexpected API ' + path);
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
   });
@@ -155,7 +156,7 @@ test('trash recovery becomes available as soon as the pending deletion is acknow
     f.release();
     await expect(recovery).toBeEnabled();
     await recovery.click();
-    await page.locator('[data-action="dialog-close"]').click();
+    await openNav(page, 'all');
     await expect(row(page, 'a')).toBeVisible();
     await expect(page.locator('#toast')).toContainText('任务已恢复');
     await expect(page.locator('#dialog')).not.toBeVisible();

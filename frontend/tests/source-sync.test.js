@@ -118,12 +118,12 @@ check('test diagnostics survive unknown-error formatting and are escaped', async
   assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>|Private raw detail/);
 });
 
-check('only useful completed runs remain in collapsed history; empty stops and skips are hidden', async () => {
+check('only useful completed runs remain in history; empty stops and skips are hidden', async () => {
   const stopped = syncRun({id: 'run:empty', state: 'stopped', states: []});
   const f = fixture([stopped, syncRun({skipped:52}), syncRun({id:'run:useful',added:1})]); await f.ui.load();
   assert.equal(f.ui.renderProgress(), '');
   assert.match(f.ui.renderHistory(), /历史导入 · 1/);
-  assert.doesNotMatch(f.ui.renderHistory(), /data-source-sync-history open|已处理 0 \/ 0|<h2>|跳过|已停止导入/);
+  assert.doesNotMatch(f.ui.renderHistory(), /已处理 0 \/ 0|<h2>|跳过|已停止导入/);
 });
 
 check('running status moves into the action while only actual results occupy the compact area', async () => {

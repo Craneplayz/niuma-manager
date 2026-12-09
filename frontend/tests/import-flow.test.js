@@ -120,7 +120,7 @@ function fixture(scenario={}){
   if(path==='/api/auth/password')return respond({});
   throw new Error('unexpected request '+path);
  };
- const host={escapeHtml,icon:()=>'',toast:message=>messages.push(message),render(){},openDialog(html){dialog=html;},closeDialog(){dialog='';},getState:()=>state,setState:value=>state=value,onReviewStore:()=>state=store.readProjectedStore(),refresh:async()=>state=await store.refreshStore(),isDemo:()=>false};
+ const host={escapeHtml,icon:()=>'',toast:message=>messages.push(message),render(){},openDialog(html){dialog=html;},closeDialog(){dialog='';},getState:()=>state,setState:value=>state=value,onReviewStore:()=>state=store.readProjectedStore(),refresh:async()=>state=await store.refreshStore(),isDemo:()=>false,importSource:'teaching',getImportSource(){return this.importSource;}};
  return {host,batch,batches,calls,messages,get dialog(){return dialog;},get state(){return state;},async login(who='A'){state=await store.authenticate('login',{email:who+'@test.local',password:'test-password'});},seedTask(task,who='A'){workspaces[who].push(structuredClone(task));},setVersion(value){taskVersion=value;},defer(){let resolve,ready;const wait=new Promise(r=>resolve=r),entered=new Promise(r=>ready=r);deferred={wait,ready};return {entered,release:resolve};}};
 }
 
@@ -197,7 +197,7 @@ test('a teaching run with two server-created tasks refreshes both as normal task
 });
 
 test('retrying a saved teaching failure outside background runs sends its identity and applies clear results through the backend',async()=>{
- const source=teachingCase('date-only'),f=fixture({syncCases:[source]});
+ const source=teachingCase('date-only'),f=fixture({syncCases:[source]});f.host.importSource='history';
  f.batches.A.push({request:structuredClone(source.request),result:{...structuredClone(source.result),status:'failed',tasks:[],errors:[{code:'agent_timeout',message:'agent_timeout',retryable:true}]},items:[]});
  await f.login();const ui=createImportUI(f.host);await ui.load();
  const html=ui.render();
@@ -220,7 +220,7 @@ test('retrying a saved teaching failure outside background runs sends its identi
 
 test('hidden sync failures cannot reappear or retry through legacy history while independent failures remain usable',async t=>{
  const managed=teachingCase('date-only'),legacy=teachingCase('no-deadline');
- const f=fixture({syncCases:[managed,legacy]});
+ const f=fixture({syncCases:[managed,legacy]});f.host.importSource='history';
  for(const [source,sourceSyncManaged] of [[managed,true],[legacy,false]])f.batches.A.push({
   request:structuredClone(source.request),result:{...structuredClone(source.result),status:'failed',tasks:[],errors:[{code:'agent_timeout',message:'agent_timeout',retryable:true}]},items:[],sourceSyncManaged,
  });
@@ -240,7 +240,7 @@ test('hidden sync failures cannot reappear or retry through legacy history while
 
 test('sync runs and independent recognition batches share one history with in-batch errors',async t=>{
  const legacy=teachingCase('date-only'),run=syncRun({id:'sync:visible',added:1});
- const f=fixture({intercept(path,body,method){if(path==='/api/sources/sync-runs'&&method==='GET')return {contract_version:'source-sync/0.1',runs:[run]};}});
+ const f=fixture({intercept(path,body,method){if(path==='/api/sources/sync-runs'&&method==='GET')return {contract_version:'source-sync/0.1',runs:[run]};}});f.host.importSource='history';
  f.batches.A.push({request:structuredClone(legacy.request),result:{...structuredClone(legacy.result),status:'failed',tasks:[],errors:[{code:'agent_timeout',message:'agent_timeout',retryable:true}]},items:[]});
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await ui.loadSourceSync();await new Promise(r=>setImmediate(r));
@@ -257,7 +257,7 @@ test('sync runs and independent recognition batches share one history with in-ba
 
 test('records from one independent import remain one batch with candidates and errors',async t=>{
  const pending=teachingCase('date-only'),failed=teachingCase('no-deadline');
- const f=fixture({syncCases:[pending,failed]});
+ const f=fixture({syncCases:[pending,failed]});f.host.importSource='history';
  f.batches.A=[
   {importId:'batch:shared',request:structuredClone(pending.request),result:structuredClone(pending.result),items:[{...structuredClone(item),id:'candidate-shared',state:'applied'}]},
   {importId:'batch:shared',request:structuredClone(failed.request),result:{...structuredClone(failed.result),status:'failed',tasks:[],errors:[{code:'agent_timeout',message:'agent_timeout',retryable:true}]},items:[]},
@@ -303,13 +303,15 @@ test('a missing crawler component offers user guidance and an error report witho
  assert.doesNotMatch(html,/采集服务尚未就绪/);
 });
 
-test('the settings page opens the existing teaching connection form before visiting import',async t=>{
+test('the settings page links to the teaching source, which opens the existing connection form',async t=>{
  const f=fixture();await f.login();
  const ui=createImportUI(f.host),account=createAccountUI(f.host);t.after(()=>ui.reset());
  const page=renderSettingsPage({heading:({title})=>`<h1>${title}</h1>`,escapeHtml:value=>String(value??''),icon:()=>'',mascot:'',demo:false,
   user:store.session.user,profile:()=>account.profile(),tools:()=>'',feedback:()=>'',signingOut:false});
- assert.match(page,/教学网账号/);
- assert.match(page,/data-import-action="credentials"/);
+ assert.match(page,/数据来源/);
+ assert.match(page,/data-nav="teaching"/);
+ assert.match(page,/data-nav="history"/);
+ assert.doesNotMatch(page,/专注计时/);
  await ui.click({dataset:{importAction:'credentials'},textContent:'管理连接'});
  assert.match(f.dialog,/data-import-form="credentials"/);
  assert.match(f.dialog,/value="A-campus"/);
@@ -353,8 +355,8 @@ test('a late credential response cannot replace the next account connection stat
 test('failed candidate reads leave independent teaching reads available',async t=>{
  const f=fixture({intercept(path){if(path==='/api/recognition/batches')throw new Error('合成候选读取失败');}});
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
- assert.match(ui.render(),/重试读取导入历史/);
- await new Promise(setImmediate);assert.match(ui.render(),/A-campus/);
+ f.host.importSource='history';assert.match(ui.render(),/重试读取导入历史/);
+ f.host.importSource='teaching';await new Promise(setImmediate);assert.match(ui.render(),/A-campus/);
 });
 
 test('credential storage errors remain visible in the connection dialog',async()=>{
@@ -383,7 +385,7 @@ test('terminal text history without a batch archives durably while active input 
    assert.deepEqual(body,{request_ids:['stopped-input']});archives++;
    jobs=jobs.filter(job=>job.request_id!=='stopped-input');return [];
   }
- }});
+ }});f.host.importSource='history';
  f.batches.A=[];await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  const html=ui.render();assert.doesNotMatch(html,/id="import-text"|id="material-files"/);
  assert.match(html,/data-import-history-archive="stopped-input"/);

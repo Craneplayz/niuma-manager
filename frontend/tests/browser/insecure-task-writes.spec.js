@@ -1,5 +1,5 @@
 import { test as base, expect } from '@playwright/test';
-import { addTaskButton, openTrash } from "./shell.js";
+import { addTaskButton, openNav, openTrash } from "./shell.js";
 
 const origin = 'http://plain.niuma.test';
 // Keep Chromium's configured executable and its normal secure-context rules.
@@ -186,6 +186,8 @@ test('ordinary HTTP supports task CRUD and restoration without local plaintext o
     await expect(page.locator('#main')).not.toHaveAttribute('inert', '');
     await openTrash(page);
     await page.locator(`[data-restore-task="${id}"]`).click();
+    await expect(page.locator(`[data-restore-task="${id}"]`)).toHaveCount(0);
+    await openNav(page, 'all');
     await expect(row(page, id)).toBeVisible();
     expect(f.tasks.find(task => task.id === id).recycleBin).toBeUndefined();
     expect(f.tasks.find(task => task.id === id).status).toBe('not_started');

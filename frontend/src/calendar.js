@@ -161,10 +161,13 @@ export function renderCalendar({
     const taskPreviews = visible.map((task) => taskButton(task, date)).join('');
     const coursePreviews = visibleLessons.map(event => classMarkup(event, escapeHtml)).join('');
     const previews = isWeek ? coursePreviews + taskPreviews : taskPreviews + coursePreviews;
-    const empty =
-      isWeek && !members.length && !lessons.length
+    // A tinted day with nothing listed would be a mystery: name what the colour counts.
+    const doneNote = !members.length && !lessons.length && counts.done && !counts.pending && !counts.overdue
+      ? `<p class="calendar-day-done">已完成 ${counts.done} 项</p>` : "";
+    const empty = doneNote ||
+      (isWeek && !members.length && !lessons.length
         ? '<p class="calendar-day-empty">无截止内容</p>'
-        : "";
+        : "");
     return `<section class="${dayClasses}" data-calendar-drop-date="${iso}"${appearanceAttrs} role="listitem" aria-label="${escapeHtml(accessibleDate(date))}"><button type="button" class="calendar-date-button" data-calendar-day="${iso}" aria-label="${escapeHtml(label)}" title="${escapeHtml(activityText)}" aria-pressed="${isSelected}">${weekday}<span class="calendar-day-number"${isToday ? ' aria-current="date"' : ""}>${date.getUTCDate()}</span>${count}${!isWeek ? mobileCount : ""}${courseDots}</button><div class="calendar-day-tasks">${previews}${overflow}${empty}</div></section>`;
   }
 

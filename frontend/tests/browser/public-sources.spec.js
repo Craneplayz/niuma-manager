@@ -94,11 +94,10 @@ test("public activities preview, reload and import selected notices without dead
   await passToAPI(page);
   await page.goto("/");
   await startAccount(page, "owner");
-  await page.goto("/?page=import");
-  await page.getByRole("button", { name: "公开活动", exact: true }).click();
+  await openNav(page, "public");
   await expect(page).toHaveURL(/importSource=public/);
   await page.goBack();
-  await expect(page.locator(".teaching-connection")).toBeVisible();
+  await expect(page.locator(".settings-page")).toBeVisible();
   await page.goForward();
   const panel = page.locator(".public-sources");
   const start = panel.getByRole("button", { name: "获取近期活动" });

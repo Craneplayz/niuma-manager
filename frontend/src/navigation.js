@@ -2,7 +2,7 @@ import { shiftDay, todayKey } from "./task-model.js";
 
 const choices = {
   page: ["tasks", "import", "settings"],
-  scope: ["all", "notices", "near", "done"],
+  scope: ["all", "near", "done", "trash"],
   view: ["list", "calendar"],
   mode: ["month", "week"],
   pane: ["day", "undated"],
@@ -19,7 +19,7 @@ export function readNavigation(params, { today = todayKey(), preferences = {} } 
     mode: choice("mode", params.get("mode"), choice("mode", preferences?.mode, "month")),
     anchor: date(params.get("anchor"), today),
     selectedDate: date(params.get("date"), today),
-    importSource: params.get("importSource") === "public" ? "public" : "teaching",
+    importSource: ["public", "history"].includes(params.get("importSource")) ? params.get("importSource") : "teaching",
     pane: choice("pane", params.get("pane"), "day"),
   };
 }
@@ -30,7 +30,7 @@ export function navigationURL(href, navigation) {
   url.searchParams.set("anchor", navigation.anchor);
   url.searchParams.set("date", navigation.selectedDate);
   url.searchParams.delete("activity");
-  if (navigation.importSource === "public") url.searchParams.set("importSource", "public");
+  if (navigation.importSource !== "teaching") url.searchParams.set("importSource", navigation.importSource);
   else url.searchParams.delete("importSource");
   return url;
 }

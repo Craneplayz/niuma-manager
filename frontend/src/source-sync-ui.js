@@ -77,7 +77,7 @@ export function createSourceSyncUI(host) {
   let error = null, timer = null, generation = 0, readSequence = 0, refreshSequence = 0;
   let account = host.accountVersion(), readController = null, writeController = null;
   let renderedWhileLoading = false;
-  let pendingOperation = null, consumed = null, showHistory = false, focusedRun = null, actionInFlight = null;
+  let pendingOperation = null, consumed = null, showHistory = true, focusedRun = null, actionInFlight = null;
   let locatedRun = null, linkedRuns = new Map(), locateController = null;
   let recoveryHighlight = null;
   const categories = new Map(), selectedProblems = new Map();
@@ -119,7 +119,8 @@ export function createSourceSyncUI(host) {
     runs = []; loaded = writing = refreshing = false;
     error = null; pendingOperation = consumed = focusedRun = actionInFlight = null;
     locatedRun = null; linkedRuns.clear();
-    showHistory = false; categories.clear(); selectedProblems.clear();
+    // History has its own page now, so it starts expanded there.
+    showHistory = true; categories.clear(); selectedProblems.clear();
     lastCheck = null; manualRuns.clear(); announced.clear();
   }
   function syncAccount() { if (account !== host.accountVersion()) reset(); }

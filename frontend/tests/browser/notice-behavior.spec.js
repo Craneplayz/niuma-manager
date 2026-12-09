@@ -22,6 +22,7 @@ async function openApp(page, initialTasks) {
     else if (path === "/api/usage/guest-visit") value = {};
     else if (path === "/api/usage/visit") value = { offerRating: false };
     else if (path === "/api/usage/guest-visit") value = { saved: true };
+    else if (path === "/api/sources/credentials") value = { configured: false };
     else if (path === "/api/recognition/batches") value = [];
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else throw new Error("Unmocked API: " + path);
@@ -32,9 +33,10 @@ async function openApp(page, initialTasks) {
   return { writes };
 }
 
+// Notices live in 全部任务; the type filter narrows the list to unread notices.
 async function openNotices(page) {
   await openNav(page, "notices");
-  await expect(page.getByRole("heading", { name: /^通知 \d+$/ })).toBeVisible();
+  await expect(page.locator(".task-list .task-row:not(.is-notice)")).toHaveCount(0);
 }
 
 const listTasks = () => [
@@ -48,28 +50,25 @@ const listTasks = () => [
   { id: "task-overdue", title: "已经过期的任务", status: "not_started", due: due("2026-10-12", "13:00"), plans: [], subtasks: [] },
 ];
 
-test("notices sort unread before read, share overdue task color, and undo reading restores order", async ({ page }, info) => {
+test("unread notices share the task list and overdue color; reading moves them out and undo restores order", async ({ page }, info) => {
   const f = await openApp(page, listTasks());
   const taskRow = page.locator('[data-task-id="task-overdue"]');
   await expect(taskRow).toHaveClass(/is-overdue/);
   const overdueTaskColor = await taskRow.locator(".task-deadline").evaluate(element => getComputedStyle(element).color);
   await openNotices(page);
-  const rows = page.locator(".task-list > .task-row");
+  const rows = page.locator(".task-list .task-row");
   const order = () => rows.evaluateAll(elements => elements.map(element => element.dataset.taskId));
-  const initialOrder = ["notice-overdue", "notice-earlier", "notice-later", "notice-undated", "read-earlier", "read-later", "read-undated"];
+  const initialOrder = ["notice-overdue", "notice-earlier", "notice-later", "notice-undated"];
   await expect.poll(order).toEqual(initialOrder);
   const overdue = page.locator('[data-task-id="notice-overdue"]');
   await expect(overdue).toHaveClass(/is-overdue/);
   await expect(overdue.locator(".task-deadline")).toHaveCSS("color", overdueTaskColor);
   expect(overdueTaskColor).toBe("rgb(173, 84, 85)");
-  await expect(page.locator('[data-task-id="read-earlier"]')).not.toHaveClass(/is-overdue/);
+  await expect(page.locator('[data-task-id="read-earlier"]')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("notice-unread-overdue.png"), fullPage: true });
   await overdue.getByRole("checkbox", { name: "标记已阅读：已经过期的未读通知", exact: true }).click();
   await expect(page.locator("#toast")).toContainText("通知已标记为已阅读");
-  await expect.poll(order).toEqual(["notice-earlier", "notice-later", "notice-undated", "read-earlier", "notice-overdue", "read-later", "read-undated"]);
-  await expect(overdue).toHaveClass(/is-read/);
-  await expect(overdue).not.toHaveClass(/is-overdue/);
-  await expect(overdue.getByRole("checkbox")).toHaveAttribute("aria-checked", "true");
+  await expect.poll(order).toEqual(["notice-earlier", "notice-later", "notice-undated"]);
   expect(f.writes[0].value.find(task => task.id === "notice-overdue").status).toBe("completed");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("notice-read-order-and-overdue.png"), fullPage: true });

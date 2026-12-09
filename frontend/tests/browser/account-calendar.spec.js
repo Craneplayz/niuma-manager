@@ -36,6 +36,7 @@ async function openApp(page, { holdCredentials = false } = {}) {
     else if (path === "/api/usage/guest-visit") value = { saved: true };
     else if (path === "/api/recognition/batches") value = [];
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
+    else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs: [], last_check: null };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
   });
@@ -81,7 +82,7 @@ test("leaving settings during a credential read keeps the connection form closed
   const f = await openApp(page, { holdCredentials: true });
   const settings = await openAccount(page);
   const dialog = page.locator("#dialog");
-  await settings.getByRole("button", { name: "管理连接" }).click();
+  // Opening settings reads the connection state for the 教学网同步 row.
   await f.credentialRead;
   await expect(settings.getByRole("button", { name: "正在读取…" })).toBeDisabled();
   await openNav(page, "all");

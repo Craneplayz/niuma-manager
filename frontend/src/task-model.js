@@ -76,6 +76,7 @@ export function filterTasks(
     query = "",
     course = "",
     source = "",
+    kind = "",
     dateFrom = "",
     dateTo = "",
     today = todayKey(),
@@ -94,17 +95,14 @@ export function filterTasks(
     const notice = isNotice(task);
     const done = task.status === "done";
     const due = dueOf(task);
+    // Notices live in the same list as tasks: unread ones stay with open work,
+    // read ones join the completed items. "notices" remains as a filter scope.
     if (scope === "notices") {
       if (!notice) return false;
     } else if (scope === "calendar") {
       if (!notice && done) return false;
-    } else {
-      if (scope === "done" ? !done : done) return false;
-      if (scope === "all" && notice) {
-        const dateChange = task.eventAt || task.recognitionHistory?.some(entry => ["update", "postpone"].includes(entry.noticeType));
-        if (!due || !dateChange) return false;
-      }
-    }
+    } else if (scope === "done" ? !done : done) return false;
+    if (kind === "notice" && !notice || kind === "task" && notice) return false;
     if (scope === "near" && (!due || due > nearEnd)) return false;
     if (course && task.course !== course) return false;
     if (source && (task.source || "手动添加") !== source)
@@ -128,6 +126,7 @@ export function groupTasks(tasks, today = todayKey(), now = new Date()) {
   const tomorrow = shiftDay(day, 1),
     nearEnd = shiftDay(day, 7);
   const groups = [
+    { label: "未读通知", tone: "notices", tasks: [] },
     { label: "已逾期", tone: "overdue", tasks: [] },
     { label: "今天", tone: "today", tasks: [] },
     { label: "明天", tone: "tomorrow", tasks: [] },
@@ -138,16 +137,16 @@ export function groupTasks(tasks, today = todayKey(), now = new Date()) {
   for (const task of sortTasks(tasks)) {
     const due = dueOf(task);
     const index = !due
-      ? 5
+      ? isNotice(task) && task.status !== "done" ? 0 : 6
       : due < day || isTaskOverdue(task, day, now)
-        ? 0
+        ? 1
         : due === day
-          ? 1
+          ? 2
           : due === tomorrow
-            ? 2
+            ? 3
             : due <= nearEnd
-              ? 3
-              : 4;
+              ? 4
+              : 5;
     groups[index].tasks.push(task);
   }
   return groups.filter((group) => group.tasks.length);

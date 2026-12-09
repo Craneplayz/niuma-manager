@@ -257,7 +257,7 @@ export function createImportUI(host) {
     if (source() === "public") return publicSources.load();
     const stamp = current(), reading = loadHistory();
     void loadCredentials().then(() => {
-      if (valid(stamp) && source() === "teaching") { void refreshSourceSync(); void schedule.load(); }
+      if (valid(stamp) && source() !== "public") { void refreshSourceSync(); void schedule.load(); }
     });
     await reading;
   }
@@ -329,28 +329,37 @@ export function createImportUI(host) {
   }
   function renderTeaching() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
-    const history = independentHistory().map(group => ({ time: group.time, html: independentBatchMarkup(group) }));
     return `<section class="import-input">${teachingPanel()}
         ${busy && progress ? `<div class="import-progress" role="status"><span class="status-note">${esc(progress)}</span><button class="btn quiet" type="button" data-import-action="stop">停止导入</button></div>` : ""}
-        ${!demo() ? sourceSync.renderHistory({ entries: history, includeSync: true }) : ""}
         ${errorMarkup(error)}${notice && !busy ? `<p class="status-note" role="status">${esc(notice)}</p>` : ""}
-      </section>
-      ${historyError ? errorMarkup(historyError) + '<button type="button" class="btn quiet" data-import-action="retry-history">重试读取导入历史</button>' : ""}
-    `;
+      </section>`;
   }
+  // Every import — teaching sync, public activities, pasted text and files — is listed together here.
+  function renderHistoryPage() {
+    if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
+    const history = independentHistory().map(group => ({ time: group.time, html: independentBatchMarkup(group) }));
+    const list = !demo() ? sourceSync.renderHistory({ entries: history, includeSync: true }) : "";
+    const empty = !list && !historyError && !loading
+      ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、获取公开活动或粘贴识别后，每次导入的结果都会记录在这里。</p></div>' : "";
+    return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>
+      ${historyError ? errorMarkup(historyError) + '<button type="button" class="btn quiet" data-import-action="retry-history">重试读取导入历史</button>' : ""}`;
+  }
+  const TITLES = { teaching: "教学网", public: "公开活动", history: "导入记录" };
+  const INTROS = {
+    teaching: "连接教学网账号后，课程作业与通知会自动整理进任务清单。",
+    public: "获取学校公开讲座与活动，识别后的活动会加入任务清单。",
+    history: "教学网同步、公开活动和粘贴识别的每次导入结果。",
+  };
   function render() {
-    const publicView = source() === "public";
-    const actions = session.user && !demo() && !publicView
+    const view = TITLES[source()] ? source() : "teaching";
+    const actions = session.user && !demo() && view === "history"
       ? '<button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
       : "";
-    // Wide layouts switch sources from the sidebar; the segmented control serves narrow layouts.
-    const tabs = [["teaching", "教学网"], ["public", "公开活动"]].map(([key, label]) =>
-      `<button type="button" data-import-source="${key}" aria-pressed="${source() === key}">${label}</button>`).join("");
-    const intro = publicView ? '<p class="page-intro">获取学校公开讲座与活动，识别后的活动会加入任务清单。</p>' : "";
-    return `${(host.renderPageHeading || renderPageHeading)({ title: publicView ? "公开活动" : "教学网", actions, escapeHtml: esc })}<div class="page-reading">
-      <div class="segmented import-source-switch" role="group" aria-label="导入来源">${tabs}</div>
-      ${intro}
-      ${publicView ? publicSources.render() : renderTeaching()}
+    // Import sources are settings: the page always offers the way back.
+    const navigation = `<button type="button" class="btn quiet page-back" data-nav="settings">${host.icon("chevron", "flip")}设置</button>`;
+    return `${(host.renderPageHeading || renderPageHeading)({ title: TITLES[view], actions, navigation, escapeHtml: esc })}<div class="page-reading">
+      <p class="page-intro">${INTROS[view]}</p>
+      ${view === "public" ? publicSources.render() : view === "history" ? renderHistoryPage() : renderTeaching()}
     </div>`;
   }
   function switchSource() {
@@ -669,10 +678,18 @@ export function createImportUI(host) {
     return false;
   }
   function setVisible(visible) {
-    sourceSync.setVisible(visible && source() === "teaching");
+    sourceSync.setVisible(visible && source() !== "public");
     publicSources.schedule();
   }
   const input = event => publicSources.input(event.target) || schedule.input(event);
+  // Onboarding asks whether the teaching account is connected and can open the connect form directly.
+  const teachingConnected = () => credentialsLoaded ? Boolean(credentials?.configured) : null;
+  async function connectTeaching() {
+    await loadCredentials();
+    // The page may still be reading its history; the connect form does not depend on it.
+    if (!credentials?.configured && !credentialsLoading && !stopping && allowed()) openCredentials();
+  }
   return { render, click, submit, input, reset, load, switchSource, credentialsBusy: () => credentialsLoading,
+    teachingConnected, ensureCredentials: () => loadCredentials(), connectTeaching,
     setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
 }

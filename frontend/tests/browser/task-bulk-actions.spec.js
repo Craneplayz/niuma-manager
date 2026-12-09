@@ -171,9 +171,10 @@ test('filter fields align and the bulk toggle stays in place', async ({ page, co
   const initialBox = await firstRow.boundingBox();
   await toggle.click();
   expect(await firstRow.boundingBox()).toEqual(initialBox);
+  // 全部任务 mixes tasks and notices, so the date filter is labelled as a plain range.
   const source = page.getByLabel('来源', { exact: true });
-  const from = page.getByLabel('截止日期起始日期');
-  const to = page.getByLabel('截止日期结束日期');
+  const from = page.getByLabel('日期范围起始日期');
+  const to = page.getByLabel('日期范围结束日期');
   const [sourceBox, fromBox, toBox] = await Promise.all([source, from, to].map(field => field.boundingBox()));
   expect(sourceBox.height).toBe(fromBox.height);
   if (info.project.name === 'compact') expect(toBox.y).toBeGreaterThan(fromBox.y);
@@ -384,14 +385,20 @@ test('notifications use explicit read/unread states and completed tasks reopen t
   await navigate(page, '通知');
   await choose(page, 'notice', 'import-' + users[0] + '-notice');
   await action(page, 'complete').click();
-  await expect(importedRow(page, 'notice')).toHaveClass(/is-read/);
+  // Read notices leave the open list and join 已完成, like completed tasks.
+  await expect(importedRow(page, 'notice')).toHaveCount(0);
   const read = await snapshot(page), created = confirmedTask(read, 'notice');
   expect(read.tasks.value.find(task => task.id === 'notice').status).toBe('completed');
   expect(created.status).toBe('completed');
+  await navigate(page, '已完成');
+  await expect(importedRow(page, 'notice')).toHaveClass(/is-read/);
   await choose(page, 'notice', created.id);
   await action(page, 'reopen').click();
   await expect.poll(async () => (await snapshot(page)).tasks.value.filter(task => task.content_type === 'notice').every(task => task.status === 'not_started')).toBe(true);
   await navigate(page, '全部任务');
+  // The 只看通知 filter persists across views; show tasks again.
+  await page.locator('[data-action="filter-toggle"]').click();
+  await page.locator('#kind-filter').selectOption('');
   await choose(page, 'a', 'b');
   await action(page, 'complete').click();
   await expect(row(page, 'a')).toHaveCount(0);
@@ -408,13 +415,13 @@ test('trash supports selecting and restoring an entire deleted group', async ({ 
   await action(page, 'trash').click();
   await expect(row(page, 'a')).toHaveCount(0);
   await openTrash(page);
-  const dialog = page.locator('#dialog');
+  const dialog = page.locator('.task-page.is-trash');
   await dialog.locator('[data-bulk-action="enter"]').click();
   await dialog.locator('[data-bulk-action="select-all"]').click();
   await expect(dialog.locator('input[data-bulk-trash-select]:checked')).toHaveCount(2);
   await dialog.locator('[data-bulk-action="restore"]').click();
   await expect.poll(async () => (await snapshot(page)).tasks.value.every(task => !task.recycleBin)).toBe(true);
-  await dialog.locator('[data-action="dialog-close"]').click();
+  await navigate(page, '全部任务');
   await expect(row(page, 'a')).toBeVisible();
   await expect(row(page, 'b')).toBeVisible();
 });
@@ -679,7 +686,7 @@ test('plain HTTP mixed dates, deletion, undo, and trash restoration use their pr
   await action(page, 'trash').click();
   await expect(row(page, 'a')).toHaveCount(0);
   await openTrash(page);
-  const dialog = page.locator('#dialog');
+  const dialog = page.locator('.task-page.is-trash');
   await dialog.locator('[data-bulk-action="enter"]').click();
   await dialog.locator('[data-bulk-action="select-all"]').click();
   await dialog.locator('[data-bulk-action="restore"]').click();

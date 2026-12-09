@@ -156,7 +156,7 @@ for (const source of ["text", "teaching", "files"]) test(`opening the ${source} 
   assert.equal(f.entries.length, 1);
 });
 
-for (const scope of ["notices", "near", "done"]) test(`startup restores the ${scope} task category`, async t => {
+for (const scope of ["near", "done", "trash"]) test(`startup restores the ${scope} task category`, async t => {
   const f = await fixture(t, { url: `http://synthetic.test/?scope=${scope}` });
   assert.match(f.app.innerHTML, new RegExp(`data-nav="${scope}"[^>]*aria-current="page"`));
 });
@@ -168,13 +168,19 @@ test("startup restores the calendar range, selected date and undated pane", asyn
   assert.match(f.app.innerHTML, /data-calendar-pane="undated"[^>]*aria-pressed="true"/);
 });
 
+test("legacy notices links open all tasks, where notices now live", async t => {
+  const f = await fixture(t, { url: "http://synthetic.test/?scope=notices" });
+  assert.match(f.app.innerHTML, /data-nav="all"[^>]*aria-current="page"/);
+  assert.match(f.app.innerHTML, /合成通知/);
+});
+
 test("navigation writes history once per change and back/forward restores the import page", async t => {
   const f = await fixture(t);
-  await f.click({ nav: "notices" });
+  await f.click({ nav: "near" });
   await f.click({ nav: "teaching" });
   const count = f.entries.length;
   await history.go(-1);
-  assert.match(f.app.innerHTML, /data-nav="notices"[^>]*aria-current="page"/);
+  assert.match(f.app.innerHTML, /data-nav="near"[^>]*aria-current="page"/);
   await history.go(1);
   assert.match(f.app.innerHTML, /class="teaching-source"/);
   assert.equal(f.entries.length, count);
@@ -359,7 +365,7 @@ test("returning after a date change preserves filters, calendar position and an 
   await f.click({ action: "calendar-today" });
   assert.match(f.results.innerHTML, /data-calendar-day="2026-10-18"[^>]*aria-pressed="true"/);
   assert.match(f.results.innerHTML, /合成通知/);
-  await f.click({ nav: "all" });
+  await f.click({ taskView: "list" });
   assert.match(f.app.innerHTML, /id="task-search"[^>]*value="合成任务"/);
 });
 

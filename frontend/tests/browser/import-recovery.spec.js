@@ -38,8 +38,8 @@ async function openHistory(page, runs, linked = null, { batches = [], tasks = []
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
   });
   await page.goto("/");
-  await openNav(page, "teaching");
-  await page.locator("[data-source-sync-history] > summary").click();
+  await openNav(page, "history");
+  await expect(page.locator("[data-source-sync-history]")).toHaveAttribute("open", "");
   return writes;
 }
 

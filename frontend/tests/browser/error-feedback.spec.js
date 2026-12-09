@@ -103,14 +103,14 @@ test("delete failures keep report and retry controls accessible after the drawer
   expect(reports[0].action).toBe("tasks_save");
 });
 
-test("restore failures keep feedback inside the recycle-bin dialog", async ({ page }) => {
+test("restore failures on the recycle-bin page keep a reportable message", async ({ page }) => {
   const reports = await openApp(page, { withTrash: true });
-  await page.getByRole("button", { name: /回收站/ }).click();
-  const dialog = page.locator("#dialog");
-  await dialog.getByRole("button", { name: "恢复", exact: true }).click();
-  await expect(dialog.getByText("暂时无法恢复任务，请稍后重试。")).toBeVisible();
-  await dialog.getByRole("button", { name: "反馈此问题" }).click();
-  await expect(dialog.getByText("已提交，感谢反馈。")).toBeVisible();
+  await openNav(page, "trash");
+  await page.locator(".task-page.is-trash").getByRole("button", { name: "恢复", exact: true }).click();
+  const feedback = page.locator("#toast");
+  await expect(feedback.getByText("暂时无法恢复任务，请稍后重试。")).toBeVisible();
+  await feedback.getByRole("button", { name: "反馈此问题" }).click();
+  await expect(feedback.getByText("已提交，感谢反馈。")).toBeVisible();
   expect(reports[0].action).toBe("tasks_restore");
 });
 
@@ -174,8 +174,8 @@ test("retrying the same import history row reports the new diagnosis and retains
     this.batches = [failedBatch(nextId)]; return this.batches;
   } };
   const reports = await openApp(page, { history });
-  await openNav(page, "teaching");
-  await page.locator('[data-source-sync-history] > summary').click();
+  await openNav(page, "history");
+  await expect(page.locator("[data-source-sync-history]")).toHaveAttribute("open", "");
   const row = page.locator('[data-import-history-batch-entry="synthetic:retry-feedback"]');
   await row.getByRole('button', { name: '错误 1 条', exact: true }).click();
   await row.locator('[data-import-history-item="0"]').click();
