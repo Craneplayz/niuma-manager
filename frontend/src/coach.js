@@ -1,0 +1,153 @@
+// Coach marks: dim the page, light up one real entry and explain it in a card,
+// one step at a time. A "click" step waits for the user to press the lit
+// entry themself (the click goes through to the app), so they learn the path
+// by walking it; "next" and "done" steps are read-only and continue from the
+// card. Targets are selectors, looked up every frame, because the app
+// re-renders its DOM freely while a tour runs.
+//
+// step: { target: () => selector, kind: "click" | "next" | "done",
+//         title, body, hint? }
+
+const PAD = 6;
+const GAP = 14;
+
+export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) {
+  let root = null, steps = [], index = 0, frame = 0, lastRect = null, waiting = 0;
+
+  const active = () => Boolean(root);
+  const current = () => steps[index];
+  const targetOf = step => {
+    const selector = step?.target();
+    if (!selector) return null;
+    const node = [...document.querySelectorAll(selector)].find(el => el.getClientRects().length);
+    return node || null;
+  };
+
+  function markup(step) {
+    const count = steps.length > 1 ? `<span class="coach-count">${index + 1} / ${steps.length}</span>` : "";
+    const primary = step.kind === "click"
+      ? `<p class="coach-hint">${esc(step.hint || "点一下高亮的位置继续")}</p>`
+      : `<button type="button" class="btn primary coach-next" data-coach="next">${step.kind === "done" ? "知道了" : "下一步"}</button>`;
+    return `<div class="coach-spot" aria-hidden="true"></div>
+      <div class="coach-block" data-coach-block="top"></div><div class="coach-block" data-coach-block="right"></div>
+      <div class="coach-block" data-coach-block="bottom"></div><div class="coach-block" data-coach-block="left"></div>
+      <section class="coach-card" role="dialog" aria-modal="true" aria-labelledby="coach-title" aria-describedby="coach-body" tabindex="-1">
+        ${mascot ? `<img class="coach-mascot" src="${esc(mascot)}" width="104" height="56" alt="" aria-hidden="true" decoding="async">` : ""}
+        <header>${count}<button type="button" class="coach-skip" data-coach="skip">跳过</button></header>
+        <h2 id="coach-title">${esc(step.title)}</h2>
+        <p id="coach-body">${esc(step.body)}</p>
+        <div class="coach-actions">${primary}</div>
+      </section>`;
+  }
+
+  function show() {
+    const step = current();
+    root.dataset.kind = step.kind;
+    root.innerHTML = markup(step);
+    lastRect = null;
+    const target = targetOf(step);
+    if (target) target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    place();
+    root.querySelector(".coach-card").classList.add("is-entering");
+    (root.querySelector(".coach-next") || root.querySelector(".coach-card")).focus({ preventScroll: true });
+  }
+
+  function place() {
+    if (!root) return;
+    const target = targetOf(current());
+    const rect = target?.getBoundingClientRect() || lastRect;
+    const vw = innerWidth, vh = innerHeight;
+    const spot = root.querySelector(".coach-spot"), card = root.querySelector(".coach-card");
+    if (!rect) { spot.hidden = true; card.style.left = `${Math.max(12, (vw - card.offsetWidth) / 2)}px`; card.style.top = `${Math.max(12, (vh - card.offsetHeight) / 2)}px`; return; }
+    lastRect = rect;
+    const box = { left: rect.left - PAD, top: rect.top - PAD, width: rect.width + PAD * 2, height: rect.height + PAD * 2 };
+    box.right = box.left + box.width; box.bottom = box.top + box.height;
+    spot.hidden = false;
+    Object.assign(spot.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+    // Only a click step leaves the lit entry reachable; the rest of the page is covered.
+    const open = current().kind === "click";
+    const blocks = {
+      top: [0, 0, vw, open ? box.top : vh],
+      bottom: [0, box.bottom, vw, open ? vh - box.bottom : 0],
+      left: [0, box.top, open ? box.left : 0, box.height],
+      right: [box.right, box.top, open ? vw - box.right : 0, box.height],
+    };
+    for (const [side, [x, y, w, h]] of Object.entries(blocks)) {
+      Object.assign(root.querySelector(`[data-coach-block="${side}"]`).style, { left: `${x}px`, top: `${y}px`, width: `${Math.max(0, w)}px`, height: `${Math.max(0, h)}px` });
+    }
+    const cw = card.offsetWidth, ch = card.offsetHeight, mascotRoom = card.querySelector(".coach-mascot") ? 44 : 0;
+    let left, top;
+    if (box.right + GAP + cw <= vw - 12 && box.left < vw / 3) { left = box.right + GAP; top = box.top + box.height / 2 - ch / 2; }
+    else if (box.bottom + GAP + mascotRoom + ch <= vh - 12) { left = box.left + box.width / 2 - cw / 2; top = box.bottom + GAP + mascotRoom; }
+    else { left = box.left + box.width / 2 - cw / 2; top = box.top - GAP - ch; }
+    left = Math.min(Math.max(12, left), vw - cw - 12);
+    top = Math.min(Math.max(12 + mascotRoom, top), vh - ch - 12);
+    card.style.left = `${left}px`; card.style.top = `${top}px`;
+  }
+
+  function loop() {
+    place();
+    frame = requestAnimationFrame(loop);
+  }
+
+  function advance() {
+    if (index >= steps.length - 1) return end(true);
+    index++;
+    // The next entry may only exist after the app has rendered the new page.
+    const started = performance.now();
+    const wait = () => {
+      if (!root) return;
+      if (targetOf(current()) || performance.now() - started > 3000) return show();
+      waiting = requestAnimationFrame(wait);
+    };
+    root.querySelector(".coach-card")?.classList.add("is-leaving");
+    waiting = requestAnimationFrame(wait);
+  }
+
+  function onClick(event) {
+    if (!root) return;
+    const control = event.target.closest?.("[data-coach]");
+    if (control && root.contains(control)) {
+      event.preventDefault();
+      if (control.dataset.coach === "skip") return end(false);
+      return advance();
+    }
+    if (event.target.closest?.(".coach-block")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const card = root.querySelector(".coach-card");
+      card.classList.remove("is-nudged"); void card.offsetWidth; card.classList.add("is-nudged");
+      return;
+    }
+    const step = current();
+    if (step.kind === "click" && targetOf(step)?.contains(event.target)) setTimeout(advance, 0);
+  }
+  function onKey(event) {
+    if (root && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); end(false); }
+  }
+
+  function start(tour) {
+    if (!tour?.length) return;
+    end(false, true);
+    steps = tour; index = 0;
+    root = document.createElement("div");
+    root.className = "coach";
+    document.body.append(root);
+    document.addEventListener("click", onClick, true);
+    document.addEventListener("keydown", onKey, true);
+    show();
+    frame = requestAnimationFrame(loop);
+  }
+
+  function end(finished = false, silent = false) {
+    if (!root) return;
+    cancelAnimationFrame(frame); cancelAnimationFrame(waiting);
+    document.removeEventListener("click", onClick, true);
+    document.removeEventListener("keydown", onKey, true);
+    root.remove();
+    root = null;
+    if (!silent) onEnd({ finished });
+  }
+
+  return { start, end: () => end(false), active, step: () => (root ? { index, kind: current().kind } : null) };
+}
