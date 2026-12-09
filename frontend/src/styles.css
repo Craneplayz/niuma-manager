@@ -2111,15 +2111,11 @@ dialog p {
 .tab-bar, .scope-chips { display: none; }
 .sidebar-bottom { margin-top: auto; }
 
-/* Lists, settings and import history read best within one comfortable line length. */
-.page-frame:has(> .task-page:not(.is-calendar)),
+/* Settings and import history read best within one comfortable line length.
+   The task list keeps the calendar's width, so switching views never shifts the page. */
 .page-frame:has(> .settings-page),
 .page-frame:has(> .import-page),
-.page-frame:has(> .welcome) {
-  max-width: 1040px;
-  /* Start where the wider calendar starts, so switching views never shifts the page sideways. */
-  margin-inline: max(0px, (100% - var(--page-max-width)) / 2) auto;
-}
+.page-frame:has(> .welcome) { max-width: 1040px; }
 .page-intro { margin: -6px 0 22px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .timetable-entry .icon { width: 17px; height: 17px; }
 
