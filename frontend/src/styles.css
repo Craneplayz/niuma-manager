@@ -2105,7 +2105,7 @@ dialog p {
 .welcome-features strong { display: block; font-size: 14px; margin-bottom: 4px; }
 .welcome-features span { color: var(--muted); font-size: 12px; line-height: 1.6; }
 
-.settings-layout { display: grid; gap: 18px; max-width: 760px; }
+.settings-layout { display: grid; gap: 18px; }
 .settings-section { padding: 20px 22px; border: 1px solid var(--line); border-radius: var(--radius-panel); background: #fff; }
 .settings-section > h2 { margin-bottom: 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .settings-section .account-summary { flex-wrap: wrap; padding: 8px 0 4px; }
