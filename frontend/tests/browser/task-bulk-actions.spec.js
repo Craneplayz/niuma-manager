@@ -118,7 +118,10 @@ const select = (page, id) => page.locator(`input[data-bulk-select="${id}"]`);
 async function open(page, context) {
   await page.clock.setFixedTime(new Date('2026-10-20T04:00:00Z'));
   await context.addCookies([{ name: cookie, value: users[0], domain: '127.0.0.1', path: '/' }]);
-  await page.route('**/api/**', route => route.continue({ url: api + new URL(route.request().url()).pathname }));
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    return route.continue({ url: api + url.pathname + url.search });
+  });
   await page.goto('/');
   await expect(row(page, 'a')).toBeVisible();
   await expect(importedRow(page)).toBeVisible();
@@ -243,6 +246,22 @@ test('selection follows current filters and viewing a result preserves its saved
   await page.screenshot({ path: info.outputPath('bulk-filter-selection.png'), fullPage: true });
 });
 
+
+test('a commit in another tab refreshes an idle list without replacing its open editor', async ({ page, context }) => {
+  await open(page, context);
+  const other = await context.newPage();
+  await open(other, context);
+  await row(page, 'b').locator('.task-open').click();
+  const drawer = page.locator('#task-drawer');
+  await drawer.getByRole('button', { name: '编辑', exact: true }).click();
+  const draft = drawer.getByLabel('任务名称', { exact: true });
+  await draft.fill('尚未提交的编辑');
+  const confirmed = other.waitForResponse(r => r.url().endsWith('/api/tasks/delta') && r.ok());
+  await row(other, 'a').locator('[data-task-complete]').click();
+  await confirmed;
+  await expect(row(page, 'a')).toHaveCount(0, { timeout: 4000 });
+  await expect(draft).toHaveValue('尚未提交的编辑');
+});
 
 test('newly arriving tasks stay unselected while existing selections survive the refresh', async ({ page, context, request }) => {
   await open(page, context);

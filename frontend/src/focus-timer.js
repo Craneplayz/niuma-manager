@@ -1,7 +1,7 @@
 import { updateDOM } from "./dom-update.js";
 import { createFocusTaskPicker } from "./focus-task-picker.js";
 import { icon } from "./icons.js";
-import { accountVersion, api, flushStore, session, storedFocus } from "./team-store.js";
+import { accountVersion, api, flushStore, readFocusWorkspace, session, storedFocus } from "./team-store.js";
 
 const initialFocus = { duration: 1500, remaining: 1500, running: false, endsAt: 0, taskId: "" };
 const durations = [1500, 3000];
@@ -38,7 +38,7 @@ let live = null;
 
 // What the floating launcher shows: a running or paused round's remaining time, or nothing.
 export function focusDock(userId, now = Date.now()) {
-  const value = live?.owner === userId ? live.value : storedFocus(userId);
+  const value = live && live.owner === userId && live.epoch === accountVersion() ? live.value : storedFocus(userId);
   if (!value?.duration) return null;
   const remaining = remainingAt(value, now);
   if (remaining <= 0) return null;
@@ -85,7 +85,7 @@ export async function mountFocusTimer(panel, escape, completeTask, onRound = () 
       await pendingWrites.get(owner)?.catch(() => {});
       if (!current()) return;
       const requestedAt = Date.now();
-      const workspace = await api("/api/workspace");
+      const workspace = await readFocusWorkspace();
       if (!current()) return;
       if (workspace.taskWriteOwner !== owner) throw new Error("账号已切换，请重新打开专注计时");
       focus = { value: workspace.focus?.value?.duration ? workspace.focus.value : initialFocus, version: workspace.focus?.version ?? 0 };
@@ -192,8 +192,8 @@ export async function mountFocusTimer(panel, escape, completeTask, onRound = () 
       return;
     }
     const value = focus.value, remaining = remainingAt(value, Date.now());
-    if (live?.owner !== owner || live.value !== value) {
-      live = { owner, value };
+    if (live?.owner !== owner || live.epoch !== epoch || live.value !== value) {
+      live = { owner, epoch, value };
       onRound();
     }
     const state = phase(remaining);

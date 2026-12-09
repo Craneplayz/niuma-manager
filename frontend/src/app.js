@@ -86,7 +86,7 @@ const app = document.querySelector("#app"),
   drawer = document.querySelector("#task-drawer"),
   sidebarTooltip = document.querySelector("#sidebar-tooltip");
 const params = new URLSearchParams(location.search);
-let today = todayKey(), dayTimer, deadlineTimer;
+let today = todayKey(), dayTimer, deadlineTimer, nextDeadline = Infinity;
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
   month: "long", day: "numeric", weekday: "long",
 });
@@ -109,7 +109,11 @@ const busyTasks = new Set();
 // Rows playing their completion beat, and row positions for the next render to glide from.
 const completing = new Set();
 let rowGlide = null, renderedPage = "";
-const taskBusy = id => busyTasks.has(id) || !demo && pendingBulkTaskIds().has(id);
+function taskLocks() {
+  const pending = demo ? null : pendingBulkTaskIds();
+  return id => busyTasks.has(id) || Boolean(pending?.has(id));
+}
+const taskBusy = id => taskLocks()(id);
 const bulkSelection = new Set(), trashBulkSelection = new Set();
 let bulkMode = false, trashBulkMode = false, bulkRunning = false, bulkFailure = null, bulkSaveReceipt = 0;
 function clearBulkSelection(exit = false) {
@@ -118,8 +122,8 @@ function clearBulkSelection(exit = false) {
   bulkFailure = null;
   if (exit) bulkMode = trashBulkMode = false;
 }
-function canChangeTask(id) {
-  if (taskBusy(id) || loading || session.changing) return false;
+function canChangeTask(id, isBusy = taskBusy) {
+  if (isBusy(id) || loading || session.changing) return false;
   if (!demo && session.sync === "error") {
     toast("请先重试保存或重新读取任务");
     return false;
@@ -450,8 +454,9 @@ function promptFinishedFocus(endsAt) {
   if (promptedRound === endsAt) return;
   promptedRound = endsAt;
   if (dialog.open && dialog.querySelector("#focus-timer")) return;
+  const epoch = accountVersion();
   const open = () => {
-    if (session.user && !dialog.open) void actions["open-focus"]();
+    if (epoch === accountVersion() && session.user && !dialog.open) void actions["open-focus"]();
   };
   if (dialog.open) dialog.addEventListener("close", () => setTimeout(open, 0), { once: true });
   else open();
@@ -499,14 +504,24 @@ const syncCourseIdentity = () => syncCourseColors([
   scope: demo ? "demo" : session.user?.id ? `account:${session.user.id}` : "anonymous",
 });
 const editableTask = id => state.tasks.find(task => task.id === id);
-const filtered = () => filterTasks(state.tasks, { ...ui, today });
+let lastFilter;
+function filtered() {
+  const key = JSON.stringify([today, ui.scope, ui.query, ui.course, ui.source, ui.kind, ui.dateFrom, ui.dateTo]);
+  if (!demo && lastFilter?.tasks === state.tasks && lastFilter.key === key) return lastFilter.rows;
+  const rows = filterTasks(state.tasks, { ...ui, today });
+  lastFilter = demo ? null : { tasks: state.tasks, key, rows };
+  return rows;
+}
 const taskView = () => (ui.scope === "all" ? ui.view : "list");
 const syncHealth = createSyncHealth({ onChange() {
   const alert = document.querySelector("#sync-alert");
   if (alert && ui.page === "tasks") updateDOM(alert, syncAlert());
 } });
 let teachingSummary = null;
-const watchTasks = createTaskWatcher({ read: readTaskUpdates, apply(update) {
+const watchTasks = createTaskWatcher({ read(current) {
+  const idle = () => current() && !calendarDrag.tracking() && !completing.size;
+  return idle() ? readTaskUpdates(idle) : null;
+}, apply(update) {
   teachingSummary = { epoch: accountVersion(), active: update.active, last_check: update.last_check };
   if (imports.teachingConnected() === true) syncHealth.observe(session.user, teachingSummary);
   if (!update.state) return;
@@ -745,24 +760,26 @@ function taskResults(tasks) {
     const recent = recentTaskId && !tasks.some(task => task.id === recentTaskId)
       ? state.tasks.find(task => task.id === recentTaskId && task.status !== "done" && !task.recycleBin) : null;
     const outsideView = recent ? `<section class="quick-outside-result"><h3>刚添加 · 当前列表之外</h3>${renderTaskRow(recent, { escapeHtml: esc, icon, today, now })}</section>` : "";
-    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, sorted: true, noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: taskBusy } }) : listEmptyState()}`;
+    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, sorted: true, noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: bulkMode ? taskLocks() : null } }) : listEmptyState()}`;
   }
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
   scheduleDeadlineRefresh(activityTasks, now);
   return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
 }
-function bulkControls(trash = false) {
-  const visible = (trash ? state.trash : filtered()).filter(isBulkSelectable);
+function bulkControls(trash = false, rows = trash ? state.trash : filtered()) {
+  const visible = rows.filter(isBulkSelectable);
   const selected = trash ? trashBulkSelection : bulkSelection;
   const tasks = selectedBulkTasks(visible, selected);
+  const isBusy = taskLocks();
   return renderBulkToolbar({ tasks, available: visible, selected, busy: bulkRunning,
-    blocked: tasks.some(task => taskBusy(task.id)) || !demo && session.sync === 'error',
+    blocked: tasks.some(task => isBusy(task.id)) || !demo && session.sync === 'error',
     error: bulkFailure?.trash === trash ? bulkFailure.error.message || '保存未完成，请重试' : '',
     trash, escapeHtml: esc });
 }
 function trashResults() {
-  const rows = state.trash.map(task => `<div class="trash-row">${trashBulkMode ? renderBulkCheckbox(task, { selected: trashBulkSelection, escapeHtml: esc, trash: true, disabled: bulkRunning || taskBusy(task.id) }) : ''}<span class="trash-title">${esc(task.title)}</span>${task.course ? renderCourseBadge(task.course) : ''}<button type="button" class="btn quiet" data-restore-task="${esc(task.id)}" ${taskBusy(task.id) ? 'disabled' : ''}>恢复</button></div>`).join('');
+  const isBusy = taskLocks();
+  const rows = state.trash.map(task => `<div class="trash-row">${trashBulkMode ? renderBulkCheckbox(task, { selected: trashBulkSelection, escapeHtml: esc, trash: true, disabled: bulkRunning || isBusy(task.id) }) : ''}<span class="trash-title">${esc(task.title)}</span>${task.course ? renderCourseBadge(task.course) : ''}<button type="button" class="btn quiet" data-restore-task="${esc(task.id)}" ${isBusy(task.id) ? 'disabled' : ''}>恢复</button></div>`).join('');
   return rows ? `<div class="trash-list">${rows}</div>` : '<div class="empty-panel" role="status"><p class="empty-title">回收站是空的</p><p class="empty-copy">在任务详情里删除的任务会先放在这里，可以随时恢复。</p></div>';
 }
 function trashPage(heading, counts) {
@@ -771,8 +788,8 @@ function trashPage(heading, counts) {
 }
 function repaintBulkControls() {
   const controls = document.querySelector('#bulk-controls');
-  if (ui.scope === 'trash' && ui.page === 'tasks') return render();
-  if (controls) updateDOM(controls, bulkMode && taskView() === 'list' ? bulkControls() : '');
+  const trash = ui.scope === 'trash';
+  if (controls) updateDOM(controls, (trash ? trashBulkMode : bulkMode && taskView() === 'list') ? bulkControls(trash) : '');
 }
 function workspaceHeading({ summary = false, ...options }) {
   return renderPageHeading({
@@ -818,7 +835,7 @@ function tasksPage(counts) {
   const firstRun = ui.scope === "all" && isFirstRun();
   const heading = workspaceHeading({ title: label, count: tasks?.length ?? counts.all, countId: "result-count", controls: viewSwitch, summary: !firstRun && ["all", "near"].includes(ui.scope) });
   const guide = firstRun ? "" : guideMarkup(false);
-  return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips(counts)}${guide}${view === "list" && !firstRun ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls() : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults(tasks)}</div><datalist id="course-options">${courses()
+  return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips(counts)}${guide}${view === "list" && !firstRun ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls(false, tasks) : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults(tasks)}</div><datalist id="course-options">${courses()
     .map((c) => `<option value="${esc(c)}">`)
     .join("")}</datalist></section>`;
 }
@@ -857,6 +874,8 @@ function focusToken(el) {
 }
 function restoreFocus(token) {
   if (!token) return;
+  const active = document.activeElement;
+  if (token.id ? active?.id === token.id : active?.dataset?.[token.key] === token.value) return;
   const el = token.id
     ? document.getElementById(token.id)
     : [...document.querySelectorAll("button,input")].find(
@@ -884,7 +903,7 @@ function syncToday() {
         label.textContent = dateLabel();
       }
     }
-  } else if (document.visibilityState !== "hidden" && ui.page === "tasks") renderResults();
+  } else if (document.visibilityState !== "hidden" && ui.page === "tasks" && Date.now() >= nextDeadline) renderResults();
   clearTimeout(dayTimer);
   const now = new Date();
   dayTimer = setTimeout(syncToday,
@@ -892,9 +911,9 @@ function syncToday() {
 }
 function scheduleDeadlineRefresh(tasks, now) {
   clearTimeout(deadlineTimer);
-  if (loading || document.visibilityState === "hidden") return;
   const next = nextCalendarActivityChange(tasks, { today, now });
-  if (next === null) return;
+  nextDeadline = next ?? Infinity;
+  if (next === null || loading) return;
   const update = () => {
     if (document.visibilityState === "hidden" || ui.page !== "tasks") return;
     if (taskView() === "calendar" && (busyTasks.size || document.body.classList.contains?.("is-calendar-dragging"))) {
@@ -1210,7 +1229,10 @@ async function toggleTask(id) {
 }
 async function completeFocusTask(id) {
   const epoch = accountVersion();
-  const latest = await refreshStore();
+  await flushStore();
+  const update = await readTaskUpdates();
+  if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
+  const latest = update ? update.state || readProjectedStore() : await refreshStore();
   if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
   state = latest;
   const task = state.tasks.find(item => item.id === id && !isNotice(item));
@@ -1358,7 +1380,8 @@ async function runBulk(action, { trash = false, date, undo, undoTasks = [] } = {
   if (bulkRunning || !requireAccount()) return;
   const tasks = action === 'undo' ? undoTasks : selectedBulkTasks(trash ? state.trash : filtered(), trash ? trashBulkSelection : bulkSelection);
   if (!tasks.length) return;
-  if (tasks.some(task => !canChangeTask(task.id))) return;
+  const isBusy = taskLocks();
+  if (tasks.some(task => !canChangeTask(task.id, isBusy))) return;
   const epoch = accountVersion(), ids = new Set(tasks.map(task => task.id));
   const dateForm = dialog.open ? dialog.querySelector('#bulk-deadline-form') : null;
   bulkRunning = true;
@@ -1367,7 +1390,7 @@ async function runBulk(action, { trash = false, date, undo, undoTasks = [] } = {
   if (dateForm) dateForm.querySelectorAll('input,button[type="submit"]').forEach(field => { field.disabled = true; });
   // The journal will repaint deleted rows as soon as it has persisted the batch.
   if (action !== 'trash' || demo || taskWritesAreOnlineOnly()) render();
-  repaintBulkControls();
+  else repaintBulkControls();
   toast(`正在保存 ${tasks.length} 项…`);
   try {
     const result = demo ? demoBulk(action, tasks, { date, undo }) : await bulkStoredTasks(action, tasks, { date, undo });
@@ -1393,8 +1416,6 @@ async function runBulk(action, { trash = false, date, undo, undoTasks = [] } = {
       ids.forEach(id => busyTasks.delete(id));
       if (dateForm?.isConnected && dialog.open) dateForm.querySelectorAll('input,button[type="submit"]').forEach(field => { field.disabled = false; });
       render();
-      repaintBulkControls();
-      syncTaskControls();
     }
   }
 }
@@ -1413,11 +1434,18 @@ async function handleBulkAction(button) {
     if (trash) trashBulkMode = false;
     else bulkMode = false;
   } else if (action === 'select-all') {
-    const available = (trash ? state.trash : filtered()).filter(isBulkSelectable).filter(task => !taskBusy(task.id));
+    const isBusy = taskLocks();
+    const available = (trash ? state.trash : filtered()).filter(task => isBulkSelectable(task) && !isBusy(task.id));
     const all = available.length && available.every(task => selected.has(task.id));
     selected.clear();
     if (!all) available.forEach(task => selected.add(task.id));
     bulkFailure = null;
+    for (const input of document.querySelectorAll(trash ? '[data-bulk-trash-select]' : '[data-bulk-select]')) {
+      input.checked = selected.has(input.dataset.bulkSelect || input.dataset.bulkTrashSelect);
+      input.closest('.task-row')?.classList.toggle('is-bulk-selected', input.checked);
+    }
+    repaintBulkControls();
+    return;
   } else if (action === 'deadline') {
     const tasks = selectedBulkTasks(filtered(), selected);
     if (tasks.length) openDialog(renderBulkDeadlineForm(tasks.length, esc));
@@ -1430,7 +1458,6 @@ async function handleBulkAction(button) {
     return;
   }
   render();
-  repaintBulkControls();
 }
 function showMobileDay(focusDate = false) {
   if (!matchMedia("(max-width: 700px)").matches) return;
@@ -1673,6 +1700,7 @@ document.addEventListener("click", async (e) => {
     }
     if (button.dataset.bulkAction) {
       await handleBulkAction(button);
+      return;
     } else if (button.dataset.action === "guide-tour") {
       startTour(button.dataset.tour);
       return;
@@ -1703,12 +1731,14 @@ document.addEventListener("click", async (e) => {
       const id = button.dataset.taskComplete, row = button.closest?.(".task-row");
       if (completing.has(id)) return;
       if (row && !row.matches(".is-completed, .is-read") && !taskBusy(id) && !loading && (demo || session.user)) {
+        const epoch = accountVersion(), status = editableTask(id)?.status;
         completing.add(id);
         try {
           await playCompletion(row, icon("check"));
         } finally {
           completing.delete(id);
         }
+        if (epoch !== accountVersion() || editableTask(id)?.status !== status) return;
         rowGlide = snapshotRows();
       }
       try {
@@ -1787,7 +1817,7 @@ document.addEventListener("change", (e) => {
     if (e.target.checked) selected.add(selectedId);
     else selected.delete(selectedId);
     bulkFailure = null;
-    renderResults();
+    e.target.closest?.('.task-row')?.classList.toggle('is-bulk-selected', e.target.checked);
     repaintBulkControls();
     return;
   }
@@ -1972,6 +2002,8 @@ drawer.addEventListener("cancel", (e) => {
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  clearTimeout(launcherTick);
+  trackedRound = promptedRound = 0;
   clearBulkSelection(true);
   bulkRunning = false;
   resetErrorFeedback();
@@ -2024,7 +2056,7 @@ window.addEventListener("niuma:sync", () => {
   const label = document.querySelector("#save-status");
   if (label) label.textContent = saveLabel();
   const alert = document.querySelector("#sync-alert");
-  if (alert) alert.innerHTML = syncAlert();
+  if (alert) updateDOM(alert, syncAlert());
   syncTaskControls();
   repaintBulkControls();
   if (session.sync === "saved" && !loading && ui.page === "tasks" && taskView() === "calendar") renderResults();
@@ -2044,10 +2076,7 @@ window.addEventListener('niuma:bulk-saved', event => {
     if (finishedFailure || event.detail.undo && recovered.length)
       toast('本批操作已保存', event.detail.undo && recovered.length ? () => runBulk('undo', { undo: event.detail.undo, undoTasks: recovered }) : undefined);
   }
-  if (!bulkRunning) {
-    render();
-    repaintBulkControls();
-  }
+  if (!bulkRunning) render();
   if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
 });
 matchMedia("(max-width: 700px)").addEventListener("change", () => {
@@ -2056,6 +2085,7 @@ matchMedia("(max-width: 700px)").addEventListener("change", () => {
 document.addEventListener("visibilitychange", () => {
   syncToday();
 });
+window.addEventListener("niuma:task-revision", () => watchVisibleTasks("revision"));
 window.addEventListener("focus", syncToday);
 window.addEventListener("pageshow", syncToday);
 syncNavigation("replace");
