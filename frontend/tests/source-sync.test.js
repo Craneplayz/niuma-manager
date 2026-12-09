@@ -986,3 +986,34 @@ check('queue to recognition progress redraws without reloading workspace and his
   assert.match(f.ui.progressLabel(), /正在识别/);
   assert.equal(f.refreshes, reads);
 });
+
+check('a later sync receipt wins over delayed failure history and repeated polls reuse it', async t => {
+  const original = globalThis.window;
+  globalThis.window = new EventTarget();
+  t.after(() => { globalThis.window = original; });
+  const { createSyncHealth } = await import('../src/sync-health.js');
+  let reads = 0, pending;
+  t.mock.method(globalThis, 'fetch', () => {
+    reads++;
+    pending = deferred();
+    return pending.wait;
+  });
+  const user = { id: 'health-account' };
+  const ui = createSyncHealth({ onChange() {} });
+  const failed = { run_id: 'failed-run', state: 'failed', updated_at: '2026-12-09T12:00:00Z' };
+  const status = { active: false, last_check: failed };
+  ui.observe(user, status);
+  ui.observe(user, status);
+  assert.equal(reads, 1);
+  ui.observe(user, { active: true, last_check: failed });
+  pending.resolve({ ok: true, json: async () => ({ runs: [], last_check: failed }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.alert(), null);
+  ui.observe(user, status);
+  pending.resolve({ ok: true, json: async () => ({ runs: [], last_check: failed }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.alert().id, failed.run_id);
+  ui.observe(user, { active: false, last_check: { ...failed, run_id: 'new', state: 'succeeded' } });
+  assert.equal(ui.alert(), null);
+  assert.equal(reads, 2);
+});
