@@ -1,0 +1,195 @@
+import ast
+import getpass
+import io
+import re
+import ssl
+import unittest
+import warnings
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import mail_imap
+import mail_probe
+import mail_providers
+
+
+PASSWORD = "synthetic-app-password"
+HEADER = b"From: private@example.test\r\nSubject: synthetic private subject\r\n\r\n"
+FIELDS = ("FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID LIST-UNSUBSCRIBE "
+          "PRECEDENCE AUTO-SUBMITTED CONTENT-TYPE")
+
+
+class ImapPeer:
+    """In-memory IMAP responses below imaplib's command encoder and literal parser."""
+
+    def __init__(self, count=8, supports_id=True, refuse=None, omit_last=False):
+        self.count, self.supports_id = count, supports_id
+        self.refuse, self.omit_last = refuse, omit_last
+        self.authenticated = False
+        self.commands = []
+        self.stream = io.BytesIO(b"* OK synthetic inbox\r\n")
+        self.sock = Mock()
+        self.sock.makefile.return_value = self.stream
+        self.sock.recv.side_effect = self.stream.read
+        self.sock.sendall.side_effect = self.reply
+
+    def connect(self, client, timeout):
+        self.client, self.timeout = client, timeout
+        return self.sock
+
+    def reply(self, wire):
+        tag, command = wire.decode("ascii").rstrip("\r\n").split(" ", 1)
+        self.commands.append(command)
+        verb = command.split()[0]
+        data, status = b"", "OK done"
+        if verb == self.refuse:
+            status = f"NO {PASSWORD} private@example.test synthetic private subject"
+        elif verb == "CAPABILITY":
+            # The greeting and the authenticated session deliberately disagree on ID.
+            has_id = self.supports_id if self.authenticated else not self.supports_id
+            data = b"* CAPABILITY IMAP4rev1 IDLE" + (b" id" if has_id else b"") + b"\r\n"
+        elif verb == "LOGIN":
+            self.authenticated = True
+        elif verb == "ID":
+            data = b"* ID NIL\r\n"
+        elif verb == "EXAMINE":
+            data = f"* {self.count} EXISTS\r\n".encode()
+        elif verb == "FETCH":
+            first, last = map(int, command.split()[1].split(":"))
+            for seq in range(first, last + 1 - self.omit_last):
+                data += f"* {seq} FETCH (BODY[HEADER.FIELDS ({FIELDS})] {{{len(HEADER)}}}\r\n".encode()
+                data += HEADER + b")\r\n"
+        elif verb == "LOGOUT":
+            data = b"* BYE done\r\n"
+        else:
+            status = "BAD unexpected command"
+        pos = self.stream.tell()
+        self.stream.seek(0, io.SEEK_END)
+        self.stream.write(data + f"{tag} {status}\r\n".encode())
+        self.stream.seek(pos)
+
+
+class MailProbeTests(unittest.TestCase):
+    def probe(self, peer, address="Case.Tag@PKU.EDU.CN"):
+        out, err = io.StringIO(), io.StringIO()
+        with (patch.object(mail_imap.imaplib.IMAP4_SSL, "_create_socket", autospec=True,
+                           side_effect=peer.connect),
+              patch.object(getpass, "getpass", return_value=PASSWORD),
+              redirect_stdout(out), redirect_stderr(err)):
+            code = mail_probe.main([address])
+        self.assertEqual(err.getvalue(), "")
+        rows = []
+        for line in out.getvalue().splitlines():
+            self.assertRegex(line, r"^.+ (成功|失败|跳过) [0-9]+\.[0-9]{3}s$")
+            rows.append(line.rsplit(" ", 1)[0])
+        return code, rows
+
+    def test_R1_R2_provider_table(self):
+        by_domain = {d: (p.host, p.enabled) for p in mail_providers.PROVIDERS for d in p.domains}
+        self.assertEqual(by_domain, {
+            "pku.edu.cn": ("imap.pku.edu.cn", True),
+            "stu.pku.edu.cn": ("imaphz.qiye.163.com", True),
+            "qq.com": ("imap.qq.com", False), "163.com": ("imap.163.com", False),
+            "126.com": ("imap.126.com", False),
+        })
+        for p in mail_providers.PROVIDERS:
+            self.assertEqual(p.port, 993)
+            self.assertTrue(p.help_url.startswith("https://") and p.password_label and p.label and p.id)
+        pku = mail_providers.resolve_address("student@pku.edu.cn")[1]
+        self.assertEqual((pku.id, pku.label, pku.password_label), ("pku", "北大邮箱", "客户端授权密码"))
+
+    def test_R1_R4_R6_adding_a_row_supports_its_domains_and_preserves_local_case(self):
+        p = mail_providers.Provider("test", "合成邮箱", ("xn--bcher-kva.example", "alias.example"),
+                                    "imap.example", True, "https://example.test/help")
+        with patch.object(mail_providers, "PROVIDERS", (p,)):
+            for domain, normalized in (("BÜCHER.example", "xn--bcher-kva.example"), ("ALIAS.EXAMPLE", "alias.example")):
+                inbox = mail_imap.ReadOnlyInbox(f"Case+Tag@{domain}")
+                self.assertEqual(inbox.provider, p)
+                self.assertEqual(inbox.address, "Case+Tag@" + normalized)
+
+    def test_R2_R4_disabled_unknown_and_invalid_addresses_never_prompt_or_connect(self):
+        with (patch.object(getpass, "getpass") as prompt,
+              patch.object(mail_imap.imaplib, "IMAP4_SSL") as connect):
+            for domain in ("qq.com", "126.com", "163.com", "pku.edu.cn.example",
+                           "127.0.0.1", "pku.edu.cn:993", "pku.edu.cn\r\n"):
+                out = io.StringIO()
+                with self.subTest(domain=domain), redirect_stdout(out):
+                    self.assertEqual(mail_probe.main(["user@" + domain]), 1)
+                    self.assertRegex(out.getvalue(), r"^地址校验 失败 [0-9.]+s\n$")
+            prompt.assert_not_called()
+            connect.assert_not_called()
+
+    def test_R3_R5_tls_and_exact_read_only_wire_commands_and_output(self):
+        peer = ImapPeer()
+        self.assertEqual(self.probe(peer), (0, ["登录 成功", "ID 成功", "EXAMINE INBOX 成功", "读取邮件头 成功"]))
+        self.assertEqual((peer.client.host, peer.client.port, peer.timeout), ("imap.pku.edu.cn", 993, 20))
+        self.assertTrue(peer.client.ssl_context.check_hostname)
+        self.assertEqual(peer.client.ssl_context.verify_mode, ssl.CERT_REQUIRED)
+        commands = [c for c in peer.commands if c != "CAPABILITY"]
+        self.assertEqual(commands, [
+            f'LOGIN "Case.Tag@pku.edu.cn" "{PASSWORD}"', 'ID ("name" "niuma-manager" "version" "1")',
+            "EXAMINE INBOX", f"FETCH 4:8 (BODY.PEEK[HEADER.FIELDS ({FIELDS})])", "LOGOUT",
+        ])
+        login, identify = (peer.commands.index(c) for c in commands[:2])
+        self.assertIn("CAPABILITY", peer.commands[login + 1:identify])
+        self.assertNotIn(PASSWORD, str(peer.client._cmd_log))
+        peer.sock.close.assert_called_once()
+
+    def test_R2_R3_student_host_short_inbox_and_no_id_after_login(self):
+        peer = ImapPeer(count=2, supports_id=False)
+        self.assertEqual(self.probe(peer, "user@stu.pku.edu.cn"),
+                         (0, ["登录 成功", "ID 跳过", "EXAMINE INBOX 成功", "读取邮件头 成功"]))
+        self.assertEqual(peer.client.host, "imaphz.qiye.163.com")
+        self.assertFalse(any(c.startswith("ID ") for c in peer.commands))
+        self.assertIn(f"FETCH 1:2 (BODY.PEEK[HEADER.FIELDS ({FIELDS})])", peer.commands)
+
+    def test_R3_empty_inbox_skips_fetch_and_incomplete_literals_fail(self):
+        empty = ImapPeer(count=0)
+        code, rows = self.probe(empty)
+        self.assertEqual((code, rows[-1]), (1, "读取邮件头 跳过"))
+        self.assertFalse(any(c.startswith("FETCH ") for c in empty.commands))
+        code, rows = self.probe(ImapPeer(omit_last=True))
+        self.assertEqual((code, rows[-1]), (1, "读取邮件头 失败"))
+
+    def test_R3_R5_refusals_stop_at_the_failed_step_and_redact_server_text(self):
+        steps = ["登录", "ID", "EXAMINE INBOX", "读取邮件头"]
+        for i, verb in enumerate(("LOGIN", "ID", "EXAMINE", "FETCH")):
+            with self.subTest(verb=verb):
+                peer = ImapPeer(refuse=verb)
+                self.assertEqual(self.probe(peer), (1, [s + " 成功" for s in steps[:i]] + [steps[i] + " 失败"]))
+                self.assertEqual(peer.commands[-1], "LOGOUT")
+                peer.sock.close.assert_called_once()
+
+    def test_R5_probe_aborts_if_password_cannot_be_hidden(self):
+        with (patch.object(getpass, "getpass", side_effect=lambda _: warnings.warn("echo", getpass.GetPassWarning)),
+              patch.object(mail_imap.imaplib, "IMAP4_SSL") as connect, redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(mail_probe.main(["user@pku.edu.cn"]), 1)
+            self.assertRegex(out.getvalue(), r"^授权码输入 失败 [0-9.]+s\n$")
+            connect.assert_not_called()
+
+    def test_R3_R5_tls_failure_stops_before_login_without_exposing_exception_text(self):
+        peer = ImapPeer()
+        peer.connect = Mock(side_effect=ssl.SSLCertVerificationError("synthetic private details"))
+        self.assertEqual(self.probe(peer), (1, ["登录 失败"]))
+        self.assertEqual(peer.commands, [])
+
+    def test_R3_static_scan_forbidden_mailbox_commands_and_smtp(self):
+        tree = ast.parse(Path(mail_imap.__file__).read_text(encoding="utf-8"))
+        forbidden = {"SELECT", "STORE", "COPY", "MOVE", "EXPUNGE", "APPEND", "SMTP", "SMTP_SSL", "SMTPLIB"}
+        words = re.compile(r"\b(?:" + "|".join(forbidden) + r")\b", re.I)
+        readonly_calls = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "select":
+                self.assertEqual([ast.literal_eval(arg) for arg in node.args], ["INBOX"])
+                self.assertEqual([(k.arg, ast.literal_eval(k.value)) for k in node.keywords], [("readonly", True)])
+                readonly_calls.add(node.func)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node not in readonly_calls:
+                self.assertNotIn(node.attr.upper(), forbidden)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+                self.assertNotRegex(str(node.value), words)
+            if isinstance(node, ast.alias):
+                self.assertNotRegex(node.name, words)
+            if isinstance(node, ast.ImportFrom):
+                self.assertNotRegex(node.module or "", words)
