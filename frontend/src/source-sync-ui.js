@@ -468,7 +468,7 @@ export function createSourceSyncUI(host) {
     const plan = recoveryPlan(run, latest);
     const blocked = isBusy() || host.isImportBusy();
     const collections = Object.fromEntries(["added", "review", "updated", "error"].map(key => [key, resultItems(run, key).items]));
-    const groups = importCategorySummaries(collections, host, counts);
+    const groups = importCategorySummaries(collections, counts);
     const selected = categories.get(run.run_id);
     const category = groups.some(group => group.key === selected) ? selected : null;
     const highlight = recoveryHighlight?.get(run.run_id);
@@ -494,14 +494,15 @@ export function createSourceSyncUI(host) {
     const content = `${errorMarkup(error)}${error ? `<button class="btn quiet" type="button" data-source-sync-action="refresh" ${loading || writing || refreshing ? "disabled" : ""}>刷新进度</button>` : ""}${run ? runMarkup(run, latestAttempts(), true) : ""}${checked}`;
     return content ? `<div class="teaching-progress" data-source-sync-progress aria-label="教学网导入结果">${content}</div>` : "";
   }
-  function renderHistory({ entries = [], includeSync = true } = {}) {
+  function renderHistory(entries = []) {
     syncAccount();
     if (host.isDemo() || !host.isAuthenticated()) return "";
     const current = currentRun(), latest = latestAttempts();
     const available = [...runs, ...[...linkedRuns.values()].filter(linked => !runs.some(run => run.run_id === linked.run_id))];
-    const all = [...entries, ...(includeSync ? available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id))).map(run => ({
+    const historyRuns = available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id)));
+    const all = entries.concat(historyRuns.map(run => ({
       id: run.run_id, time: run.created_at, render: () => runMarkup(run, latest),
-    })) : [])].sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0));
+    }))).sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0));
     const required = all.filter(entry => recoveryHighlight?.has(entry.id) || entry.id === locatedRun);
     const ordinary = all.filter(entry => !required.includes(entry)).slice(0, Math.max(0, 20 - required.length));
     const history = all.filter(entry => required.includes(entry) || ordinary.includes(entry));

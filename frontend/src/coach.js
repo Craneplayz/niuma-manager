@@ -12,7 +12,7 @@ const PAD = 6;
 const GAP = 14;
 
 export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) {
-  let root = null, steps = [], index = 0, frame = 0, lastRect = null, waiting = 0;
+  let root = null, steps = [], index = 0, frame = 0, lastRect = null, waiting = 0, invoker = null, permitted = null;
 
   const active = () => Boolean(root);
   const current = () => steps[index];
@@ -31,7 +31,7 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     return `<div class="coach-spot" aria-hidden="true"></div>
       <div class="coach-block" data-coach-block="top"></div><div class="coach-block" data-coach-block="right"></div>
       <div class="coach-block" data-coach-block="bottom"></div><div class="coach-block" data-coach-block="left"></div>
-      <section class="coach-card" role="dialog" aria-modal="true" aria-labelledby="coach-title" aria-describedby="coach-body" tabindex="-1">
+      <section class="coach-card" role="dialog"${step.kind === "click" ? "" : ' aria-modal="true"'} aria-labelledby="coach-title" aria-describedby="coach-body" tabindex="-1">
         ${mascot ? `<img class="coach-mascot" src="${esc(mascot)}" width="104" height="56" alt="" aria-hidden="true" decoding="async">` : ""}
         <header>${count}<button type="button" class="coach-skip" data-coach="skip">跳过</button></header>
         <h2 id="coach-title">${esc(step.title)}</h2>
@@ -46,6 +46,7 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     root.innerHTML = markup(step);
     lastRect = null;
     const target = targetOf(step);
+    permitted = step.kind === "click" ? step : null;
     if (target) target.scrollIntoView({ block: "nearest", inline: "nearest" });
     place();
     root.querySelector(".coach-card").classList.add("is-entering");
@@ -93,6 +94,7 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
   function advance() {
     if (index >= steps.length - 1) return end(true);
     index++;
+    permitted = null;
     // The next entry may only exist after the app has rendered the new page.
     const started = performance.now();
     const wait = () => {
@@ -119,16 +121,36 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
       card.classList.remove("is-nudged"); void card.offsetWidth; card.classList.add("is-nudged");
       return;
     }
-    const step = current();
-    if (step.kind === "click" && targetOf(step)?.contains(event.target)) setTimeout(advance, 0);
+    if (permitted && targetOf(permitted)?.contains(event.target)) {
+      permitted = null;
+      const visit = root;
+      setTimeout(() => { if (root === visit) advance(); }, 0);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
   }
   function onKey(event) {
-    if (root && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); end(false); }
+    if (!root || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "Escape") {
+      event.preventDefault(); event.stopImmediatePropagation(); end(false);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const allowed = [...root.querySelectorAll("[data-coach]")];
+    const target = targetOf(permitted);
+    if (target?.tabIndex >= 0 && !target.disabled) allowed.push(target);
+    const position = allowed.indexOf(document.activeElement);
+    const next = position < 0 ? (event.shiftKey ? allowed.length - 1 : 0) :
+      (position + (event.shiftKey ? -1 : 1) + allowed.length) % allowed.length;
+    event.preventDefault(); event.stopImmediatePropagation();
+    allowed[next]?.focus({ preventScroll: true });
   }
 
   function start(tour) {
     if (!tour?.length) return;
     end(false, true);
+    invoker = document.activeElement;
     steps = tour; index = 0;
     root = document.createElement("div");
     root.className = "coach";
@@ -144,8 +166,17 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     cancelAnimationFrame(frame); cancelAnimationFrame(waiting);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("keydown", onKey, true);
+    const focusWasInTour = root.contains(document.activeElement);
     root.remove();
     root = null;
+    if (!silent && (focusWasInTour || document.activeElement === document.body)) {
+      if (invoker?.isConnected && invoker.getClientRects().length) invoker.focus({ preventScroll: true });
+      else {
+        const heading = document.querySelector("main h1, .settings-page h1");
+        if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+      }
+    }
+    invoker = permitted = null;
     if (!silent) onEnd({ finished });
   }
 

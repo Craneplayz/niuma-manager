@@ -1138,4 +1138,3 @@ dialog:has([data-timetable-panel]) { width: min(760px, calc(100vw - 32px)); }
     }
   }
 }
-.calendar-day-done { margin: 2px 0 0; color: #3f7d54; font-size: 11px; line-height: 1.4; }

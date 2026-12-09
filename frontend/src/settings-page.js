@@ -6,7 +6,7 @@ function row({ icon, name, title, copy, action, label }) {
   return `<div class="settings-row"><span class="settings-row-icon" aria-hidden="true">${icon(name)}</span><div class="settings-row-copy"><h3>${title}</h3><p>${copy}</p></div><button type="button" class="btn" ${action}>${label}</button></div>`;
 }
 
-export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, demo, user, profile, tools, feedback, signingOut, teaching = null, feedbackOpen = false, readingCredentials = false }) {
+export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, demo, user, profile, tools, feedback, signingOut, accountBusy = signingOut, teaching = null, feedbackOpen = false, readingCredentials = false }) {
   if (!user) {
     return `<section class="settings-page">${heading({ title: "我的" })}<div class="settings-signin"><img src="${esc(mascot)}" width="156" height="84" alt="" aria-hidden="true" decoding="async"><h2>${demo ? "示例预览不会保存任何修改" : "登录后使用全部功能"}</h2><p>同步教学网、保存任务和设置作业提醒都需要账号。</p><div class="settings-signin-actions"><button type="button" class="btn primary" data-account-action="open">登录</button><button type="button" class="btn" data-account-action="register">注册账号</button>${demo ? "" : '<a class="btn quiet" href="/?demo=1">先看示例 ↗</a>'}</div></div></section>`;
   }
@@ -31,6 +31,6 @@ export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, dem
     <section class="settings-section" aria-labelledby="settings-study"><h2 id="settings-study">提醒与学习</h2>${study}</section>
     <section class="settings-section" aria-labelledby="settings-help"><h2 id="settings-help">帮助</h2>${guide}${box ? `<details class="settings-feedback"${feedbackOpen ? " open" : ""}><summary><span class="settings-row-icon" aria-hidden="true">${icon("megaphone")}</span><span class="settings-row-copy"><strong>反馈建议</strong><span>告诉我们哪里可以改进</span></span>${icon("chevron")}</summary>${box}</details>` : ""}</section>
     ${extra ? `<section class="settings-section settings-tools">${extra}</section>` : ""}
-    <div class="settings-footer"><button type="button" class="btn quiet" data-account-action="logout" ${signingOut ? "disabled" : ""}>${icon("logout")}${signingOut ? "正在退出…" : "退出登录"}</button></div>
+    <div class="settings-footer"><button type="button" class="btn quiet" data-account-action="logout" ${accountBusy ? "disabled" : ""}>${icon("logout")}${signingOut ? "正在退出…" : "退出登录"}</button></div>
   </div></section>`;
 }

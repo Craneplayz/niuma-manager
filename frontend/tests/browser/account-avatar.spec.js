@@ -36,7 +36,6 @@ async function openApp(page, { avatar = null, failSaveOnce = false, failSaveAt =
     else if (path === "/api/version") value = { environment: "test", revision: "avatar-synthetic", managed: true };
     else if (path === "/api/usage/guest-visit") value = {};
     else if (path === "/api/usage/visit") value = { offerRating: false };
-    else if (path === "/api/usage/guest-visit") value = { saved: true };
     else if (path === "/api/recognition/batches") value = [];
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/sources/credentials") value = { configured: false };
@@ -247,6 +246,8 @@ test("a save that completes after Escape updates the avatar without closing or b
     await expect(nickname).not.toBeVisible();
     await expect(accountEntry(page).locator(".avatar img")).toHaveAttribute("src", f.writes[0].avatar);
     await expect(page.locator(".account-name")).toContainText("仍在编辑的昵称");
+    await expect(page.getByRole("button", { name: "修改昵称", exact: true })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "退出登录", exact: true })).toBeEnabled();
   } finally { f.releaseSave(); f.releaseProfile(); }
 });
 
