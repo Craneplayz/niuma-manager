@@ -16,6 +16,10 @@ function patch(current, next) {
     if (current.nodeValue !== next.nodeValue) current.nodeValue = next.nodeValue;
     return;
   }
+  // Plain task rows contain only buttons and text. Native subtree comparison
+  // avoids walking every icon/attribute in JS. Bulk rows have live checkboxes.
+  if (current.hasAttribute('data-task-id') && next.firstElementChild?.hasAttribute('data-task-complete') &&
+      current.isEqualNode(next)) return;
   const disclosure = current.tagName === 'DETAILS' && !next.hasAttribute('data-material-history') &&
     current.getAttribute('data-sync-disclosure-open') === next.getAttribute('data-sync-disclosure-open');
   const typing = isComposing(current);

@@ -973,3 +973,16 @@ check('an expired descendant receipt does not hide other saved recovery results'
   assert.deepEqual(f.messages,['部分恢复记录已无法查看，已保存的任务不受影响']);
   assert.equal(f.posts().length,0);
 });
+
+check('queue to recognition progress redraws without reloading workspace and history', async () => {
+  const run = syncRun({state: 'queued', states: ['queued']});
+  const f = fixture([run]);
+  await f.ui.load();
+  const reads = f.refreshes;
+  const recognizing = syncRun({state: 'recognizing', states: ['running']});
+  recognizing.revision = run.revision + 1;
+  f.setRuns([recognizing]);
+  await f.ui.load();
+  assert.match(f.ui.progressLabel(), /正在识别/);
+  assert.equal(f.refreshes, reads);
+});

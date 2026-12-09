@@ -63,17 +63,17 @@ export function renderTaskRow(
 
 export function renderTaskList(
   tasks,
-  { escapeHtml = escape, icon = noIcon, today = todayKey(), now = new Date(), emptyLabel = "没有符合条件的任务", bulk = null, noticesOpen = false } = {},
+  { escapeHtml = escape, icon = noIcon, today = todayKey(), now = new Date(), emptyLabel = "没有符合条件的任务", bulk = null, noticesOpen = false, sorted = false } = {},
 ) {
   if (!tasks.length) return `<p class="task-empty">${escapeHtml(emptyLabel)}</p>`;
   const options = { escapeHtml, icon, today, now, bulk };
   if (tasks.every(isNotice) || tasks.every((task) => task.status === "done"))
-    return `<div class="task-list">${sortTasks(tasks)
+    return `<div class="task-list">${(sorted ? tasks : sortTasks(tasks))
       .map((task) => renderTaskRow(task, options))
       .join("")}</div>`;
   // Tasks and notices share one list, so groups keep the task wording.
   const labels = null;
-  return `<div class="task-list">${groupTasks(tasks, today, now)
+  return `<div class="task-list">${groupTasks(tasks, today, now, sorted)
     .map(
       (group) => group.tone === "notices"
         // Undated unread notices fold into one line so they never crowd out real work.

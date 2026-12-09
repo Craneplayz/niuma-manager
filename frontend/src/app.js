@@ -12,6 +12,8 @@ import {
   dismissRecoveredDraft,
   reloadStore,
   refreshStore,
+  supportsTaskUpdates,
+  readTaskUpdates,
   saveStoredTask,
   setStoredTaskStatus,
   flushStore,
@@ -32,6 +34,7 @@ import {
   todayKey,
   shiftDay,
   filterTasks,
+  countTaskScopes,
   isNotice,
   taskEditSnapshot,
   assertCurrentTaskEdit,
@@ -50,7 +53,7 @@ import { renderTaskDrawer } from "./task-drawer.js";
 import { renderPageHeading } from "./page-layout.js";
 import { renderSettingsPage } from "./settings-page.js";
 import { readGuide, writeGuide, reminderEnabled, renderGuide, guideComplete, manualTask, GUIDE_TASK_EXAMPLE } from "./guide.js";
-import { createSyncHealth } from "./sync-health.js";
+import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
@@ -118,12 +121,14 @@ function canChangeTask(id) {
 }
 function syncTaskControls() {
   if (recentTaskId) document.querySelector(`.task-row[data-task-id="${CSS.escape(recentTaskId)}"]`)?.setAttribute("data-just-added", "");
-  document.querySelectorAll("[data-task-complete]").forEach(button => {
-    button.disabled = taskBusy(button.dataset.taskComplete) ||
-      !demo && session.sync === "error";
-  });
-  document.querySelectorAll("[data-restore-task]").forEach(button => {
-    button.disabled = taskBusy(button.dataset.restoreTask) || !demo && session.sync === "error";
+  const pending = demo ? null : pendingBulkTaskIds();
+  const failed = !demo && session.sync === "error";
+  const selector = busyTasks.size || pending?.size || failed
+    ? "[data-task-complete],[data-restore-task]" : "[data-task-complete]:disabled,[data-restore-task]:disabled";
+  document.querySelectorAll(selector).forEach(button => {
+    const id = button.dataset.taskComplete ?? button.dataset.restoreTask;
+    const disabled = failed || busyTasks.has(id) || Boolean(pending?.has(id));
+    if (button.disabled !== disabled) button.disabled = disabled;
   });
 }
 function finishTask(id, epoch, repaint = false) {
@@ -213,6 +218,13 @@ const host = {
   },
   isDialogOpen: selector => dialog.open && Boolean(dialog.querySelector(selector)),
   refresh,
+  async refreshSyncTasks(current) {
+    if (!supportsTaskUpdates()) return refresh();
+    const update = await readTaskUpdates(current);
+    if (!current()) return;
+    if (!update) return refresh();
+    if (update.state) { state = update.state; render(); }
+  },
   openTask(id) {
     if (state.tasks.some(task => task.id === id && !task.recycleBin)) openTask(id);
     else toast("这条任务或通知已不在当前列表中");
@@ -250,15 +262,35 @@ const host = {
 const imports = createImportUI(host),
   account = createAccountUI(host);
 const timetable = createTimetableUI(host, { api, session, accountVersion, readStoredTimetable, acceptStoredTimetable });
-const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, async refreshTasks(requestId) {
-  const epoch = accountVersion();
-  const next = await refreshStore();
-  if (epoch !== accountVersion()) return 0;
-  state = next;
-  const added = state.tasks.filter(t => t.recognitionHistory?.some(h => h.requestId === requestId));
-  if (added.length) recentTaskId = added[0].id;
-  return added.length;
-} });
+const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc,
+  updateProgress(id, label) {
+    const note = document.querySelector(`[data-quick-status="${CSS.escape(id)}"]`);
+    if (note) note.textContent = label;
+  },
+  async refreshTasks(requestIds) {
+    const epoch = accountVersion();
+    await flushStore();
+    if (epoch !== accountVersion()) throw new Error("账号已切换");
+    const update = supportsTaskUpdates() ? await readTaskUpdates() : null;
+    if (epoch !== accountVersion()) throw new Error("账号已切换");
+    const next = update ? update.state || readProjectedStore() : await refreshStore();
+    const counts = new Map(requestIds.map(id => [id, 0])), first = new Map();
+    if (epoch !== accountVersion()) return counts;
+    state = next;
+    for (const task of state.tasks) {
+      const matched = new Set();
+      for (const event of task.recognitionHistory || []) {
+        if (counts.has(event.requestId)) matched.add(event.requestId);
+      }
+      for (const id of matched) {
+        counts.set(id, counts.get(id) + 1);
+        if (!first.has(id)) first.set(id, task.id);
+      }
+    }
+    for (const id of requestIds) if (first.has(id)) recentTaskId = first.get(id);
+    return counts;
+  },
+});
 const calendarDrag = createCalendarDrag({ root: app, getTask: draggableTask, onDrop: dropTaskOnDate });
 let renderedAccount = null, renderedDrawer = null, drawerVisit = 0;
 let readQuickDraft = null, recentTaskId = "";
@@ -396,11 +428,24 @@ const syncCourseIdentity = () => syncCourseColors([
 const editableTask = id => state.tasks.find(task => task.id === id);
 const filtered = () => filterTasks(state.tasks, { ...ui, today });
 const taskView = () => (ui.scope === "all" ? ui.view : "list");
-const syncHealth = createSyncHealth({ onChange: () => { if (ui.page === "tasks") render(); } });
+const syncHealth = createSyncHealth({ onChange() {
+  const alert = document.querySelector("#sync-alert");
+  if (alert && ui.page === "tasks") updateDOM(alert, syncAlert());
+} });
+let teachingSummary = null;
+const watchTasks = createTaskWatcher({ read: readTaskUpdates, apply(update) {
+  teachingSummary = { epoch: accountVersion(), active: update.active, last_check: update.last_check };
+  if (imports.teachingConnected() === true) syncHealth.observe(session.user, teachingSummary);
+  if (!update.state) return;
+  state = update.state;
+  render();
+  if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
+} });
+function watchVisibleTasks(wake = false) {
+  const visible = !loading && !demo && ui.page === "tasks" && document.visibilityState !== "hidden";
+  watchTasks(visible && supportsTaskUpdates() && session.user ? accountVersion() : null, wake);
+}
 const calendarItems = () => filterTasks(state.tasks, { scope: "calendar", today });
-const headingCount = () => taskView() === "calendar"
-  ? filterTasks(state.tasks, { scope: "all", today }).length
-  : filtered().length;
 const courses = () =>
   [...new Set(state.tasks.map((t) => t.course).filter(Boolean))].sort((a, b) =>
     a.localeCompare(b, "zh"),
@@ -420,12 +465,7 @@ function activeNav() {
   return ui.scope;
 }
 function taskCounts() {
-  return {
-    all: filterTasks(state.tasks, { scope: "all", today }).length,
-    near: filterTasks(state.tasks, { scope: "near", today }).length,
-    done: filterTasks(state.tasks, { scope: "done", today }).length,
-    trash: state.trash.length,
-  };
+  return { ...countTaskScopes(state.tasks, today), trash: state.trash.length };
 }
 function navItem(key, count) {
   const { label, icon: name } = navTargets[key], active = activeNav() === key;
@@ -437,9 +477,8 @@ function accountEntry() {
   const active = activeNav() === "settings";
   return `<button type="button" class="account-entry${active ? " active" : ""}" ${session.user ? 'data-nav="settings"' : 'data-account-action="open"'} aria-label="${label}" data-sidebar-label="${label}"${active ? ' aria-current="page"' : ""}><span class="avatar">${avatarContent(session.user, esc)}</span><span class="account-name">${esc(session.user?.name || "登录账号")}<small id="save-status">${demo ? "示例数据" : saveLabel()}</small>${!demo && session.user && !session.user.emailVerified ? '<small class="account-verification-hint">邮箱待验证</small>' : ""}</span>${icon("chevron")}</button>`;
 }
-function sidebar() {
+function sidebar(counts) {
   const toggleLabel = ui.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
-  const counts = taskCounts();
   return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务" data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group">${navItem("all", counts.all)}${navItem("near", counts.near)}${navItem("done", counts.done)}${navItem("trash", counts.trash)}</div></nav><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
 }
 function tabBar() {
@@ -447,8 +486,8 @@ function tabBar() {
   const tab = (key, label, markup, isActive) => `<button type="button" class="tab-item${isActive ? " active" : ""}" data-nav="${key}"${isActive ? ' aria-current="page"' : ""}>${markup}<span>${label}</span></button>`;
   return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), ui.page === "tasks")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务">${icon("plus")}</button>${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), active === "settings")}</nav>`;
 }
-function scopeChips() {
-  const counts = taskCounts(), active = activeNav();
+function scopeChips(counts) {
+  const active = activeNav();
   const chips = [["all", "全部"], ["near", "临近截止"], ["done", "已完成"], ["trash", "回收站"]]
     .map(([key, label]) => `<button type="button" class="scope-chip" data-nav="${key}" aria-pressed="${active === key}">${label}<span>${loading ? "…" : counts[key]}</span></button>`).join("");
   return `<div class="scope-chips" role="group" aria-label="任务范围">${chips}</div>`;
@@ -586,16 +625,15 @@ function welcomePage() {
   ].map(([name, title, copy]) => `<li>${icon(name)}<div><strong>${title}</strong><span>${copy}</span></div></li>`).join("");
   return `<section class="welcome" aria-labelledby="page-title"><img class="welcome-mascot" src="${esc(mascotPeek)}" width="156" height="84" alt="" aria-hidden="true" decoding="async"><h1 id="page-title" tabindex="-1">把截止日期交给牛马管理器</h1><p class="welcome-copy">自动收集教学网作业与通知，所有截止日期汇总在清单和日历里，快到期时提醒你。</p><div class="welcome-actions"><button type="button" class="btn primary" data-account-action="open">登录</button><button type="button" class="btn" data-account-action="register">注册账号</button><a class="btn quiet" href="/?demo=1">先看示例 ↗</a></div><ul class="welcome-features">${features}</ul></section>`;
 }
-function taskResults() {
+function taskResults(tasks) {
   const now = new Date();
   if (taskView() === "list") {
     if (ui.scope === "all" && isFirstRun()) return onboardingPanel();
-    const tasks = filtered();
     scheduleDeadlineRefresh(tasks, now);
     const recent = recentTaskId && !tasks.some(task => task.id === recentTaskId)
       ? state.tasks.find(task => task.id === recentTaskId && task.status !== "done" && !task.recycleBin) : null;
     const outsideView = recent ? `<section class="quick-outside-result"><h3>刚添加 · 当前列表之外</h3>${renderTaskRow(recent, { escapeHtml: esc, icon, today, now })}</section>` : "";
-    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: taskBusy } }) : listEmptyState()}`;
+    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, sorted: true, noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: taskBusy } }) : listEmptyState()}`;
   }
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
@@ -615,9 +653,9 @@ function trashResults() {
   const rows = state.trash.map(task => `<div class="trash-row">${trashBulkMode ? renderBulkCheckbox(task, { selected: trashBulkSelection, escapeHtml: esc, trash: true, disabled: bulkRunning || taskBusy(task.id) }) : ''}<span class="trash-title">${esc(task.title)}</span>${task.course ? renderCourseBadge(task.course) : ''}<button type="button" class="btn quiet" data-restore-task="${esc(task.id)}" ${taskBusy(task.id) ? 'disabled' : ''}>恢复</button></div>`).join('');
   return rows ? `<div class="trash-list">${rows}</div>` : '<div class="empty-panel" role="status"><p class="empty-title">回收站是空的</p><p class="empty-copy">在任务详情里删除的任务会先放在这里，可以随时恢复。</p></div>';
 }
-function trashPage(heading) {
+function trashPage(heading, counts) {
   const controls = trashBulkMode || state.trash.length ? bulkToggle(trashBulkMode, true) : '';
-  return `<section class="task-page is-trash${trashBulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips()}${controls ? `<div class="query-toolbar trash-toolbar"><p class="status-note">删除的任务会保留在这里，恢复后回到原来的清单。</p>${controls}</div>` : ''}<div id="bulk-controls">${trashBulkMode ? bulkControls(true) : ''}</div><div id="task-results">${trashResults()}</div></section>`;
+  return `<section class="task-page is-trash${trashBulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips(counts)}${controls ? `<div class="query-toolbar trash-toolbar"><p class="status-note">删除的任务会保留在这里，恢复后回到原来的清单。</p>${controls}</div>` : ''}<div id="bulk-controls">${trashBulkMode ? bulkControls(true) : ''}</div><div id="task-results">${trashResults()}</div></section>`;
 }
 function repaintBulkControls() {
   const controls = document.querySelector('#bulk-controls');
@@ -648,17 +686,18 @@ function recoveredDraftsMarkup() {
     return `<div class="connection-alert">${content}<button type="button" class="btn quiet" data-dismiss-draft="${esc(id)}">移除本地记录</button></div>`;
   }).join("");
 }
-function tasksPage() {
+function tasksPage(counts) {
   if (!demo && !session.user) return welcomePage();
   const view = taskView();
   const label = navTargets[ui.scope]?.label || "全部任务";
-  if (ui.scope === "trash") return trashPage(workspaceHeading({ title: label, count: state.trash.length, countId: "result-count" }));
+  if (ui.scope === "trash") return trashPage(workspaceHeading({ title: label, count: state.trash.length, countId: "result-count" }), counts);
   // The calendar is another way to look at all tasks, so it is a view switch, not a page.
   const viewSwitch = ui.scope === "all" ? `<div class="segmented view-switch" role="group" aria-label="显示方式"><button type="button" data-task-view="list" aria-pressed="${view === "list"}">${icon("tasks")}<span>列表</span></button><button type="button" data-task-view="calendar" aria-pressed="${view === "calendar"}">${icon("calendar")}<span>日历</span></button></div>` : "";
-  const heading = workspaceHeading({ title: label, count: headingCount(), countId: "result-count", controls: viewSwitch });
+  const tasks = view === "list" ? filtered() : null;
+  const heading = workspaceHeading({ title: label, count: tasks?.length ?? counts.all, countId: "result-count", controls: viewSwitch });
   const firstRun = ui.scope === "all" && isFirstRun();
   const guide = firstRun ? "" : guideMarkup(false);
-  return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips()}${guide}${view === "list" && !firstRun ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls() : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults()}</div><datalist id="course-options">${courses()
+  return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips(counts)}${guide}${view === "list" && !firstRun ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls() : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults(tasks)}</div><datalist id="course-options">${courses()
     .map((c) => `<option value="${esc(c)}">`)
     .join("")}</datalist></section>`;
 }
@@ -713,6 +752,7 @@ function refreshToday() {
   return true;
 }
 function syncToday() {
+  watchVisibleTasks(true);
   if (document.visibilityState !== "hidden" && refreshToday()) {
     if (ui.page === "tasks") render();
     else {
@@ -757,15 +797,20 @@ function render() {
     start = focus?.selectionStart,
     end = focus?.selectionEnd;
   const epoch = accountVersion();
+  const counts = taskCounts();
   const page = loading ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>`
     : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>`
     : ui.page === "settings" ? settingsPage()
-    : tasksPage();
+    : tasksPage(counts);
+  watchVisibleTasks();
   // Sync health only matters once a teaching account is connected.
-  if (!demo && session.user && ui.page === "tasks" && !loading && imports.teachingConnected() === true) syncHealth.check(session.user);
+  if (!demo && session.user && ui.page === "tasks" && !loading && imports.teachingConnected() === true) {
+    if (!supportsTaskUpdates()) syncHealth.check(session.user);
+    else if (teachingSummary?.epoch === epoch) syncHealth.observe(session.user, teachingSummary);
+  }
   const launcher = !demo && session.user && !loading
     ? `<button type="button" id="focus-launcher" class="focus-launcher" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog">${icon("timer")}<span>专注</span></button>` : "";
-  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""}">${sidebar()}<main id="main"><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${page}</div>${launcher}</main>${tabBar()}</div>`, { reset: renderedAccount !== epoch });
+  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""}">${sidebar(counts)}<main id="main"><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${page}</div>${launcher}</main>${tabBar()}</div>`, { reset: renderedAccount !== epoch });
   renderedAccount = epoch;
   if (!focusId) restoreFocus(token);
   if (focusId) {
@@ -791,10 +836,12 @@ function renderResults() {
   const restore = document.querySelector("#task-results")?.contains(document.activeElement);
   const results = document.querySelector("#task-results");
   if (!results) return;
-  updateDOM(results, taskResults());
+  if (ui.scope === "trash") return render();
+  const tasks = taskView() === "list" ? filtered() : null;
+  updateDOM(results, taskResults(tasks));
   repaintBulkControls();
   syncTaskControls();
-  document.querySelector("#result-count").textContent = headingCount();
+  document.querySelector("#result-count").textContent = tasks?.length ?? taskCounts().all;
   if (restore && token) restoreFocus(token);
 }
 function navigatePage(page, scope = ui.scope) {

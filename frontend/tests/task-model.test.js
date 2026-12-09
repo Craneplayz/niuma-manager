@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  countTaskScopes,
   deadlineLabel,
   filterTasks,
   groupTasks,
@@ -488,4 +489,16 @@ test("task ranges and single times share ordering and become overdue at their di
   assert.deepEqual(atStart.map(g => [g.label, ids(g.tasks)]), [["已逾期", ["shift"]], ["今天", ["submit"]]]);
   assert.deepEqual(ids(filterTasks([later, shift], {scope:"near", today:day})), ["shift","submit"]);
   assert.equal(deadlineLabel(shift, day), "今天 14:00");
+});
+
+test("navigation counts preserve the sorted filter membership and list markup", () => {
+  const mixed = [...tasks, { id: "bad-date", due: "2026-02-30" },
+    { id: "notice", content_type: "notice", due: { date: "2026-12-27" } },
+    { id: "read", content_type: "notice", status: "done" }];
+  const counts = countTaskScopes(mixed, today);
+  for (const scope of ["all", "near", "done"]) {
+    const visible = filterTasks(mixed, { scope, today });
+    assert.equal(counts[scope], visible.length);
+    assert.equal(renderTaskList(visible, { today, sorted: true }), renderTaskList(visible, { today }));
+  }
 });
