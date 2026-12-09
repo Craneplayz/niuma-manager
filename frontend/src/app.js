@@ -28,6 +28,7 @@ import {
   acceptStoredTimetable,
 } from "./team-store.js";
 import { icon } from "./icons.js";
+import { playCompletion, snapshotRows, glideRows, enterPage } from "./motion.js";
 import { avatarContent } from "./account-avatar.js";
 import { newId } from "./id.js";
 import {
@@ -105,6 +106,9 @@ let demo = params.get("demo") === "1",
   environment = null,
   backendRevision = "unknown";
 const busyTasks = new Set();
+// Rows playing their completion beat, and row positions for the next render to glide from.
+const completing = new Set();
+let rowGlide = null, renderedPage = "";
 const taskBusy = id => busyTasks.has(id) || !demo && pendingBulkTaskIds().has(id);
 const bulkSelection = new Set(), trashBulkSelection = new Set();
 let bulkMode = false, trashBulkMode = false, bulkRunning = false, bulkFailure = null, bulkSaveReceipt = 0;
@@ -853,7 +857,7 @@ function render() {
     end = focus?.selectionEnd;
   const epoch = accountVersion();
   const counts = taskCounts();
-  const page = loading ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>`
+  const page = loading ? `${workspaceHeading({ title: "全部任务" })}${loadingSkeleton()}`
     : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>`
     : ui.page === "settings" ? settingsPage()
     : tasksPage(counts);
@@ -879,10 +883,19 @@ function render() {
     }
   }
   syncTaskControls();
+  playRowGlide();
+  const pageKey = loading ? "loading" : `${ui.page}:${ui.page === "tasks" ? ui.scope : ""}`;
+  if (renderedPage && pageKey !== renderedPage) enterPage(document.querySelector("#main .page-frame"));
+  renderedPage = pageKey;
   if (environment && !ui.sidebarCollapsed)
     document.querySelector(".account-entry").title = environment.detail;
   pruneErrorFeedback();
   watchGuideProgress();
+}
+// Placeholder rows shaped like the task list, so the page does not jump when tasks arrive.
+function loadingSkeleton() {
+  const row = (width) => `<div class="skeleton-row"><i class="skeleton-dot"></i><span><i style="width:${width}%"></i><i></i></span></div>`;
+  return `<div class="loading-state" role="status"><span class="sr-only">正在读取任务…</span><div class="skeleton-card" aria-hidden="true"><i class="skeleton-heading"></i>${[46, 62, 38, 54].map(row).join("")}</div></div>`;
 }
 function renderResults() {
   calendarDrag.cancel();
@@ -901,6 +914,12 @@ function renderResults() {
   const summary = document.querySelector(".deadline-summary");
   if (summary) summary.outerHTML = summaryMarkup();
   if (restore && token) restoreFocus(token);
+  playRowGlide();
+}
+function playRowGlide() {
+  const before = rowGlide;
+  rowGlide = null;
+  glideRows(before);
 }
 function navigatePage(page, scope = ui.scope) {
   clearBulkSelection(true);
@@ -1606,7 +1625,22 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (button.dataset.taskComplete) {
-      await toggleTask(button.dataset.taskComplete);
+      const id = button.dataset.taskComplete, row = button.closest?.(".task-row");
+      if (completing.has(id)) return;
+      if (row && !row.matches(".is-completed, .is-read") && !taskBusy(id) && !loading && (demo || session.user)) {
+        completing.add(id);
+        try {
+          await playCompletion(row, icon("check"));
+        } finally {
+          completing.delete(id);
+        }
+        rowGlide = snapshotRows();
+      }
+      try {
+        await toggleTask(id);
+      } finally {
+        rowGlide = null;
+      }
       return;
     }
     if (button.dataset.restoreTask) {
