@@ -38,7 +38,9 @@ let live = null;
 
 // What the floating launcher shows: a running or paused round's remaining time, or nothing.
 export function focusDock(userId, now = Date.now()) {
-  const value = live && live.owner === userId && live.epoch === accountVersion() ? live.value : storedFocus(userId);
+  const workspace = storedFocus(userId);
+  const panel = live?.owner === userId && live.epoch === accountVersion() ? live.record : null;
+  const value = (panel && panel.version >= (workspace?.version ?? 0) ? panel : workspace)?.value;
   if (!value?.duration) return null;
   const remaining = remainingAt(value, now);
   if (remaining <= 0) return null;
@@ -192,8 +194,8 @@ export async function mountFocusTimer(panel, escape, completeTask, onRound = () 
       return;
     }
     const value = focus.value, remaining = remainingAt(value, Date.now());
-    if (live?.owner !== owner || live.epoch !== epoch || live.value !== value) {
-      live = { owner, epoch, value };
+    if (live?.owner !== owner || live.epoch !== epoch || live.record !== focus) {
+      live = { owner, epoch, record: focus };
       onRound();
     }
     const state = phase(remaining);
