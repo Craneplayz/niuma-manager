@@ -75,6 +75,7 @@ export function bindQuickEntry(form, options) {
   let referenceDay = getToday();
   const recovered = options.recovered;
   if (recovered) input.value = recovered.quickRecognition.text;
+  else if (options.example) input.value = options.example;
   let parsedText = input.value;
   const analyze = source => {
     if (options.isDemo) return analyzeQuickTask(source, { ...options, today: referenceDay });

@@ -49,7 +49,7 @@ import { submitMaterialFiles } from "./quick-import-data.js";
 import { renderTaskDrawer } from "./task-drawer.js";
 import { renderPageHeading } from "./page-layout.js";
 import { renderSettingsPage } from "./settings-page.js";
-import { readGuide, writeGuide, reminderEnabled, renderGuide, guideComplete } from "./guide.js";
+import { readGuide, writeGuide, reminderEnabled, renderGuide, guideComplete, manualTask, GUIDE_TASK_EXAMPLE } from "./guide.js";
 import { createSyncHealth } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { updateDOM, isComposing } from "./dom-update.js";
@@ -565,7 +565,8 @@ function guideStatus() {
     void reminderEnabled().then(value => { guideReminder = value; guideReminderChecking = false; if (ui.page === "tasks") render(); });
   }
   requestTeachingState();
-  return { teaching: imports.teachingConnected(), task: state.tasks.length + state.trash.length > 0, reminder: guideReminder };
+  const tried = readGuide(session.user.id).taskTried || state.tasks.some(manualTask) || state.trash.some(manualTask);
+  return { teaching: imports.teachingConnected(), task: tried, reminder: guideReminder };
 }
 function guideMarkup(full) {
   if (demo || !session.user || ui.scope !== "all") return "";
@@ -835,7 +836,7 @@ function requireAccount() {
   account.click({ dataset: { accountAction: "open" } });
   return false;
 }
-function openTask(id, editing = false, selectedDate = "", recovered = null) {
+function openTask(id, editing = false, selectedDate = "", recovered = null, example = "") {
   hideSidebarTooltip();
   if (!requireAccount()) return;
   drawerVisit++;
@@ -849,7 +850,7 @@ function openTask(id, editing = false, selectedDate = "", recovered = null) {
     drawer.innerHTML = renderQuickEntry({ icon });
     const timetableCourses = readStoredTimetable().value.flatMap(table => table.meetings.map(meeting => meeting.title));
     readQuickDraft = bindQuickEntry(drawer.querySelector("form"), {
-      isDemo: demo, recovered: recovered?.intent,
+      isDemo: demo, recovered: recovered?.intent, example,
       async submitNotice(body, signal) {
         await flushStore();
         const receipt = await api("/api/recognition/text-jobs", body, "POST", { signal });
@@ -867,6 +868,7 @@ function openTask(id, editing = false, selectedDate = "", recovered = null) {
       },
       added(job) {
         quickAdds.track(job);
+        if (session.user) writeGuide(session.user.id, { ...readGuide(session.user.id), taskTried: true });
         if (recovered) {
           const epoch = accountVersion();
           dismissRecoveredDraft(recovered.id).then(() => {
@@ -888,7 +890,12 @@ function openTask(id, editing = false, selectedDate = "", recovered = null) {
     updateDrawer();
   }
   if (!drawer.open) drawer.showModal();
-  if (quick) drawer.querySelector("#quick-text").focus();
+  if (quick) {
+    const input = drawer.querySelector("#quick-text");
+    input.focus();
+    // Typing replaces the example; one click on 加入 keeps it.
+    if (example && !recovered) input.select();
+  }
 }
 function updateDrawer() {
   syncCourseIdentity();
@@ -1345,6 +1352,11 @@ const actions = {
     guideReminder = null;
     ui.guideOpen = true;
     navigatePage("tasks", "all");
+  },
+  "guide-task": () => {
+    if (!requireAccount()) return;
+    if (ui.page !== "tasks") navigatePage("tasks");
+    openTask(null, true, "", null, GUIDE_TASK_EXAMPLE);
   },
   "guide-teaching": async () => {
     if (!requireAccount()) return;
