@@ -958,10 +958,30 @@ button .icon {
   flex-shrink: 0;
 }
 .loading-state {
-  padding: 60px;
-  text-align: center;
+  padding: 8px 0 0;
   color: var(--muted);
 }
+.skeleton-card {
+  padding: 16px 14px 8px;
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+.skeleton-card i {
+  display: block;
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f3ece6 0%, #faf6f2 40%, #f3ece6 80%) 0 0 / 300% 100%;
+  animation: skeleton-shimmer 1.4s linear infinite;
+}
+.skeleton-heading { width: 64px; margin: 2px 0 18px 4px; }
+.skeleton-row { display: flex; gap: 14px; align-items: flex-start; padding: 8px 4px 16px; }
+.skeleton-row span { display: grid; flex: 1; gap: 9px; }
+.skeleton-row span i { height: 13px; }
+.skeleton-row span i + i { width: 22%; height: 9px; }
+.skeleton-card .skeleton-dot { flex: none; width: 20px; height: 20px; margin: 0 2px 0 10px; border-radius: 50%; }
+@keyframes skeleton-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton-card i { animation: none; } }
 .import-page section {
   margin-top: 28px;
 }

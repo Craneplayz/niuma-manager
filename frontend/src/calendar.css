@@ -571,6 +571,36 @@ body.is-calendar-dragging * {
   text-decoration: line-through;
 }
 
+/* The beat between ticking a task and it leaving the list. */
+.task-row.is-completing .task-complete-mark {
+  background: var(--action-text);
+  border-color: var(--action-text);
+  color: white;
+  animation: complete-pop 320ms cubic-bezier(.3, 1.6, .5, 1);
+}
+.task-row.is-completing .task-complete-mark path {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  animation: complete-draw 220ms 60ms ease-out forwards;
+}
+.task-row.is-completing .task-title {
+  color: var(--muted);
+  text-decoration: line-through 1.5px;
+  text-decoration-color: transparent;
+  animation: complete-strike 240ms 80ms ease-out forwards;
+}
+.task-row.is-completing .task-meta,
+.task-row.is-completing .task-deadline { opacity: .55; transition: opacity 240ms 120ms; }
+@keyframes complete-pop { 0% { transform: scale(.8); } 60% { transform: scale(1.15); } 100% { transform: none; } }
+@keyframes complete-draw { to { stroke-dashoffset: 0; } }
+@keyframes complete-strike { to { text-decoration-color: currentColor; } }
+.task-row .task-complete-mark { transition: background-color 140ms, border-color 140ms; }
+@media (prefers-reduced-motion: reduce) {
+  .task-row.is-completing .task-complete-mark,
+  .task-row.is-completing .task-complete-mark path,
+  .task-row.is-completing .task-title { animation: none; stroke-dashoffset: 0; text-decoration-color: currentColor; }
+}
+
 .task-empty {
   margin: 0;
   padding: 28px 0;
