@@ -25,8 +25,13 @@ test("approved logo and white theme stay consistent across the workspace and adm
   await expect(page.locator("html")).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await fits();
   await page.screenshot({ path: info.outputPath("brand-list.png"), fullPage: true });
+  const listHeading = await page.locator(".page-heading").first().boundingBox();
   await openNav(page, "calendar");
   await expect(page.locator(".calendar-month-grid")).toBeVisible();
+  // The list and the calendar share one width, so switching views does not shift the page.
+  const calendarHeading = await page.locator(".page-heading").first().boundingBox();
+  expect(calendarHeading.x).toBeCloseTo(listHeading.x, 1);
+  expect(calendarHeading.width).toBeCloseTo(listHeading.width, 1);
   await fits();
   await page.screenshot({ path: info.outputPath("brand-calendar.png"), fullPage: true });
   // The demo has no settings page, so the teaching page is opened by address.
@@ -35,8 +40,9 @@ test("approved logo and white theme stay consistent across the workspace and adm
   await fits();
   for (const selector of [".teaching-source"]) {
     const bounds = await page.locator(selector).boundingBox();
-    expect(bounds.x).toBeCloseTo(listBounds.x, 1);
-    expect(bounds.width).toBeCloseTo(listBounds.width, 1);
+    // Settings-style pages keep a narrower, centred reading width.
+    expect(bounds.width).toBeLessThanOrEqual(Math.min(1040, listBounds.width) + 0.5);
+    expect(bounds.x + bounds.width / 2).toBeCloseTo(listBounds.x + listBounds.width / 2, 0);
   }
   await page.screenshot({ path: info.outputPath("brand-import.png"), fullPage: true });
   await page.goto("/admin.html");
