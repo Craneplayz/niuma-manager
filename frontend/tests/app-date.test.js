@@ -156,9 +156,9 @@ for (const source of ["text", "teaching", "files"]) test(`opening the ${source} 
   assert.equal(f.entries.length, 1);
 });
 
-for (const scope of ["notices", "near", "done"]) test(`startup restores the ${scope} task category`, async t => {
+for (const scope of ["near", "done", "trash"]) test(`startup restores the ${scope} task category`, async t => {
   const f = await fixture(t, { url: `http://synthetic.test/?scope=${scope}` });
-  assert.match(f.app.innerHTML, new RegExp(`data-scope="${scope}"[^>]*aria-current="page"`));
+  assert.match(f.app.innerHTML, new RegExp(`data-nav="${scope}"[^>]*aria-current="page"`));
 });
 
 test("startup restores the calendar range, selected date and undated pane", async t => {
@@ -168,13 +168,19 @@ test("startup restores the calendar range, selected date and undated pane", asyn
   assert.match(f.app.innerHTML, /data-calendar-pane="undated"[^>]*aria-pressed="true"/);
 });
 
+test("legacy notices links open all tasks, where notices now live", async t => {
+  const f = await fixture(t, { url: "http://synthetic.test/?scope=notices" });
+  assert.match(f.app.innerHTML, /data-nav="all"[^>]*aria-current="page"/);
+  assert.match(f.app.innerHTML, /合成通知/);
+});
+
 test("navigation writes history once per change and back/forward restores the import page", async t => {
   const f = await fixture(t);
-  await f.click({ scope: "notices" });
-  await f.click({ page: "import" });
+  await f.click({ nav: "near" });
+  await f.click({ nav: "teaching" });
   const count = f.entries.length;
   await history.go(-1);
-  assert.match(f.app.innerHTML, /data-scope="notices"[^>]*aria-current="page"/);
+  assert.match(f.app.innerHTML, /data-nav="near"[^>]*aria-current="page"/);
   await history.go(1);
   assert.match(f.app.innerHTML, /class="teaching-source"/);
   assert.equal(f.entries.length, count);
@@ -212,7 +218,7 @@ test("account reset on a legacy URL keeps the teaching panel", async t => {
 for (const mode of ["month", "week"]) test(`${mode} calendar drag writes a date without a time, suppresses detail opening and undo restores undated`, async t => {
   const date = mode === "week" ? "2026-10-16" : "2026-10-20";
   const f = await fixture(t, { undated: true });
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.click({ calendarMode: mode });
   await f.click({ calendarPane: "undated" });
   assert.match(f.results.innerHTML, new RegExp(`data-calendar-drop-date="${date}"`));
@@ -234,7 +240,7 @@ for (const mode of ["month", "week"]) for (const deadlineTime of ["", "18:30"])
 test(`${mode} calendar reschedules a dated task, retains ${deadlineTime || "date-only precision"} and can undo`, async t => {
   const f = await fixture(t, { deadlineTime });
   const date = mode === "week" ? "2026-10-17" : "2026-10-20";
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.click({ calendarMode: mode });
   await f.click({ calendarDay: "2026-10-16" });
   await f.drag(date, "task");
@@ -250,7 +256,7 @@ test(`${mode} calendar reschedules a dated task, retains ${deadlineTime || "date
 
 test("dropping on the original date does not save, open details or offer undo", async t => {
   const f = await fixture(t, { deadlineTime: "18:30" });
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.drag("2026-10-16", "task");
   assert.equal(f.writes.length, 0);
   assert.equal(f.drawer.open, false);
@@ -259,7 +265,7 @@ test("dropping on the original date does not save, open details or offer undo", 
 
 test("a failed reschedule keeps task and notice original dates and times", async t => {
   const f = await fixture(t, { deadlineTime: "18:30", noticeTime: "20:15", failWrite: true });
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.drag("2026-10-20", "task");
   assert.equal(f.writes.length, 0);
   assert.match(f.toast.innerHTML, /未更改任务日期：合成保存失败/);
@@ -277,7 +283,7 @@ test("a failed reschedule keeps task and notice original dates and times", async
 
 test("a failed calendar drop retains the undated row and reports failure without a success toast", async t => {
   const f = await fixture(t, { undated: true, failWrite: true });
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.click({ calendarPane: "undated" });
   await f.drag();
   assert.equal(f.writes.length, 0);
@@ -289,7 +295,7 @@ test("a failed calendar drop retains the undated row and reports failure without
 
 test("midnight updates deadline groups, near notices and open read details", async t => {
   const f = await fixture(t);
-  await f.click({ scope: "near" });
+  await f.click({ nav: "near" });
   assert.match(f.app.innerHTML, /明天/);
   assert.doesNotMatch(f.app.innerHTML, /合成通知/);
   await f.click({ taskOpen: "task" });
@@ -298,7 +304,7 @@ test("midnight updates deadline groups, near notices and open read details", asy
   assert.match(f.app.innerHTML, /datetime="2026-10-16"/);
   assert.match(f.app.innerHTML, /class="task-group-heading">今天<span>/);
   assert.match(f.app.innerHTML, /合成通知/);
-  assert.match(f.drawer.innerHTML, /<strong>今天<\/strong>/);
+  assert.match(f.drawer.innerHTML, /<strong[^>]*>今天<\/strong>/);
 });
 
 test("the task list moves into overdue at the exact deadline without navigation or a write", async t => {
@@ -344,7 +350,7 @@ test("an action after sleeping past midnight saves the actual completion and rea
 test("returning after a date change preserves filters, calendar position and an editor draft", async t => {
   const f = await fixture(t);
   await f.doc.emit("input", { id: "task-search", value: "合成任务" });
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.doc.emit("change", { id: "calendar-jump", value: "2026-12-01", dataset: {} });
   await f.click({ taskOpen: "task" });
   f.drawer.querySelector = () => ({ focus() {} });
@@ -359,13 +365,13 @@ test("returning after a date change preserves filters, calendar position and an 
   await f.click({ action: "calendar-today" });
   assert.match(f.results.innerHTML, /data-calendar-day="2026-10-18"[^>]*aria-pressed="true"/);
   assert.match(f.results.innerHTML, /合成通知/);
-  await f.click({ view: "list" });
+  await f.click({ taskView: "list" });
   assert.match(f.app.innerHTML, /id="task-search"[^>]*value="合成任务"/);
 });
 
 test("visible restoration updates the date without replacing import or dialog drafts", async t => {
   const f = await fixture(t);
-  await f.click({ page: "import" });
+  await f.click({ nav: "teaching" });
   await new Promise(setImmediate);
   f.app.innerHTML = "未提交的导入内容";
   f.dialog.innerHTML = "未提交的核对草稿";
@@ -394,7 +400,7 @@ for (const mode of ["month", "week"]) for (const noticeTime of ["", "18:30"])
 test(`${mode} calendar moves a notice key date, retains ${noticeTime || "date-only precision"}, updates the URL and undoes`, async t => {
   const f = await fixture(t, { noticeTime, url: `http://synthetic.test/?view=calendar&mode=${mode}&anchor=2026-10-15&date=2026-10-23` });
   const date = mode === "week" ? "2026-10-17" : "2026-10-20";
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.click({ calendarMode: mode });
   await f.click({ calendarDay: "2026-10-23" });
   assert.match(f.app.innerHTML, /data-calendar-drag-task="notice"/);
@@ -419,7 +425,7 @@ for (const mode of ["month", "week"])
 test(`${mode} calendar assigns an undated notice key date and undo restores undated`, async t => {
   const f = await fixture(t, { undatedNotice: true });
   const date = mode === "week" ? "2026-10-16" : "2026-10-20";
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.click({ calendarMode: mode });
   await f.click({ calendarPane: "undated" });
   assert.match(f.results.innerHTML, /data-calendar-drag-task="undated-notice"/);
@@ -434,7 +440,7 @@ test(`${mode} calendar assigns an undated notice key date and undo restores unda
 
 test("read notices share completed task protection against calendar drag", async t => {
   const f = await fixture(t, { noticeRead: true });
-  await f.click({ view: "calendar" });
+  await f.click({ nav: "calendar" });
   await f.click({ calendarDay: "2026-10-23" });
   assert.doesNotMatch(f.app.innerHTML, /data-calendar-drag-task="notice"/);
   await f.drag("2026-10-20", "notice");

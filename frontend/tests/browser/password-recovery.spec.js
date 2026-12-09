@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openAccount, openNav } from "./shell.js";
 
 const initialUser = { id: "recovery-user", name: "合成账号", email: "synthetic@example.test", emailVerified: true };
 const safeSendMessage = "如果该邮箱有可找回的账号，验证码会发送到收件箱";
@@ -33,11 +34,6 @@ async function openApp(page, { loggedIn = false, onRequest } = {}) {
   });
   await page.goto("/");
   return calls;
-}
-async function openAccount(page) {
-  if (await page.locator("#sidebar-show").isVisible() && await page.locator("#sidebar-show").getAttribute("aria-expanded") !== "true") await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "账号与数据", exact: true }).click();
-  return page.locator("#dialog");
 }
 async function recoveryForm(page) {
   const dialog = await openAccount(page);
@@ -219,13 +215,11 @@ test("logged-in accounts retain workspace saves and see the existing password-ch
   const calls = await openApp(page, { loggedIn: true, async onRequest({ path }) { if (path === "/api/data/tasks") { enter(); await waiting; } } });
   await page.getByRole("button", { name: "完成任务：合成任务", exact: true }).click();
   await entered;
-  const reads = calls.filter(call => call.path === "/api/workspace").length, dialog = await openAccount(page);
-  await expect(dialog.getByRole("button", { name: "忘记密码", exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: "修改密码", exact: true })).toBeVisible();
-  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  const reads = calls.filter(call => call.path === "/api/workspace").length, settings = await openAccount(page);
+  await expect(settings.getByRole("button", { name: "忘记密码", exact: true })).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: "修改密码", exact: true })).toBeVisible();
   release();
-  if (await page.locator("#sidebar-show").isVisible() && await page.locator("#sidebar-show").getAttribute("aria-expanded") !== "true") await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "已完成", exact: true }).click();
+  await openNav(page, "done");
   await expect(page.getByText("合成任务", { exact: true })).toBeVisible();
   expect(calls.filter(call => call.path === "/api/workspace")).toHaveLength(reads);
   expect(calls.filter(call => call.path === "/api/auth/reset-password")).toHaveLength(0);
