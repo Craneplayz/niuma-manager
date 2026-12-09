@@ -63,7 +63,7 @@ test("unread notices share the task list and overdue color; reading moves them o
   const overdue = page.locator('[data-task-id="notice-overdue"]');
   await expect(overdue).toHaveClass(/is-overdue/);
   await expect(overdue.locator(".task-deadline")).toHaveCSS("color", overdueTaskColor);
-  expect(overdueTaskColor).toBe("rgb(173, 84, 85)");
+  expect(overdueTaskColor).toBe("rgb(166, 58, 44)");
   await expect(page.locator('[data-task-id="read-earlier"]')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("notice-unread-overdue.png"), fullPage: true });
   await overdue.getByRole("checkbox", { name: "标记已阅读：已经过期的未读通知", exact: true }).click();

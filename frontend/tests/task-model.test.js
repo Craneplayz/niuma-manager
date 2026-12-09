@@ -502,3 +502,20 @@ test("navigation counts preserve the sorted filter membership and list markup", 
     assert.equal(renderTaskList(visible, { today, sorted: true }), renderTaskList(visible, { today }));
   }
 });
+
+test("deadline urgency colours open tasks by how soon they are due", async () => {
+  const { deadlineUrgency, deadlineSummary } = await import("../src/task-model.js");
+  const today = "2026-12-09", now = new Date(2026, 11, 9, 12, 0);
+  const task = (due, extra = {}) => ({ id: due || "none", title: "t", due, status: "not_started", ...extra });
+  assert.equal(deadlineUrgency(task("2026-12-08"), today, now), "overdue");
+  assert.equal(deadlineUrgency(task("2026-12-09", { dueTime: "08:00" }), today, now), "overdue");
+  assert.equal(deadlineUrgency(task("2026-12-09", { dueTime: "23:59" }), today, now), "today");
+  assert.equal(deadlineUrgency(task("2026-12-12"), today, now), "soon");
+  assert.equal(deadlineUrgency(task("2026-12-13"), today, now), "later");
+  assert.equal(deadlineUrgency(task(""), today, now), "none");
+  assert.equal(deadlineUrgency(task("2026-12-08", { status: "done" }), today, now), "none");
+  assert.equal(deadlineUrgency(task("2026-12-09", { content_type: "notice" }), today, now), "none");
+  const summary = deadlineSummary([task("2026-12-08"), task("2026-12-09"), task("2026-12-15"), task("2026-12-16"),
+    task("2026-12-10", { status: "done" }), task(""), task("2026-12-09", { content_type: "notice" })], today, now);
+  assert.deepEqual(summary, { overdue: 1, today: 1, week: 2 });
+});

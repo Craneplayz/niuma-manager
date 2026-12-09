@@ -1,5 +1,6 @@
 import {
   deadlineLabel,
+  deadlineUrgency,
   groupTasks,
   isNotice,
   isTaskOverdue,
@@ -50,6 +51,7 @@ export function renderTaskRow(
     : notice
       ? task.due ? `关键时间：${deadlineLabel(task, today)}` : "未注明时间"
       : deadlineLabel(task, today);
+  const urgency = compact || hideDeadline ? "none" : deadlineUrgency(task, today, now);
   const action = notice
     ? done ? "标记未阅读：" : "标记已阅读："
     : done ? "恢复任务：" : "完成任务：";
@@ -58,7 +60,7 @@ export function renderTaskRow(
   const marker = bulk?.active && isBulkSelectable(task)
     ? renderBulkCheckbox(task, { selected: bulk.selected, escapeHtml, disabled: bulk.busy || bulk.isBusy?.(task.id) })
     : `<button type="button" class="task-complete" data-task-complete="${escapeHtml(task.id)}" aria-label="${action}${title}" ${notice ? `role="checkbox" aria-checked="${done}"` : `aria-pressed="${done}"`}><span class="task-complete-mark">${done ? icon("check") : ""}</span></button>`;
-  return `<article class="task-row${notice ? " is-notice" : ""}${compact ? " is-compact" : ""}${done ? notice ? " is-read" : " is-completed" : ""}${overdue ? " is-overdue" : ""}${bulk?.selected.has(task.id) ? ' is-bulk-selected' : ''}" data-task-id="${escapeHtml(task.id)}">${marker}<button type="button" class="task-open" data-task-open="${escapeHtml(task.id)}"${drag}><span class="task-title">${notice ? '<span class="notice-label">通知</span>' : ""}${title}</span><span class="task-meta">${renderCourseBadge(task.course)}${meta.map((value) => `<span>${escapeHtml(value)}</span>`).join("")}</span></button>${due ? `<span class="task-deadline">${escapeHtml(due)}</span>` : ""}</article>`;
+  return `<article class="task-row${notice ? " is-notice" : ""}${compact ? " is-compact" : ""}${done ? notice ? " is-read" : " is-completed" : ""}${overdue ? " is-overdue" : ""}${bulk?.selected.has(task.id) ? ' is-bulk-selected' : ''}" data-task-id="${escapeHtml(task.id)}">${marker}<button type="button" class="task-open" data-task-open="${escapeHtml(task.id)}"${drag}><span class="task-title">${notice ? '<span class="notice-label">通知</span>' : ""}${title}</span><span class="task-meta">${renderCourseBadge(task.course)}${meta.map((value) => `<span>${escapeHtml(value)}</span>`).join("")}</span></button>${due ? `<span class="task-deadline" data-urgency="${urgency}">${escapeHtml(due)}</span>` : ""}</article>`;
 }
 
 export function renderTaskList(
@@ -68,7 +70,7 @@ export function renderTaskList(
   if (!tasks.length) return `<p class="task-empty">${escapeHtml(emptyLabel)}</p>`;
   const options = { escapeHtml, icon, today, now, bulk };
   if (tasks.every(isNotice) || tasks.every((task) => task.status === "done"))
-    return `<div class="task-list">${(sorted ? tasks : sortTasks(tasks))
+    return `<div class="task-list is-flat">${(sorted ? tasks : sortTasks(tasks))
       .map((task) => renderTaskRow(task, options))
       .join("")}</div>`;
   // Tasks and notices share one list, so groups keep the task wording.
@@ -78,7 +80,7 @@ export function renderTaskList(
       (group) => group.tone === "notices"
         // Undated unread notices fold into one line so they never crowd out real work.
         ? `<section class="task-group notice-group${noticesOpen ? " is-open" : ""}"><h2 class="task-group-heading"><button type="button" class="notice-group-toggle" data-action="notices-toggle" aria-expanded="${noticesOpen}">${icon("chevron")}<span class="notice-group-label">${group.tasks.length} 条未读通知</span></button></h2>${noticesOpen ? group.tasks.map((task) => renderTaskRow(task, options)).join("") : ""}</section>`
-        : `<section class="task-group"><h2 class="task-group-heading">${labels?.[group.tone] || group.label}<span>${group.tasks.length}</span></h2>${group.tasks.map((task) => renderTaskRow(task, options)).join("")}</section>`,
+        : `<section class="task-group" data-tone="${group.tone}"><h2 class="task-group-heading">${labels?.[group.tone] || group.label}<span>${group.tasks.length}</span></h2>${group.tasks.map((task) => renderTaskRow(task, options)).join("")}</section>`,
     )
     .join("")}</div>`;
 }
