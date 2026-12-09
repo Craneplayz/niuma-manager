@@ -184,8 +184,12 @@ test("keyboard guiding permits the lit entry but not other controls, and restore
   await expect(settings).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(skip).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(settings).toBeFocused();
   await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
   await expect(entry).toBeFocused();
+  await expect(page.locator(".settings-page")).toHaveCount(0);
   await expect(page.locator("#dialog")).not.toBeVisible();
   await page.keyboard.press("Enter");
   await expect(card).toBeFocused();

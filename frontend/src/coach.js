@@ -166,7 +166,8 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     cancelAnimationFrame(frame); cancelAnimationFrame(waiting);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("keydown", onKey, true);
-    const focusWasInTour = root.contains(document.activeElement);
+    const focused = document.activeElement;
+    const focusWasInTour = root.contains(focused) || targetOf(permitted)?.contains(focused);
     root.remove();
     root = null;
     if (!silent && (focusWasInTour || document.activeElement === document.body)) {
