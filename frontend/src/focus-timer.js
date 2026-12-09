@@ -44,10 +44,10 @@ export function focusDock(userId, now = Date.now()) {
   if (remaining <= 0) return null;
   const running = Boolean(value.running);
   if (!running && remaining >= value.duration && !(value.endsAt > 0)) return null;
-  return { running, remaining, text: clock(remaining) };
+  return { running, remaining, endsAt: value.endsAt, text: clock(remaining) };
 }
 
-export async function mountFocusTimer(panel, escape, completeTask) {
+export async function mountFocusTimer(panel, escape, completeTask, onRound = () => {}) {
   const epoch = accountVersion(), owner = session.user.id;
   const dialog = panel.closest("dialog");
   const current = () => panel.isConnected && dialog.open && epoch === accountVersion();
@@ -192,7 +192,10 @@ export async function mountFocusTimer(panel, escape, completeTask) {
       return;
     }
     const value = focus.value, remaining = remainingAt(value, Date.now());
-    live = { owner, value };
+    if (live?.owner !== owner || live.value !== value) {
+      live = { owner, value };
+      onRound();
+    }
     const state = phase(remaining);
     const duration = value.duration;
     const elapsed = roundElapsed(value);

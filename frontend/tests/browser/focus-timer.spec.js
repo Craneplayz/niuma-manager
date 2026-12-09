@@ -120,6 +120,34 @@ async function freezeClock(page) {
   await page.clock.pauseAt(time + 2000);
 }
 
+test("a round that ends with the panel closed counts down in the launcher and reopens for confirmation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await freezeClock(page);
+  await passToAPI(page);
+  await page.goto("/");
+  await startAccount(page, "owner");
+  const initial = (await request(page, "workspace")).value;
+  expect((await request(page, "data/tasks", "PUT", { value: [task], version: initial.tasks?.version || 0 })).status).toBe(200);
+  let panel = await openTimer(page);
+  await linkTask(panel, task.title);
+  await panel.getByRole("button", { name: "开始", exact: true }).click();
+  await expect(panel.locator(".focus-status")).toHaveText("专注中");
+  // Behind the open panel the launcher already follows the same clock.
+  const time = page.locator("#focus-launcher .focus-launcher-time");
+  await expect(time).toHaveText(await panel.locator(".focus-clock").textContent());
+  await panel.getByRole("button", { name: "关闭专注计时" }).click();
+  await expect(page.locator("#focus-launcher")).toHaveClass(/is-live/);
+  await expect(page.locator("#focus-launcher")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  const endsAt = (await request(page, "workspace")).value.focus.value.endsAt;
+  await page.clock.fastForward(await page.evaluate(end => end - Date.now(), endsAt) - 61_000);
+  await expect(time).toHaveText(/^01:0[01]$/);
+  await page.clock.fastForward(62_000);
+  panel = page.getByRole("dialog", { name: "专注计时" });
+  await expect(panel.getByRole("status").filter({ hasText: "本轮专注结束" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "完成", exact: true })).toBeVisible();
+  await expect(page.locator("#focus-launcher")).not.toHaveClass(/is-live/);
+});
+
 test("starts, pauses, resumes and reconciles completion and feedback from another tab", async ({ page }, info) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await freezeClock(page);
