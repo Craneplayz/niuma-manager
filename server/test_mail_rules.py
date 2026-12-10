@@ -143,3 +143,24 @@ class MailRuleTests(unittest.TestCase):
         self.assertNotIn("prerequisites", unquoted["evidence"][0]["supports"])
         with self.assertRaises(AgentError):
             self.compile(dict(self.draft, evidence=[dict(self.ref, quote="未出现在信里的引文")]))
+
+    def test_R60_R66_optional_course_and_recoverable_mail_envelopes(self):
+        good = dict(self.draft, evidence=[{"span_id": "q0"}], course={"span_id": "q0", "value": "展板"})
+        bad = [dict(good, course=ref) for ref in ({"span_id": "q0", "value": "校勘"},
+                                                  {"span_id": "missing", "value": "展板"}, "展板")]
+        for envelope, size in (([*bad, good], 4), ({"tasks": [*bad, good]}, 4), ({"tasks": good}, 1)):
+            client = Mock()
+            client.generate.return_value = json.dumps(envelope)
+            items = ExtractionAdapter(client).extract(self.record, Settings(mode="real"), 0)
+            client.generate.assert_called_once()
+            self.assertEqual(items[-1]["course_or_project"], "展板")
+            self.assertEqual(len(items), size)
+            for item in items[:-1]:
+                self.assertIsNone(item["course_or_project"])
+                self.assertEqual(item["course_basis"], "unknown")
+                self.assertFalse(item["needs_review"])
+                self.assertFalse(any("course_or_project" in ref["supports"] for ref in item["evidence"]))
+        self.assertIsNone(self.compile(dict(self.draft, course=dict(self.ref, value="校勘")))[0]["course_or_project"])
+        for broken in ({}, {"tasks": None}, [dict(good, evidence=[])]):
+            with self.assertRaises(AgentError):
+                compile_drafts(json.dumps(broken), self.record, spans={"q0": self.ref})

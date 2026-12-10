@@ -77,7 +77,7 @@ def compile_drafts(response, record, *, spans=None):
         schema = draft_schema(schema_record, historical=spans is None)
         mail = mail_import.is_import(record)
         if mail:
-            mail_rules.normalize_optional_fields(envelope)
+            envelope = mail_rules.normalize_envelope(envelope, record, spans)
         try:
             Draft202012Validator(schema).validate(envelope)
         except ValidationError as error:

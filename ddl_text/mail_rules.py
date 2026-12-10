@@ -53,17 +53,43 @@ def schema(task, header_type):
     task["required"] = list(props)
 
 
-def normalize_optional_fields(envelope):
-    """Keep the generation schema strict while tolerating unusable optional mail details."""
-    drafts = envelope.get("tasks") if isinstance(envelope, dict) else None
+def _grounded_course(course, record, spans):
+    if record.get("course_or_project") is not None or not isinstance(course, dict) or not nonempty(course.get("value")):
+        return None
+    value = course["value"]
+    if spans is not None:
+        key = course.get("span_id")
+        if isinstance(key, str) and value in spans.get(key, {}).get("quote", ""):
+            return {"span_id": key, "value": value}
+    else:
+        key, quote = course.get("input_id"), course.get("quote")
+        if nonempty(quote) and value in quote and any(
+                key == src["input_id"] and quote in src["text"] for src in [record, *record["context"]]):
+            return {"input_id": key, "quote": quote, "value": value}
+    return None
+
+
+def normalize_envelope(envelope, record, spans):
+    """Recover unambiguous mail drafts before validating every task and its evidence."""
+    if isinstance(envelope, list):
+        envelope = {"tasks": envelope}
+    if not isinstance(envelope, dict):
+        return envelope
+    drafts = envelope.get("tasks")
+    if isinstance(drafts, dict):
+        drafts = envelope["tasks"] = [drafts]
     if not isinstance(drafts, list):
-        return
+        return envelope
+    if envelope.get("excluded_types") is None:
+        envelope["excluded_types"] = []
     for draft in drafts:
         if isinstance(draft, dict):
             if not nonempty(draft.get("no_time_reason")):
                 draft["no_time_reason"] = None
             steps = draft.get("prerequisites")
             draft["prerequisites"] = [s for s in steps if nonempty(s)] if isinstance(steps, list) else []
+            draft["course"] = _grounded_course(draft.get("course"), record, spans)
+    return envelope
 
 
 def classify(draft, record):
