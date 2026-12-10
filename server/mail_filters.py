@@ -2,6 +2,10 @@
 import re
 from email import policy
 from email.parser import BytesHeaderParser
+from email.headerregistry import Address
+from email.errors import HeaderParseError
+
+import idna
 from html.parser import HTMLParser
 
 
@@ -16,11 +20,22 @@ BODY_SECRET = re.compile(CODE_WORD + r".{0,32}?" + TOKEN + "|" + TOKEN + r".{0,3
 QUOTE_START = re.compile(r"^(?:在\s*.+写道[：:]|On\s+.+\bwrote:|-----Original Message-----)", re.I)
 
 
+def sender_key(address):
+    if not isinstance(address, str) or len(address) > 254 or any(not c.isprintable() for c in address):
+        return ""
+    try:
+        parts = Address(addr_spec=address)
+        domain = idna.encode(parts.domain, uts46=True, std3_rules=True).decode("ascii").lower()
+        return Address(username=parts.username, domain=domain).addr_spec if parts.username else ""
+    except (ValueError, HeaderParseError, UnicodeError):
+        return ""
+
+
 def headers(raw):
     msg = BytesHeaderParser(policy=policy.default).parsebytes(raw)
     senders = getattr(msg["From"], "addresses", ())
     sender = senders[0] if senders else None
-    address = sender.addr_spec if sender else ""
+    address = sender_key(sender.addr_spec) if sender else ""
     return dict(subject=str(msg.get("Subject", "")), sender_name=sender.display_name if sender else "",
                 sender_address=address, sender_domain=address.rpartition("@")[2].lower() if "@" in address else "",
                 message_id=str(msg.get("Message-ID", "")).strip(), date=str(msg.get("Date", "")),

@@ -517,7 +517,9 @@ class Handler(BaseHTTPRequestHandler):
                 tasks=json.loads(row['value']) if row else []
                 existing={task['id'] for task in tasks}
                 if any(item not in existing for item in ids): raise ApiError(404,'要删除的任务不存在')
-                selected=set(ids);tasks=[task for task in tasks if task['id'] not in selected]
+                selected=set(ids)
+                usage.workspace_changes(db,uid,[task for task in tasks if task['id'] in selected],[])
+                tasks=[task for task in tasks if task['id'] not in selected]
                 for task in tasks:
                     if task.get('dependsOn') in selected: task['dependsOn']=''
                 next_version=version+1

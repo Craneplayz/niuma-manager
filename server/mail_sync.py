@@ -5,6 +5,8 @@ import time
 from datetime import datetime
 
 import recognition
+import push_reminders
+import usage
 import runtime_environment
 import source_sync
 from contracts import mail_import as spec
@@ -62,6 +64,7 @@ def finish(db, acc, mid, reason, category=None, attachments=0):
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
     guard(db, acc)
+    usage.record(db, acc["user_id"], "mail_processed", metadata=dict(account_id=acc["account_id"], reason=reason))
     db.execute("UPDATE mail_messages SET state=?,reason=?,category=?,attachments=? WHERE mail_id=?",
                ("failed" if reason == "failed" else "done", reason, category, attachments, mid))
     db.execute("""UPDATE mail_accounts SET latest=max(coalesce(latest,0),(SELECT received FROM mail_messages WHERE mail_id=?))
@@ -93,11 +96,16 @@ def reserve(db, acc, mid, now):
         return True
 
 
-def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, urgent, previous):
+def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous):
     text, quality = model_text(body)
     request = request_for(mid, mail, text, quality, received)
     with connection(path) as db:
-        plan = PublishPlan(db, acc, mail, mid, received, clock())
+        def admitted():
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                guard(db, acc)
+                usage.record(db, acc["user_id"], "mail_model_call", metadata=dict(account_id=acc["account_id"]))
+
         def failure():
             guard(db, acc)
             row = db.execute("SELECT attempts FROM mail_messages WHERE mail_id=?", (mid,)).fetchone()
@@ -108,12 +116,12 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
                 failure()
                 return
             category = spec.category(result["record_results"][0].get("mail_category"))
+            plan = PublishPlan(db, acc, mail, mid, received, clock(), category=category)
             if json.loads(acc["categories"]).get(category) == "ignore":
                 db.execute("""UPDATE recognition_candidates SET state='ignored',version=version+1
                     WHERE user_id=? AND request_id=? AND state='pending'""", (acc["user_id"], req["request_id"]))
                 reason = "category_ignored"
             else:
-                plan.now = clock()
                 recognition.publish_results(db, acc["user_id"], req, ApiError, source="邮箱", mail_plan=plan)
                 reason = ("no_items" if not result["tasks"] else
                           "expired" if plan.expired == len(result["tasks"]) else "has_items")
@@ -122,10 +130,9 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
                        (plan.tasks, plan.notices, plan.duplicates, plan.expired, mid))
         try:
             recognition.process_batch(db, acc["user_id"], request, ApiError, retry=True,
-                                      before_save=lambda conn: guard(conn, acc), on_admitted=lambda: guard(db, acc),
+                                      before_save=lambda conn: guard(conn, acc), on_admitted=admitted,
                                       mail_publish=publish, mail_original=body, mail_wait=previous.join if previous else None)
             db.commit()
-            urgent.extend(plan.urgent)
         except Detached:
             db.rollback()
         except Exception:
@@ -140,7 +147,7 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
                 previous.join()  # Preserve UID order even when an earlier model call fails.
 
 
-def scan(path, acc, inbox, clock, ApiError, jobs, urgent):
+def scan(path, acc, inbox, clock, ApiError, jobs):
     aid = acc["account_id"]
     with connection(path) as db:
         validity, _ = inbox.watermark()
@@ -190,7 +197,7 @@ def scan(path, acc, inbox, clock, ApiError, jobs, urgent):
                     jobs.pop(0).join()
                 previous = jobs[-1] if jobs else None
                 job = threading.Thread(target=recognize_one, daemon=True,
-                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, urgent, previous))
+                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous))
                 job.start()
                 jobs.append(job)
 
@@ -203,11 +210,11 @@ def check(path, aid, ApiError, now=None):
         if not acc:
             return
         password = source_sync.cipher(path.parent / "credential.key", ApiError).decrypt(acc["secret"]).decode()
-        jobs, urgent = [], []
+        jobs = []
         try:
             try:
                 with session(acc["address"], password, wait=True, check_binding=lambda: guard(db, acc)) as inbox:
-                    scan(path, acc, inbox, clock, ApiError, jobs, urgent)
+                    scan(path, acc, inbox, clock, ApiError, jobs)
             finally:
                 for job in jobs:
                     job.join()
@@ -215,7 +222,6 @@ def check(path, aid, ApiError, now=None):
             guard(db, acc)
             db.execute("""UPDATE mail_accounts SET last_check=?,next_check=?,last_error=NULL,first_error=NULL
                 WHERE account_id=?""", (started, started + 3600, aid))
-            return urgent
         except Detached:
             return
         except MailError as error:
@@ -232,6 +238,11 @@ def check(path, aid, ApiError, now=None):
                             at=timestamp(started), persistent=started - first >= 86400)
                 db.execute("UPDATE mail_accounts SET last_check=?,next_check=?,first_error=?,last_error=? WHERE account_id=?",
                            (started, started + 3600, first, json.dumps(last), aid))
+        finally:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM mail_accounts WHERE account_id=?", (aid,)).fetchone():
+                push_reminders.queue_mail_summary(db, acc["user_id"], aid, clock())
 
 
 _running = set()

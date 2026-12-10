@@ -6,6 +6,8 @@ import re
 import time
 
 from contracts import mail_import as spec
+import mail_feedback
+import mail_admin
 import mail_connection
 import mail_store as store
 import mail_sync
@@ -52,7 +54,8 @@ def bind(db, uid, body, path, ApiError):
         categories,bound_validity,bound_uid,validity,next_uid,since,next_check) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (aid, uid, address, encrypted, bound, spec.CONSENT, bound, json.dumps(categories),
          validity, next_uid, validity, next_uid, bound - 600, bound + 3600 + random.uniform(0, 600)))
-    db.execute("INSERT OR IGNORE INTO mail_trials(user_id,address,trial_id) VALUES(?,?,?)", (uid, address, store.new_id("mt")))
+    db.execute("INSERT OR IGNORE INTO mail_trials(user_id,address,trial_id,started_at) VALUES(?,?,?,?)",
+               (uid, address, store.new_id("mt"), bound))
     result = store.view(db, store.account(db, uid, aid))
     db.commit()
     if result["trial"]["state"] == "running":
@@ -107,12 +110,18 @@ def update(db, uid, aid, action, body, path, ApiError):
 
 
 def route(handler, db, uid, path, body, ApiError, database):
-    if not path.startswith("/api/mail/"):
+    if not path.startswith("/api/mail/") and path != "/api/admin/mail-stats":
         return False
     method = handler.command
     status = 200
     try:
-        if path == "/api/mail/providers" and method == "GET":
+        if path == "/api/admin/mail-stats" and method == "GET":
+            result = mail_admin.stats(handler, db, uid, ApiError)
+        elif path in ("/api/mail/ignored-senders", "/api/mail/ignored-senders/remove"):
+            result = mail_feedback.ignored(db, uid, method, path.endswith("/remove"), body)
+        elif (match := re.fullmatch(r"/api/mail/accounts/([^/]+)/debug/recent", path)) and method == "GET":
+            result = mail_admin.recent(db, uid, match[1])
+        elif path == "/api/mail/providers" and method == "GET":
             providers = [dict(id=p.id, label=p.label, domains=list(p.domains), password_label=p.password_label,
                               help_url=p.help_url) for p in PROVIDERS if p.enabled]
             result = dict(contract_version=spec.VERSION, providers=providers, consent_version=spec.CONSENT)

@@ -498,7 +498,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
                           ApiError, direct_add=True, source_range=source_range, source=source,
                           mail_fields=mail_fields, merge_id=merge_id)
         if mail_plan is not None:
-            mail_plan.link(task_id, merge_id, draft)
+            mail_plan.link(task_id, merge_id, draft, mail_fields)
     return {row['id'] for row in rows}
 
 

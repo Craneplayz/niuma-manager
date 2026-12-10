@@ -1,4 +1,5 @@
 """Account-scoped device grants and durable assignment reminders."""
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -84,7 +85,7 @@ def settings(db, uid, browser, now):
         devices.append(dict(id=row['id'], label=row['label'], current=current, boundAt=row['bound_at'],
                             endpointHash=digest(row['endpoint']) if current else None))
         if current:
-            receipt = db.execute('SELECT id,state,expires FROM push_deliveries WHERE device_id=? AND task_id IS NULL '
+            receipt = db.execute('SELECT id,state,expires FROM push_deliveries WHERE device_id=? AND task_id IS NULL AND due_key IS NULL '
                                  'ORDER BY created DESC LIMIT 1', (row['id'],)).fetchone()
             if receipt:
                 state = receipt['state']
@@ -117,6 +118,20 @@ def queue(db, device, now, expires, task_id=None, due_key=None):
                "SET state='queued',next_try=excluded.next_try WHERE push_deliveries.state='inactive' AND push_deliveries.attempts<4",
                (ticket, device['user_id'], device['id'], task_id, due_key, now, expires, now))
     return ticket
+
+
+def queue_mail_summary(db, uid, account_id, now):
+    deadlines = db.execute("""SELECT count(*),min(urgent_due) FROM mail_feedback_items
+        WHERE account_id=? AND user_id=? AND urgent_due>=?""", (account_id, uid, now)).fetchone()
+    db.execute("UPDATE mail_feedback_items SET urgent_due=NULL WHERE account_id=? AND user_id=? AND urgent_due IS NOT NULL",
+               (account_id, uid))
+    if deadlines[0] and service(uid) == 'ready':
+        summary = json.dumps(dict(count=deadlines[0], earliest=deadlines[1]))
+        devices = db.execute("""SELECT id,user_id FROM push_devices WHERE user_id=? AND vapid_key=?
+            AND (expires IS NULL OR expires>?)""", (uid, web_push.configuration()[1], now))
+        for device in devices:
+            queue(db, device, now, deadlines[1] + 1, due_key=summary)
+        WAKE.set()
 
 
 def subscription_fields(body, now, config, ApiError):
@@ -201,7 +216,7 @@ def route(handler, db, uid, path, body, ApiError):
                             (uid, body.get('deviceId'), browser, web_push.configuration()[1], now)).fetchone()
         if not device:
             raise ApiError(409, '本机尚未连接，请重新开启提醒')
-        last = db.execute('SELECT id,state,created,expires FROM push_deliveries WHERE device_id=? AND task_id IS NULL '
+        last = db.execute('SELECT id,state,created,expires FROM push_deliveries WHERE device_id=? AND task_id IS NULL AND due_key IS NULL '
                           'ORDER BY created DESC LIMIT 1', (device['id'],)).fetchone()
         if last and last['state'] in ('sending','queued','accepted') and last['expires'] > now:
             result = dict(id=last['id'], state=last['state'])
@@ -257,7 +272,11 @@ def worker_route(handler, db, path, body, ApiError):
         handler.reply(204, {})
         return True
     content = dict(title='牛马管理器 · 测试提醒', body='本机已收到系统通知。点击返回提醒设置。')
-    if row['task_id'] is not None:
+    if row['task_id'] is None and row['due_key'] is not None:
+        summary = json.loads(row['due_key'])
+        earliest = datetime.fromtimestamp(summary['earliest'], push_schedule.TZ)
+        content = dict(title=f"邮件新增 {summary['count']} 项待办", body=f"最早 {earliest:%m-%d %H:%M} 截止（北京时间）")
+    elif row['task_id'] is not None:
         reminder = current_reminder(db, row, now)
         if not reminder:
             handler.reply(204, {})
@@ -276,7 +295,7 @@ def worker_route(handler, db, path, body, ApiError):
 
 def expire_device(db, device, now):
     # Keep only enough state to explain the lost subscription to this owner and browser.
-    last = db.execute('SELECT id FROM push_deliveries WHERE device_id=? AND task_id IS NULL '
+    last = db.execute('SELECT id FROM push_deliveries WHERE device_id=? AND task_id IS NULL AND due_key IS NULL '
                       'ORDER BY created DESC LIMIT 1', (device['id'],)).fetchone()
     db.execute('INSERT OR REPLACE INTO push_expirations VALUES(?,?,?,?)',
                (device['browser_key'], device['user_id'], last[0] if last else None, now))

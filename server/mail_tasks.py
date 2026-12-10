@@ -5,6 +5,8 @@ import unicodedata
 from collections import Counter
 from datetime import datetime, time, timedelta, timezone
 
+import mail_feedback
+import usage
 import recognition
 from mail_store import digest, timestamp
 
@@ -52,9 +54,13 @@ def match(db, user, draft, mail, change=False, extra=(), thread=()):
     for key in hashes:
         thread.update(r[0] for r in db.execute("SELECT task_id FROM mail_threads WHERE user_id=? AND message_hash=?", (user, key)))
     row = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (user,)).fetchone()
+    return best_match([*(json.loads(row[0]) if row else []), *extra], draft, change, thread)
+
+
+def best_match(tasks, draft, change, thread):
     minimum = threshold()
     candidates = []
-    for task in [*(json.loads(row[0]) if row else []), *extra]:
+    for task in tasks:
         if task.get("recycleBin") or task.get("status") == "cancelled":
             continue
         if not change and not same_date(task, draft):
@@ -80,14 +86,14 @@ def request_for(mail_id, mail, body, quality, received):
 
 
 class PublishPlan:
-    def __init__(self, db, acc, mail, mail_id, received, now, *, decision=None):
-        self.decision = decision
+    def __init__(self, db, acc, mail, mail_id, received, now, *, category, decision=None):
+        self.decision, self.category = decision, category
         self.db, self.user, self.mail, self.now = db, acc["user_id"], mail, now
         self.origin = dict(accountId=acc["account_id"], mailId=mail_id, address=acc["address"],
                            senderName=mail["sender_name"], senderAddress=mail["sender_address"],
                            subject=mail["subject"], receivedAt=timestamp(received))
         self.expired = self.duplicates = self.tasks = self.notices = 0
-        self.added_ids, self.urgent = [], []
+        self.added_ids = []
 
     def __call__(self, row, candidate, draft):
         deadline = due_at(draft["due"])
@@ -104,17 +110,21 @@ class PublishPlan:
             fields["reviewPending"] = True
         return fields, None if change else target
 
-    def link(self, task_id, merge_id, draft):
+    def link(self, task_id, merge_id, draft, fields):
         for ref in thread_keys(self.mail):
             self.db.execute("INSERT OR IGNORE INTO mail_threads VALUES(?,?,?)", (self.user, digest(ref), task_id))
         if merge_id:
+            usage.record(self.db, self.user, "mail_duplicate_skipped", metadata=dict(account_id=self.origin["accountId"]))
             self.duplicates += 1
             return
         self.added_ids.append(task_id)
+        urgent = None
         if draft["content_type"] == "notice":
             self.notices += 1
         else:
             self.tasks += 1
             stamp = due_at(draft["due"])
-            if stamp is not None and self.now <= stamp <= self.now + 48 * 3600:
-                self.urgent.append(stamp)
+            if self.decision is None and stamp is not None and self.now <= stamp <= self.now + 48 * 3600:
+                urgent = stamp
+        mail_feedback.added(self.db, self.user, task_id, self.origin, self.category, bool(fields.get("reviewPending")),
+                            draft["content_type"], urgent, self.decision == "confirmed")

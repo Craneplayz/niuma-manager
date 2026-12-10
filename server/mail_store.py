@@ -5,7 +5,10 @@ import secrets
 from datetime import datetime, timezone
 
 from contracts import mail_import as spec
-from mail_providers import resolve_address
+if __package__:
+    from .mail_providers import resolve_address
+else:
+    from mail_providers import resolve_address
 
 
 class MailError(Exception):
@@ -45,6 +48,11 @@ def initialize(db):
         PRIMARY KEY(user_id,message_hash,task_id));
     CREATE TABLE IF NOT EXISTS mail_ignored(user_id TEXT NOT NULL,account_id TEXT NOT NULL,sender_address TEXT NOT NULL,
         source TEXT NOT NULL,created_at REAL NOT NULL,PRIMARY KEY(account_id,sender_address));
+    CREATE TABLE IF NOT EXISTS mail_feedback_items(
+        user_id TEXT NOT NULL,task_id TEXT NOT NULL,account_id TEXT NOT NULL,sender_hash TEXT,domain TEXT NOT NULL,
+        category TEXT NOT NULL,urgent_due REAL,kept INTEGER NOT NULL DEFAULT 0,rejected INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(user_id,task_id));
+    CREATE INDEX IF NOT EXISTS mail_item_sender ON mail_feedback_items(account_id,sender_hash,rejected);
     CREATE TABLE IF NOT EXISTS mail_debug(user_id TEXT NOT NULL,account_id TEXT NOT NULL,mail_id TEXT PRIMARY KEY,
         subject TEXT NOT NULL,sender_address TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS mail_trials(user_id TEXT NOT NULL,address TEXT NOT NULL,trial_id TEXT NOT NULL UNIQUE,
@@ -57,6 +65,8 @@ def initialize(db):
         added_account TEXT,tasks INTEGER NOT NULL DEFAULT 0,notices INTEGER NOT NULL DEFAULT 0,
         duplicates INTEGER NOT NULL DEFAULT 0,UNIQUE(trial_id,uid));
     """)
+    if "started_at" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trials)")}:
+        db.execute("ALTER TABLE mail_trials ADD COLUMN started_at REAL")
 
 
 def timestamp(value):

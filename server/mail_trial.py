@@ -8,6 +8,7 @@ import mail_store as store
 import mail_sync as sync
 import recognition
 import source_sync
+import usage
 from contracts import mail_import as spec
 from mail_filters import header_filter, headers, model_text, sensitive_body
 from mail_imap import MessageVanished
@@ -105,6 +106,7 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 sync.guard(db, acc)
+                usage.record(db, user, "mail_model_call", metadata=dict(account_id=aid))
                 day = datetime.now(BEIJING).date().isoformat()
                 db.execute("""INSERT INTO mail_admissions VALUES(?,?,?,?,0,1)
                     ON CONFLICT(mail_id,day) DO UPDATE SET calls=calls+1""", (user, aid, mid, day))
@@ -121,7 +123,7 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
                 return
             category = spec.category(result["record_results"][0].get("mail_category"))
             if missed:
-                plan = PublishPlan(db, acc, json.loads(row["header"]), mid, row["received"], time.time(), decision="missed")
+                plan = PublishPlan(db, acc, json.loads(row["header"]), mid, row["received"], time.time(), category=category, decision="missed")
                 recognition.publish_results(db, user, request_data, ApiError, source="邮箱", mail_plan=plan)
                 add_counts(db, row, acc, plan)
                 db.execute("UPDATE mail_trial_messages SET missed='done' WHERE mail_id=?", (mid,))
@@ -255,7 +257,7 @@ def decide(db, acc, body, path, ApiError):
     for row in rows(db, trial["trial_id"]):
         items = [i for i in json.loads(row["items"]) if i["item_id"] in added]
         if items:
-            plan = PublishPlan(db, acc, json.loads(row["header"]), row["mail_id"], row["received"], now, decision="confirmed")
+            plan = PublishPlan(db, acc, json.loads(row["header"]), row["mail_id"], row["received"], now, category=spec.category(row["category"]), decision="confirmed")
             for item in items:
                 db.execute("UPDATE recognition_candidates SET state='pending' WHERE id=? AND user_id=?",
                            (item["storage_id"], acc["user_id"]))

@@ -37,6 +37,8 @@ def initialize(db):
         is_returning INTEGER NOT NULL, PRIMARY KEY(actor,day));
     CREATE INDEX IF NOT EXISTS usage_guest_day ON usage_guest_days(day);
     ''')
+    if 'metadata' not in {row[1] for row in db.execute('PRAGMA table_info(usage_events)')}:
+        db.execute('ALTER TABLE usage_events ADD COLUMN metadata TEXT')
     maintain(db)
 
 def maintain(db, now=None):
@@ -61,12 +63,12 @@ def successful(status, value, request_id=None):
         return not any(r.get('result',{}).get('status')=='failed' for r in selected)
     return not (isinstance(value,dict) and value.get('status')=='failed')
 
-def record(db, uid, event, success=True, duration_ms=0, quantity=1, now=None):
+def record(db, uid, event, success=True, duration_ms=0, quantity=1, now=None, *, metadata=None):
     now = now or datetime.now(TZ)
     maintain(db,now)
-    db.execute('INSERT INTO usage_events VALUES(?,?,?,?,?,?,?,?)',
+    db.execute('INSERT INTO usage_events(id,actor,occurred_at,day,event,success,duration_ms,quantity,metadata) VALUES(?,?,?,?,?,?,?,?,?)',
         (secrets.token_hex(16),actor(uid),now.isoformat(),now.date().isoformat(),event,
-         int(success),max(0,round(duration_ms)),max(0,quantity)))
+         int(success),max(0,round(duration_ms)),max(0,quantity),json.dumps(metadata) if metadata else None))
     cutoff = (now - timedelta(days=90)).date().isoformat()
     db.execute('DELETE FROM usage_events WHERE day<?',(cutoff,))
     db.execute('DELETE FROM usage_feedback WHERE substr(created_at,1,10)<?',(cutoff,))
@@ -98,6 +100,13 @@ def guest_visit(db, token, now=None):
     db.execute('INSERT OR IGNORE INTO usage_guest_days VALUES(?,?,?)',(key,today,int(bool(earlier))))
 
 def workspace_changes(db, uid, old, new):
+    mail_tasks = [task for task in old if isinstance(task.get('mailOrigin'), dict)]
+    if mail_tasks:
+        if __package__:
+            from . import mail_feedback
+        else:
+            import mail_feedback
+        mail_feedback.workspace_changes(db, uid, mail_tasks, new)
     old = [t for t in old if t.get('content_type')!='notice']
     new = [t for t in new if t.get('content_type')!='notice']
     before = {t['id']:t for t in old}
