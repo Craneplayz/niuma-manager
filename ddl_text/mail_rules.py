@@ -1,4 +1,5 @@
 """Mail-only generation rules and deterministic per-item decisions."""
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -25,7 +26,8 @@ excluded_types 默认填空数组，只列已排除且没有放进 tasks 的类�
 明确命中补充说明才设 notes_match。对有个人依据的义务、安排变化、个人结果或具体类型存疑时保留并标记。没有具体机会或本人要求的泛泛号召，或附属动作，拿不准时舍弃。review 只表示对象、行动必要性或类型不确定；缺少课程、期限或变更目标本身均填 none。
 即使时间已过也按原文提取。逐项核对正文和主题中属于这次行动的时间，把每个有效时间及其证据写入 times。办理窗口取最后可办理的时间为 deadline；约见、上课、开场等发生时刻用 event_start，持续区间还填 event_end。没有写报名期限的活动也要填活动时间。改期取替换后的安排；发信、背景和被替换的日期不能给行动续期。
 原截止已过但作业仍接受补交，保留这份作业。原文明示补交期限时，只把当前可用的补交期限填为 deadline，把旧期限当背景。只说还能提交而未给新期限时，不推算日期。
-以 published_at 的本地日期推算相对日期，周一为每周第一天。mail_relative_dates 是原文中日词的日历。如果行动恰在其中某天，可选对应引文中的日词作 anchor。所有其他相对表达用 published_at 作 anchor，按原文完整含义算出 value 并填入 times。省略年份用 missing_year，完整日期用 absolute。仅有日期保持 date，value 为 YYYY-MM-DD。时刻为带秒和时区的 ISO 8601。
+以 published_at 的本地日期推算相对日期，周一为每周第一天。mail_relative_dates 是原文中日词的日历。如果行动恰在其中某天，可选对应引文中的日词作 anchor。其他相对表达用 published_at 作 anchor，按原文完整含义填入 times。省略年份用 missing_year，完整日期用 absolute。仅有日期保持 date，value 为 YYYY-MM-DD。时刻为带秒和时区的 ISO 8601。
+明确从收信时刻起算的时长用 derivation=offset、anchor=published_at、precision=datetime，value 写 ISO 8601 时长，保留原文数量和单位（如 PT45M、P2DT3H），由程序计算时刻。活动本身的时长或从别的事件起算的间隔不能用作收信偏移。
 prerequisites 默认空，仅保留原文逐字写出的必要前提，附属步骤写入描述。没有可用时间时，no_time_reason 必须说明原文未给出该事项的时间，否则填 null。证据和时间必须引用资料中的原话，evidence 至少选一段邮件正文。普通新事项用 create、target 填 null；变更时 target 才引用原安排。
 例如写信人单独请你复核一张海图，只提取复核。纯粹介绍读图方法的材料没有待办或参与机会，返回空。
 title 简短、保留原文的事项名和关键动作。无独立事项返回空 tasks。每个 JSON 字段只写一次，evidence 使用由引用对象组成的一维数组。"""
@@ -149,10 +151,35 @@ def add_calendar(payload, record):
     payload["mail_relative_dates"] = calendar
 
 
+_AMOUNT = r"[0-9]+(?:[.,][0-9]+)?"
+_DURATION = re.compile(rf"P(?:(?P<weeks>{_AMOUNT})W|(?:(?P<days>{_AMOUNT})D)?"
+                       rf"(?:T(?=[0-9])(?:(?P<hours>{_AMOUNT})H)?(?:(?P<minutes>{_AMOUNT})M)?"
+                       rf"(?:(?P<seconds>{_AMOUNT})S)?)?)")
+
+
+def _after_receipt(value, received):
+    parts = _DURATION.fullmatch(value)
+    if received is None or not parts or not any(parts.groups()):
+        return None
+    try:
+        amounts = {unit: float(amount.replace(",", ".")) for unit, amount in parts.groupdict().items() if amount}
+        end = received.astimezone(timezone.utc) + timedelta(**amounts)
+        return end.astimezone(received.tzinfo).isoformat()
+    except (ValueError, OverflowError):
+        return None
+
+
 def time_reference(ref, source):
     """The receipt supplies both the civil time zone and the anchor for relative dates."""
     n = dict(ref["normalized"])
     word = n["anchor"]
+    if n["derivation"] == "offset" and (n["value"] or "").startswith("P"):
+        value = _after_receipt(n["value"], local_receipt(source)) if word == "published_at" else None
+        if value:
+            n.update(value=value, precision="datetime")
+        else:
+            n.update(value=None, precision="unknown", derivation="unresolved", anchor=None)
+        return dict(ref, normalized=n)
     n["anchor"] = None if n["derivation"] in ("absolute", "unresolved") else "published_at"
     if n["value"]:
         try:

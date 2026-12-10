@@ -178,6 +178,23 @@ class MailRuleTests(unittest.TestCase):
                          [None, "published_at", "collected_at"])
         self.assertEqual(task["valid_until"], "2027-03-12T13:00:00Z")
 
+    def test_R93_elapsed_time_is_added_to_receipt_only_when_selected_as_the_origin(self):
+        self.record["text"] = "收到信后一小时半内归还标尺。Please send the label within eleven hours of receipt. 四月三日十四时开始试音，持续六小时。"
+        cases = [
+            ("收到信后一小时半内归还标尺", "deadline", "offset", "published_at", "PT1.5H", "2027-03-11T02:30:00Z"),
+            ("within eleven hours of receipt", "deadline", "offset", "published_at", "PT11H", "2027-03-11T12:00:00Z"),
+            ("四月三日十四时开始试音，持续六小时", "event_start", "missing_year", "published_at",
+             "2027-04-03T14:00:00+08:00", "2027-04-03T06:00:00Z"),
+            ("归还标尺", "deadline", "offset", "collected_at", "PT1H", None),
+            ("归还标尺", "deadline", "offset", "published_at", "P1M", None),
+        ]
+        for quote, kind, derivation, anchor, value, expected in cases:
+            with self.subTest(value=value, anchor=anchor):
+                evidence = dict(input_id=self.record["input_id"], quote=quote)
+                stamp = dict(value=value, precision="datetime", derivation=derivation, anchor=anchor, basis=quote)
+                task, = self.compile(dict(self.draft, evidence=[evidence], times=[dict(evidence, kind=kind, normalized=stamp)]))
+                self.assertEqual(task["valid_until"], expected)
+
     def test_R15_R64_optional_mail_fields_survive_the_first_model_response(self):
         good = dict(self.draft, evidence=[{"span_id": "q0"}], prerequisites=["送到走廊"])
         incomplete = dict(good, prerequisites=["搬到廊道", "送到走廊", "", None])
