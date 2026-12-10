@@ -1,0 +1,110 @@
+# 邮箱自动导入 mail-import/0.2
+
+在 [mail-import/0.1](mail-import-v0.1.md) 基础上的增量，需求见 [第二轮改进需求 v2](../../docs/mail-import/requirements-v2.md)。本文件没有提到的对象、接口和约定与 0.1 相同。列表类响应的 `contract_version` 改为 `"mail-import/0.2"`。字段名和取值由前端使用方制定，不能擅自修改。
+
+## 新增错误码
+
+| code | HTTP | 场景 |
+| --- | --- | --- |
+| `rerun_limited` | 429 | 当天重跑次数已用完（`retryable: false`） |
+
+试跑已提交决定后再请求重跑，返回 0.1 的 `decision_conflict`（409）；试跑正在运行时请求重跑，返回 `trial_not_ready`（409）。
+
+## 对象
+
+### MailType（替换 0.1 的 Category）
+
+```json
+{"id": "course_work", "label": "课程作业、考试、选课", "description": "作业、测验、考试、选课、退课",
+ "default": true, "kind": "task", "configurable": true}
+```
+
+`id` 与取值见需求 v2 第 2 节。`blocked` 和 `other` 的 `configurable` 为 `false`；`blocked` 的 `kind` 为 `null`。
+
+### MailProfile
+
+```json
+{
+  "contract_version": "mail-import/0.2",
+  "identity": {"stage": "undergraduate", "entry_year": 2025, "department": "信息科学技术学院"},
+  "types": {"course_work": true, "course_change": true, "admin": true, "personal": true, "result": true,
+            "talk": true, "activity": true, "survey": false, "recruit": false, "digest": false,
+            "receipt": false, "code_platform": false},
+  "notes": "",
+  "consent_version": "mail-2026-12b",
+  "updated_at": "2026-12-09T08:00:00Z"
+}
+```
+
+- `identity` 的三个字段都可以为 `null`（需求 R51）。
+- `types` 只包含可设置的类型，总是完整返回（未设置过的按默认值）。
+- `consent_version` 是该用户最近一次同意的声明版本；早于当前版本时，前端在保存偏好前展示新声明。
+- 没有绑定过邮箱、也没有设置过偏好的用户，返回全部默认值，`updated_at` 为 `null`。
+
+### MailAccount 的变化
+
+- 删除 `categories` 字段。
+
+### TrialResult 的变化
+
+```json
+{
+  "items": [
+    {
+      "item_id": "ti_…",
+      "type": "course_work",
+      "content_type": "task",
+      "title": "…",
+      "due": {"date": "2026-12-12", "precision": "datetime", "time": "23:59"},
+      "valid_until": "2026-12-12T15:59:00Z",
+      "expired": false,
+      "needs_review": false,
+      "…": "其余字段同 0.1"
+    }
+  ],
+  "reruns_left": 2,
+  "run": 1
+}
+```
+
+- `items[].type`：需求 v2 第 2 节的类型 id（不会是 `blocked`）。`content_type` 由类型表的 `kind` 决定。
+- `items[].valid_until`：需求 R64，UTC 时间或 `null`。`expired` 按 R64 计算。
+- `reruns_left`：当天还能重跑的次数（0–3）；已提交决定时为 `0`。
+- `run`：这是第几次识别结果，首次为 1，每次重跑加 1。
+- `unextracted[].reason` 中 `category_ignored` 的含义改为“该邮件的全部识别项都属于已关闭的类型”，名称不变。
+
+### 管理员统计的变化
+
+`trials` 增加 `reruns`（统计期内的重跑次数）。
+
+## 接口变化
+
+| 方法 | 路径 | 请求 | 成功响应 |
+| --- | --- | --- | --- |
+| GET | `/api/mail/types` | — | `{"contract_version", "types": MailType[]}`，替换 0.1 的 `/api/mail/categories`（旧接口删除） |
+| GET | `/api/mail/profile` | — | MailProfile |
+| PUT | `/api/mail/profile` | `{"identity"?, "types"?, "notes"?, "consent_version"}`，只需传要修改的部分；`types` 中只需传要修改的类型 | 200 MailProfile。`consent_version` 必须是当前版本，否则 `consent_required`。不认识的类型 id、不可设置的类型、超长的 `notes` 或 `department`、超出范围的 `entry_year` 返回 `invalid_request` |
+| POST | `/api/mail/accounts/{account_id}/trial/rerun` | `{}` | **202** TrialResult（`state: "running"`）。按当前偏好重做 L3（R71） |
+| POST | `/api/mail/accounts` | `{"address", "password", "consent_version"}` | 同 0.1，去掉 `categories`；`consent_version` 为 `mail-2026-12b` |
+| PUT | `/api/mail/accounts/{account_id}/categories` | — | **删除** |
+
+- `GET /api/mail/providers` 返回的 `consent_version` 改为 `mail-2026-12b`。
+- 偏好是按应用账号的，不需要先绑定邮箱就可以读取和保存。
+
+## 示例：保存偏好
+
+```http
+PUT /api/mail/profile
+{"identity": {"stage": "master", "entry_year": 2024, "department": null},
+ "types": {"talk": false},
+ "notes": "和实验室项目有关的邮件都要提取",
+ "consent_version": "mail-2026-12b"}
+```
+
+```http
+200 OK
+{"contract_version": "mail-import/0.2",
+ "identity": {"stage": "master", "entry_year": 2024, "department": null},
+ "types": {…, "talk": false, …}, "notes": "和实验室项目有关的邮件都要提取",
+ "consent_version": "mail-2026-12b", "updated_at": "2026-12-09T08:10:00Z"}
+```
