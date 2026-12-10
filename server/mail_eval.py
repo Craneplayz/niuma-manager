@@ -1,169 +1,134 @@
-"""Replay labelled trials against the current mail pipeline, without publishing or saving results."""
+"""Replay mail-label/0.1 through the production filters and recognizer without mailbox or database access."""
 import argparse
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
 import json
 import logging
 import os
-import sqlite3
-from collections import Counter, defaultdict
-from contextlib import closing, redirect_stderr, redirect_stdout
-from datetime import datetime
+from pathlib import Path
 
 import recognition
-import usage
-from contracts import mail_import as spec
+import mail_profile
 from mail_admin import REASONS
-from mail_filters import SECRET_SUBJECT, header_filter, sensitive_body
-from mail_tasks import CHANGES, best_match, due_at, same_date, thread_keys, threshold, title_score
-from mail_trial import request, rows
-from runtime_environment import database_path
+from mail_filters import header_filter, model_text, sensitive_body, sender_key
+from mail_store import timestamp
+from mail_tasks import due_at, item_timing, request_for, result_reason, title_score
 
 
-def matches(label, draft):
-    return same_date(label, draft) and title_score(label["title"], draft["title"]) >= threshold()
+def pairs(expected, predicted):
+    if len(expected) == len(predicted) == 1:
+        return [(0, 0)]
+    scores = sorted((-title_score(e["title"], p["title"]), i, j)
+                    for i, e in enumerate(expected) for j, p in enumerate(predicted))
+    used_e, used_p, matches = set(), set(), []
+    for score, i, j in scores:
+        if score > -0.4:
+            break
+        if i not in used_e and j not in used_p:
+            used_e.add(i)
+            used_p.add(j)
+            matches.append((i, j))
+    return matches
 
 
-def matched_count(labels, drafts):
-    # One prediction can explain one selection. Reassign overlapping matches so order cannot affect A1.
-    owners = {}
-    def assign(index, visited):
-        for n, draft in enumerate(drafts):
-            if n in visited or not matches(labels[index], draft):
-                continue
-            visited.add(n)
-            if n not in owners or assign(owners[n], visited):
-                owners[n] = index
-                return True
-        return False
-    return sum(assign(n, set()) for n in range(len(labels)))
+def instant(value):
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if dt.utcoffset() is None:
+        raise ValueError("time zone required")
+    return dt.timestamp()
 
 
-def replay(row, categories, ignored, counts, at):
+def predict(mail, profile, now, admitted):
     from app import ApiError
-    mail = json.loads(row["header"])
-    reason, _ = header_filter(mail, categories, ignored)
-    if row["reason"] == "sensitive" or reason == "sensitive" or sensitive_body(row["body"]):
-        return "sensitive", []
-    if reason:
-        return reason, []
-    req = request(row)
-    try:
+    h = mail["headers"]
+    sender = sender_key(mail["sender_address"])
+    header = dict(subject=mail["subject"], sender_name=mail["sender_name"], sender_address=sender,
+                  sender_domain=sender.rpartition("@")[2], date=mail["received_at"], bulk=h["precedence"],
+                  unsubscribe=h["list_unsubscribe"], auto=h["auto_submitted"], to_count=h["to_count"])
+    reason, kind = header_filter(header, profile["types"], set())
+    if reason or sensitive_body(mail["body"]):
+        return reason or "sensitive", []
+    body, quality = model_text(mail["body"])
+    req = request_for(mail["id"], header, body, quality, instant(mail["received_at"]), profile, kind)
+    result = recognition.validate_result(req, recognition.recognize(req, ApiError, on_admitted=admitted))
+    if result["status"] == "failed":
+        return "failed", []
+    items = []
+    for c in result["tasks"]:
+        draft, _ = recognition.candidate_draft(c, req["records"][0], "邮箱")
+        items.append(dict(title=c["title"], type=c["type"], due=timestamp(due_at(draft["due"])), needs_review=c["needs_review"],
+                          **item_timing(c, draft, now)))
+    return result_reason(result, sum(i["expired"] for i in items)), items
+
+
+def evaluate(dataset, details=False):
+    if dataset["source"] == "real" and details:
+        raise ValueError("real_details")
+    if dataset["format"] != "mail-label/0.1" or dataset["source"] not in ("synthetic", "real"):
+        raise ValueError("dataset format")
+    profile = mail_profile.merge(mail_profile.empty(), dataset["profile"])
+    now = instant(dataset["reference_time"])
+    counts, reasons, report = Counter(), dict.fromkeys(REASONS, 0), []
+    for mail in dataset["mails"]:
+        if mail.get("labelled") is False:
+            continue
+        expected = mail["expected"]["items"]
         def admitted():
             counts["model_calls"] += 1
-            record = req["records"][0]
-            counts["sensitive_to_ai"] += int(bool(SECRET_SUBJECT.search(mail["subject"]) or sensitive_body(record["text"])))
-        result = recognition.validate_result(req, recognition.recognize(req, ApiError, on_admitted=admitted))
-        if result["status"] == "failed":
-            return "failed", []
-        if categories.get(spec.category(result["record_results"][0].get("mail_category"))) == "ignore":
-            return "category_ignored", []
-        drafts = []
-        for candidate in result["tasks"]:
-            draft, _ = recognition.candidate_draft(candidate, req["records"][0], "邮箱")
-            deadline = due_at(draft["due"])
-            drafts.append(dict(draft, expired=deadline is not None and deadline < at - 86400,
-                               change=candidate["notice_type"] in CHANGES))
-    except Exception:
-        return "failed", []
-    reason = "no_items" if not drafts else "expired" if all(d["expired"] for d in drafts) else "has_items"
-    return reason, drafts
-
-
-def evaluate(db, user=None):
-    own_read = not db.in_transaction
-    if own_read:
-        db.execute("BEGIN")
-    trials = db.execute("""SELECT t.*,a.account_id,a.categories FROM mail_trials t
-        LEFT JOIN mail_accounts a USING(user_id,address) WHERE t.decision IS NOT NULL
-        AND (? IS NULL OR t.user_id=?) ORDER BY t.started_at,t.trial_id""", (user, user)).fetchall()
-    reasons, counts = dict.fromkeys(REASONS, 0), Counter()
-    samples, labels_by_user = [], defaultdict(list)
-    for trial in trials:
-        decision = json.loads(trial["decision"])
-        if decision.get("skipped"):
-            # A skipped trial was never reviewed, so its items are not negative labels.
-            counts["skipped_trials"] += 1
-            continue
-        counts["default_accepted_trials"] += int(decision.get("selection_changed") is False and not decision["missed_mail_ids"])
-        selected, missed = set(decision["added_item_ids"]), set(decision["missed_mail_ids"])
-        categories = json.loads(trial["categories"]) if trial["categories"] else spec.DEFAULTS
-        ignored = {r[0] for r in db.execute("SELECT sender_address FROM mail_ignored WHERE account_id=?", (trial["account_id"],))}
-        messages = rows(db, trial["trial_id"])
-        reasons["sensitive"] += trial["total"] - len(messages)  # These originals were never retained.
-        at = trial["started_at"] or datetime.fromisoformat(decision["decided_at"].replace("Z", "+00:00")).timestamp()
-        for row in messages:
-            labels = [i for i in json.loads(row["items"]) if i["item_id"] in selected]
-            uid = trial["user_id"]
-            labels_by_user[uid].extend(labels)
-            samples.append((uid, row, labels, row["mail_id"] in missed, categories, ignored, at))
-
-    feedback = dict(db.execute("""SELECT event,sum(quantity) FROM usage_events WHERE event IN
-        ('mail_item_added','mail_item_kept','mail_item_edited','mail_item_deleted')
-        AND (? IS NULL OR actor=?) GROUP BY event""", (user, usage.actor(user) if user else None)))
-    if own_read:
-        db.rollback()  # Release the read snapshot before the first network call.
-
-    tasks, threads, used_labels = defaultdict(list), defaultdict(lambda: defaultdict(set)), defaultdict(set)
-    for uid, row, labels, missed, categories, ignored, at in samples:
-        reason, drafts = replay(row, categories, ignored, counts, at)
+            counts["sensitive_to_ai"] += int(mail["expected"]["reason"] == "sensitive")
+        try:
+            reason, predicted = predict(mail, profile, now, admitted)
+        except Exception:
+            reason, predicted = "failed", []
         reasons[reason] += 1
-        if labels or missed:
-            counts["positive_mails"] += 1
-            counts["missed_mails"] += int((missed and not drafts) or matched_count(labels, drafts) < len(labels))
-
-        refs = thread_keys(json.loads(row["header"]))
-        eligible = [d for d in drafts if not d["expired"]]
-        counts["proposed_items"] += len(eligible)
-        counts["unselected_items"] += len(eligible) - matched_count(labels, eligible)
-        for draft in eligible:
-            related = set().union(*(threads[uid][ref] for ref in refs))
-            target = best_match(tasks[uid], draft, draft["change"], related)
-            if not draft["change"] and target is not None:
-                for ref in refs:
-                    threads[uid][ref].add(target)
-                counts["duplicates_skipped"] += 1
-                continue
-            task_id = str(len(tasks[uid]))
-            tasks[uid].append(dict(draft, id=task_id))
-            for ref in refs:
-                threads[uid][ref].add(task_id)
-            if not draft["change"]:
-                anchors = {label["item_id"] for label in labels_by_user[uid] if matches(label, draft)}
-                counts["simulated_creates"] += 1
-                counts["duplicate_creates"] += int(bool(anchors & used_labels[uid]))
-                used_labels[uid].update(anchors)
-
+        matches = pairs(expected, predicted)
+        counts["positive"] += bool(expected)
+        counts["missed"] += len(matches) < len(expected)
+        counts["excess"] += len(predicted) > len(expected)
+        counts["predicted"] += len(predicted)
+        counts["paired"] += len(matches)
+        counts["review"] += sum(p["needs_review"] for p in predicted)
+        for i, j in matches:
+            e, p = expected[i], predicted[j]
+            counts["typed"] += e["type"] == p["type"]
+            counts["expiry_errors"] += e["expired"] != p["expired"] or (e["valid_until"] is not None and p["valid_until"] is None)
+        if details:
+            report.append(dict(id=mail["id"], expected=expected, predicted=predicted, pairs=matches))
     def rate(n, d):
-        return counts[n] / counts[d] if counts[d] else None
-    keys = ("model_calls", "positive_mails", "missed_mails", "proposed_items", "unselected_items",
-            "duplicates_skipped", "simulated_creates", "duplicate_creates", "sensitive_to_ai")
-    return dict(A1_definition=f"按正例邮件计。标为其实有事仍无识别项，或至少一个已选项未命中，均按一封漏检。"
-                f"每个已选项单独匹配一个结果，规范化标题 Dice ≥ {threshold():g}，截止日期相同或都无截止日期。",
-                labelled_trials=len(trials) - counts["skipped_trials"], skipped_trials=counts["skipped_trials"],
-                default_accepted_trials=counts["default_accepted_trials"], mails=sum(reasons.values()), **{k: counts[k] for k in keys},
-                missed_rate=rate("missed_mails", "positive_mails"), false_add_rate=rate("unselected_items", "proposed_items"),
-                duplicate_rate=rate("duplicate_creates", "simulated_creates"), by_reason=reasons,
-                feedback={k: feedback.get("mail_item_" + k, 0) for k in ("added", "kept", "edited", "deleted")})
+        return n / d if d else None
+    n, paired = counts["predicted"], counts["paired"]
+    result = dict(mails=sum(reasons.values()), positive_mails=counts["positive"], predicted_items=n, paired_items=paired,
+                  missed_rate=rate(counts["missed"], counts["positive"]), false_add_rate=rate(n - paired, n),
+                  type_accuracy=rate(counts["typed"], paired), expiration_error_rate=rate(counts["expiry_errors"], paired),
+                  needs_review_rate=rate(counts["review"], n), excess_split_rate=rate(counts["excess"], sum(reasons.values())),
+                  sensitive_to_ai=counts["sensitive_to_ai"], model_calls=counts["model_calls"], by_reason=reasons)
+    if details:
+        result["details"] = report
+    return result
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="在服务器本地只读重放已标注的邮件试跑，输出汇总。")
-    parser.add_argument("--user", help="只评测该应用账号 ID")
+    parser = argparse.ArgumentParser(description="按 mail-label/0.1 数据集评测邮箱识别。")
+    parser.add_argument("--dataset", required=True, type=Path)
+    parser.add_argument("--details", action="store_true", help="仅合成数据可输出逐封配对结果")
     args = parser.parse_args(argv)
-    old_level = logging.root.manager.disable
+    level = logging.root.manager.disable
     try:
+        dataset = json.loads(args.dataset.read_text(encoding="utf-8"))
+        if args.details and dataset.get("source") == "real":
+            print(json.dumps({"error": "真实数据集禁止 --details"}, ensure_ascii=False))
+            return 2
         logging.disable(logging.CRITICAL)
-        with closing(sqlite3.connect(database_path().resolve().as_uri() + "?mode=ro", uri=True)) as db:
-            db.row_factory = sqlite3.Row
-            db.execute("PRAGMA query_only=ON")
-            with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
-                result = evaluate(db, args.user)
+        with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
+            result = evaluate(dataset, args.details)
     except Exception:
-        print(json.dumps({"error": "无法读取评测数据或执行评测"}, ensure_ascii=False))
+        print(json.dumps({"error": "无法读取数据集或执行评测"}, ensure_ascii=False))
         return 1
     finally:
-        logging.disable(old_level)
+        logging.disable(level)
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return int(result["by_reason"]["failed"] > 0)
+    return int(bool(result["by_reason"]["failed"]))
 
 
 if __name__ == "__main__":

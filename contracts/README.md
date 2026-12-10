@@ -28,7 +28,9 @@ contracts/
 ├── schemas/task-writes-v0.1.schema.json # 单条操作身份与恢复请求 Schema
 ├── examples/task-writes-v01.json    # 生产方与消费方共用的保存和回执样例
 ├── docs/text-import-jobs-v0.1.md      # 文本后台作业、幂等、停止与刷新恢复约定
-├── mail_import.py                   # 邮箱类别、默认设置与声明版本
+├── mail_import.py                   # 邮箱类型、默认开关与声明版本
+├── docs/mail-import-v0.2.md          # 按人设置的邮箱画像、按项类型与试跑重跑接口
+├── docs/mail-label-v0.1.md           # 独立邮箱评测数据集格式
 ├── docs/mail-import-v0.1.md          # 邮箱绑定、试跑、自动入库与忽略名单接口（需求见 docs/mail-import/）
 ├── schemas/text-import-jobs-v0.1.schema.json # 文本后台作业状态信封 Schema
 ├── examples/text-import-jobs-v01.json # 前后端共用的排队、识别及全部终态样例

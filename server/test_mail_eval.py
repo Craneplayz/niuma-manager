@@ -1,142 +1,119 @@
 import io
 import json
-import os
-import time
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
 from unittest.mock import patch
 
-import app
 import mail_eval
-import mail_trial
-from test_mail_import import MailCase, model_result
+import mail_profile
+from test_mail_import import model_result
 
 
-class EvaluationTests(MailCase):
-    def decide(self, aid, user, selected, missed=()):
-        mail_trial.run(self.path, aid, app.ApiError)
-        path = f"/mail/accounts/{aid}/trial"
-        result = self.api(path, user=user)[1]
-        items = [i["item_id"] for i in result["items"] if i["title"] in selected]
-        mails = [m["mail_id"] for m in result["unextracted"] if m["subject"] in missed]
-        self.assertEqual((len(items),len(mails)), (len(selected),len(missed)), result)
-        self.assertEqual(self.api(path+"/decision", dict(add_item_ids=items, missed_mail_ids=mails), user=user)[0], 200)
+def item(title, kind="admin", valid=None, expired=False):
+    return dict(title=title, type=kind, due=None, valid_until=valid, expired=expired)
 
-    def cli(self, *args, status=0):
-        output = io.StringIO()
-        with patch.dict(os.environ, NIUMA_DB=str(self.path)), redirect_stdout(output):
-            self.assertEqual(mail_eval.main(list(args)), status)
-        return json.loads(output.getvalue()), output.getvalue()
 
-    def test_R44_A1_A2_A3_A4_readonly_replay_current_rules_feedback_owner_and_no_content(self):
-        now = time.time()
-        for n, text, subject, sender in (
-                (99, "研究报告。私有取证正文", "报告", "主讲 <A@dept.edu.cn>"),
-                (98, "课程作业", "练习", "B@dept.edu.cn"),
-                (97, "被过滤的作业", "漏项", "C@github.com"),
-                (96, "过期任务", "旧通知", "D@dept.edu.cn"),
-                (95, "秘密 887734", "OTP", "hidden@dept.edu.cn"),
-                (94, "code: 123456", "普通主题", "hidden2@dept.edu.cn")):
-            self.box.put(n, now, text, subject=subject, sender=sender)
-        aid = self.bind()
-        self.decide(aid, "a", ["研究报告"], ["漏项"])
-        self.box.messages.clear()
-        self.box.put(99, now, "属于第二个账号")
-        other = self.bind("b")
-        self.decide(other, "b", ["属于第二个账号"])
-        def noisy(req, error, **kw):
-            print("模拟供应商意外输出原文", req["records"][0]["text"])
-            return model_result(req, error, **kw)
-        self.model.side_effect = noisy
-        with app.connection() as db:
-            before = list(db.iterdump())
-        self.model.reset_mock()
-        report, output = self.cli("--user", "a")
-        with app.connection() as db:
-            self.assertEqual(list(db.iterdump()), before)
-        self.assertEqual((report["labelled_trials"], report["mails"]), (1,6))
-        self.assertEqual((report["positive_mails"], report["missed_mails"], report["missed_rate"]), (2,1,.5))
-        self.assertEqual((report["proposed_items"], report["unselected_items"], report["false_add_rate"]), (2,1,.5))
-        self.assertEqual((report["sensitive_to_ai"], report["by_reason"]["sensitive"]), (0,2))
-        self.assertEqual((report["by_reason"]["category_ignored"], report["by_reason"]["expired"]), (1,1))
-        self.assertEqual((report["model_calls"], report["simulated_creates"], report["duplicate_rate"]), (3,2,0))
-        self.assertEqual(report["feedback"], {"added":1,"kept":0,"deleted":0,"edited":0})
-        self.assertIn("按正例邮件计", report["A1_definition"])
-        self.assertIn("Dice ≥ 0.6", report["A1_definition"])
-        self.assertIn("都无截止日期", report["A1_definition"])
-        self.assertEqual(self.model.call_count, 3)
-        calls = str(self.model.call_args_list)
-        for hidden in ("123456", "887734", "属于第二个账号"):
-            self.assertNotIn(hidden, calls)
-        for hidden in ("私有取证正文", "研究报告", "模拟供应商", "主讲", "dept.edu.cn", "123456", "887734", aid):
-            self.assertNotIn(hidden, output)
-        self.assertEqual(self.cli()[0]["labelled_trials"], 2)
-        empty = self.cli("--user", "nonexistent")[0]
-        self.assertEqual((empty["mails"], empty["model_calls"], empty["missed_rate"], empty["duplicate_rate"]), (0,0,None,None))
-        self.assertEqual(self.api(f"/mail/accounts/{aid}/categories", {"categories":{"code_platform":"recognize"}}, "PUT")[0], 200)
-        changed = self.cli("--user", "a")[0]
-        self.assertEqual((changed["missed_rate"], changed["model_calls"]), (0,4))
+def sample(n, expected, reason="has_items"):
+    return dict(id=str(n), sender_name="私有显示名", sender_address="reader@testing.invalid", subject="样本文书",
+                received_at="2027-03-01T14:00:00+08:00", body="请查看个人事项。",
+                headers=dict(auto_submitted=None, precedence=None, list_unsubscribe=False, to_count=1),
+                expected=dict(reason=reason, items=expected))
 
-    def test_R29_R44_A1_matches_each_selected_item_by_title_and_date_without_thread_shortcut(self):
-        due = {"date":"2032-12-11","precision":"date"}
-        labels = [dict(title="ＡＢＣＤ",due=due), dict(title="abcde",due=due)]
-        self.assertEqual(mail_eval.matched_count(labels, [dict(title="a B，C D",due=due)]), 1)
-        self.assertEqual(mail_eval.matched_count(labels, [dict(title="a B，C D",due=due), dict(title="abcde",due=due)]), 2)
-        self.assertEqual(mail_eval.matched_count(labels, [dict(title="abcd",due=None)]), 0)
-        now = time.time()
-        self.box.put(99, now, "abcdefghij")
-        self.box.put(98, now, "同线程不同标题", **{"References":"<m99@example.test>"})
-        aid = self.bind()
-        self.decide(aid, "a", ["abcdefghij"])
-        def inconsistent(req, error, **kw):
-            result = model_result(req, error, **kw)
-            card = result["tasks"][0]
-            if card["title"] == "abcdefghij":
-                card["deadline"].update(value="2032-12-11", precision="date", kind="deadline", status="explicit", raw=card["title"])
-                card["evidence"][0]["supports"].append("deadline")
-            else:
-                card["title"] = "abcdefghij"
-            return result
-        self.model.side_effect = inconsistent
-        report = self.cli("--user", "a")[0]
-        self.assertEqual((report["positive_mails"], report["missed_mails"]), (1,1))
 
-    def test_R29_R44_A4_skipped_reminders_and_actual_duplicate_creates_are_separate(self):
-        now = time.time()
-        self.box.put(99, now, "abcdefghij")
-        self.box.put(98, now, "另一封非同线程")
-        self.box.put(97, now, "原线程提醒", **{"References":"<m99@example.test>"})
-        self.box.put(96, now, "第二次提醒", **{"References":"<m97@example.test>"})
-        aid = self.bind()
-        self.decide(aid, "a", ["abcdefghij"])
-        def variants(req, error, **kw):
-            result = model_result(req, error, **kw)
-            card = result["tasks"][0]
-            title = {"abcdefghij":"abcdefg", "另一封非同线程":"defghij"}.get(card["title"])
-            if title:
-                card["title"] = title
-            return result
-        self.model.side_effect = variants
-        report = self.cli("--user","a")[0]
-        self.assertEqual((report["duplicates_skipped"], report["simulated_creates"], report["duplicate_creates"]), (2,2,1))
-        self.assertEqual((report["missed_rate"], report["duplicate_rate"]), (0,.5))
-        self.assertEqual(len(self.tasks()), 1)
+def dataset(mails, source="synthetic"):
+    return dict(format="mail-label/0.1", name="scoring", source=source,
+                reference_time="2027-03-02T12:00:00+08:00", profile=mail_profile.empty(), mails=mails)
 
-    def test_R44_model_failure_returns_aggregate_and_nonzero_without_exposing_exception(self):
-        self.box.put(99, time.time(), "要评测的合成事项")
-        aid = self.bind()
-        self.decide(aid, "a", ["要评测的合成事项"])
-        self.model.side_effect = RuntimeError("private upstream message")
-        report, output = self.cli("--user","a",status=1)
-        self.assertEqual((report["by_reason"]["failed"], report["missed_rate"]), (1,1))
-        self.assertNotIn("private upstream message", output)
 
-    def test_R44_skipped_trials_are_not_labels(self):
-        now = time.time()
-        self.box.put(99, now, "课程作业", subject="练习", sender="B@dept.edu.cn")
-        aid = self.bind()
-        mail_trial.run(self.path, aid, app.ApiError)
-        path = f"/mail/accounts/{aid}/trial/decision"
-        self.assertEqual(self.api(path, dict(add_item_ids=[], missed_mail_ids=[], skipped=True))[0], 200)
-        report, _ = self.cli("--user", "a")
-        self.assertEqual((report["labelled_trials"], report["skipped_trials"], report["mails"]), (0, 1, 0))
-        self.assertIsNone(report["false_add_rate"])
+class DatasetTests(unittest.TestCase):
+    def test_R81_one_pair_and_greedy_threshold_with_both_indexes_used_once(self):
+        left = [item("无关")]
+        self.assertEqual(mail_eval.pairs(left, [item("different")]), [(0, 0)])
+        left = [item("ＡＢＣＤ"), item("abcde"), item("未配对")]
+        right = [item("abcd e"), item("AＢ，C"), item("another")]
+        self.assertEqual(mail_eval.pairs(left, right), [(1, 0), (0, 1)])
+        self.assertEqual(mail_eval.pairs([item("abc"), item("zz")], [item("abde")]), [(0, 0)])  # Dice = 0.4
+        self.assertEqual(mail_eval.pairs([item("abc"), item("zz")], [item("abdef")]), [])
+
+    def test_R64_R82_per_mail_and_per_item_denominators_and_null_expiry_with_source_time(self):
+        stamp = "2027-03-08T15:59:00Z"
+        mails = [sample(1, [item("abcd"), item("fghi")]), sample(2, [item("jklm", valid=stamp)]),
+                 sample(3, [], "no_items"), sample(4, [], "no_items")]
+        outputs = [[item("abcd")], [item("jklm", "personal")], [item("多一个")], []]
+        def predict(mail, profile, now, admitted):
+            found = outputs[int(mail["id"])-1]
+            return ("has_items" if found else "no_items"), [dict(i, needs_review=i["title"]=="abcd") for i in found]
+        with patch.object(mail_eval, "predict", side_effect=predict):
+            summary = mail_eval.evaluate(dataset(mails))
+        self.assertEqual([summary[key] for key in ("missed_rate", "false_add_rate", "type_accuracy",
+                          "expiration_error_rate", "needs_review_rate", "excess_split_rate")],
+                         [1/2, 1/3, 1/2, 1/2, 1/3, 1/4])
+        self.assertNotIn("details", summary)
+        empty = mail_eval.evaluate(dataset([]))
+        for key in ("missed_rate","false_add_rate","type_accuracy","expiration_error_rate","needs_review_rate","excess_split_rate"):
+            self.assertIsNone(empty[key])
+        self.assertEqual(empty["sensitive_to_ai"], 0)
+
+    def test_R70_R80_R82_R83_real_filters_synthetic_inputs_reference_time_and_no_storage(self):
+        import sqlite3
+        import mail_connection
+        mails = [sample(i, []) for i in range(5)]
+        mails[0]["body"] = "过期练习"
+        mails[0]["expected"] = dict(reason="has_items", items=[item("任意标题", "course_work", "2020-01-02T15:59:00Z", False)])
+        mails[1].update(subject="一次性密码", expected=dict(reason="sensitive", items=[]))
+        mails[2].update(body="校验码是 305718", expected=dict(reason="sensitive", items=[]))
+        mails[3]["headers"]["auto_submitted"] = "auto-replied"
+        mails[4]["labelled"] = False
+        del mails[4]["expected"]
+        data = dataset(mails)
+        data["reference_time"] = "2020-01-03T23:59:00+08:00"  # Exactly at the deadline grace boundary.
+        data["profile"]["notes"] = "偏好只用来提供识别规则"
+        data["profile"]["types"] = {"survey": True}
+        with patch.object(sqlite3, "connect", side_effect=AssertionError), patch.object(mail_connection, "session", side_effect=AssertionError), \
+             patch.object(mail_eval.recognition, "recognize", side_effect=model_result) as model:
+            result = mail_eval.evaluate(data, details=True)
+        record = model.call_args.args[0]["records"][0]
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual(record["mail_profile"]["notes"], data["profile"]["notes"])
+        self.assertTrue(record["mail_profile"]["types"]["talk"])
+        self.assertTrue(record["mail_profile"]["types"]["survey"])
+        self.assertEqual((result["mails"],result["model_calls"],result["sensitive_to_ai"],result["expiration_error_rate"]), (4,1,0,0))
+        self.assertEqual(result["by_reason"]["sensitive"], 2)
+        self.assertEqual(result["details"][0]["pairs"], [(0,0)])
+        self.assertFalse(result["details"][0]["predicted"][0]["expired"])
+
+    def test_R83_no_content_on_error_and_real_details_refused_before_model(self):
+        data = dataset([sample(1, [])], source="real")
+        def cli(*flags):
+            stream = io.StringIO()
+            with redirect_stdout(stream), redirect_stderr(stream):
+                status = mail_eval.main(["--dataset", str(path), *flags])
+            return status, stream.getvalue()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "set.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            with patch.object(mail_eval.recognition, "recognize", side_effect=RuntimeError("私密异常内容")) as model:
+                status, out = cli("--details")
+                self.assertGreater(status, 0)
+                model.assert_not_called()
+                status, out = cli()
+                self.assertEqual((status, json.loads(out)["by_reason"]["failed"]), (1, 1))
+                for secret in ("私密异常内容", data["mails"][0]["body"], data["mails"][0]["subject"], "testing.invalid"):
+                    self.assertNotIn(secret, out)
+            with patch.object(mail_eval, "predict") as model:
+                with self.assertRaises(ValueError):
+                    mail_eval.evaluate(data, details=True)
+                model.assert_not_called()
+
+    def test_R80_R84_development_set_is_synthetic_complete_and_uses_all_configurable_types(self):
+        from contracts.mail_import import TYPES
+        data = json.loads((Path(__file__).parent / "mail_eval_data/dev-v1.json").read_text())
+        self.assertEqual((data["source"], data["format"]), ("synthetic", "mail-label/0.1"))
+        self.assertGreaterEqual(len(set(m["id"] for m in data["mails"])), 40)
+        items = [i for m in data["mails"] for i in m["expected"]["items"]]
+        self.assertTrue(all(i["type"] in TYPES and i["type"] != "blocked" for i in items))
+        self.assertEqual(set(data["profile"]["types"]), set(mail_profile.empty()["types"]))
+        self.assertTrue(any(len(m["expected"]["items"]) > 1 for m in data["mails"]))
+        self.assertTrue(any(i["expired"] and not i["due"] for i in items))

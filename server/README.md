@@ -37,16 +37,20 @@ server/
 ├── mail_connection.py        共享四个 IMAP 连接名额并限制凭据校验耗时。
 ├── mail_mime.py              从 MIME 结构选择正文段并统计附件。
 ├── mail_filters.py           邮件头规则、本地敏感检查和模型输入清洗。
+├── mail_profile.py           应用账号画像、偏好生效时间和旧设置迁移。
+├── test_mail_profile.py      偏好接口、迁移及延迟收信回归。
+├── test_mail_rules.py        邮件判断原则、时间、证据和按项分类回归。
 ├── mail_store.py             邮箱归属、处理水位、统计和接口对象。
 ├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
 ├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
 ├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
-├── mail_trial.py             首次试跑、标注、确认入库和后台补识别。
+├── mail_trial.py             首次试跑、基于原文的重跑、决定和确认入库。
 ├── mail_feedback.py          工作区反馈与精确发件地址的忽略名单。
 ├── mail_admin.py             管理员汇总及当前账号的测试环境排查列表。
-├── mail_eval.py              只读重放试跑标注并输出评测数字。
+├── mail_eval.py              按 mail-label 数据集运行识别并统计配对指标。
+├── mail_eval_data/dev-v1.json 自编合成开发集，覆盖类型、主要事项和时间边界。
 ├── test_mail_feedback.py     反馈、忽略、推送、运维接口及账号隔离回归。
-├── test_mail_eval.py         评测分母、去重、隐私及只读重放回归。
+├── test_mail_eval.py         评测分母、逐项配对、隐私及数据集重放回归。
 ├── test_mail_trial.py        试跑边界、敏感数据清除和决定幂等回归。
 ├── test_mail_import.py       邮箱契约、隔离、增量检查、识别与事务入库测试。
 ├── mail_probe.py             在测试服务器终端验证真实邮箱的 IMAP 连通性。
@@ -170,7 +174,7 @@ server/
 
 ## 邮箱导入连通验证
 
-在服务器使用该环境的数据库与七牛模型配置运行 `python server/mail_eval.py [--user 应用账号ID]`。输出中的比率为 0–1，分母为零时是 `null`；`by_reason.failed` 大于零时退出码为 1。反馈仅输出四类事件的数量。
+在仓库根目录使用七牛配置运行 `python server/mail_eval.py --dataset server/mail_eval_data/dev-v1.json`。评测使用数据集的画像和参考时间，只输出汇总，零分母为 `null`。合成集可加 `--details` 查看配对；真实集使用 `source: "real"`，脚本拒绝输出详情。`by_reason.failed` 大于零时退出码为 1。
 
 在测试服务器仓库根目录运行 `python server/mail_probe.py <邮箱地址>`，按隐藏提示输入客户端授权密码。探针只需 Python 3.10+ 和项目已有的 `idna` 依赖，只输出登录、ID、EXAMINE 和读取最近五封邮件头的状态与耗时。服务端未声明 ID 时跳过该步，空收件箱会跳过读取并以非零状态退出。在 `server/` 下运行 `python -m unittest -v test_mail_probe` 可执行合成回归。
 

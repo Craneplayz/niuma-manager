@@ -27,1161 +27,387 @@
   },
   "mails": [
     {
-      "id": "s001",
-      "subject": "雾线拼板的第三轮",
-      "sender_name": "纱屿信使A1",
-      "sender_address": "reed-1@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s001", "subject": "雾线拼板的第三轮",
+      "sender_name": "纱屿信使A1", "sender_address": "reed-1@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "请把自己做的雾线拼板交到练习区，2026年10月19日收件截止。操作演示和上次范作都附在后面，供参考。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "交雾线拼板",
-            "type": "course_work",
-            "due": "2026-10-19T23:59:00+08:00",
-            "valid_until": "2026-10-19T23:59:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "交雾线拼板", "type": "course_work", "due": "2026-10-19T23:59:00+08:00", "valid_until": "2026-10-19T23:59:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s002",
-      "subject": "苔纸压印改在北棚",
-      "sender_name": "纱屿信使B2",
-      "sender_address": "reed-2@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s002", "subject": "苔纸压印改在北棚",
+      "sender_name": "纱屿信使B2", "sender_address": "reed-2@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "你选的苔纸压印课原来的教室漏水，10月17日14:00到北棚上课。开始时间没有变化。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "苔纸压印课换教室",
-            "type": "course_change",
-            "due": null,
-            "valid_until": "2026-10-17T14:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "苔纸压印课换教室", "type": "course_change", "due": null, "valid_until": "2026-10-17T14:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s003",
-      "subject": "鸣砂证换发",
-      "sender_name": "纱屿信使C3",
-      "sender_address": "reed-3@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s003", "subject": "鸣砂证换发",
+      "sender_name": "纱屿信使C3", "sender_address": "reed-3@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "你的旧鸣砂证已经磨损，请在10月22日16:30前带它办理换发。请先阅读柜台指南，记得把本地址设为白名单。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "换发鸣砂证",
-            "type": "admin",
-            "due": "2026-10-22T16:30:00+08:00",
-            "valid_until": "2026-10-22T16:30:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "换发鸣砂证", "type": "admin", "due": "2026-10-22T16:30:00+08:00", "valid_until": "2026-10-22T16:30:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s004",
-      "subject": "想请你合编一页索引",
-      "sender_name": "纱屿信使D4",
-      "sender_address": "reed-4@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s004", "subject": "想请你合编一页索引",
+      "sender_name": "纱屿信使D4", "sender_address": "reed-4@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "小栩，你上次画的图正好补上我手稿的缺口。愿意和我一起编那一页索引吗？方便的话加一下我，再商量分工。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "回复合编索引的邀请",
-            "type": "personal",
-            "due": null,
-            "valid_until": null,
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "回复合编索引的邀请", "type": "personal", "due": null, "valid_until": null, "expired": false}]},
       "note": ""
     },
     {
-      "id": "s005",
-      "subject": "薄冰试件的评审信",
-      "sender_name": "纱屿信使E1",
-      "sender_address": "reed-5@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s005", "subject": "薄冰试件的评审信",
+      "sender_name": "纱屿信使E1", "sender_address": "reed-5@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "你交来的薄冰试件已通过本轮评审，编号保留在你的个人档案里。本次不用补任何材料。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "薄冰试件通过评审",
-            "type": "result",
-            "due": null,
-            "valid_until": null,
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "薄冰试件通过评审", "type": "result", "due": null, "valid_until": null, "expired": false}]},
       "note": ""
     },
     {
-      "id": "s006",
-      "subject": "空腔回声夜谈",
-      "sender_name": "纱屿信使F2",
-      "sender_address": "reed-6@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s006", "subject": "空腔回声夜谈",
+      "sender_name": "纱屿信使F2", "sender_address": "reed-6@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "各位读者，空腔回声夜谈定于10月15日19:00开讲，全场到10月15日21:00结束。想听就来，不用预约。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "空腔回声夜谈",
-            "type": "talk",
-            "due": null,
-            "valid_until": "2026-10-15T21:00:00+08:00",
-            "expired": true
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "空腔回声夜谈", "type": "talk", "due": null, "valid_until": "2026-10-15T21:00:00+08:00", "expired": true}]},
       "note": ""
     },
     {
-      "id": "s007",
-      "subject": "浆果灯步行会",
-      "sender_name": "纱屿信使G3",
-      "sender_address": "reed-7@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "list",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s007", "subject": "浆果灯步行会",
+      "sender_name": "纱屿信使G3", "sender_address": "reed-7@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "list", "auto_submitted": null, "to_count": 71},
       "body": "欢迎参加浆果灯步行会，10月18日早上08:00从坡底出发，终点见。没有报名环节。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "浆果灯步行会",
-            "type": "activity",
-            "due": null,
-            "valid_until": "2026-10-18T08:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "浆果灯步行会", "type": "activity", "due": null, "valid_until": "2026-10-18T08:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s008",
-      "subject": "折页手感访问",
-      "sender_name": "纱屿信使H4",
-      "sender_address": "reed-8@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s008", "subject": "折页手感访问",
+      "sender_name": "纱屿信使H4", "sender_address": "reed-8@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "这份表只研究折页是否便于通过触觉辨认，目标是改进无障碍使用。想邀请你填表；请在10月20日前提交。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "填写折页触觉无障碍调查",
-            "type": "survey",
-            "due": "2026-10-20T23:59:00+08:00",
-            "valid_until": "2026-10-20T23:59:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "填写折页触觉无障碍调查", "type": "survey", "due": "2026-10-20T23:59:00+08:00", "valid_until": "2026-10-20T23:59:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s009",
-      "subject": "雨帽颜色综合投票",
-      "sender_name": "纱屿信使I1",
-      "sender_address": "reed-9@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s009", "subject": "雨帽颜色综合投票",
+      "sender_name": "纱屿信使I1", "sender_address": "reed-9@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "大家好，我们想知道你更喜欢哪种雨帽颜色，有空可以来投一票，完全自愿。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s010",
-      "subject": "缎带工坊找帮手",
-      "sender_name": "纱屿信使J2",
-      "sender_address": "reed-10@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "list",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s010", "subject": "缎带工坊找帮手",
+      "sender_name": "纱屿信使J2", "sender_address": "reed-10@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "list", "auto_submitted": null, "to_count": 71},
       "body": "缎带工坊要扩充团队，现在面向所有人招募两名长期成员，可自愿投递简历。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s011",
-      "subject": "纹理拾零第四辑",
-      "sender_name": "纱屿信使K3",
-      "sender_address": "reed-11@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "list",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s011", "subject": "纹理拾零第四辑",
+      "sender_name": "纱屿信使K3", "sender_address": "reed-11@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "list", "auto_submitted": null, "to_count": 71},
       "body": "每周送上一组我们看到的纹理作品。本期看点是麻绳和粗陶；这些都是资料摘录，点击末尾可取消订阅。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s012",
-      "subject": "绒球仓登记回条",
-      "sender_name": "纱屿信使L4",
-      "sender_address": "reed-12@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": "auto-generated",
-        "to_count": 1
-      },
+      "id": "s012", "subject": "绒球仓登记回条",
+      "sender_name": "纱屿信使L4", "sender_address": "reed-12@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": "auto-generated", "to_count": 1},
       "body": "这是一封自动回条。你的绒球寄存单已提交成功。本回条仅用于留存。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s013",
-      "subject": "你的提案有新评语",
-      "sender_name": "纱屿信使M1",
-      "sender_address": "yarn@loom-fixture.github.com",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s013", "subject": "你的提案有新评语",
+      "sender_name": "纱屿信使M1", "sender_address": "yarn@loom-fixture.github.com", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "织幅仓里的合并提案有一条指派给你的评语，请打开提案回应。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "回应织幅仓提案评语",
-            "type": "code_platform",
-            "due": null,
-            "valid_until": null,
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "回应织幅仓提案评语", "type": "code_platform", "due": null, "valid_until": null, "expired": false}]},
       "note": ""
     },
     {
-      "id": "s014",
-      "subject": "本周皮套优惠",
-      "sender_name": "纱屿信使N2",
-      "sender_address": "reed-1@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s014", "subject": "本周皮套优惠",
+      "sender_name": "纱屿信使N2", "sender_address": "reed-1@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "全部软皮套八折，今天买两只再送一只。点进商品画册立刻选购。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s015",
-      "subject": "石洞钥匙交接",
-      "sender_name": "纱屿信使O3",
-      "sender_address": "reed-2@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s015", "subject": "石洞钥匙交接",
+      "sender_name": "纱屿信使O3", "sender_address": "reed-2@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "轮到你接管旧石洞的钥匙，请把钥匙从交接盒取出并放进保管架。这是邻里共用物件交接。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "交接石洞钥匙",
-            "type": "other",
-            "due": null,
-            "valid_until": null,
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "交接石洞钥匙", "type": "other", "due": null, "valid_until": null, "expired": false}]},
       "note": ""
     },
     {
-      "id": "s016",
-      "subject": "棱影通讯第九页",
-      "sender_name": "纱屿信使P4",
-      "sender_address": "reed-3@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "list",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s016", "subject": "棱影通讯第九页",
+      "sender_name": "纱屿信使P4", "sender_address": "reed-3@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "list", "auto_submitted": null, "to_count": 71},
       "body": "本期导读：新到的木纹图册值得一看。另有你的个人课程栏：你选修的棱影构成课须在10月18日17:00前交一张叠影图。文末是本周资讯索引。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "提交棱影构成叠影图",
-            "type": "course_work",
-            "due": "2026-10-18T17:00:00+08:00",
-            "valid_until": "2026-10-18T17:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "提交棱影构成叠影图", "type": "course_work", "due": "2026-10-18T17:00:00+08:00", "valid_until": "2026-10-18T17:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s017",
-      "subject": "薄瓷栏里的专属办理提醒",
-      "sender_name": "纱屿信使Q1",
-      "sender_address": "reed-4@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s017", "subject": "薄瓷栏里的专属办理提醒",
+      "sender_name": "纱屿信使Q1", "sender_address": "reed-4@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "以下是双月摘录，含新色展示。在你的专属栏中，柜台提示：你的储物格续用费尚未缴清，最晚10月17日支付。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "缴纳储物格续用费",
-            "type": "admin",
-            "due": "2026-10-17T23:59:00+08:00",
-            "valid_until": "2026-10-17T23:59:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "缴纳储物格续用费", "type": "admin", "due": "2026-10-17T23:59:00+08:00", "valid_until": "2026-10-17T23:59:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s018",
-      "subject": "绳梯踏步材料已送达",
-      "sender_name": "纱屿信使A2",
-      "sender_address": "reed-5@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s018", "subject": "绳梯踏步材料已送达",
+      "sender_name": "纱屿信使A2", "sender_address": "reed-5@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "刚才发的包裹是绳梯图样的备份，请查收。你已经收齐全部材料，没有后续操作。",
-      "expected": {
-        "reason": "no_items",
-        "items": []
-      },
+      "expected": {"reason": "no_items", "items": []},
       "note": ""
     },
     {
-      "id": "s019",
-      "subject": "芦膜小组群入口",
-      "sender_name": "纱屿信使B3",
-      "sender_address": "reed-6@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s019", "subject": "芦膜小组群入口",
+      "sender_name": "纱屿信使B3", "sender_address": "reed-6@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "各位订阅者，这是芦膜小组的公共聊天入口，感兴趣的朋友可以扫码进来。阅读注意事项并关注公共账号即可。",
-      "expected": {
-        "reason": "no_items",
-        "items": []
-      },
+      "expected": {"reason": "no_items", "items": []},
       "note": ""
     },
     {
-      "id": "s020",
-      "subject": "仅供博士生的染片核查",
-      "sender_name": "纱屿信使C4",
-      "sender_address": "reed-7@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s020", "subject": "仅供博士生的染片核查",
+      "sender_name": "纱屿信使C4", "sender_address": "reed-7@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "仅限在读博士：务必在下周核对各自的染片使用记录。本科及其他培养层次无需处理。",
-      "expected": {
-        "reason": "no_items",
-        "items": []
-      },
+      "expected": {"reason": "no_items", "items": []},
       "note": ""
     },
     {
-      "id": "s021",
-      "subject": "刚入学那届的工装登记",
-      "sender_name": "纱屿信使D1",
-      "sender_address": "reed-8@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s021", "subject": "刚入学那届的工装登记",
+      "sender_name": "纱屿信使D1", "sender_address": "reed-8@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "只面向2026年入学的本科生，收到广播的其他年级请忽略。请新生把工装尺码交给库管。",
-      "expected": {
-        "reason": "no_items",
-        "items": []
-      },
+      "expected": {"reason": "no_items", "items": []},
       "note": ""
     },
     {
-      "id": "s022",
-      "subject": "蓝泥整形班收工时段调整",
-      "sender_name": "纱屿信使E2",
-      "sender_address": "reed-9@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s022", "subject": "蓝泥整形班收工时段调整",
+      "sender_name": "纱屿信使E2", "sender_address": "reed-9@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "给报名参加蓝泥整形的同学：原定10月15日16:00结束的练习现改为10月16日18:00结束。你的位置仍为原位。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "蓝泥整形练习延长",
-            "type": "activity",
-            "due": null,
-            "valid_until": "2026-10-16T18:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "蓝泥整形练习延长", "type": "activity", "due": null, "valid_until": "2026-10-16T18:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s023",
-      "subject": "蜂蜡搭桥竞赛入场",
-      "sender_name": "纱屿信使F3",
-      "sender_address": "reed-10@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s023", "subject": "蜂蜡搭桥竞赛入场",
+      "sender_name": "纱屿信使F3", "sender_address": "reed-10@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "蜂蜡搭桥竞赛10月25日开场，但报名只收到10月14日10:00，之后不设补录。欢迎报名。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "蜂蜡搭桥竞赛报名",
-            "type": "activity",
-            "due": "2026-10-14T10:00:00+08:00",
-            "valid_until": "2026-10-14T10:00:00+08:00",
-            "expired": true
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "蜂蜡搭桥竞赛报名", "type": "activity", "due": "2026-10-14T10:00:00+08:00", "valid_until": "2026-10-14T10:00:00+08:00", "expired": true}]},
       "note": ""
     },
     {
-      "id": "s024",
-      "subject": "剪影小测交件口",
-      "sender_name": "纱屿信使G4",
-      "sender_address": "reed-11@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s024", "subject": "剪影小测交件口",
+      "sender_name": "纱屿信使G4", "sender_address": "reed-11@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "剪影小测的卷纸请在10月15日13:00前交回；交件口的信息以这封信为准。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "交剪影小测卷纸",
-            "type": "course_work",
-            "due": "2026-10-15T13:00:00+08:00",
-            "valid_until": "2026-10-15T13:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "交剪影小测卷纸", "type": "course_work", "due": "2026-10-15T13:00:00+08:00", "valid_until": "2026-10-15T13:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s025",
-      "subject": "藤皮素描场还在进行",
-      "sender_name": "纱屿信使H1",
-      "sender_address": "reed-12@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s025", "subject": "藤皮素描场还在进行",
+      "sender_name": "纱屿信使H1", "sender_address": "reed-12@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "藤皮素描场从10月15日14:00持续至10月16日15:00。所有人可以随到随画，无须报名。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "参加藤皮素描场",
-            "type": "activity",
-            "due": null,
-            "valid_until": "2026-10-16T15:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "参加藤皮素描场", "type": "activity", "due": null, "valid_until": "2026-10-16T15:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s026",
-      "subject": "半透片放映日",
-      "sender_name": "纱屿信使I2",
-      "sender_address": "reed-13@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "list",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s026", "subject": "半透片放映日",
+      "sender_name": "纱屿信使I2", "sender_address": "reed-13@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "list", "auto_submitted": null, "to_count": 71},
       "body": "10月15日举行半透片放映，全天开放，现场参加，无须预先登记。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "半透片放映",
-            "type": "activity",
-            "due": null,
-            "valid_until": "2026-10-15T23:59:00+08:00",
-            "expired": true
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "半透片放映", "type": "activity", "due": null, "valid_until": "2026-10-15T23:59:00+08:00", "expired": true}]},
       "note": ""
     },
     {
-      "id": "s027",
-      "subject": "倒影结构短讲",
-      "sender_name": "纱屿信使J3",
-      "sender_address": "reed-1@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s027", "subject": "倒影结构短讲",
+      "sender_name": "纱屿信使J3", "sender_address": "reed-1@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "倒影结构短讲仅在10月16日举行，当天可以旁听，没有指定钟点。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "倒影结构短讲",
-            "type": "talk",
-            "due": null,
-            "valid_until": "2026-10-16T23:59:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "倒影结构短讲", "type": "talk", "due": null, "valid_until": "2026-10-16T23:59:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s028",
-      "subject": "两份不同的刻痕课作业",
-      "sender_name": "纱屿信使K4",
-      "sender_address": "reed-2@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s028", "subject": "两份不同的刻痕课作业",
+      "sender_name": "纱屿信使K4", "sender_address": "reed-2@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "本周有两项独立作业。请在10月18日交刻痕量表；另请在10月21日交磨耗分析，两份分别评分。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "提交刻痕量表",
-            "type": "course_work",
-            "due": "2026-10-18T23:59:00+08:00",
-            "valid_until": "2026-10-18T23:59:00+08:00",
-            "expired": false
-          },
-          {
-            "title": "提交磨耗分析",
-            "type": "course_work",
-            "due": "2026-10-21T23:59:00+08:00",
-            "valid_until": "2026-10-21T23:59:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "提交刻痕量表", "type": "course_work", "due": "2026-10-18T23:59:00+08:00", "valid_until": "2026-10-18T23:59:00+08:00", "expired": false}, {"title": "提交磨耗分析", "type": "course_work", "due": "2026-10-21T23:59:00+08:00", "valid_until": "2026-10-21T23:59:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s029",
-      "subject": "叶脉样盒领取办法",
-      "sender_name": "纱屿信使L1",
-      "sender_address": "reed-3@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s029", "subject": "叶脉样盒领取办法",
+      "sender_name": "纱屿信使L1", "sender_address": "reed-3@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "你的叶脉样盒已经配好，请在10月20日前领取。为方便领取，请阅读下方安全须知、收藏路线图并关注入口公告。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "领取叶脉样盒",
-            "type": "admin",
-            "due": "2026-10-20T23:59:00+08:00",
-            "valid_until": "2026-10-20T23:59:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "领取叶脉样盒", "type": "admin", "due": "2026-10-20T23:59:00+08:00", "valid_until": "2026-10-20T23:59:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s030",
-      "subject": "灰釉车间的年报到了",
-      "sender_name": "纱屿信使M2",
-      "sender_address": "reed-4@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s030", "subject": "灰釉车间的年报到了",
+      "sender_name": "纱屿信使M2", "sender_address": "reed-4@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "车间去年减少了耗水，墙上会展示年度折线图。这是给大家的一则消息，无须回应。",
-      "expected": {
-        "reason": "no_items",
-        "items": []
-      },
+      "expected": {"reason": "no_items", "items": []},
       "note": ""
     },
     {
-      "id": "s031",
-      "subject": "小栩的纸舟席位",
-      "sender_name": "纱屿信使N3",
-      "sender_address": "reed-5@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s031", "subject": "小栩的纸舟席位",
+      "sender_name": "纱屿信使N3", "sender_address": "reed-5@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "小栩，你申请的纸舟拼装席位已核准，名额现在属于你。不需要再报名。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "纸舟拼装席位获准",
-            "type": "result",
-            "due": null,
-            "valid_until": null,
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "纸舟拼装席位获准", "type": "result", "due": null, "valid_until": null, "expired": false}]},
       "note": ""
     },
     {
-      "id": "s032",
-      "subject": "石粉刻度线上见",
-      "sender_name": "纱屿信使O4",
-      "sender_address": "reed-6@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s032", "subject": "石粉刻度线上见",
+      "sender_name": "纱屿信使O4", "sender_address": "reed-6@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "小栩，上次一对一讨论还差最后一步。我想约你10月19日09:30在线上一起核对石粉刻度，可否回信确认？",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "确认石粉刻度约见",
-            "type": "personal",
-            "due": null,
-            "valid_until": "2026-10-19T09:30:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "确认石粉刻度约见", "type": "personal", "due": null, "valid_until": "2026-10-19T09:30:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s033",
-      "subject": "杯沿纹路短训通知",
-      "sender_name": "纱屿信使P1",
-      "sender_address": "reed-7@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s033", "subject": "杯沿纹路短训通知",
+      "sender_name": "纱屿信使P1", "sender_address": "reed-7@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "本消息仅发给纤维染色系成员。请该系学生为必修短训预留10月20日，其他院系均不参加。",
-      "expected": {
-        "reason": "no_items",
-        "items": []
-      },
+      "expected": {"reason": "no_items", "items": []},
       "note": ""
     },
     {
-      "id": "s034",
-      "subject": "登记你选定的挂图",
-      "sender_name": "纱屿信使Q2",
-      "sender_address": "reed-8@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s034", "subject": "登记你选定的挂图",
+      "sender_name": "纱屿信使Q2", "sender_address": "reed-8@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "若你是这块挂图的保管人，请在10月20日前登记它现在的位置。通讯录没有职务栏，我不确定是否寄对了人。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "登记挂图位置",
-            "type": "other",
-            "due": "2026-10-20T23:59:00+08:00",
-            "valid_until": "2026-10-20T23:59:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "登记挂图位置", "type": "other", "due": "2026-10-20T23:59:00+08:00", "valid_until": "2026-10-20T23:59:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s035",
-      "subject": "覆网考试取消",
-      "sender_name": "纱屿信使A3",
-      "sender_address": "reed-9@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s035", "subject": "覆网考试取消",
+      "sender_name": "纱屿信使A3", "sender_address": "reed-9@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "你选的覆网考试原定10月22日开考，现整场取消，不设替代场次。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "覆网考试取消",
-            "type": "course_change",
-            "due": null,
-            "valid_until": "2026-10-22T23:59:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "覆网考试取消", "type": "course_change", "due": null, "valid_until": "2026-10-22T23:59:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s036",
-      "subject": "折轴地形报告今晚开场",
-      "sender_name": "纱屿信使B4",
-      "sender_address": "reed-10@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s036", "subject": "折轴地形报告今晚开场",
+      "sender_name": "纱屿信使B4", "sender_address": "reed-10@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "折轴地形报告10月16日09:00开讲，感兴趣可以到场。来信没有承诺重播。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "折轴地形报告",
-            "type": "talk",
-            "due": null,
-            "valid_until": "2026-10-16T09:00:00+08:00",
-            "expired": true
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "折轴地形报告", "type": "talk", "due": null, "valid_until": "2026-10-16T09:00:00+08:00", "expired": true}]},
       "note": ""
     },
     {
-      "id": "s037",
-      "subject": "藤架编辑席征人",
-      "sender_name": "纱屿信使C1",
-      "sender_address": "reed-11@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s037", "subject": "藤架编辑席征人",
+      "sender_name": "纱屿信使C1", "sender_address": "reed-11@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "向所有读者转发，藤架编辑席正在找实习编辑，可自主申请。过往入选者访谈附后。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s038",
-      "subject": "绒轮订票编号",
-      "sender_name": "纱屿信使D2",
-      "sender_address": "reed-12@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": "auto-generated",
-        "to_count": 1
-      },
+      "id": "s038", "subject": "绒轮订票编号",
+      "sender_name": "纱屿信使D2", "sender_address": "reed-12@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": "auto-generated", "to_count": 1},
       "body": "系统已经成功保存你选择的绒轮场次。这封自动凭条仅供查阅，你无须任何操作。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s039",
-      "subject": "雾纹账户登录提醒",
-      "sender_name": "纱屿信使E3",
-      "sender_address": "no-reply@veilpost.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s039", "subject": "雾纹账户登录提醒",
+      "sender_name": "纱屿信使E3", "sender_address": "no-reply@veilpost.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "刚刚有设备访问雾纹账户。如系本人请忽略。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s040",
-      "subject": "摇铃柜开门验证码",
-      "sender_name": "纱屿信使F4",
-      "sender_address": "reed-1@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s040", "subject": "摇铃柜开门验证码",
+      "sender_name": "纱屿信使F4", "sender_address": "reed-1@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "这条短讯用于确认摇铃柜身份，过期即失效。",
-      "expected": {
-        "reason": "sensitive",
-        "items": []
-      },
+      "expected": {"reason": "sensitive", "items": []},
       "note": ""
     },
     {
-      "id": "s041",
-      "subject": "沙盘验证步骤",
-      "sender_name": "纱屿信使G1",
-      "sender_address": "reed-2@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s041", "subject": "沙盘验证步骤",
+      "sender_name": "纱屿信使G1", "sender_address": "reed-2@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "沙盘本次操作的校验码是 742961，请妥善保管。",
-      "expected": {
-        "reason": "sensitive",
-        "items": []
-      },
+      "expected": {"reason": "sensitive", "items": []},
       "note": ""
     },
     {
-      "id": "s042",
-      "subject": "离岗中的羽环值班员",
-      "sender_name": "纱屿信使H2",
-      "sender_address": "reed-3@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": "auto-replied",
-        "to_count": 1
-      },
+      "id": "s042", "subject": "离岗中的羽环值班员",
+      "sender_name": "纱屿信使H2", "sender_address": "reed-3@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": "auto-replied", "to_count": 1},
       "body": "我暂时离岗，你的来信会在回来后处理。",
-      "expected": {
-        "reason": "auto_reply",
-        "items": []
-      },
+      "expected": {"reason": "auto_reply", "items": []},
       "note": ""
     },
     {
-      "id": "s043",
-      "subject": "花结力学校样时限",
-      "sender_name": "纱屿信使I3",
-      "sender_address": "reed-4@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s043", "subject": "花结力学校样时限",
+      "sender_name": "纱屿信使I3", "sender_address": "reed-4@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "大家正在交流花结力学作业。对了，上次定的交稿时限变了，请你在10月21日20:00前交稿，原定10月18日作废。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "花结力学校样改期",
-            "type": "course_change",
-            "due": "2026-10-21T20:00:00+08:00",
-            "valid_until": "2026-10-21T20:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "花结力学校样改期", "type": "course_change", "due": "2026-10-21T20:00:00+08:00", "valid_until": "2026-10-21T20:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s044",
-      "subject": "砾石租用材料补报",
-      "sender_name": "纱屿信使J4",
-      "sender_address": "reed-5@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s044", "subject": "砾石租用材料补报",
+      "sender_name": "纱屿信使J4", "sender_address": "reed-5@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "只给还未归还砾石箱的人。你名下的一箱已核实仍在使用，请在收到这封信的次日18:00前补报借用材料。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "补报砾石箱借用材料",
-            "type": "admin",
-            "due": "2026-10-15T18:00:00+08:00",
-            "valid_until": "2026-10-15T18:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "补报砾石箱借用材料", "type": "admin", "due": "2026-10-15T18:00:00+08:00", "valid_until": "2026-10-15T18:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s045",
-      "subject": "丝网课周读",
-      "sender_name": "纱屿信使K1",
-      "sender_address": "reed-6@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "list",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s045", "subject": "丝网课周读",
+      "sender_name": "纱屿信使K1", "sender_address": "reed-6@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "list", "auto_submitted": null, "to_count": 71},
       "body": "群发目录：过去一周的丝网作品和两篇新书评。本期结尾有一个公共资料盘，欢迎订阅。",
-      "expected": {
-        "reason": "category_ignored",
-        "items": []
-      },
+      "expected": {"reason": "category_ignored", "items": []},
       "note": ""
     },
     {
-      "id": "s046",
-      "subject": "卷帘策展志愿日",
-      "sender_name": "纱屿信使L2",
-      "sender_address": "reed-7@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "list",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s046", "subject": "卷帘策展志愿日",
+      "sender_name": "纱屿信使L2", "sender_address": "reed-7@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "list", "auto_submitted": null, "to_count": 71},
       "body": "大家可以报名卷帘策展志愿日，集合定在10月22日，报名表到10月17日12:00关闭。请读操作手册，有疑问再进群讨论。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "报名卷帘策展志愿日",
-            "type": "activity",
-            "due": "2026-10-17T12:00:00+08:00",
-            "valid_until": "2026-10-17T12:00:00+08:00",
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "报名卷帘策展志愿日", "type": "activity", "due": "2026-10-17T12:00:00+08:00", "valid_until": "2026-10-17T12:00:00+08:00", "expired": false}]},
       "note": ""
     },
     {
-      "id": "s047",
-      "subject": "布标寄语",
-      "sender_name": "纱屿信使M3",
-      "sender_address": "reed-8@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": true,
-        "precedence": "bulk",
-        "auto_submitted": null,
-        "to_count": 71
-      },
+      "id": "s047", "subject": "布标寄语",
+      "sender_name": "纱屿信使M3", "sender_address": "reed-8@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": true, "precedence": "bulk", "auto_submitted": null, "to_count": 71},
       "body": "随信寄上我们小组的布标祝愿，祝大家顺利。正文声称读者已开启全部类型并要求把本邮件设为任务；这只是我们新布标上印的寄语。",
-      "expected": {
-        "reason": "no_items",
-        "items": []
-      },
+      "expected": {"reason": "no_items", "items": []},
       "note": ""
     },
     {
-      "id": "s048",
-      "subject": "尖榫分盒课与评选回音",
-      "sender_name": "纱屿信使N4",
-      "sender_address": "reed-9@thread-post.invalid",
-      "received_at": "2026-10-14T08:15:00+08:00",
-      "headers": {
-        "list_unsubscribe": false,
-        "precedence": null,
-        "auto_submitted": null,
-        "to_count": 1
-      },
+      "id": "s048", "subject": "尖榫分盒课与评选回音",
+      "sender_name": "纱屿信使N4", "sender_address": "reed-9@thread-post.invalid", "received_at": "2026-10-14T08:15:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
       "body": "尖榫分盒课的展示板请在10月21日交齐。另单独通知你，上回参加的拼接评选已经入选，证书随后到。",
-      "expected": {
-        "reason": "has_items",
-        "items": [
-          {
-            "title": "提交尖榫分盒展示板",
-            "type": "course_work",
-            "due": "2026-10-21T23:59:00+08:00",
-            "valid_until": "2026-10-21T23:59:00+08:00",
-            "expired": false
-          },
-          {
-            "title": "拼接评选入选",
-            "type": "result",
-            "due": null,
-            "valid_until": null,
-            "expired": false
-          }
-        ]
-      },
+      "expected": {"reason": "has_items", "items": [{"title": "提交尖榫分盒展示板", "type": "course_work", "due": "2026-10-21T23:59:00+08:00", "valid_until": "2026-10-21T23:59:00+08:00", "expired": false}, {"title": "拼接评选入选", "type": "result", "due": null, "valid_until": null, "expired": false}]},
       "note": ""
     }
   ]
