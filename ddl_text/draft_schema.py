@@ -42,7 +42,7 @@ def draft_schema(record, *, historical=False):
             task["required"].append("repeat_window")
     schema = _object({"tasks": {"type": "array", "items": task}})
     if is_import(record):
-        mail_rules.schema(task, (record.get("upstream_hints") or {}).get("header_type"))
+        mail_rules.schema(task, (record.get("upstream_hints") or {}).get("header_type"), record.get("mail_relative_dates"))
         schema["properties"]["excluded_types"] = {"type": "array", "items": {"enum": list(mail_rules.TYPES)}}
         if not historical:
             schema["required"].append("excluded_types")

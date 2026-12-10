@@ -25,7 +25,7 @@ excluded_types 默认填空数组，只列已排除且没有放进 tasks 的类�
 明确命中补充说明才设 notes_match。对有个人依据的义务、安排变化、个人结果或具体类型存疑时保留并标记。没有具体机会或本人要求的泛泛号召，或附属动作，拿不准时舍弃。review 只表示对象、行动必要性或类型不确定；缺少课程、期限或变更目标本身均填 none。
 即使时间已过也按原文提取。逐项核对正文和主题中属于这次行动的时间，把每个有效时间及其证据写入 times。办理窗口取最后可办理的时间为 deadline；约见、上课、开场等发生时刻用 event_start，持续区间还填 event_end。没有写报名期限的活动也要填活动时间。改期取替换后的安排；发信、背景和被替换的日期不能给行动续期。
 原截止已过但作业仍接受补交，保留这份作业。原文明示补交期限时，只把当前可用的补交期限填为 deadline，把旧期限当背景。只说还能提交而未给新期限时，不推算日期。
-以 published_at 的本地日期推算相对日期，周一为每周第一天。期限恰在某一相对日时，derivation 填 relative，anchor 可选引文中对应的日词，由程序换算；从某天再推若干天的表达按完整含义换算。省略年份用 missing_year。完整日期用 absolute。仅有日期保持 date，value 为 YYYY-MM-DD；时刻为带秒和时区的 ISO 8601。
+以 published_at 的本地日期推算相对日期，周一为每周第一天。mail_relative_dates 是原文中日词的日历。如果行动恰在其中某天，可选对应引文中的日词作 anchor。所有其他相对表达用 published_at 作 anchor，按原文完整含义算出 value 并填入 times。省略年份用 missing_year，完整日期用 absolute。仅有日期保持 date，value 为 YYYY-MM-DD。时刻为带秒和时区的 ISO 8601。
 prerequisites 默认空，仅保留原文逐字写出的必要前提，附属步骤写入描述。没有可用时间时，no_time_reason 必须说明原文未给出该事项的时间，否则填 null。证据和时间必须引用资料中的原话，evidence 至少选一段邮件正文。普通新事项用 create、target 填 null；变更时 target 才引用原安排。
 例如写信人单独请你复核一张海图，只提取复核。纯粹介绍读图方法的材料没有待办或参与机会，返回空。
 title 简短、保留原文的事项名和关键动作。无独立事项返回空 tasks。每个 JSON 字段只写一次，evidence 使用由引用对象组成的一维数组。"""
@@ -46,7 +46,7 @@ def instructions(profile, force_missed=False):
     return "\n".join(rows)
 
 
-def schema(task, header_type):
+def schema(task, header_type, relative_days=None):
     props = task["properties"]
     for key in ("relevance", "review_reasons"):
         del props[key]
@@ -55,7 +55,10 @@ def schema(task, header_type):
                  notes_match={"type": "boolean"}, no_time_reason={"type": ["null", "string"]})
     time_fields = props["times"]["items"]["properties"]
     time_fields["kind"]["enum"] = ["deadline", "event_start", "event_end"]
-    time_fields["normalized"]["properties"]["anchor"]["enum"].extend(RELATIVE_DAYS)
+    # Generation offers only anchors in this mail. Previously generated drafts
+    # without the model calendar can still use any supported, evidence-checked day.
+    time_fields["normalized"]["properties"]["anchor"]["enum"].extend(
+        RELATIVE_DAYS if relative_days is None else relative_days)
     task["required"] = list(props)
 
 
@@ -124,8 +127,26 @@ def classify(draft, record):
 def local_receipt(source):
     publication = source["published_at"]
     if publication["precision"] == "datetime" and publication["basis"] == "source" and source.get("timezone"):
-        return datetime.fromisoformat(publication["value"].replace("Z", "+00:00")).astimezone(ZoneInfo(source["timezone"]))
+        try:
+            return datetime.fromisoformat(publication["value"].replace("Z", "+00:00")).astimezone(ZoneInfo(source["timezone"]))
+        except (ValueError, OverflowError):
+            return None
     return None
+
+
+def add_calendar(payload, record):
+    received = local_receipt(record)
+    if received is None:
+        return
+    payload["published_at"]["value"] = received.isoformat()
+    payload["received_iso_weekday"] = received.isoweekday()
+    words = {word for ref in payload["evidence_catalog"].values() for word in DAY_WORD.findall(ref["quote"])}
+    calendar = {}
+    for word in sorted(words):
+        ordinal = received.date().toordinal() + RELATIVE_DAYS[word]
+        if 1 <= ordinal <= date.max.toordinal():
+            calendar[word] = date.fromordinal(ordinal).isoformat()
+    payload["mail_relative_dates"] = calendar
 
 
 def time_reference(ref, source):
