@@ -689,7 +689,7 @@ function listEmptyState() {
   return `<div class="empty-panel" role="status"><p class="empty-title">${title}</p><p class="empty-copy">${copy}</p></div>`;
 }
 // "开始使用" guide state lives per account in localStorage; step status is derived.
-let guideReminder = null, guideReminderChecking = false, teachingStateRequested = "";
+let guideReminder = null, guideReminderChecking = false, teachingStateRequested = "", mailStateRequested = "";
 // Read the teaching connection once per account, outside the render that asked for it.
 function requestTeachingState() {
   const owner = session.user?.id;
@@ -703,8 +703,13 @@ function guideStatus() {
     void reminderEnabled().then(value => { guideReminder = value; guideReminderChecking = false; render(); });
   }
   requestTeachingState();
+  const owner = session.user.id;
+  if (!demo && mailStateRequested !== owner && imports.mailGuideDone() === null) {
+    mailStateRequested = owner;
+    queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureMail(); });
+  }
   const tried = readGuide(session.user.id).taskTried || state.tasks.some(manualTask) || state.trash.some(manualTask);
-  return { teaching: imports.teachingConnected(), task: tried, reminder: guideReminder };
+  return { teaching: imports.teachingConnected(), mail: imports.mailGuideDone(), task: tried, reminder: guideReminder };
 }
 // When a guide step turns done during this visit, walk the user to where that
 // feature lives so they can find it again. Each tour runs once per account;
@@ -718,7 +723,7 @@ function watchGuideProgress() {
   // The task step is queued by the quick entry itself: task lists arrive and
   // change for many reasons, so a status change there says nothing.
   const status = guideStatus();
-  for (const key of ["teaching", "reminder"]) {
+  for (const key of ["teaching", "mail", "reminder"]) {
     if (status[key] === null || status[key] === undefined) continue;
     if (guideSeen.status[key] === false && status[key] === true) queueTour(key);
     guideSeen.status[key] = status[key];
@@ -758,6 +763,7 @@ function onboardingPanel() {
 function welcomePage() {
   const features = [
     ["import", "教学网同步", "连接账号后自动整理课程作业与通知"],
+    ["mail", "邮件自动整理", "绑定邮箱后每小时从新邮件中提取任务与通知"],
     ["plus", "粘贴即识别", "粘贴通知或拖入文件，自动提取任务和截止时间"],
     ["bell", "日历与提醒", "在日历中安排，截止前通过系统通知提醒"],
   ].map(([name, title, copy]) => `<li>${icon(name)}<div><strong>${title}</strong><span>${copy}</span></div></li>`).join("");
@@ -1628,6 +1634,11 @@ const actions = {
     if (!requireAccount()) return;
     if (ui.page !== "tasks") navigatePage("tasks");
     openTask(null, true, "", null, GUIDE_TASK_EXAMPLE);
+  },
+  "guide-mail": async () => {
+    if (!requireAccount()) return;
+    navigateTo("mail");
+    await imports.connectMail();
   },
   "guide-teaching": async () => {
     if (!requireAccount()) return;

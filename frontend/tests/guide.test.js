@@ -28,3 +28,10 @@ test("every tour starts from a real entry and ends on a read-only step", async (
     if (steps.length > 1) assert.equal(steps.at(-1).kind, "done", key);
   }
 });
+
+test("the mail step opens binding until a trial is settled, then manages mailboxes", async () => {
+  const html = done => renderGuide({ status: { teaching: false, mail: done, task: false, reminder: false }, mode: "full", escapeHtml, icon });
+  assert.match(html(false), /data-action="guide-mail"[^>]*>.*绑定邮箱/s);
+  assert.match(html(true), /data-nav="mail"[^>]*>.*管理邮箱/s);
+  assert.match(html(true), /data-tour="mail"/);
+});

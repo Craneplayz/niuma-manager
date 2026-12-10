@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 globalThis.window = new EventTarget();
 globalThis.sessionStorage = { getItem: () => null };
 const { session } = await import("../src/team-store.js");
-const { createMailUI, defaultSelection, decisionBody, mailAdditions, dueLabel } = await import("../src/mail-ui.js");
+const { createMailUI, mailGuideDone, defaultSelection, decisionBody, mailAdditions, dueLabel } = await import("../src/mail-ui.js");
 const { renderTaskRow } = await import("../src/task-views.js");
 const { renderTaskDrawer } = await import("../src/task-drawer.js");
 
@@ -129,4 +129,12 @@ test("mail additions count only mail tasks created after the last visit", () => 
   ];
   assert.equal(mailAdditions(tasks, null), null);
   assert.deepEqual(mailAdditions(tasks, "2026-12-09T00:00:00Z"), { count: 2, flagged: 1 });
+});
+
+test("the guide counts a mailbox once its trial is settled", () => {
+  assert.equal(mailGuideDone(undefined), null);
+  assert.equal(mailGuideDone([]), false);
+  assert.equal(mailGuideDone([{ trial: { state: "ready", decided: false } }]), false);
+  assert.equal(mailGuideDone([{ trial: { state: "ready", decided: true } }]), true);
+  assert.equal(mailGuideDone([{ trial: { state: "failed", decided: false } }]), true);
 });

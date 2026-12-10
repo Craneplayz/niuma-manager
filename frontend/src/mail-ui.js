@@ -53,10 +53,17 @@ export function ignoreSender(accountId, senderAddress, api = storeApi) {
   return api(root + "/ignored-senders", { account_id: accountId, sender_address: senderAddress });
 }
 
+// The guide step counts a bound mailbox whose trial is settled (decided or failed),
+// so the tour does not pull the user away while the trial is waiting for them.
+export function mailGuideDone(accounts) {
+  if (!Array.isArray(accounts)) return null;
+  return accounts.some(account => account.trial?.decided || account.trial?.state === "failed");
+}
+
 export function createMailUI(host) {
   const esc = host.escapeHtml, api = host.api || storeApi;
   let providers = [], consentVersion = "", categories = [], accounts = [], limit = 5, ignored = [];
-  let loaded = false, reading = false, failure = "", busy = "", revision = 0, timer = null;
+  let bindWhenEmpty = false, loaded = false, summaryLoaded = false, reading = false, failure = "", busy = "", revision = 0, timer = null;
   const trials = new Map(), picks = new Map(), notes = new Map();
 
   const current = (epoch, generation) => generation === revision && epoch === accountVersion() &&
@@ -104,6 +111,10 @@ export function createMailUI(host) {
       for (const id of trials.keys()) if (!accounts.some(account => account.account_id === id)) trials.delete(id);
       failure = "";
       loaded = true;
+      if (bindWhenEmpty) {
+        bindWhenEmpty = false;
+        if (!accounts.length) queueMicrotask(openBind);
+      }
     } catch (error) {
       if (current(epoch, generation) && !background) failure = error.message;
     } finally {
@@ -115,7 +126,32 @@ export function createMailUI(host) {
     }
   }
 
+  // The guide reads the account list from any page, without the page being open.
+  async function ensureAccounts() {
+    if (loaded || !session.user || session.changing || host.isDemo()) return;
+    const epoch = accountVersion(), generation = revision;
+    try {
+      const list = await api(root + "/accounts", undefined, "GET");
+      if (!current(epoch, generation) || loaded) return;
+      accounts = list.accounts;
+      limit = list.limit ?? limit;
+      summaryLoaded = true;
+      host.render();
+    } catch {}
+  }
+  // From the guide: open the bind form straight away when there is no mailbox yet.
+  async function connect() {
+    if (loaded) {
+      if (!accounts.length) openBind();
+      return;
+    }
+    bindWhenEmpty = true;
+    await load();
+  }
+  const guideDone = () => loaded || summaryLoaded ? mailGuideDone(accounts) : null;
+
   function reset() {
+    summaryLoaded = bindWhenEmpty = false;
     revision++;
     clearTimeout(timer);
     providers = []; categories = []; accounts = []; ignored = [];
@@ -382,5 +418,5 @@ export function createMailUI(host) {
     </section>`;
   }
 
-  return { render, click, submit, input, load, reset, schedule };
+  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone };
 }

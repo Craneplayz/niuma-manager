@@ -719,5 +719,6 @@ export function createImportUI(host) {
   }
   return { render, click, submit, input, reset, load, switchSource, credentialsBusy: () => credentialsLoading,
     teachingConnected, ensureCredentials: () => loadCredentials(), connectTeaching,
+    mailGuideDone: () => mail.guideDone(), ensureMail: () => mail.ensureAccounts(), connectMail: () => mail.connect(),
     setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
 }
