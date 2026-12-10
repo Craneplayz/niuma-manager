@@ -78,6 +78,10 @@ class MailRuleTests(unittest.TestCase):
         header = mail_filters.headers(b"From: info@somewhere.invalid\r\nTo: a@a.invalid,b@b.invalid\r\n"
                                       b"Cc: c@c.invalid\r\nList-Unsubscribe: <mailto:r@none.invalid>\r\nPrecedence: bulk\r\n\r\n")
         self.assertEqual((header["to_count"], mail_filters.header_filter(header, self.profile["types"], set())), (3,(None,None)))
+        unknown = dict(header, auto="private-extension", bulk="arbitrary-text")
+        req = mail_tasks.request_for("context", unknown, self.body, "complete", 0)
+        self.assertEqual(req["records"][0]["upstream_hints"]["headers"],
+                         dict(auto=None, bulk=None, unsubscribe=True, to_count=3))
         security = dict(header, subject="安全提醒", sender_address="no-reply@github.com", sender_domain="github.com")
         self.assertEqual(mail_filters.header_filter(security, {"code_platform":True}, set()), ("category_ignored","blocked"))
         ideas = [dict(self.draft, type="course_work"), dict(self.draft, type="result"), dict(self.draft, type="digest")]

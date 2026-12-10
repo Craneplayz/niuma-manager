@@ -7,9 +7,11 @@ from datetime import datetime, timezone
 from contracts import mail_import as spec
 if __package__:
     from . import mail_profile
+    from .mail_filters import header_filter
     from .mail_providers import resolve_address
 else:
     import mail_profile
+    from mail_filters import header_filter
     from mail_providers import resolve_address
 
 
@@ -73,7 +75,6 @@ def initialize(db):
     db.execute("BEGIN IMMEDIATE")
     mail_profile.migrate(db)
     if "l1" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trial_messages)")}:
-        from mail_filters import header_filter
         db.execute("ALTER TABLE mail_trial_messages ADD COLUMN l1 TEXT")
         for mid, raw, reason in db.execute("SELECT mail_id,header,reason FROM mail_trial_messages WHERE header IS NOT NULL"):
             fixed, kind = header_filter(json.loads(raw), spec.DEFAULTS, set())

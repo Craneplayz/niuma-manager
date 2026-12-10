@@ -1,4 +1,8 @@
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -97,3 +101,19 @@ class ProfileTests(MailCase):
             mail_profile.migrate(db)
             self.assertEqual(mail_profile.get(db, "a"), current)
             self.assertEqual(mail_profile.get(db, "a", 100), p)
+
+    def test_R57_package_import_can_upgrade_and_read_an_account_profile(self):
+        root = Path(__file__).resolve().parents[1]
+        script = """import sqlite3
+from server import mail_profile, mail_store
+with sqlite3.connect(':memory:') as db:
+    mail_store.initialize(db)
+    assert mail_profile.get(db, 'owner')['updated_at'] is None
+    try:
+        mail_profile.save(db, 'owner', {})
+    except mail_store.MailError as error:
+        assert error.payload['code'] == 'consent_required'
+    else:
+        raise AssertionError('consent was accepted')
+"""
+        subprocess.run([sys.executable, "-c", script], cwd=root, env=dict(os.environ, PYTHONPATH=str(root)), check=True)

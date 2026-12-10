@@ -81,7 +81,9 @@ def request_for(mail_id, mail, body, quality, received, profile=None, header_typ
     context = dict(input_id=input_id + ":header", platform="email", source_url=None, source_label="邮件头",
                    timezone="Asia/Shanghai", published_at=published,
                    text="\n".join((mail["subject"], mail["sender_name"], mail["date"] or timestamp(received))))
-    signals = {k: mail.get(k) for k in ("bulk", "unsubscribe", "to_count", "auto")}
+    signals = dict(bulk=mail.get("bulk") if mail.get("bulk") in ("list", "bulk") else None,
+                   auto=mail.get("auto") if mail.get("auto") in ("auto-replied", "auto-generated") else None,
+                   unsubscribe=bool(mail.get("unsubscribe")), to_count=mail.get("to_count"))
     profile = profile or mail_profile.empty()
     record = dict(mail_profile={k: profile[k] for k in ("identity", "types", "notes")}, input_id=input_id, platform="email", source_item_id=mail_id, text=body or mail["subject"],
                   text_quality=quality, source_label="邮箱", source_url=None, published_at=published,
