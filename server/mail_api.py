@@ -93,6 +93,7 @@ def update(db, uid, aid, action, body, path, ApiError):
             db.execute("UPDATE mail_messages SET release_day=?,state='pending' WHERE account_id=? AND state='held'", (day, aid))
             db.execute("UPDATE mail_accounts SET state='active',next_check=? WHERE account_id=?", (time.time(), aid))
         elif action == "remove":
+            db.execute("UPDATE mail_import_runs SET unbound=1 WHERE user_id=? AND account_id=?", (uid, aid))
             db.execute("UPDATE mail_trials SET state='failed' WHERE user_id=? AND address=? AND state='running'",
                        (uid, acc["address"]))
             db.execute("DELETE FROM mail_ignored WHERE account_id=?", (aid,))

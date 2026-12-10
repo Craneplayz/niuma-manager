@@ -25,6 +25,7 @@ import public_sources
 import source_schedule
 import mail_api
 import mail_store
+from server import mail_history
 import push_reminders
 import wechat_media
 import manual_materials
@@ -114,6 +115,7 @@ def initialize(recover=True):
         source_jobs.initialize(db, recover=recover)
         source_schedule.initialize(db)
         mail_store.initialize(db)
+        mail_history.backfill(db)
         push_reminders.initialize(db)
         public_sources.initialize(db,recover=recover)
         reprocessing.initialize(db,recover=recover)

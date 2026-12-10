@@ -26,6 +26,10 @@ def initialize(db,recover=False):
       result TEXT,error TEXT,created_at TEXT NOT NULL,UNIQUE(user_id,operation_id))''')
     db.execute('''CREATE TABLE IF NOT EXISTS public_source_imports(
       user_id TEXT NOT NULL,event_id TEXT NOT NULL,task_id TEXT NOT NULL,PRIMARY KEY(user_id,event_id))''')
+    db.execute('''CREATE TABLE IF NOT EXISTS public_import_history(
+      user_id TEXT NOT NULL,import_id TEXT PRIMARY KEY,imported_at TEXT NOT NULL,source_label TEXT NOT NULL,added TEXT NOT NULL)''')
+    db.execute('''CREATE INDEX IF NOT EXISTS public_import_history_owner_time
+      ON public_import_history(user_id,imported_at DESC)''')
     if recover:db.execute("UPDATE public_source_runs SET state='failed',error='服务重启中断了采集，请重新获取' WHERE state='running'")
 
 
@@ -86,6 +90,11 @@ def route(handler,db,uid,path,body,ApiError,database):
     if path!=root and not path.startswith(root+'/'):return False
     if path==root+'/catalog' and handler.command=='GET':
         handler.reply(200,dict(contract_version=contract.VERSION,sources=[dict(id=k,label=v) for k,v in contract.SOURCES.items()]));return True
+    if path==root+'/imports' and handler.command=='GET':
+        rows=db.execute('''SELECT import_id,imported_at,source_label,added FROM public_import_history
+            WHERE user_id=? ORDER BY imported_at DESC,rowid DESC LIMIT 50''',(uid,))
+        imports=[dict(row,added=json.loads(row['added'])) for row in rows]
+        handler.reply(200,dict(contract_version='import-history/0.1',imports=imports));return True
     if path==root+'/runs':
         if handler.command=='GET':
             rows=db.execute('SELECT * FROM public_source_runs WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 10',(uid,)).fetchall()
@@ -135,7 +144,12 @@ def route(handler,db,uid,path,body,ApiError,database):
             tasks.append(dict(id=tid,title=event['title'],description=description,content_type='notice',planningExcluded=True,
                 due=None,status='not_started',source=contract.SOURCES[row['source']],sourceUrl=event['url'],course=None,
                 subtasks=[],plans=[],createdAt=datetime.now(timezone.utc).isoformat(),publicEvent=event))
-            db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,tid));added.append(tid)
-        if added:db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),version+1))
-        handler.reply(200,dict(added=added,already_imported=len(body['event_ids'])-len(added)));return True
+            db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,tid))
+            added.append(dict(task_id=tid,title=event['title']))
+        if added:
+            db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),version+1))
+            imported_at=datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
+            db.execute('INSERT INTO public_import_history(user_id,import_id,imported_at,source_label,added) VALUES(?,?,?,?,?)',
+                       (uid,'pi_'+secrets.token_hex(16),imported_at,contract.SOURCES[row['source']],json.dumps(added)))
+        handler.reply(200,dict(added=[item['task_id'] for item in added],already_imported=len(body['event_ids'])-len(added)));return True
     raise ApiError(404,'公开网站接口不存在')

@@ -16,6 +16,7 @@ from mail_filters import header_filter, headers, model_text, sensitive_body
 from mail_store import MailError, digest, new_id, timestamp
 from mail_tasks import BEIJING, PublishPlan, request_for, result_reason
 from source_jobs import connection
+from server import mail_history
 from server.model_queue import CONCURRENCY, QUEUE_LIMIT
 
 
@@ -71,7 +72,7 @@ def finish(db, acc, mid, reason, category=None, attachments=0):
         WHERE account_id=?""", (mid, acc["account_id"]))
 
 
-def reserve(db, acc, mid, now):
+def reserve(db, acc, mid, now, check_run):
     aid = acc["account_id"]
     day = datetime.fromtimestamp(now, BEIJING).date().isoformat()
     with db:
@@ -80,6 +81,7 @@ def reserve(db, acc, mid, now):
         msg = db.execute("SELECT * FROM mail_messages WHERE mail_id=?", (mid,)).fetchone()
         if msg["attempts"] >= 3:
             finish(db, acc, mid, "failed")
+            mail_history.check_error(db, acc, check_run, mid)
             return False
         prior = db.execute("SELECT 1 FROM mail_admissions WHERE mail_id=? AND day=?", (mid, day)).fetchone()
         used = db.execute("SELECT count(*) FROM mail_admissions WHERE account_id=? AND day=? AND standard=1",
@@ -96,7 +98,7 @@ def reserve(db, acc, mid, now):
         return True
 
 
-def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, header_type):
+def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, header_type, check_run):
     text, quality = model_text(body)
     request = request_for(mid, mail, text, quality, received, profile, header_type)
     with connection(path) as db:
@@ -114,6 +116,8 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
         def publish(db, req, result):
             if result["status"] == "failed":
                 failure()
+                mail_history.attach(db, acc["user_id"], req["request_id"], None)
+                mail_history.check_error(db, acc, check_run, mid, next(iter(result["errors"]), None))
                 return
             plan = PublishPlan(db, acc, mail, mid, received, clock())
             recognition.publish_results(db, acc["user_id"], req, ApiError, source="邮箱", mail_plan=plan)
@@ -121,6 +125,10 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
             finish(db, acc, mid, reason, attachments=attachments)
             db.execute("UPDATE mail_messages SET tasks=?,notices=?,duplicates=?,expired=? WHERE mail_id=?",
                        (plan.tasks, plan.notices, plan.duplicates, plan.expired, mid))
+            group, started = check_run
+            mail_history.attach(db, acc["user_id"], req["request_id"], group)
+            if plan.tasks or plan.notices or mail_history.updated_task(db, acc["user_id"], req["request_id"]):
+                mail_history.save_run(db, acc, group, "check", started)
         try:
             recognition.process_batch(db, acc["user_id"], request, ApiError, retry=True,
                                       before_save=lambda conn: guard(conn, acc), on_admitted=admitted,
@@ -128,11 +136,13 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
             db.commit()
         except Detached:
             db.rollback()
-        except Exception:
+        except Exception as exc:
             db.rollback()
             try:
                 with db:
+                    db.execute("BEGIN IMMEDIATE")
                     failure()
+                    mail_history.check_error(db, acc, check_run, mid, getattr(exc, "_recognition_failure", None))
             except Detached:
                 pass
         finally:
@@ -140,7 +150,7 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
                 previous.join()  # Preserve UID order even when an earlier model call fails.
 
 
-def scan(path, acc, inbox, clock, ApiError, jobs):
+def scan(path, acc, inbox, clock, ApiError, jobs, check_run):
     aid = acc["account_id"]
     with connection(path) as db:
         validity, _ = inbox.watermark()
@@ -184,16 +194,17 @@ def scan(path, acc, inbox, clock, ApiError, jobs):
                     db.execute("UPDATE mail_messages SET attempts=attempts+1 WHERE mail_id=?", (mid,))
                     if db.execute("SELECT attempts FROM mail_messages WHERE mail_id=?", (mid,)).fetchone()[0] >= 3:
                         finish(db, acc, mid, "failed")
+                    mail_history.check_error(db, acc, check_run, mid)
                 continue
             if reason:
                 with db:
                     finish(db, acc, mid, reason, category, attachments)
-            elif reserve(db, acc, mid, clock()):
+            elif reserve(db, acc, mid, clock(), check_run):
                 if len(jobs) >= CONCURRENCY + QUEUE_LIMIT:
                     jobs.pop(0).join()
                 previous = jobs[-1] if jobs else None
                 job = threading.Thread(target=recognize_one, daemon=True,
-                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, category))
+                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, category, check_run))
                 job.start()
                 jobs.append(job)
 
@@ -210,7 +221,7 @@ def check(path, aid, ApiError, now=None):
         try:
             try:
                 with session(acc["address"], password, wait=True, check_binding=lambda: guard(db, acc)) as inbox:
-                    scan(path, acc, inbox, clock, ApiError, jobs)
+                    scan(path, acc, inbox, clock, ApiError, jobs, (new_id("mc"), timestamp(started)))
             finally:
                 for job in jobs:
                     job.join()

@@ -276,7 +276,9 @@ class TextJobsTests(unittest.TestCase):
         with patch.object(recognition,'recognize',lambda req,err,**kw:self.outcome(req)):
             self.action('retry'); text_jobs.wait_for_jobs(app.DB)
         self.assertEqual(self.job()['state'],'no_tasks')
-        self.assertEqual(self.call('/recognition/batches')[1][0]['result']['status'],'no_tasks')
+        batch=self.call('/recognition/batches')[1][0]
+        self.assertEqual((batch['importKind'],batch['result']['status']),('text','no_tasks'))
+        self.assertNotIn('importMail',batch)
         self.assertEqual(self.call('/recognition/retry',self.request)[0],409)
 
     def test_retry_configuration_failure_updates_job_but_preserves_old_batch(self):
