@@ -138,3 +138,32 @@ test("the guide counts a mailbox once its trial is settled", () => {
   assert.equal(mailGuideDone([{ trial: { state: "ready", decided: true } }]), true);
   assert.equal(mailGuideDone([{ trial: { state: "failed", decided: false } }]), true);
 });
+
+test("binding sends the typed fields even though the form is locked while it waits", async t => {
+  const f = fixture(t, { "/api/mail/accounts": { accounts: [], limit: 5 } });
+  await f.ui.load();
+  const field = (name, value, extra = {}) => ({ name, value, disabled: false, checked: false, ...extra });
+  const fields = [field("address", " s@stu.pku.edu.cn "), field("password", "app-code"), field("consent", "on", { checked: true }),
+    field("category:course_admin", "on", { checked: false })];
+  const submitButton = { type: "submit", disabled: false, textContent: "绑定邮箱", dataset: {} };
+  const form = {
+    dataset: { mailForm: "bind" }, isConnected: true,
+    querySelector: sel => sel === '[type="submit"]' ? submitButton : fields.find(item => sel === `[name="${item.name}"]`) || null,
+    querySelectorAll: () => [...fields, submitButton],
+  };
+  // Browser FormData skips disabled controls.
+  t.mock.property(globalThis, "FormData", class { constructor(target) { this.map = new Map(target.querySelectorAll().filter(item => item.name && !item.disabled).map(item => [item.name, item.value])); } get(name) { return this.map.get(name) ?? null; } });
+  t.mock.method(globalThis, "fetch", async (path, options = {}) => {
+    if (path === "/api/mail/accounts" && options.method === "POST") {
+      const body = JSON.parse(options.body);
+      assert.equal(body.address, "s@stu.pku.edu.cn");
+      assert.equal(body.password, "app-code");
+      assert.deepEqual(body.categories, { course_admin: "ignore" });
+      return { ok: false, status: 401, json: async () => ({ error: "x", code: "auth_failed" }) };
+    }
+    throw new Error("Unexpected request: " + path);
+  });
+  await f.ui.submit(form);
+  assert.equal(submitButton.textContent, "绑定邮箱");
+  assert.equal(submitButton.disabled, false);
+});

@@ -210,7 +210,9 @@ export function createMailUI(host) {
   function lock(form, locked, label) {
     form.querySelectorAll("input,button,select").forEach(field => { field.disabled = locked; });
     const submit = form.querySelector('[type="submit"]');
-    if (submit && label) { submit.dataset.label ??= submit.textContent; submit.textContent = locked ? label : submit.dataset.label; }
+    if (!submit) return;
+    if (locked && label) { submit.dataset.label ??= submit.textContent; submit.textContent = label; }
+    else if (!locked && submit.dataset.label) submit.textContent = submit.dataset.label;
   }
   function describe(error) {
     if (error.code === "auth_failed") return "邮箱登录失败：请确认填写的是客户端授权密码，而不是网页登录密码，并且已在邮箱设置中开启 IMAP。";
@@ -228,15 +230,16 @@ export function createMailUI(host) {
     if (!kind) return false;
     if (busy || !current(accountVersion(), revision)) return true;
     const epoch = accountVersion(), generation = revision, id = form.dataset.account;
+    // Read the fields before locking them: disabled inputs drop out of FormData.
+    const values = new FormData(form), categoryChoice = kind === "credentials" ? null : readCategories(form);
     busy = kind;
     formError(form, "");
     lock(form, true, kind === "categories" ? "正在保存…" : "正在验证邮箱…");
     try {
       if (kind === "bind") {
-        const values = new FormData(form);
         const account = await api(root + "/accounts", {
           address: String(values.get("address") || "").trim(), password: values.get("password"),
-          consent_version: consentVersion, categories: readCategories(form),
+          consent_version: consentVersion, categories: categoryChoice,
         }, "POST", { timeoutMs: 45000 });
         if (!current(epoch, generation)) return true;
         replace(account);
@@ -244,14 +247,14 @@ export function createMailUI(host) {
         host.toast("邮箱已绑定，正在用最近 30 封邮件试跑");
       } else if (kind === "credentials") {
         const account = await api(`${root}/accounts/${encodeURIComponent(id)}/credentials`,
-          { password: new FormData(form).get("password") }, "POST", { timeoutMs: 45000 });
+          { password: values.get("password") }, "POST", { timeoutMs: 45000 });
         if (!current(epoch, generation)) return true;
         replace(account);
         host.closeDialog();
         host.toast("授权码已更新");
       } else if (kind === "categories") {
         const account = await api(`${root}/accounts/${encodeURIComponent(id)}/categories`,
-          { categories: readCategories(form) }, "PUT");
+          { categories: categoryChoice }, "PUT");
         if (!current(epoch, generation)) return true;
         replace(account);
         host.closeDialog();
