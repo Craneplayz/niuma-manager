@@ -145,7 +145,7 @@ class MailRuleTests(unittest.TestCase):
             self.compile(dict(self.draft, evidence=[dict(self.ref, quote="未出现在信里的引文")]))
 
     def test_R60_R66_optional_course_and_recoverable_mail_envelopes(self):
-        good = dict(self.draft, evidence=[{"span_id": "q0"}], course={"span_id": "q0", "value": "展板"})
+        good = dict(self.draft, evidence=[[{"span_id": "q0"}], ["q0"]], course={"span_id": "q0", "value": "展板"})
         bad = [dict(good, course=ref) for ref in ({"span_id": "q0", "value": "校勘"},
                                                   {"span_id": "missing", "value": "展板"}, "展板")]
         for envelope, size in (([*bad, good], 4), ({"tasks": [*bad, good]}, 4), ({"tasks": good}, 1)):
@@ -161,6 +161,6 @@ class MailRuleTests(unittest.TestCase):
                 self.assertFalse(item["needs_review"])
                 self.assertFalse(any("course_or_project" in ref["supports"] for ref in item["evidence"]))
         self.assertIsNone(self.compile(dict(self.draft, course=dict(self.ref, value="校勘")))[0]["course_or_project"])
-        for broken in ({}, {"tasks": None}, [dict(good, evidence=[])]):
+        for broken in ({}, {"tasks": None}, [dict(good, evidence=[])], [dict(good, evidence=[["unknown"]])]):
             with self.assertRaises(AgentError):
                 compile_drafts(json.dumps(broken), self.record, spans={"q0": self.ref})

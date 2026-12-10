@@ -24,7 +24,7 @@ excluded_types 默认填空数组，只列已排除且没有放进 tasks 的类�
 只引用与此事项有关的时间，不把发信日、过去的旧安排当新期限。仅有日期保持 date。相对日期以邮件发表时间推算；填补年份用 missing_year。完整日期用 absolute。日期 value 为 YYYY-MM-DD，时刻为带秒和时区的 ISO 8601。
 prerequisites 默认空，仅保留原文逐字写出的必要前提，附属步骤写入描述。没有可用时间时，no_time_reason 必须说明原文未给出该事项的时间，否则填 null。证据和时间必须引用资料中的原话，evidence 至少选一段邮件正文。普通新事项用 create、target 填 null；变更时 target 才引用原安排。
 例如写信人单独请你复核一张海图，只提取复核。纯粹介绍读图方法的材料没有待办或参与机会，返回空。
-title 简短、保留原文的事项名和关键动作。无独立事项返回空 tasks。"""
+title 简短、保留原文的事项名和关键动作。无独立事项返回空 tasks。每个 JSON 字段只写一次，evidence 使用由引用对象组成的一维数组。"""
 
 
 def instructions(profile, force_missed=False):
@@ -89,6 +89,14 @@ def normalize_envelope(envelope, record, spans):
             steps = draft.get("prerequisites")
             draft["prerequisites"] = [s for s in steps if nonempty(s)] if isinstance(steps, list) else []
             draft["course"] = _grounded_course(draft.get("course"), record, spans)
+            if isinstance(draft.get("evidence"), list):
+                evidence = []
+                for group in draft["evidence"]:
+                    for ref in (group if isinstance(group, list) else [group]):
+                        if isinstance(ref, str) and spans is not None and ref in spans:
+                            ref = {"span_id": ref}
+                        evidence.append(ref)
+                draft["evidence"] = evidence
     return envelope
 
 
