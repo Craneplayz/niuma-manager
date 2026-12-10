@@ -1,5 +1,5 @@
-// Mailbox import (contracts/docs/mail-import-v0.1.md): bind mailboxes, review the
-// one-time trial on recent mail, and manage categories, ignored senders and pauses.
+// Mailbox import (contracts/docs/mail-import-v0.2.md): bind mailboxes, review and rerun the
+// one-time trial on recent mail, and manage the account-wide profile, ignored senders and pauses.
 // New mail is checked hourly by the server; this page never reads mail itself.
 import { api as storeApi, session, accountVersion, flushStore } from "./team-store.js";
 
@@ -12,11 +12,11 @@ const STATES = {
 const REASONS = {
   auto_reply: "自动回复",
   ignored_sender: "已忽略的发件人",
-  category_ignored: "已设为忽略的类别",
+  category_ignored: "属于已关闭的类型",
   no_items: "没有识别出事项",
   expired: "事项已过期",
 };
-export const CONSENT_TEXT = "绑定后，牛马管理器会每小时只读检查该邮箱新收到的邮件，不会标记已读、移动、删除或发送邮件。广告、验证码、安全提醒等邮件会先由程序过滤，验证码类邮件不会发送给 AI。其余邮件的正文会发送给 AI 识别服务（七牛），并保存在你的账号中，用于展示任务来源。为改进识别效果，系统会以自动化方式使用这些记录和你对识别结果的处理情况（保留、删除、修改）进行评测，维护人员不会查看你的邮件内容，也不会将其用于其他用途。你可以随时解绑，解绑后立即删除授权码。";
+export const CONSENT_TEXT = "绑定后，牛马管理器会每小时只读检查该邮箱新收到的邮件，不会标记已读、移动、删除或发送邮件。广告、验证码、安全提醒等邮件会先由程序过滤，验证码类邮件不会发送给 AI。其余邮件的正文会发送给 AI 识别服务（七牛），并保存在你的账号中，用于展示任务来源。你填写的身份信息和识别偏好会和邮件一起发送给 AI 识别服务，仅用于判断哪些内容与你有关。为改进识别效果，系统会以自动化方式使用这些记录和你对识别结果的处理情况（保留、删除、修改）进行评测，维护人员不会查看你的邮件内容，也不会将其用于其他用途。你可以随时解绑，解绑后立即删除授权码。";
 
 const zone = { timeZone: "Asia/Shanghai" };
 export function timeLabel(value) {
@@ -60,16 +60,35 @@ export function mailGuideDone(accounts) {
   return accounts.some(account => account.trial?.decided || account.trial?.state === "failed");
 }
 
+export const STAGES = { undergraduate: "本科生", master: "硕士生", phd: "博士生", other: "其他" };
+
+// Reads the preference form into a PUT /api/mail/profile body; returns an error message instead when invalid.
+export function profileBody(values, types, consentVersion) {
+  const text = name => String(values.get(name) ?? "").trim();
+  const year = text("entry_year");
+  if (year && !(/^\d{4}$/.test(year) && Number(year) >= 2000 && Number(year) <= 2100)) return { error: "入学年份请填写 2000–2100 之间的四位数字。" };
+  const department = text("department"), notes = text("notes");
+  if (department.length > 40) return { error: "院系最多 40 个字。" };
+  if (notes.length > 300) return { error: "补充说明最多 300 个字。" };
+  const stage = text("stage");
+  return { body: {
+    identity: { stage: stage in STAGES ? stage : null, entry_year: year ? Number(year) : null, department: department || null },
+    types: Object.fromEntries(types.map(type => [type.id, values.get("type:" + type.id) === "on"])),
+    notes, consent_version: consentVersion,
+  } };
+}
+
 export function createMailUI(host) {
   const esc = host.escapeHtml, api = host.api || storeApi;
-  let providers = [], consentVersion = "", categories = [], accounts = [], limit = 5, ignored = [];
+  let providers = [], consentVersion = "", types = [], profile = null, accounts = [], limit = 5, ignored = [];
   let bindWhenEmpty = false, loaded = false, summaryLoaded = false, reading = false, failure = "", busy = "", revision = 0, timer = null;
   const trials = new Map(), picks = new Map(), notes = new Map();
 
   const current = (epoch, generation) => generation === revision && epoch === accountVersion() &&
     Boolean(session.user) && !session.changing && !host.isDemo();
   const visible = () => host.isVisible() && current(accountVersion(), revision);
-  const configurable = () => categories.filter(category => category.configurable);
+  const configurable = () => types.filter(type => type.configurable);
+  const typeLabel = id => types.find(type => type.id === id)?.label || "";
 
   function schedule() {
     clearTimeout(timer);
@@ -84,15 +103,17 @@ export function createMailUI(host) {
     const epoch = accountVersion(), generation = revision;
     reading = true;
     try {
-      const [catalogue, groups, list, senders] = await Promise.all([
+      const [catalogue, catalogueTypes, savedProfile, list, senders] = await Promise.all([
         providers.length ? null : api(root + "/providers", undefined, "GET"),
-        categories.length ? null : api(root + "/categories", undefined, "GET"),
+        types.length ? null : api(root + "/types", undefined, "GET"),
+        profile ? null : api(root + "/profile", undefined, "GET"),
         api(root + "/accounts", undefined, "GET"),
         api(root + "/ignored-senders", undefined, "GET"),
       ]);
       if (!current(epoch, generation)) return;
       if (catalogue) { providers = catalogue.providers; consentVersion = catalogue.consent_version; }
-      if (groups) categories = groups.categories;
+      if (catalogueTypes) types = catalogueTypes.types;
+      if (savedProfile) profile = savedProfile;
       accounts = list.accounts;
       limit = list.limit ?? limit;
       ignored = senders.senders;
@@ -154,22 +175,12 @@ export function createMailUI(host) {
     summaryLoaded = bindWhenEmpty = false;
     revision++;
     clearTimeout(timer);
-    providers = []; categories = []; accounts = []; ignored = [];
+    providers = []; types = []; profile = null; accounts = []; ignored = [];
     consentVersion = failure = busy = "";
     loaded = reading = false;
     trials.clear(); picks.clear(); notes.clear();
   }
 
-  function categoryFields(chosen = {}) {
-    return configurable().map(category => {
-      const on = (chosen[category.id] || category.default) === "recognize";
-      return `<label class="mail-category"><input type="checkbox" name="category:${esc(category.id)}" ${on ? "checked" : ""}><span><strong>${esc(category.label)}</strong><small>${esc(category.description || "")}</small></span></label>`;
-    }).join("");
-  }
-  function readCategories(form) {
-    return Object.fromEntries(configurable().map(category =>
-      [category.id, form.querySelector(`[name="category:${category.id}"]`)?.checked ? "recognize" : "ignore"]));
-  }
   const header = title => `<header class="dialog-header"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-mail-action="close" aria-label="关闭">${host.icon("close")}</button></header>`;
   const domains = () => providers.flatMap(provider => provider.domains).map(domain => "@" + domain).join("、");
   const helpLinks = () => providers.filter(provider => provider.help_url)
@@ -181,16 +192,28 @@ export function createMailUI(host) {
       <p class="field-hint">目前支持 ${esc(domains())}。</p>
       <label class="field">客户端授权密码<input name="password" type="password" required maxlength="200" autocomplete="off"></label>
       <p class="field-hint">不是网页登录密码：需要先在邮箱网页版的设置里开启 IMAP，并生成客户端授权密码。${helpLinks()}</p>
-      <fieldset class="mail-categories"><legend>哪些邮件需要识别</legend>${categoryFields()}<p class="field-hint">任务和通知由 AI 判断；关掉的类别会直接跳过。之后可以随时修改。</p></fieldset>
+      <p class="field-hint">会按你的识别偏好挑出需要处理的邮件，偏好可以随时在本页的“识别偏好”里修改。</p>
       <section class="mail-consent"><p>${esc(CONSENT_TEXT)}</p><label><input type="checkbox" name="consent" required> 我已阅读并同意</label></section>
       <div class="error" data-mail-error hidden></div>
       <p class="field-hint">绑定后会先用最近 30 封邮件试跑一次，你确认后才会加入任务。</p>
       <div class="dialog-actions"><button class="btn primary" type="submit">绑定邮箱</button></div></form>`);
   }
-  function openCategories(account) {
-    host.openDialog(`<form class="mail-form" data-mail-form="categories" data-account="${esc(account.account_id)}">${header("识别哪些邮件")}
-      <p class="status-note">${esc(account.address)} · 修改只影响之后收到的邮件。</p>
-      <fieldset class="mail-categories"><legend class="sr-only">邮件类别</legend>${categoryFields(account.categories)}</fieldset>
+  function openProfile() {
+    if (!profile || !types.length) return;
+    const id = profile.identity, consented = profile.consent_version === consentVersion;
+    const typeFields = configurable().map(type => `<label class="mail-category"><input type="checkbox" name="type:${esc(type.id)}" ${profile.types[type.id] ?? type.default ? "checked" : ""}><span><strong>${esc(type.label)}</strong>${type.description ? `<small>${esc(type.description)}</small>` : ""}</span></label>`).join("");
+    host.openDialog(`<form class="mail-form" data-mail-form="profile">${header("识别偏好")}
+      <p class="status-note">对你绑定的所有邮箱生效，只影响之后收到的邮件；试跑结果可以按新偏好重跑。</p>
+      <fieldset class="mail-identity"><legend>你的身份（选填）</legend>
+        <div class="mail-identity-fields"><label class="field">身份<select name="stage"><option value="">不填写</option>${Object.entries(STAGES).map(([key, label]) => `<option value="${key}" ${id.stage === key ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+        <label class="field">入学年份<input name="entry_year" inputmode="numeric" maxlength="4" placeholder="例如 2025" value="${esc(id.entry_year ?? "")}"></label>
+        <label class="field mail-identity-wide">院系<input name="department" maxlength="40" value="${esc(id.department ?? "")}"></label></div>
+        <p class="field-hint">用来判断“仅限某年级、某院系”的通知和你有没有关系。</p></fieldset>
+      <fieldset class="mail-categories"><legend>提取哪些内容</legend>${typeFields}
+        <p class="field-hint">广告推广、验证码、登录与安全提醒始终过滤。提取后是任务还是通知，由内容自动决定。</p></fieldset>
+      <label class="field">补充说明（选填）<textarea name="notes" rows="3" maxlength="300" placeholder="用一两句话说明你特别想要或不想要的邮件">${esc(profile.notes)}</textarea></label>
+      <p class="field-hint mail-notes-count" data-mail-notes-count>${profile.notes.length} / 300</p>
+      ${consented ? "" : `<section class="mail-consent"><p>${esc(CONSENT_TEXT)}</p><label><input type="checkbox" name="consent" required> 我已阅读并同意</label></section>`}
       <div class="error" data-mail-error hidden></div>
       <div class="dialog-actions"><button class="btn primary" type="submit">保存</button></div></form>`);
   }
@@ -208,7 +231,7 @@ export function createMailUI(host) {
     if (node) { node.textContent = message || ""; node.hidden = !message; }
   }
   function lock(form, locked, label) {
-    form.querySelectorAll("input,button,select").forEach(field => { field.disabled = locked; });
+    form.querySelectorAll("input,button,select,textarea").forEach(field => { field.disabled = locked; });
     const submit = form.querySelector('[type="submit"]');
     if (!submit) return;
     if (locked && label) { submit.dataset.label ??= submit.textContent; submit.textContent = label; }
@@ -217,6 +240,8 @@ export function createMailUI(host) {
   function describe(error) {
     if (error.code === "auth_failed") return "邮箱登录失败：请确认填写的是客户端授权密码，而不是网页登录密码，并且已在邮箱设置中开启 IMAP。";
     if (error.code === "imap_unreachable" || error.code === "busy") return "暂时连不上邮箱服务器，请稍后再试。";
+    if (error.code === "rerun_limited") return "今天的重跑次数已用完，明天再试。";
+    if (error.code === "trial_not_ready") return "试跑还没完成，完成后再重跑。";
     return error.message;
   }
   const accountById = id => accounts.find(account => account.account_id === id);
@@ -231,15 +256,17 @@ export function createMailUI(host) {
     if (busy || !current(accountVersion(), revision)) return true;
     const epoch = accountVersion(), generation = revision, id = form.dataset.account;
     // Read the fields before locking them: disabled inputs drop out of FormData.
-    const values = new FormData(form), categoryChoice = kind === "credentials" ? null : readCategories(form);
+    const values = new FormData(form);
+    const choice = kind === "profile" ? profileBody(values, configurable(), consentVersion) : null;
+    if (choice?.error) { formError(form, choice.error); return true; }
     busy = kind;
     formError(form, "");
-    lock(form, true, kind === "categories" ? "正在保存…" : "正在验证邮箱…");
+    lock(form, true, kind === "profile" ? "正在保存…" : "正在验证邮箱…");
     try {
       if (kind === "bind") {
         const account = await api(root + "/accounts", {
           address: String(values.get("address") || "").trim(), password: values.get("password"),
-          consent_version: consentVersion, categories: categoryChoice,
+          consent_version: consentVersion,
         }, "POST", { timeoutMs: 45000 });
         if (!current(epoch, generation)) return true;
         replace(account);
@@ -252,13 +279,13 @@ export function createMailUI(host) {
         replace(account);
         host.closeDialog();
         host.toast("授权码已更新");
-      } else if (kind === "categories") {
-        const account = await api(`${root}/accounts/${encodeURIComponent(id)}/categories`,
-          { categories: categoryChoice }, "PUT");
+      } else if (kind === "profile") {
+        const saved = await api(root + "/profile", choice.body, "PUT");
         if (!current(epoch, generation)) return true;
-        replace(account);
+        profile = saved;
         host.closeDialog();
-        host.toast("邮件类别已保存");
+        const rerunnable = accounts.some(account => trials.get(account.account_id)?.state === "ready" && !account.trial.decided);
+        host.toast(rerunnable ? "识别偏好已保存，可以在试跑结果里按新偏好重跑" : "识别偏好已保存，之后收到的邮件按新偏好识别");
       }
     } catch (error) {
       if (current(epoch, generation)) formError(form, describe(error));
@@ -274,6 +301,11 @@ export function createMailUI(host) {
   }
 
   function input(target) {
+    if (target.name === "notes" && target.closest?.('[data-mail-form="profile"]')) {
+      const counter = target.closest('[data-mail-form="profile"]').querySelector("[data-mail-notes-count]");
+      if (counter) counter.textContent = `${target.value.length} / 300`;
+      return true;
+    }
     const id = target.dataset?.account;
     if (!id || !(target.matches?.("[data-mail-trial-item]") || target.matches?.("[data-mail-trial-missed]"))) return false;
     const pick = picks.get(id);
@@ -293,8 +325,8 @@ export function createMailUI(host) {
     if (busy || !current(accountVersion(), revision)) return true;
     const id = button.dataset.account, account = accountById(id);
     if (action === "add") { if (accounts.length < limit) openBind(); return true; }
+    if (action === "profile") { openProfile(); return true; }
     if (!account) return true;
-    if (action === "categories") { openCategories(account); return true; }
     if (action === "credentials") { openCredentials(account); return true; }
     if (action === "remove" && !confirm(`解绑 ${account.address}？\n\n解绑后会停止检查并立即删除授权码，已加入的任务和通知会保留。`)) return true;
     const epoch = accountVersion(), generation = revision;
@@ -317,6 +349,11 @@ export function createMailUI(host) {
         if (!current(epoch, generation)) return true;
         ignored = ignored.filter(item => !(item.account_id === id && item.sender_address === button.dataset.sender));
         host.toast("已恢复识别该发件人的新邮件");
+      } else if (action === "rerun") {
+        const trial = await api(path + "/trial/rerun", {});
+        if (!current(epoch, generation)) return true;
+        trials.set(id, trial); picks.delete(id); notes.delete(id);
+        account.trial = { ...account.trial, state: trial.state };
       } else if (action === "decide" || action === "skip") {
         const pick = picks.get(id);
         if (!pick) return true;
@@ -334,7 +371,7 @@ export function createMailUI(host) {
       }
     } catch (error) {
       if (current(epoch, generation)) {
-        if (error.code === "decision_conflict") { trials.delete(id); picks.delete(id); void load(true); }
+        if (error.code === "decision_conflict" || error.code === "trial_not_ready") { trials.delete(id); picks.delete(id); void load(true); }
         notes.set(id, describe(error));
       }
     } finally {
@@ -353,7 +390,7 @@ export function createMailUI(host) {
     return `<li class="mail-trial-item${item.expired ? " is-expired" : ""}"><label>
       <input type="checkbox" data-mail-trial-item="${esc(item.item_id)}" data-account="${esc(account.account_id)}" ${pick.items.has(item.item_id) ? "checked" : ""} ${busy ? "disabled" : ""}>
       <span class="mail-trial-copy"><span class="mail-trial-title">${notice ? '<span class="notice-label">通知</span>' : ""}${esc(item.title)}</span>
-      <span class="mail-trial-meta"><span>${esc(dueLabel(item.due, notice))}</span>${item.expired ? '<span class="mail-flag">已过期</span>' : ""}${item.needs_review ? '<span class="mail-flag">AI 不太确定</span>' : ""}</span>
+      <span class="mail-trial-meta"><span>${esc(dueLabel(item.due, notice))}</span>${typeLabel(item.type) ? `<span class="mail-flag">${esc(typeLabel(item.type))}</span>` : ""}${item.expired ? '<span class="mail-flag">已过期</span>' : ""}${item.needs_review ? '<span class="mail-flag">AI 不太确定</span>' : ""}</span>
       <span class="status-note">${meta.map(esc).join(" · ")}</span></span></label>
       ${item.evidence?.length ? `<details><summary>邮件原文依据</summary>${item.evidence.map(quote => `<blockquote>${esc(quote)}</blockquote>`).join("")}</details>` : ""}</li>`;
   }
@@ -362,7 +399,7 @@ export function createMailUI(host) {
     const trial = trials.get(account.account_id), id = esc(account.account_id);
     if (!trial || trial.state === "running") {
       const progress = trial?.progress;
-      return `<section class="mail-trial" aria-live="polite"><h4>正在试跑最近 30 封邮件</h4><p class="status-note">${progress ? `已处理 ${progress.done} / ${progress.total} 封，` : ""}通常几分钟内完成，可以先离开这个页面。</p></section>`;
+      return `<section class="mail-trial" aria-live="polite"><h4>${trial?.run > 1 ? "正在按当前偏好重新识别" : "正在试跑最近 30 封邮件"}</h4><p class="status-note">${progress ? `已处理 ${progress.done} / ${progress.total} 封，` : ""}通常几分钟内完成，可以先离开这个页面。</p></section>`;
     }
     if (trial.state === "failed") {
       return `<section class="mail-trial"><h4>试跑没有完成</h4><p class="status-note">不影响之后每小时的自动检查。</p></section>`;
@@ -377,10 +414,12 @@ export function createMailUI(host) {
       <p class="status-note">如果其中有需要处理的事，勾选后会重新识别并加入任务。</p>
       <ul>${trial.unextracted.map(mail => `<li><label><input type="checkbox" data-mail-trial-missed="${esc(mail.mail_id)}" data-account="${id}" ${pick.missed.has(mail.mail_id) ? "checked" : ""} ${busy ? "disabled" : ""}>
         <span class="mail-trial-copy"><span>${esc(mail.subject || "（无主题）")}</span><span class="status-note">${[mail.sender_name || mail.sender_address, timeLabel(mail.received_at), REASONS[mail.reason]].filter(Boolean).map(esc).join(" · ")}</span><span class="mail-missed-hint">这封其实有事要做</span></span></label></li>`).join("")}</ul></details>` : "";
-    const count = pick.items.size + pick.missed.size;
-    return `<section class="mail-trial"><h4>试跑结果</h4>
+    const count = pick.items.size + pick.missed.size, left = trial.reruns_left ?? 0;
+    const rerun = `<div class="mail-rerun"><span class="status-note">结果不理想？可以先调整<button type="button" class="mail-link" data-mail-action="profile" ${busy ? "disabled" : ""}>识别偏好</button>，再按新偏好重跑。${left ? `今天还能重跑 ${left} 次。` : "今天的重跑次数已用完。"}</span>
+      <button type="button" class="btn quiet" data-mail-action="rerun" data-account="${id}" ${busy || !left ? "disabled" : ""}>按当前偏好重跑</button></div>`;
+    return `<section class="mail-trial"><h4>${trial.run > 1 ? `试跑结果（第 ${trial.run} 次识别）` : "试跑结果"}</h4>
       <p class="status-note">最近 ${s.scanned} 封邮件：${esc(counted)}，识别出 ${s.items} 项${s.expired_items ? `（${s.expired_items} 项已过期，默认不加入）` : ""}。看看效果，勾选要加入的内容。</p>
-      ${items}${rest}
+      ${items}${rest}${rerun}
       <div class="import-form-actions"><button type="button" class="btn primary" data-mail-action="decide" data-account="${id}" ${busy || !count ? "disabled" : ""}>${pick.items.size ? `加入任务（${pick.items.size} 项）` : "提交标记"}</button>
       <button type="button" class="btn quiet" data-mail-action="skip" data-account="${id}" ${busy ? "disabled" : ""}>跳过</button></div></section>`;
   }
@@ -398,7 +437,7 @@ export function createMailUI(host) {
     const note = notes.get(account.account_id);
     return `<article class="mail-account" data-mail-account="${id}">
       <div class="mail-account-heading"><div><h3>${esc(account.address)}</h3><p class="status-note">${esc(STATES[account.state] || "")} · ${esc(checked)}</p></div>
-      <div class="mail-account-actions"><button type="button" class="btn quiet" data-mail-action="categories" data-account="${id}" ${busy ? "disabled" : ""}>识别类别</button><button type="button" class="btn quiet" data-mail-action="credentials" data-account="${id}" ${busy ? "disabled" : ""}>更新授权码</button><button type="button" class="btn quiet" data-mail-action="remove" data-account="${id}" ${busy ? "disabled" : ""}>解绑</button></div></div>
+      <div class="mail-account-actions"><button type="button" class="btn quiet" data-mail-action="credentials" data-account="${id}" ${busy ? "disabled" : ""}>更新授权码</button><button type="button" class="btn quiet" data-mail-action="remove" data-account="${id}" ${busy ? "disabled" : ""}>解绑</button></div></div>
       ${paused}${trouble}
       <p class="mail-counts">绑定以来自动加入 ${c.added_tasks} 项任务、${c.added_notices} 条通知${c.filtered ? `，过滤 ${c.filtered} 封无关邮件` : ""}${c.failed ? `，${c.failed} 封识别失败` : ""}。</p>
       ${note ? `<p class="status-note" role="status">${esc(note)}</p>` : ""}
@@ -417,7 +456,7 @@ export function createMailUI(host) {
       ${failure ? `<div class="mail-alert" role="alert"><p>${esc(failure)}</p><button type="button" class="btn" data-mail-action="retry">重试</button></div>` : ""}
       ${!loaded && !failure ? '<p class="status-note" role="status">正在读取…</p>' : ""}
       ${empty}${accounts.map(renderAccount).join("")}
-      ${loaded ? `<div class="import-form-actions">${add}${accounts.length >= limit ? `<span class="status-note">最多绑定 ${limit} 个邮箱</span>` : ""}</div>` : ""}
+      ${loaded ? `<div class="import-form-actions">${add}<button type="button" class="btn" data-mail-action="profile" ${busy || !profile ? "disabled" : ""}>识别偏好</button>${accounts.length >= limit ? `<span class="status-note">最多绑定 ${limit} 个邮箱</span>` : ""}</div>` : ""}
     </section>`;
   }
 

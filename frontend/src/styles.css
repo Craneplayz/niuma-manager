@@ -2516,6 +2516,16 @@ dialog p {
 .mail-consent { margin: 12px 0; padding: 10px 12px; border-radius: var(--radius-small); background: var(--canvas); font-size: 12px; line-height: 1.7; color: var(--muted); }
 .mail-consent p { margin: 0 0 8px; }
 .mail-consent label { color: var(--ink); font-size: 13px; cursor: pointer; }
+.mail-identity { margin: 14px 0 4px; padding: 0; border: 0; }
+.mail-identity legend { margin-bottom: 6px; font-weight: 600; font-size: 14px; }
+.mail-identity-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.mail-identity-wide { grid-column: 1 / -1; }
+.mail-notes-count { margin: -14px 0 12px; text-align: right; }
+.mail-identity-fields .field { margin-bottom: 12px; }
+.mail-rerun { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.mail-rerun .status-note { flex: 1 1 240px; margin: 0; }
+.mail-link { border: 0; background: none; padding: 0 2px; font: inherit; color: var(--action-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.mail-link:disabled { color: var(--muted); cursor: default; }
 @media (max-width: 560px) {
   .task-row.has-review { grid-template-columns: 44px minmax(0, 1fr) auto; }
   .task-row.has-review .task-deadline { grid-column: 2 / -1; justify-self: start; margin-top: 0; }
