@@ -22,6 +22,45 @@ class TrialTests(MailCase):
         self.assertEqual((code, result["state"]), (200, "ready"), result)
         return result
 
+    def test_R70_R71_R72_rerun_uses_saved_originals_new_profile_and_fresh_decision_ids(self):
+        now = time.time()
+        self.box.put(99, now, "交练习本")
+        self.box.put(98, now, "新的评注明细", sender="bot@github.com")
+        self.box.put(97, now, "验证码是 662015", subject="保护隐私")
+        aid = self.bind()
+        url = f"/mail/accounts/{aid}/trial"
+        first = self.run_trial(aid)
+        self.assertEqual((first["run"], first["reruns_left"], first["summary"]["sensitive"]), (1, 3, 1))
+        self.assertEqual([i["title"] for i in first["items"]], ["交练习本"])
+        self.assertEqual(self.api("/mail/profile", dict(types={"code_platform":True},
+                                                       consent_version="mail-2026-12b"), "PUT")[0], 200)
+        with ThreadPoolExecutor(2) as callers:
+            replies = list(callers.map(lambda _: self.api(url + "/rerun", {}), range(2)))
+        self.assertEqual(sorted(r[0] for r in replies), [202,409])
+        started = next(r[1] for r in replies if r[0] == 202)
+        self.assertEqual((started["state"],started["run"],started["reruns_left"],started["items"]), ("running",2,2,[]))
+        self.assertEqual(next(r[1] for r in replies if r[0] == 409)["error"]["code"], "trial_not_ready")
+        # Change the live profile again before the worker recovers. This round keeps its original snapshot.
+        self.api("/mail/profile", dict(types={"course_work":False}, consent_version="mail-2026-12b"), "PUT")
+        self.box.messages.clear()
+        with patch.object(mail_sync, "session", side_effect=AssertionError), patch.object(mail_trial, "header_filter", side_effect=AssertionError):
+            second = self.run_trial(aid)
+        self.assertEqual({i["title"] for i in second["items"]}, {"交练习本","新的评注明细"})
+        self.assertEqual(second["summary"]["sensitive"], 1)
+        self.assertEqual(self.tasks(), [])
+        old_id = first["items"][0]["item_id"]
+        self.assertNotIn(old_id, [i["item_id"] for i in second["items"]])
+        self.assertEqual(self.api(url+"/decision", dict(add_item_ids=[old_id], missed_mail_ids=[]))[0], 400)
+        choice = dict(add_item_ids=[second["items"][0]["item_id"]], missed_mail_ids=[])
+        code, receipt = self.api(url+"/decision", choice)
+        self.assertEqual(code, 200, receipt)
+        self.assertEqual([t["title"] for t in self.tasks()], [second["items"][0]["title"]])
+        self.assertEqual(self.api(url+"/decision", choice), (200, receipt))
+        self.assertTrue(receipt["decision"]["selection_changed"])
+        self.assertEqual(self.api(url)[1]["reruns_left"], 0)
+        self.assertEqual(self.api(url+"/rerun", {})[1]["error"]["code"], "decision_conflict")
+        self.assertEqual(self.api("/admin/mail-stats",user="admin")[1]["trials"]["reruns"], 1)
+
     def test_R56_R70_R72_legacy_preview_and_receipt_survive_contract_upgrade(self):
         self.box.put(99, time.time(), "要完成的旧事务")
         aid = self.bind()
@@ -47,6 +86,28 @@ class TrialTests(MailCase):
         self.assertEqual(receipt[0], 200)
         self.assertEqual(self.tasks()[0]["content_type"], old["content_type"])
         self.assertEqual(self.api(url+"/decision", decision), receipt)
+
+    def test_R71_three_per_beijing_day_per_mailbox_survive_restart(self):
+        aid = self.bind()
+        self.run_trial(aid)
+        url = f"/mail/accounts/{aid}/trial"
+        for n in range(3):
+            code, result = self.api(url+"/rerun", {})
+            self.assertEqual((code,result["run"],result["reruns_left"]), (202,n+2,2-n))
+            self.run_trial(aid)
+        code, error = self.api(url+"/rerun", {})
+        self.assertEqual((code,error["error"]["code"],error["error"]["retryable"]), (429,"rerun_limited",False))
+        with app.connection() as db:
+            tr = mail_store.trial(db, mail_store.account(db, "a", aid))
+            start = mail_trial.datetime.now(mail_tasks.BEIJING).replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+            self.assertEqual(mail_trial.remaining(db,tr,start+86399), 0)
+            self.assertEqual(mail_trial.remaining(db,tr,start+86400), 3)
+        other = self.bind(address="Other@pku.edu.cn")
+        self.run_trial(other)
+        self.assertEqual(self.api(f"/mail/accounts/{other}/trial/rerun", {})[0], 202)
+        self.run_trial(other)
+        app.initialize(recover=False)
+        self.assertEqual(self.api(url+"/rerun", {})[0], 429)
 
     def test_R32_R34_R35_R37_latest_thirty_partial_fields_originals_and_sensitive_counts(self):
         now = time.time()
@@ -77,7 +138,7 @@ class TrialTests(MailCase):
             return result
         self.model.side_effect = dated
         trial = self.run_trial(aid)
-        self.assertEqual(set(trial), {"contract_version","account_id","state","progress","summary","items","unextracted","decision"})
+        self.assertEqual(set(trial), {"contract_version","account_id","state","progress","summary","items","unextracted","decision","run","reruns_left"})
         self.assertEqual(trial["contract_version"], "mail-import/0.2")
         self.assertEqual(trial["progress"], {"total":30, "done":30})
         self.assertEqual(trial["summary"], dict(scanned=30, filtered=21, sensitive=3, recognized=6, items=3, expired_items=1))
@@ -147,7 +208,7 @@ class TrialTests(MailCase):
         self.verify.return_value = (15, 888)
         new = self.bind(address="Student@pku.edu.cn")
         rebound = self.api(f"/mail/accounts/{new}/trial")[1]
-        self.assertEqual(rebound, result | {"account_id":new, "decision":receipt["decision"]})
+        self.assertEqual(rebound, result | {"account_id":new, "decision":receipt["decision"], "reruns_left":0})
         self.assertEqual(self.api(path)[0], 404)
         other = self.bind(user="b")
         self.assertEqual(self.api(f"/mail/accounts/{other}/trial", user="b")[1]["state"], "running")
@@ -249,4 +310,4 @@ class TrialTests(MailCase):
         receipt = self.api(f"/mail/accounts/{b}/trial/decision", dict(add_item_ids=default, missed_mail_ids=[]), user="b")[1]
         self.assertEqual((receipt["decision"]["skipped"], receipt["decision"]["selection_changed"]), (False, False))
         stats = self.api("/admin/mail-stats?days=1", user="admin")[1]
-        self.assertEqual(stats["trials"], {"decided": 2, "skipped": 1, "default_accepted": 1})
+        self.assertEqual(stats["trials"], {"decided": 2, "skipped": 1, "default_accepted": 1, "reruns": 0})

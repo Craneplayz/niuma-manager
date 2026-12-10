@@ -65,4 +65,7 @@ def trial_counts(db, period):
         sum(NOT json_extract(metadata,'$.skipped') AND NOT json_extract(metadata,'$.selection_changed'))
         FROM usage_events WHERE event='mail_trial_decided' AND julianday(occurred_at) BETWEEN julianday(?) AND julianday(?)""",
         (period["from"], period["to"])).fetchone()
-    return dict(decided=row[0], skipped=row[1] or 0, default_accepted=row[2] or 0)
+    reruns = db.execute("""SELECT count(*) FROM mail_reruns
+        WHERE julianday(started,'unixepoch') BETWEEN julianday(?) AND julianday(?)""",
+        (period["from"], period["to"])).fetchone()[0]
+    return dict(reruns=reruns, decided=row[0], skipped=row[1] or 0, default_accepted=row[2] or 0)

@@ -20,6 +20,7 @@ class MailError(Exception):
             "consent_required": (400, "请同意当前版本的邮箱绑定声明"), "not_found": (404, "邮箱资源不存在"),
             "auth_failed": (401, "邮箱登录失败，请确认使用的是客户端授权密码"),
             "already_bound": (409, "此邮箱已绑定"), "limit_reached": (409, "最多绑定五个邮箱"),
+            "rerun_limited": (429, "今天的重跑次数已用完"),
             "decision_conflict": (409, "试跑决定已经提交"), "trial_not_ready": (409, "试跑尚未完成"),
             "imap_unreachable": (502, "暂时无法连接邮箱服务器"), "busy": (503, "邮箱连接已满，请稍后重试"),
         }
@@ -60,6 +61,8 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS mail_trials(user_id TEXT NOT NULL,address TEXT NOT NULL,trial_id TEXT NOT NULL UNIQUE,
         state TEXT NOT NULL DEFAULT 'running',total INTEGER,decision TEXT,receipt TEXT,
         PRIMARY KEY(user_id,address));
+    CREATE TABLE IF NOT EXISTS mail_reruns(user_id TEXT NOT NULL,trial_id TEXT NOT NULL,run INTEGER NOT NULL,
+        started REAL NOT NULL,PRIMARY KEY(trial_id,run));
     CREATE TABLE IF NOT EXISTS mail_trial_messages(
         mail_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,trial_id TEXT NOT NULL,uid INTEGER NOT NULL,
         received REAL,header TEXT,body TEXT,model INTEGER NOT NULL DEFAULT 0,category TEXT,reason TEXT,
@@ -76,6 +79,8 @@ def initialize(db):
             fixed, kind = header_filter(json.loads(raw), spec.DEFAULTS, set())
             l1 = "ignored_sender" if reason == "ignored_sender" else kind or fixed
             db.execute("UPDATE mail_trial_messages SET l1=? WHERE mail_id=?", (l1, mid))
+    if "run" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trials)")}:
+        db.execute("ALTER TABLE mail_trials ADD COLUMN run INTEGER NOT NULL DEFAULT 1")
     if "started_at" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trials)")}:
         db.execute("ALTER TABLE mail_trials ADD COLUMN started_at REAL")
 

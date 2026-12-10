@@ -134,10 +134,12 @@ def route(handler, db, uid, path, body, ApiError, database):
             result = dict(contract_version=spec.VERSION, accounts=[store.view(db, r) for r in rows], limit=5)
         elif path == "/api/mail/accounts" and method == "POST":
             result, status = bind(db, uid, body, database, ApiError), 201
-        elif (match := re.fullmatch(r"/api/mail/accounts/([^/]+)/trial(/decision)?", path)):
+        elif (match := re.fullmatch(r"/api/mail/accounts/([^/]+)/trial(/decision|/rerun)?", path)):
             acc = store.account(db, uid, match[1])
             if method == "GET" and not match[2]:
                 result = mail_trial.view(db, acc)
+            elif method == "POST" and match[2] == "/rerun":
+                result, status = mail_trial.rerun(db, acc, body, database, ApiError), 202
             elif method == "POST" and match[2] == "/decision":
                 result = mail_trial.decide(db, acc, body, database, ApiError)
             else:

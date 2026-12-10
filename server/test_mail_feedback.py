@@ -255,13 +255,13 @@ class FeedbackTests(MailCase):
         routes = [
             ("/mail/providers",None,"GET"), ("/mail/types",None,"GET"), (base,None,"GET"), (base,self.binding(),"POST"),
             (mine+"/credentials",{"password":"new"},"POST"),("/mail/profile",{}, "PUT"),
-            ("/mail/profile",None,"GET"),
+            ("/mail/profile",None,"GET"),(mine+"/trial/rerun",{},"POST"),
             (mine+"/resume",{},"POST"), (mine+"/remove",{},"POST"), (mine+"/trial",None,"GET"),
             (mine+"/trial/decision",{"add_item_ids":[],"missed_mail_ids":[]},"POST"),
             ("/mail/ignored-senders",None,"GET"), ("/mail/ignored-senders",dict(account_id=aid,sender_address="x@dept.edu"),"POST"),
             ("/mail/ignored-senders/remove",dict(account_id=aid,sender_address="x@dept.edu"),"POST"),
             ("/admin/mail-stats",None,"GET"), (mine+"/debug/recent",None,"GET")]
-        self.assertEqual(len(routes), 16)
+        self.assertEqual(len(routes), 17)
         for route, body, method in routes:
             with self.subTest(route=route, method=method):
                 self.assertEqual(self.api(route,body,method,user="no-session"), (401,{"error":"登录已失效，请重新登录"}))

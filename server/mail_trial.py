@@ -50,6 +50,7 @@ def view(db, acc):
             unextracted.append(dict(mail, reason=row["reason"]))
     items.sort(key=lambda i: (i["expired"], i["due"] is None, due_at(i["due"]) or 0))
     return dict(contract_version=spec.VERSION, account_id=acc["account_id"], state=trial["state"],
+                run=trial["run"], reruns_left=remaining(db, trial, time.time()),
                 progress=dict(total=total, done=sensitive + sum(r["reason"] is not None for r in messages)),
                 summary=dict(scanned=sensitive + sum(r["header"] is not None for r in messages),
                              filtered=sum(bool(r["reason"]) and not r["model"] for r in messages),
@@ -59,12 +60,52 @@ def view(db, acc):
                 decision=json.loads(trial["decision"]) if trial["decision"] else None)
 
 
-def request(row, profile, missed=False):
+def remaining(db, trial, now):
+    if trial["decision"]:
+        return 0
+    start = datetime.fromtimestamp(now, BEIJING).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    used = db.execute("SELECT count(*) FROM mail_reruns WHERE trial_id=? AND started>=? AND started<?",
+                      (trial["trial_id"], start, start + 86400)).fetchone()[0]
+    return max(0, 3 - used)
+
+
+def rerun(db, acc, body, path, ApiError):
+    if body:
+        raise store.MailError("invalid_request")
+    db.execute("BEGIN IMMEDIATE")
+    acc = store.account(db, acc["user_id"], acc["account_id"])
+    trial = store.trial(db, acc)
+    if trial["decision"]:
+        raise store.MailError("decision_conflict")
+    messages = rows(db, trial["trial_id"])
+    if trial["state"] == "running" or trial["total"] is None or any(r["header"] is None for r in messages):
+        raise store.MailError("trial_not_ready")
+    now = time.time()
+    if not remaining(db, trial, now):
+        raise store.MailError("rerun_limited")
+    profile = mail_profile.get(db, acc["user_id"], now)
+    for row in messages:
+        # Preserve original L1 exclusions, except for the configurable header type.
+        l1 = row["l1"]
+        reason = l1 if l1 in ("auto_reply", "ignored_sender") else None
+        if l1 == "blocked" or l1 == "code_platform" and not profile["types"]["code_platform"]:
+            reason = "category_ignored"
+        db.execute("UPDATE mail_trial_messages SET reason=?,model=?,items='[]' WHERE mail_id=?",
+                   (reason, int(reason is None), row["mail_id"]))
+    db.execute("INSERT INTO mail_reruns VALUES(?,?,?,?)", (acc["user_id"], trial["trial_id"], trial["run"] + 1, now))
+    db.execute("UPDATE mail_trials SET run=run+1,state='running' WHERE trial_id=?", (trial["trial_id"],))
+    result = view(db, acc)
+    db.commit()
+    sync.launch(path, acc["account_id"], ApiError, run)
+    return result
+
+
+def request(row, profile, run, missed=False):
     mail = json.loads(row["header"])
     text, quality = model_text(row["body"])
     header_type = row["l1"] if row["l1"] == "code_platform" else None
     req = request_for(row["mail_id"], mail, text, quality, row["received"], profile, header_type)
-    req["request_id"] += ":trial:1"
+    req["request_id"] += f":trial:{run}"
     if missed:
         req["records"][0]["upstream_hints"]["force_missed"] = True
         req["request_id"] += ":missed"
@@ -111,8 +152,9 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
     with connection(path) as db:
         mid, user, aid = row["mail_id"], acc["user_id"], acc["account_id"]
         trial = store.trial(db, acc)
-        profile = mail_profile.get(db, user, trial["started_at"])
-        req = request(row, profile, missed)
+        at = run_time(db, trial)
+        profile = mail_profile.get(db, user, at)
+        req = request(row, profile, trial["run"], missed)
         def admitted():
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -163,9 +205,16 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
                 previous.join()
 
 
+def run_time(db, trial):
+    if trial["run"] == 1:
+        return trial["started_at"]
+    return db.execute("SELECT started FROM mail_reruns WHERE trial_id=? AND run=?",
+                      (trial["trial_id"], trial["run"])).fetchone()[0]
+
+
 def read_mail(db, acc, trial, inbox):
     tid = trial["trial_id"]
-    types = mail_profile.get(db, acc["user_id"], trial["started_at"])["types"]
+    types = mail_profile.get(db, acc["user_id"], run_time(db, trial))["types"]
     if inbox.watermark()[0] != acc["bound_validity"]:
         raise store.MailError("imap_unreachable")
     if trial["total"] is None:
@@ -215,11 +264,17 @@ def run(path, aid, ApiError):
         trial = store.trial(db, acc)
         if trial["state"] != "running":
             return
-        password = source_sync.cipher(path.parent / "credential.key", ApiError).decrypt(acc["secret"]).decode()
+        from contextlib import ExitStack
         jobs, state = [], "ready"
         try:
-            with sync.session(acc["address"], password, wait=True, check_binding=lambda: sync.guard(db, acc)) as inbox:
-                for row in read_mail(db, acc, trial, inbox):
+            with ExitStack() as stack:
+                if trial["run"] == 1:
+                    password = source_sync.cipher(path.parent / "credential.key", ApiError).decrypt(acc["secret"]).decode()
+                    inbox = stack.enter_context(sync.session(acc["address"], password, wait=True, check_binding=lambda: sync.guard(db, acc)))
+                    pending = read_mail(db, acc, trial, inbox)
+                else:
+                    pending = (r for r in rows(db, trial["trial_id"]) if r["reason"] is None)
+                for row in pending:
                     worker = threading.Thread(target=recognize, daemon=True,
                                 args=(path, acc, row, ApiError, False, jobs[-1] if jobs else None))
                     worker.start()
