@@ -1,0 +1,134 @@
+"""Authenticated mail-import/0.1 routes."""
+from datetime import datetime
+import json
+import random
+import re
+import time
+
+from contracts import mail_import as spec
+import mail_connection
+import mail_store as store
+import mail_sync
+from mail_tasks import BEIJING
+from mail_providers import PROVIDERS, resolve_address
+import source_sync
+
+
+def password(body):
+    value = body.get("password")
+    if not isinstance(value, str) or not value or any(c in value for c in "\r\n\0"):
+        raise store.MailError("invalid_request")
+    return value
+
+
+def can_bind(db, uid, address):
+    if db.execute("SELECT 1 FROM mail_accounts WHERE user_id=? AND address=?", (uid, address)).fetchone():
+        raise store.MailError("already_bound")
+    if db.execute("SELECT count(*) FROM mail_accounts WHERE user_id=?", (uid,)).fetchone()[0] >= 5:
+        raise store.MailError("limit_reached")
+
+
+def bind(db, uid, body, path, ApiError):
+    deadline = time.monotonic() + 25
+    try:
+        address, _ = resolve_address(body.get("address"))
+    except ValueError as error:
+        raise store.MailError(str(error)) from None
+    if body.get("consent_version") != spec.CONSENT:
+        raise store.MailError("consent_required")
+    if body.keys() - {"address", "password", "consent_version", "categories"}:
+        raise store.MailError("invalid_request")
+    categories = store.settings(body.get("categories", {}))
+    secret = password(body)
+    can_bind(db, uid, address)
+    validity, next_uid = mail_connection.verify(address, secret, deadline)
+    bound = time.time()
+    write_before(db, deadline)
+    can_bind(db, uid, address)
+    encrypted = source_sync.cipher(path.parent / "credential.key", ApiError, create=True).encrypt(secret.encode())
+    aid = store.new_id("ma")
+    db.execute("""INSERT INTO mail_accounts(account_id,user_id,address,secret,bound_at,consent_version,consented_at,
+        categories,bound_validity,bound_uid,validity,next_uid,since,next_check) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (aid, uid, address, encrypted, bound, spec.CONSENT, bound, json.dumps(categories),
+         validity, next_uid, validity, next_uid, bound - 600, bound + 3600 + random.uniform(0, 600)))
+    db.execute("INSERT OR IGNORE INTO mail_trials(user_id,address,trial_id) VALUES(?,?,?)", (uid, address, store.new_id("mt")))
+    result = store.view(db, store.account(db, uid, aid))
+    db.commit()
+    return result
+
+
+def write_before(db, deadline):
+    remaining = int((deadline - time.monotonic()) * 1000)
+    if remaining <= 0:
+        raise store.MailError("imap_unreachable")
+    db.execute(f"PRAGMA busy_timeout={remaining}")
+    db.execute("BEGIN IMMEDIATE")
+
+
+def update(db, uid, aid, action, body, path, ApiError):
+    acc = store.account(db, uid, aid)
+    allowed = {"credentials": {"password"}, "categories": {"categories"}}.get(action, set())
+    if body.keys() - allowed:
+        raise store.MailError("invalid_request")
+    if action == "credentials":
+        deadline = time.monotonic() + 25
+        secret = password(body)
+        mail_connection.verify(acc["address"], secret, deadline)
+        encrypted = source_sync.cipher(path.parent / "credential.key", ApiError).encrypt(secret.encode())
+        write_before(db, deadline)
+        acc = store.account(db, uid, aid)
+        db.execute("""UPDATE mail_accounts SET secret=?,credential_version=credential_version+1,
+            next_check=CASE WHEN state='paused_auth' THEN ? ELSE next_check END,
+            state=CASE WHEN state='paused_auth' THEN 'active' ELSE state END WHERE account_id=?""", (encrypted, time.time(), aid))
+    else:
+        db.execute("BEGIN IMMEDIATE")
+        acc = store.account(db, uid, aid)
+        if action == "categories":
+            new = store.settings(body.get("categories"), json.loads(acc["categories"]))
+            db.execute("UPDATE mail_accounts SET categories=? WHERE account_id=?", (json.dumps(new), aid))
+        elif action == "resume" and acc["state"] == "paused_volume":
+            day = datetime.fromtimestamp(time.time(), BEIJING).date().isoformat()
+            db.execute("UPDATE mail_messages SET release_day=?,state='pending' WHERE account_id=? AND state='held'", (day, aid))
+            db.execute("UPDATE mail_accounts SET state='active',next_check=? WHERE account_id=?", (time.time(), aid))
+        elif action == "remove":
+            db.execute("DELETE FROM mail_ignored WHERE account_id=?", (aid,))
+            db.execute("DELETE FROM mail_accounts WHERE account_id=?", (aid,))
+            return {"removed": True}
+    result = store.view(db, store.account(db, uid, aid))
+    db.commit()
+    if (action, acc["state"]) in (("credentials", "paused_auth"), ("resume", "paused_volume")):
+        mail_sync.launch(path, aid, ApiError)
+    return result
+
+
+def route(handler, db, uid, path, body, ApiError, database):
+    if not path.startswith("/api/mail/"):
+        return False
+    method = handler.command
+    status = 200
+    try:
+        if path == "/api/mail/providers" and method == "GET":
+            providers = [dict(id=p.id, label=p.label, domains=list(p.domains), password_label=p.password_label,
+                              help_url=p.help_url) for p in PROVIDERS if p.enabled]
+            result = dict(contract_version=spec.VERSION, providers=providers, consent_version=spec.CONSENT)
+        elif path == "/api/mail/categories" and method == "GET":
+            result = dict(contract_version=spec.VERSION, categories=[
+                dict(id=k, label=v[0], description=v[1], default=v[2], configurable=k in spec.DEFAULTS)
+                for k, v in spec.CATEGORIES.items()])
+        elif path == "/api/mail/accounts" and method == "GET":
+            rows = db.execute("SELECT * FROM mail_accounts WHERE user_id=? ORDER BY bound_at", (uid,))
+            result = dict(contract_version=spec.VERSION, accounts=[store.view(db, r) for r in rows], limit=5)
+        elif path == "/api/mail/accounts" and method == "POST":
+            result, status = bind(db, uid, body, database, ApiError), 201
+        else:
+            match = re.fullmatch(r"/api/mail/accounts/([^/]+)/(credentials|categories|resume|remove)", path)
+            if not match or method != ("PUT" if match[2] == "categories" else "POST"):
+                raise store.MailError("not_found")
+            result = update(db, uid, match[1], match[2], body, database, ApiError)
+    except store.MailError as error:
+        db.rollback()
+        if error.payload["code"] == "busy":
+            handler.retry_after = 1
+        status, result = error.status, dict(error=error.payload)
+    handler.reply(status, result)
+    return True

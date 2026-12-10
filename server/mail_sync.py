@@ -1,0 +1,263 @@
+"""Durable per-mail progress. IMAP reads and model calls run outside write transactions."""
+import json
+import threading
+import time
+from datetime import datetime
+
+import recognition
+import runtime_environment
+import source_sync
+from contracts import mail_import as spec
+from mail_connection import session
+from mail_imap import InvalidMime, MessageVanished
+from mail_filters import header_filter, headers, model_text, sensitive_body
+from mail_store import MailError, digest, new_id, timestamp
+from mail_tasks import BEIJING, PublishPlan, request_for
+from source_jobs import connection
+from server.model_queue import CONCURRENCY, QUEUE_LIMIT
+
+
+class Detached(Exception):
+    """A binding was removed or its credentials were replaced during a network operation."""
+
+
+def guard(db, acc):
+    row = db.execute("SELECT * FROM mail_accounts WHERE account_id=? AND user_id=? AND credential_version=?",
+                     (acc["account_id"], acc["user_id"], acc["credential_version"])).fetchone()
+    if not row:
+        raise Detached()
+    return row
+
+
+def discover(db, acc, uid, received, mail, now):
+    aid, validity = acc["account_id"], acc["validity"]
+    key = digest(mail["message_id"])
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        guard(db, acc)
+        row = db.execute("SELECT * FROM mail_messages WHERE account_id=? AND validity=? AND uid=?",
+                         (aid, validity, uid)).fetchone()
+        if not row and key:
+            row = db.execute("SELECT * FROM mail_messages WHERE account_id=? AND message_hash=? AND validity!=?",
+                             (aid, key, validity)).fetchone()
+            if row:
+                db.execute("UPDATE mail_messages SET validity=?,uid=? WHERE mail_id=?", (validity, uid, row["mail_id"]))
+        db.execute("UPDATE mail_accounts SET next_uid=max(next_uid,?) WHERE account_id=?", (uid + 1, aid))
+        if not row and received < acc["since"]:
+            return None
+        if row:
+            return row["mail_id"] if row["state"] in ("pending", "held") else None
+        mid = new_id("m")
+        db.execute("""INSERT INTO mail_messages(mail_id,user_id,account_id,validity,uid,message_hash,received,created,sender_domain)
+            VALUES(?,?,?,?,?,?,?,?,?)""", (mid, acc["user_id"], aid, validity, uid, key, received, now, mail["sender_domain"]))
+        if runtime_environment.environment() in ("development", "test"):
+            db.execute("INSERT INTO mail_debug VALUES(?,?,?,?,?)",
+                       (acc["user_id"], aid, mid, mail["subject"], mail["sender_address"]))
+            db.execute("""DELETE FROM mail_debug WHERE account_id=? AND mail_id NOT IN
+                (SELECT mail_id FROM mail_messages WHERE account_id=? ORDER BY received DESC,uid DESC LIMIT 200)""", (aid, aid))
+        return mid
+
+
+def finish(db, acc, mid, reason, category=None, attachments=0):
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    guard(db, acc)
+    db.execute("UPDATE mail_messages SET state=?,reason=?,category=?,attachments=? WHERE mail_id=?",
+               ("failed" if reason == "failed" else "done", reason, category, attachments, mid))
+    db.execute("""UPDATE mail_accounts SET latest=max(coalesce(latest,0),(SELECT received FROM mail_messages WHERE mail_id=?))
+        WHERE account_id=?""", (mid, acc["account_id"]))
+
+
+def reserve(db, acc, mid, now):
+    aid = acc["account_id"]
+    day = datetime.fromtimestamp(now, BEIJING).date().isoformat()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        guard(db, acc)
+        msg = db.execute("SELECT * FROM mail_messages WHERE mail_id=?", (mid,)).fetchone()
+        if msg["attempts"] >= 3:
+            finish(db, acc, mid, "failed")
+            return False
+        prior = db.execute("SELECT 1 FROM mail_admissions WHERE mail_id=? AND day=?", (mid, day)).fetchone()
+        used = db.execute("SELECT count(*) FROM mail_admissions WHERE account_id=? AND day=? AND standard=1",
+                          (aid, day)).fetchone()[0]
+        standard = msg["release_day"] != day
+        if not prior and standard and used >= 100:
+            db.execute("UPDATE mail_messages SET state='held' WHERE mail_id=?", (mid,))
+            db.execute("UPDATE mail_accounts SET state='paused_volume' WHERE account_id=?", (aid,))
+            return False
+        db.execute("""INSERT INTO mail_admissions VALUES(?,?,?,?,?,1) ON CONFLICT(mail_id,day)
+            DO UPDATE SET calls=calls+1""", (acc["user_id"], aid, mid, day, int(standard)))
+        db.execute("""UPDATE mail_messages SET state='pending',admitted=coalesce(admitted,?),attempts=attempts+1
+            WHERE mail_id=?""", (now, mid))
+        return True
+
+
+def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, urgent, previous):
+    text, quality = model_text(body)
+    request = request_for(mid, mail, text, quality, received)
+    with connection(path) as db:
+        plan = PublishPlan(db, acc, mail, mid, received, clock())
+        def failure():
+            guard(db, acc)
+            row = db.execute("SELECT attempts FROM mail_messages WHERE mail_id=?", (mid,)).fetchone()
+            if row["attempts"] >= 3:
+                finish(db, acc, mid, "failed", attachments=attachments)
+        def publish(db, req, result):
+            if result["status"] == "failed":
+                failure()
+                return
+            category = spec.category(result["record_results"][0].get("mail_category"))
+            if json.loads(acc["categories"]).get(category) == "ignore":
+                db.execute("""UPDATE recognition_candidates SET state='ignored',version=version+1
+                    WHERE user_id=? AND request_id=? AND state='pending'""", (acc["user_id"], req["request_id"]))
+                reason = "category_ignored"
+            else:
+                plan.now = clock()
+                recognition.publish_results(db, acc["user_id"], req, ApiError, source="邮箱", mail_plan=plan)
+                reason = ("no_items" if not result["tasks"] else
+                          "expired" if plan.expired == len(result["tasks"]) else "has_items")
+            finish(db, acc, mid, reason, category, attachments)
+            db.execute("UPDATE mail_messages SET tasks=?,notices=?,duplicates=?,expired=? WHERE mail_id=?",
+                       (plan.tasks, plan.notices, plan.duplicates, plan.expired, mid))
+        try:
+            recognition.process_batch(db, acc["user_id"], request, ApiError, retry=True,
+                                      before_save=lambda conn: guard(conn, acc), on_admitted=lambda: guard(db, acc),
+                                      mail_publish=publish, mail_original=body, mail_wait=previous.join if previous else None)
+            db.commit()
+            urgent.extend(plan.urgent)
+        except Detached:
+            db.rollback()
+        except Exception:
+            db.rollback()
+            try:
+                with db:
+                    failure()
+            except Detached:
+                pass
+        finally:
+            if previous:
+                previous.join()  # Preserve UID order even when an earlier model call fails.
+
+
+def scan(path, acc, inbox, clock, ApiError, jobs, urgent):
+    aid = acc["account_id"]
+    with connection(path) as db:
+        validity, _ = inbox.watermark()
+        if validity != acc["validity"]:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                guard(db, acc)
+                db.execute("UPDATE mail_accounts SET validity=?,next_uid=1,since=coalesce(latest,since) WHERE account_id=?",
+                           (validity, aid))
+        acc = guard(db, acc)
+        pending = db.execute("""SELECT uid,received,validity FROM mail_messages WHERE account_id=?
+            AND state IN ('held','pending')""", (aid,)).fetchall()
+        since = min([acc["since"], *(r["received"] for r in pending if r["validity"] != validity)])
+        uids = set(inbox.uids(acc["next_uid"], since=since))
+        uids.update(r["uid"] for r in pending if r["validity"] == validity)
+        ignores = {r[0] for r in db.execute("SELECT sender_address FROM mail_ignored WHERE account_id=?", (aid,))}
+        for uid in sorted(uids):
+            guard(db, acc)
+            try:
+                received, raw = inbox.header(uid)
+                mail = headers(raw)
+                mid = discover(db, acc, uid, received, mail, clock())
+                if not mid:
+                    continue
+                reason, category = header_filter(mail, json.loads(acc["categories"]), ignores)
+                attachments = 0
+                if reason is None:
+                    guard(db, acc)
+                    body, attachments = inbox.text(uid)
+                    if sensitive_body(body):
+                        reason = "sensitive"
+            except MessageVanished:
+                continue
+            except InvalidMime:
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    guard(db, acc)
+                    db.execute("UPDATE mail_messages SET attempts=attempts+1 WHERE mail_id=?", (mid,))
+                    if db.execute("SELECT attempts FROM mail_messages WHERE mail_id=?", (mid,)).fetchone()[0] >= 3:
+                        finish(db, acc, mid, "failed")
+                continue
+            if reason:
+                with db:
+                    finish(db, acc, mid, reason, category, attachments)
+            elif reserve(db, acc, mid, clock()):
+                if len(jobs) >= CONCURRENCY + QUEUE_LIMIT:
+                    jobs.pop(0).join()
+                previous = jobs[-1] if jobs else None
+                job = threading.Thread(target=recognize_one, daemon=True,
+                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, urgent, previous))
+                job.start()
+                jobs.append(job)
+
+
+def check(path, aid, ApiError, now=None):
+    clock = time.time if now is None else lambda: now
+    started = clock()
+    with connection(path) as db:
+        acc = db.execute("SELECT * FROM mail_accounts WHERE account_id=? AND state='active'", (aid,)).fetchone()
+        if not acc:
+            return
+        password = source_sync.cipher(path.parent / "credential.key", ApiError).decrypt(acc["secret"]).decode()
+        jobs, urgent = [], []
+        try:
+            try:
+                with session(acc["address"], password, wait=True, check_binding=lambda: guard(db, acc)) as inbox:
+                    scan(path, acc, inbox, clock, ApiError, jobs, urgent)
+            finally:
+                for job in jobs:
+                    job.join()
+            db.execute("BEGIN IMMEDIATE")
+            guard(db, acc)
+            db.execute("""UPDATE mail_accounts SET last_check=?,next_check=?,last_error=NULL,first_error=NULL
+                WHERE account_id=?""", (started, started + 3600, aid))
+            return urgent
+        except Detached:
+            return
+        except MailError as error:
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                guard(db, acc)
+            except Detached:
+                return
+            if error.payload["code"] == "auth_failed":
+                db.execute("UPDATE mail_accounts SET state='paused_auth',last_check=?,first_error=NULL,last_error=NULL WHERE account_id=?", (started, aid))
+            else:
+                first = acc["first_error"] if acc["first_error"] is not None else started
+                last = dict(code=error.payload["code"], message=error.payload["message"],
+                            at=timestamp(started), persistent=started - first >= 86400)
+                db.execute("UPDATE mail_accounts SET last_check=?,next_check=?,first_error=?,last_error=? WHERE account_id=?",
+                           (started, started + 3600, first, json.dumps(last), aid))
+
+
+_running = set()
+_lock = threading.Lock()
+
+
+def launch(path, aid, ApiError, run=check):
+    key = (str(path), aid, run.__name__)
+    with _lock:
+        if key in _running:
+            return
+        _running.add(key)
+    def work():
+        try:
+            run(path, aid, ApiError)
+        except (Detached, MailError):
+            pass
+        finally:
+            with _lock:
+                _running.discard(key)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def tick(path, ApiError):
+    with connection(path) as db:
+        accounts = db.execute("SELECT account_id FROM mail_accounts WHERE state='active' AND next_check<=?",
+                              (time.time(),)).fetchall()
+    for row in accounts:
+        launch(path, row["account_id"], ApiError)

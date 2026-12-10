@@ -1,6 +1,7 @@
 """Generation shape only; exact evidence and business rules remain in compiler."""
 
 from .time_validation import normalized_time_schema
+from contracts.mail_import import CATEGORIES, is_import
 
 def _object(properties):
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
@@ -39,6 +40,11 @@ def draft_schema(record, *, historical=False):
         if not historical:
             task["required"].append("repeat_window")
     schema = _object({"tasks": {"type": "array", "items": task}})
+    if is_import(record):
+        task["properties"]["content_type"] = {"enum": ["task", "notice"]}
+        task["required"].append("content_type")
+        schema["properties"]["mail_category"] = {"enum": list(CATEGORIES)}
+        schema["required"].append("mail_category")
     if historical:
         task['required'].remove('relevance')
     spans = record.get('evidence_catalog')

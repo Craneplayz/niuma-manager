@@ -15,6 +15,8 @@
 
   `message` 是可以直接展示给用户的中文。前端只根据 `code` 做判断，不解析 `message`。
 
+应用会话、Origin 和管理员权限沿用共享鉴权的 401/403 与响应格式。`auth_failed` 仅表示 IMAP 登录被拒绝。
+
 ### 错误码
 
 | code | HTTP | 场景 |

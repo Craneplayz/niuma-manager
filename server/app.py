@@ -23,6 +23,8 @@ import source_jobs
 import submission_runtime
 import public_sources
 import source_schedule
+import mail_api
+import mail_store
 import push_reminders
 import wechat_media
 import manual_materials
@@ -111,6 +113,7 @@ def initialize(recover=True):
         source_sync.initialize(db)
         source_jobs.initialize(db, recover=recover)
         source_schedule.initialize(db)
+        mail_store.initialize(db)
         push_reminders.initialize(db)
         public_sources.initialize(db,recover=recover)
         reprocessing.initialize(db,recover=recover)
@@ -415,6 +418,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM sessions WHERE token=?',(token,))
                 return self.reply(200,{},session_cookie('',0,True))
             if push_reminders.route(self,db,uid,path,body,ApiError): return
+            if mail_api.route(self,db,uid,path,body,ApiError,DB): return
             if usage.route(self,db,uid,path,body,ApiError): return
             if timetable.route(self,db,uid,path,body,ApiError): return
             if wechat_enabled() and wechat_media.route(self,db,uid,path,body,DB.parent): return
@@ -752,6 +756,8 @@ class Handler(BaseHTTPRequestHandler):
             if getattr(e,'_recognition_failure',None):
                 value = dict(self.recognition_failure(e))
                 self.reply(e.status,dict(error=value.pop('message'), **value))
+            elif e.status==400 and self.path.startswith('/api/mail/'):
+                self.reply(400,dict(error=mail_store.MailError('invalid_request').payload))
             elif self.path.startswith('/api/sources/submissions'):
                 code={401:'unauthorized',403:'unauthorized',404:'not_found',409:'conflict',503:'unavailable'}.get(e.status,'invalid_request')
                 self.reply(e.status,dict(contract_version='submission-operations/0.1',code=code,message=e.message))
@@ -769,7 +775,7 @@ class Handler(BaseHTTPRequestHandler):
                 value=self.recognition_failure(e)
                 self.reply(500,dict(error=value));return
             self.ops_code='http_400'
-            if self.path.startswith(('/api/sources/wechat/','/api/materials/')):
+            if self.path.startswith(('/api/mail/','/api/sources/wechat/','/api/materials/')):
                 self.reply(400,dict(error=dict(code='invalid_request',message='数据格式不正确',retryable=False)))
             else: self.reply(400,dict(error='数据格式不正确'))
         except Exception as e:

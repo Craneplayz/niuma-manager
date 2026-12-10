@@ -188,6 +188,10 @@ def validate_result(request,result):
         fields(record_result,'input_id status task_ids warnings');strings(record_result['task_ids']);strings(record_result['warnings'])
         rid=record_result['input_id'];r=records[rid]
         candidates=[c for c in output['tasks'] if c['input_id']==rid]
+        from contracts import mail_import
+        if mail_import.is_import(r):
+            record_result['mail_category'] = mail_import.category(record_result.get('mail_category'))
+            require(all(c.get('content_type') in ('task','notice') for c in candidates))
         require(record_result['task_ids']==[c['candidate_id'] for c in candidates])
         require(record_result['status'] in ['success','no_tasks','failed'])
         require((record_result['status']=='success')==bool(candidates))

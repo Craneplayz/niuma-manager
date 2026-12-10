@@ -31,6 +31,8 @@ def _worker(connection, adapter, record, settings, attempt):
             try:
                 tasks = adapter.extract(record, settings, attempt)
                 payload = {"ok": True, "tasks": tasks, "warnings": getattr(tasks, "warnings", [])}
+                if hasattr(tasks, "mail_category"):
+                    payload["mail_category"] = tasks.mail_category
                 try:
                     encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
                 except (TypeError, ValueError, UnicodeError):
@@ -90,7 +92,10 @@ def run_attempt(adapter, record, settings, attempt):
         # Do not coerce a malformed adapter output (e.g. a dict) into a list.
         if not isinstance(response["tasks"], list) or not isinstance(response.get("warnings", []), list):
             raise AgentError("invalid_agent_output", True)
-        return CandidateTasks(response["tasks"], response.get("warnings", []))
+        tasks = CandidateTasks(response["tasks"], response.get("warnings", []))
+        if "mail_category" in response:
+            tasks.mail_category = response["mail_category"]
+        return tasks
     except AgentError:
         raise
     except (EOFError, BrokenPipeError) as error:

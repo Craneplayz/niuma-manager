@@ -33,7 +33,15 @@ server/
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
 ├── email_verification.py     邮箱验证码、密码版本绑定、一次性消费、持久限流及验证状态。
 ├── mail_providers.py         邮箱导入的服务商配置、授权码帮助与地址规范化。
-├── mail_imap.py              只读打开收件箱并读取指定邮件头字段。
+├── mail_imap.py              只读访问收件箱，按 UID 读取邮件头和正文段。
+├── mail_connection.py        共享四个 IMAP 连接名额并限制凭据校验耗时。
+├── mail_mime.py              从 MIME 结构选择正文段并统计附件。
+├── mail_filters.py           邮件头规则、本地敏感检查和模型输入清洗。
+├── mail_store.py             邮箱归属、处理水位、统计和接口对象。
+├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
+├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
+├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
+├── test_mail_import.py       邮箱契约、隔离、增量检查、识别与事务入库测试。
 ├── mail_probe.py             在测试服务器终端验证真实邮箱的 IMAP 连通性。
 ├── test_mail_probe.py        服务商、只读协议、探针脱敏及禁止命令扫描测试。
 ├── mail_delivery.py          阿里云邮件推送 TLS SMTP 适配，不记录凭据或验证码。

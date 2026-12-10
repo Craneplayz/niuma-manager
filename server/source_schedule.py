@@ -6,6 +6,7 @@ import time
 from contracts import source_sync as contract
 import runtime_environment
 import source_jobs as jobs
+import mail_sync
 
 
 def initialize(db):
@@ -95,7 +96,9 @@ def start_worker(path, ApiError):
             except Exception as exc:
                 # Never put account details or provider responses into process logs.
                 print('source scheduler tick failed: '+type(exc).__name__,flush=True)
+            try: mail_sync.tick(path, ApiError)
+            except Exception as exc: print('mail check failed: '+type(exc).__name__,flush=True)
             stop.wait(30)
     worker=threading.Thread(target=work,name='source-scheduler',daemon=True)
-    if runtime_environment.scheduled_sync_available(): worker.start()
+    worker.start()
     return stop

@@ -1,0 +1,99 @@
+"""Mailbox ownership, durable processing progress and contract views."""
+import hashlib
+import json
+import secrets
+from datetime import datetime, timezone
+
+from contracts import mail_import as spec
+from mail_providers import resolve_address
+
+
+class MailError(Exception):
+    def __init__(self, code):
+        definitions = {
+            "invalid_request": (400, "请求字段缺失或格式错误"), "unsupported_domain": (400, "暂不支持此邮箱域名"),
+            "consent_required": (400, "请同意当前版本的邮箱绑定声明"), "not_found": (404, "邮箱资源不存在"),
+            "auth_failed": (401, "邮箱登录失败，请确认使用的是客户端授权密码"),
+            "already_bound": (409, "此邮箱已绑定"), "limit_reached": (409, "最多绑定五个邮箱"),
+            "decision_conflict": (409, "试跑决定已经提交"), "trial_not_ready": (409, "试跑尚未完成"),
+            "imap_unreachable": (502, "暂时无法连接邮箱服务器"), "busy": (503, "邮箱连接已满，请稍后重试"),
+        }
+        self.status, message = definitions[code]
+        self.payload = dict(code=code, message=message, retryable=code in ("busy", "imap_unreachable"))
+        super().__init__(code)
+
+
+def initialize(db):
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS mail_accounts(
+        account_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,address TEXT NOT NULL,secret BLOB NOT NULL,
+        bound_at REAL NOT NULL,consent_version TEXT NOT NULL,consented_at REAL NOT NULL,categories TEXT NOT NULL,
+        bound_validity INTEGER NOT NULL,bound_uid INTEGER NOT NULL,validity INTEGER NOT NULL,next_uid INTEGER NOT NULL,
+        since REAL NOT NULL,latest REAL,state TEXT NOT NULL DEFAULT 'active',last_check REAL,next_check REAL NOT NULL,
+        first_error REAL,last_error TEXT,credential_version INTEGER NOT NULL DEFAULT 1,UNIQUE(user_id,address));
+    CREATE TABLE IF NOT EXISTS mail_messages(
+        mail_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,account_id TEXT NOT NULL,validity INTEGER NOT NULL,
+        uid INTEGER NOT NULL,message_hash TEXT,received REAL NOT NULL,created REAL NOT NULL,sender_domain TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'pending',reason TEXT,category TEXT,attempts INTEGER NOT NULL DEFAULT 0,
+        admitted REAL,release_day TEXT,attachments INTEGER NOT NULL DEFAULT 0,
+        tasks INTEGER NOT NULL DEFAULT 0,notices INTEGER NOT NULL DEFAULT 0,duplicates INTEGER NOT NULL DEFAULT 0,
+        expired INTEGER NOT NULL DEFAULT 0,UNIQUE(account_id,validity,uid));
+    CREATE INDEX IF NOT EXISTS mail_message_identity ON mail_messages(account_id,message_hash);
+    CREATE TABLE IF NOT EXISTS mail_admissions(user_id TEXT NOT NULL,account_id TEXT NOT NULL,mail_id TEXT NOT NULL,
+        day TEXT NOT NULL,standard INTEGER NOT NULL,calls INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(mail_id,day));
+    CREATE TABLE IF NOT EXISTS mail_threads(user_id TEXT NOT NULL,message_hash TEXT NOT NULL,task_id TEXT NOT NULL,
+        PRIMARY KEY(user_id,message_hash,task_id));
+    CREATE TABLE IF NOT EXISTS mail_ignored(user_id TEXT NOT NULL,account_id TEXT NOT NULL,sender_address TEXT NOT NULL,
+        source TEXT NOT NULL,created_at REAL NOT NULL,PRIMARY KEY(account_id,sender_address));
+    CREATE TABLE IF NOT EXISTS mail_debug(user_id TEXT NOT NULL,account_id TEXT NOT NULL,mail_id TEXT PRIMARY KEY,
+        subject TEXT NOT NULL,sender_address TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS mail_trials(user_id TEXT NOT NULL,address TEXT NOT NULL,trial_id TEXT NOT NULL UNIQUE,
+        state TEXT NOT NULL DEFAULT 'running',total INTEGER,decision TEXT,receipt TEXT,
+        PRIMARY KEY(user_id,address));
+    """)
+
+
+def timestamp(value):
+    return None if value is None else datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def new_id(prefix):
+    return prefix + "_" + secrets.token_hex(12)
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest() if value else None
+
+
+def settings(values, current=None):
+    if not isinstance(values, dict) or any(k not in spec.DEFAULTS or v not in ("ignore", "recognize")
+                                           for k, v in values.items()):
+        raise MailError("invalid_request")
+    return {**(spec.DEFAULTS if current is None else current), **values}
+
+
+def account(db, user, aid):
+    row = db.execute("SELECT * FROM mail_accounts WHERE user_id=? AND account_id=?", (user, aid)).fetchone()
+    if row is None:
+        raise MailError("not_found")
+    return row
+
+
+def trial(db, acc):
+    return db.execute("SELECT * FROM mail_trials WHERE user_id=? AND address=?",
+                      (acc["user_id"], acc["address"])).fetchone()
+
+
+def view(db, acc):
+    counts = db.execute("""SELECT count(CASE WHEN state IN ('done','failed') THEN 1 END) processed,
+        count(CASE WHEN state='done' AND admitted IS NULL THEN 1 END) filtered,count(admitted) recognized,
+        coalesce(sum(tasks),0) added_tasks,coalesce(sum(notices),0) added_notices,
+        count(CASE WHEN state='failed' THEN 1 END) failed,count(CASE WHEN state='held' THEN 1 END) held
+        FROM mail_messages WHERE account_id=? AND user_id=?""", (acc["account_id"], acc["user_id"])).fetchone()
+    t = trial(db, acc)
+    return dict(account_id=acc["account_id"], address=acc["address"], provider=resolve_address(acc["address"])[1].id,
+                state=acc["state"], bound_at=timestamp(acc["bound_at"]), last_checked_at=timestamp(acc["last_check"]),
+                next_check_at=timestamp(acc["next_check"]) if acc["state"] == "active" else None,
+                last_error=json.loads(acc["last_error"]) if acc["last_error"] else None,
+                categories=json.loads(acc["categories"]), counts=dict(counts),
+                trial=dict(state=t["state"], decided=t["decision"] is not None))
