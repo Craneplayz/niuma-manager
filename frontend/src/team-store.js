@@ -845,6 +845,8 @@ function transformIntent(intent, optimistic = false) {
       ...(current ? toView(current) : { id: draft.id, status: "todo" }),
       ...draft,
     }, previous);
+    // Editing an imported mail item is the user's review of it.
+    delete next.reviewPending;
     if (index < 0) tasks.push(next);
     else tasks[index] = next;
     return tasks;
@@ -856,6 +858,7 @@ function transformIntent(intent, optimistic = false) {
       throw new Error("任务状态已变化，请重新读取后核对");
     task.status = canonicalStatus[next.status];
     task.completedAt = next.completedAt || "";
+    delete task.reviewPending;
     return tasks;
   };
   if (kind === 'deadline') return tasks => {
@@ -865,6 +868,7 @@ function transformIntent(intent, optimistic = false) {
         (task[field]?.date || "") !== expected.due ||
         (task[field]?.time || "") !== expected.dueTime)
       throw new Error("任务日期已变化，请重新核对");
+    delete task.reviewPending;
     task[field] = next.due ? {
       date: next.due,
       precision: next.dueTime ? "datetime" : "date",

@@ -978,3 +978,30 @@ test("background updates reject different owners and reads overtaken by local ed
   await assert.rejects(wrong, /账号已切换/);
   assert.equal(readProjectedStore().tasks[0].id, "original");
 });
+
+test("reviewing a flagged mail task clears reviewPending; deleting it keeps the flag for feedback", async () => {
+  const origin = { accountId: "ma_1", mailId: "m_1", senderAddress: "teacher@pku.edu.cn", subject: "作业" };
+  const f = fixture("mail-review", [
+    task("keep", { reviewPending: true, mailOrigin: origin }),
+    task("done", { reviewPending: true, mailOrigin: origin }),
+    task("trash", { reviewPending: true, mailOrigin: origin }),
+  ], { taskWriteDelta: true });
+  const sent = [];
+  const normal = globalThis.fetch;
+  globalThis.fetch = async (path, options) => {
+    if (path !== "/api/tasks/delta") return normal(path, options);
+    sent.push(JSON.parse(options.body));
+    return reply({ version: 1 + sent.length, operationId: sent.at(-1).operation.id });
+  };
+  const state = await initSession();
+  const view = id => state.tasks.find(item => item.id === id);
+  assert.equal(view("keep").reviewPending, true);
+  await saveStoredTask(view("keep"), taskEditSnapshot(view("keep")));
+  assert.equal(Object.hasOwn(sent[0].changes[0], "reviewPending"), false);
+  assert.deepEqual(sent[0].changes[0].mailOrigin, origin);
+  await setStoredTaskStatus("done", { status: "done", completedAt: "2026-12-09" }, { status: "todo", completedAt: "" });
+  assert.equal(Object.hasOwn(sent[1].changes[0], "reviewPending"), false);
+  await trashStoredTasks(["trash"]);
+  assert.equal(sent[2].changes[0].reviewPending, true);
+  assert.equal(f.writes.length, 0);
+});

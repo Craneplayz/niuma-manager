@@ -99,6 +99,7 @@ frontend/
 │   ├── reprocessing-ui.js  已保存来源分页、定向重新识别及运行追踪
 │   ├── submissions-ui.js  教学网提交状态、来源原文与关联控制
 │   ├── public-sources-ui.js 公开活动来源、进度、预览与勾选导入
+│   ├── mail-ui.js          邮箱绑定、试跑勾选、识别类别、忽略发件人与暂停处理（mail-import/0.1）
 │   ├── import-evidence.js    摘录、完整通知、来源链接和失败身份
 │   ├── quick-import-data.js  快捷录入的文本请求、文件上传及回执复用
 │   ├── source-schedule-ui.js 主按钮状态、执行频率与定时授权

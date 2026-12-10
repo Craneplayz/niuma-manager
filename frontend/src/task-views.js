@@ -60,7 +60,10 @@ export function renderTaskRow(
   const marker = bulk?.active && isBulkSelectable(task)
     ? renderBulkCheckbox(task, { selected: bulk.selected, escapeHtml, disabled: bulk.busy || bulk.isBusy?.(task.id) })
     : `<button type="button" class="task-complete" data-task-complete="${escapeHtml(task.id)}" aria-label="${action}${title}" ${notice ? `role="checkbox" aria-checked="${done}"` : `aria-pressed="${done}"`}><span class="task-complete-mark">${done ? icon("check") : ""}</span></button>`;
-  return `<article class="task-row${notice ? " is-notice" : ""}${compact ? " is-compact" : ""}${done ? notice ? " is-read" : " is-completed" : ""}${overdue ? " is-overdue" : ""}${bulk?.selected.has(task.id) ? ' is-bulk-selected' : ''}" data-task-id="${escapeHtml(task.id)}">${marker}<button type="button" class="task-open" data-task-open="${escapeHtml(task.id)}"${drag}><span class="task-title">${notice ? '<span class="notice-label">通知</span>' : ""}${title}</span><span class="task-meta">${renderCourseBadge(task.course)}${meta.map((value) => `<span>${escapeHtml(value)}</span>`).join("")}</span></button>${due ? `<span class="task-deadline" data-urgency="${urgency}">${escapeHtml(due)}</span>` : ""}</article>`;
+  // Mail imports the AI was unsure about; one tap keeps the item and clears the mark.
+  const review = task.reviewPending && !done && !bulk?.active
+    ? `<button type="button" class="review-chip" data-task-keep="${escapeHtml(task.id)}" title="AI 不太确定这条是否有用。确认有用就点一下去掉标记，没用可以直接删除。" aria-label="保留${title}，去掉待核对标记">待核对</button>` : "";
+  return `<article class="task-row${notice ? " is-notice" : ""}${compact ? " is-compact" : ""}${done ? notice ? " is-read" : " is-completed" : ""}${overdue ? " is-overdue" : ""}${bulk?.selected.has(task.id) ? ' is-bulk-selected' : ''}${review ? " has-review" : ""}" data-task-id="${escapeHtml(task.id)}">${marker}<button type="button" class="task-open" data-task-open="${escapeHtml(task.id)}"${drag}><span class="task-title">${notice ? '<span class="notice-label">通知</span>' : ""}${title}</span><span class="task-meta">${renderCourseBadge(task.course)}${meta.map((value) => `<span>${escapeHtml(value)}</span>`).join("")}</span></button>${review}${due ? `<span class="task-deadline" data-urgency="${urgency}">${escapeHtml(due)}</span>` : ""}</article>`;
 }
 
 export function renderTaskList(

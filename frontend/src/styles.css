@@ -2504,3 +2504,90 @@ dialog p {
 }
 #task-drawer .drawer-footer { padding: 14px 16px 14px 12px; border-top: 1px solid var(--line); background: var(--surface); }
 #task-drawer .drawer-footer .btn { min-height: 40px; border-radius: 10px; }
+
+/* Mail imports (mail-ui.js) and the review mark they leave on uncertain tasks. */
+.task-row.has-review { grid-template-columns: 44px minmax(0, 1fr) auto auto; }
+.review-chip {
+  justify-self: end;
+  margin-top: 12px;
+  padding: 2px 8px;
+  border: 1px solid #e8cf8f;
+  border-radius: 999px;
+  background: #fff7e0;
+  color: #7a5300;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.review-chip:hover { background: #fdefc4; }
+.review-chip:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.drawer-review {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 4px 0 16px;
+  padding: 10px 12px;
+  border: 1px solid #ecd9a6;
+  border-radius: var(--radius-small);
+  background: #fffaeb;
+  color: #5d4500;
+  font-size: 13px;
+}
+.drawer-review p { margin: 0; }
+.drawer-review strong { margin-right: 8px; }
+.drawer-review .btn { flex: none; }
+.drawer-mail p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.mail-account { padding: 16px 0; border-top: 1px solid var(--line); }
+.mail-sources > .mail-account:first-child { border-top: 0; padding-top: 4px; }
+.mail-account-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.mail-account-heading h3 { margin: 0 0 2px; font-size: 15px; overflow-wrap: anywhere; }
+.mail-account-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.mail-counts { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.mail-alert {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius-small);
+  background: var(--overdue-soft); color: var(--ink); font-size: 13px;
+}
+.mail-alert p { margin: 0; }
+.mail-warning { margin: 8px 0 0; color: var(--overdue); font-size: 13px; }
+.mail-trial { margin-top: 14px; padding: 14px 16px; border-radius: var(--radius-panel); background: var(--surface); box-shadow: var(--shadow-card); }
+.mail-trial h4 { margin: 0 0 4px; font-size: 14px; }
+.mail-trial-list, .mail-unextracted ul, .mail-ignored ul { list-style: none; margin: 10px 0 0; padding: 0; }
+.mail-trial-item, .mail-unextracted li { padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.mail-trial-item label, .mail-unextracted label { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; align-items: start; cursor: pointer; }
+.mail-trial-item input, .mail-unextracted input { margin-top: 3px; }
+.mail-trial-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.mail-trial-title { font-weight: 550; }
+.mail-trial-meta { display: flex; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 12px; }
+.mail-flag { padding: 0 6px; border-radius: 999px; background: #f2f3f4; color: #58636d; }
+.mail-trial-item.is-expired .mail-trial-title { color: var(--muted); }
+.mail-trial-item details { margin: 4px 0 0 28px; font-size: 13px; }
+.mail-trial-item blockquote { margin: 6px 0 0; padding-left: 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.mail-unextracted { margin-top: 12px; font-size: 13px; }
+.mail-unextracted summary, .mail-ignored summary { cursor: pointer; color: var(--muted); }
+.mail-missed-hint { color: var(--muted); font-size: 12px; }
+.mail-unextracted input:checked ~ .mail-trial-copy .mail-missed-hint { color: var(--action-text); font-weight: 550; }
+.mail-ignored { margin-top: 12px; font-size: 13px; }
+.mail-ignored li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 0; }
+.mail-ignored li span { overflow-wrap: anywhere; }
+.mail-ignored li small { color: var(--muted); }
+.mail-ignored li .btn { margin-left: auto; }
+.mail-form .field-hint a { margin-left: 4px; }
+.mail-categories { margin: 14px 0; padding: 0; border: 0; }
+.mail-categories legend { margin-bottom: 6px; font-weight: 600; font-size: 14px; }
+.mail-category { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; align-items: start; padding: 6px 0; cursor: pointer; }
+.mail-category input { margin-top: 3px; }
+.mail-category span { display: flex; flex-direction: column; }
+.mail-category small { color: var(--muted); font-size: 12px; }
+.mail-consent { margin: 12px 0; padding: 10px 12px; border-radius: var(--radius-small); background: var(--canvas); font-size: 12px; line-height: 1.7; color: var(--muted); }
+.mail-consent p { margin: 0 0 8px; }
+.mail-consent label { color: var(--ink); font-size: 13px; cursor: pointer; }
+@media (max-width: 560px) {
+  .task-row.has-review { grid-template-columns: 44px minmax(0, 1fr) auto; }
+  .task-row.has-review .task-deadline { grid-column: 2 / -1; justify-self: start; margin-top: 0; }
+  .drawer-review { flex-direction: column; align-items: stretch; }
+}

@@ -62,6 +62,7 @@ import { loadTaskEvidence } from "./task-evidence.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
+import { ignoreSender, mailAdditions } from "./mail-ui.js";
 import { createAccountUI } from "./account-ui.js";
 import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
@@ -362,14 +363,24 @@ function remember() {
     );
   } catch {}
 }
-function toast(message, undo) {
+function toast(message, undo, extra) {
   const epoch = accountVersion();
   clearTimeout(toastTimer);
   const el = document.querySelector("#toast");
-  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">撤销</button>' : ""}`;
+  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">撤销</button>' : ""}${extra ? `<button type="button" id="toast-extra">${esc(extra.label)}</button>` : ""}`;
   el.classList.add("visible");
+  if (extra)
+    el.querySelector("#toast-extra").onclick = async () => {
+      if (epoch !== accountVersion()) return;
+      el.classList.remove("visible");
+      try {
+        await extra.run();
+      } catch (e) {
+        toastError(e);
+      }
+    };
   if (undo)
-    el.querySelector("button").onclick = async () => {
+    el.querySelector("#toast-undo").onclick = async () => {
       if (epoch !== accountVersion()) return;
       try {
         await undo();
@@ -380,7 +391,7 @@ function toast(message, undo) {
     };
   toastTimer = setTimeout(
     () => el.classList.remove("visible"),
-    undo ? 7000 : 4000,
+    undo || extra ? 7000 : 4000,
   );
 }
 function toastError(error, action = "general") {
@@ -1017,7 +1028,7 @@ function navigateTo(key) {
     remember();
     navigatePage("tasks", "all");
   } else if (["all", "near", "done", "trash"].includes(key)) navigatePage("tasks", key);
-  else if (key === "teaching" || key === "public" || key === "history") {
+  else if (key === "teaching" || key === "public" || key === "history" || key === "mail") {
     if (ui.page === "import" && ui.importSource !== key) imports.switchSource?.(key);
     ui.importSource = key;
     navigatePage("import");
@@ -1218,6 +1229,27 @@ async function dropTaskOnDate(id, date) {
     finishTask(id, epoch, true);
   }
 }
+// Clearing the review mark is a plain save of the unchanged task (team-store drops the flag).
+async function keepTask(id) {
+  if (!canChangeTask(id) || !requireAccount()) return;
+  const task = editableTask(id);
+  if (!task?.reviewPending) return;
+  const epoch = accountVersion();
+  busyTasks.add(id);
+  const saving = demo ? Promise.resolve() : saveStoredTask(task, taskEditSnapshot(task));
+  try {
+    if (!await stageTaskSave(saving, id, epoch)) return;
+    if (demo) delete task.reviewPending;
+    else state = readProjectedStore();
+    render();
+    await saving;
+    if (epoch === accountVersion()) toast("已保留，去掉待核对标记");
+  } catch (error) {
+    if (epoch === accountVersion() && session.sync !== "error") toastError(error, "tasks_save");
+  } finally {
+    finishTask(id, epoch);
+  }
+}
 async function toggleTask(id) {
   if (!canChangeTask(id) || !requireAccount()) return;
   const task = editableTask(id);
@@ -1300,7 +1332,15 @@ async function trashTask() {
   try {
     await saving;
     if (epoch !== accountVersion()) return;
-    toast("已移入回收站", () => restoreTask(id));
+    // Deleting a still-flagged mail item may mean the sender is noise (R41).
+    const sender = task.reviewPending && task.mailOrigin?.senderAddress && task.mailOrigin.accountId ? task.mailOrigin : null;
+    toast("已移入回收站", () => restoreTask(id), sender && {
+      label: "忽略此发件人",
+      run: async () => {
+        await ignoreSender(sender.accountId, sender.senderAddress);
+        if (epoch === accountVersion()) toast(`以后不再识别 ${sender.senderAddress} 的邮件`);
+      },
+    });
   } catch (error) {
     if (epoch === accountVersion() && session.sync !== "error") {
       state.trash = state.trash.filter(item => item.id !== id);
@@ -1727,6 +1767,10 @@ document.addEventListener("click", async (e) => {
       openTask(button.dataset.taskOpen);
       return;
     }
+    if (button.dataset.taskKeep) {
+      await keepTask(button.dataset.taskKeep);
+      return;
+    }
     if (button.dataset.taskComplete) {
       const id = button.dataset.taskComplete, row = button.closest?.(".task-row");
       if (completing.has(id)) return;
@@ -2051,6 +2095,7 @@ window.addEventListener("niuma:session-ready", () => {
   if (demo || loading || !session.user) return;
   state = readProjectedStore();
   render();
+  announceMailAdditions();
 });
 window.addEventListener("niuma:sync", () => {
   const label = document.querySelector("#save-status");
@@ -2121,6 +2166,14 @@ async function openReminder() {
     }
   }
 }
+function announceMailAdditions() {
+  if (demo || !session.user) return;
+  const key = "niuma.mail.seen:" + session.user.id;
+  let since = null;
+  try { since = localStorage.getItem(key); localStorage.setItem(key, new Date().toISOString()); } catch { return; }
+  const added = mailAdditions(state.tasks, since);
+  if (added?.count) toast(`邮件新增了 ${added.count} 项${added.flagged ? `，其中 ${added.flagged} 项待核对` : ""}`);
+}
 async function initialize() {
   if (!demo) {
     try {
@@ -2131,6 +2184,7 @@ async function initialize() {
       loading = false;
       render();
       void openReminder();
+      if (!loadError) announceMailAdditions();
       if (ui.page === "import") void imports.load();
     }
   }
