@@ -10,6 +10,7 @@ from contracts.mail_import import TYPES
 from ddl_text.adapters import AgentError
 from ddl_text.config import Settings
 from ddl_text.contracts import normalize_record
+from ddl_text.draft_schema import draft_schema
 from ddl_text.extraction import ExtractionAdapter, compile_drafts
 
 
@@ -135,6 +136,11 @@ class MailRuleTests(unittest.TestCase):
         payload = json.loads(client.generate.call_args.args[1])
         self.assertEqual(payload["published_at"]["value"], "2029-01-01T00:05:00+08:00")
         self.assertEqual(payload["received_iso_weekday"], 1)
+        self.assertEqual(payload["mail_relative_dates"], {"明晚": "2029-01-02"})
+        time_fields = draft_schema(payload)["properties"]["tasks"]["items"]["properties"]["times"]["items"]["properties"]
+        anchors = time_fields["normalized"]["properties"]["anchor"]["enum"]
+        self.assertIn("明晚", anchors)
+        self.assertNotIn("昨天", anchors)
         self.assertEqual(self.record["published_at"]["value"], "2028-12-31T16:05:00Z")
         def ref(quote, kind, value, precision, derivation, anchor=None):
             return dict(input_id=self.record["input_id"], quote=quote, kind=kind, normalized=dict(
@@ -155,6 +161,39 @@ class MailRuleTests(unittest.TestCase):
             self.assertEqual(event["valid_until"], "2029-01-04T15:59:00Z")
             draft, _ = mail_tasks.recognition.candidate_draft(event, self.record)
             self.assertTrue(mail_tasks.item_timing(event, draft, datetime.fromisoformat("2029-01-04T16:00:00Z").timestamp())["expired"])
+
+    def test_R93_relative_intervals_without_a_calendar_word_keep_the_receipt_as_anchor(self):
+        phrase = "Please sign off within thirty-six hours of receiving this request."
+        self.record["text"] = phrase
+        client = Mock()
+        client.generate.return_value = json.dumps({"tasks": [dict(self.draft, evidence=[{"span_id": "q0"}], times=[{
+            "span_id": "q0", "kind": "deadline", "normalized": {"value": "2027-03-12T21:00:00+08:00",
+            "precision": "datetime", "derivation": "offset", "anchor": "published_at", "basis": phrase}
+        }])], "excluded_types": []})
+        task, = ExtractionAdapter(client).extract(self.record, Settings(mode="real"), 0)
+        payload = json.loads(client.generate.call_args.args[1])
+        self.assertEqual(payload["mail_relative_dates"], {})
+        times = draft_schema(payload)["properties"]["tasks"]["items"]["properties"]["times"]
+        self.assertEqual(times["items"]["properties"]["normalized"]["properties"]["anchor"]["enum"],
+                         [None, "published_at", "collected_at"])
+        self.assertEqual(task["valid_until"], "2027-03-12T13:00:00Z")
+
+    def test_R93_elapsed_time_is_added_to_receipt_only_when_selected_as_the_origin(self):
+        self.record["text"] = "收到信后一小时半内归还标尺。Please send the label within eleven hours of receipt. 四月三日十四时开始试音，持续六小时。"
+        cases = [
+            ("收到信后一小时半内归还标尺", "deadline", "offset", "published_at", "PT1.5H", "2027-03-11T02:30:00Z"),
+            ("within eleven hours of receipt", "deadline", "offset", "published_at", "PT11H", "2027-03-11T12:00:00Z"),
+            ("四月三日十四时开始试音，持续六小时", "event_start", "missing_year", "published_at",
+             "2027-04-03T14:00:00+08:00", "2027-04-03T06:00:00Z"),
+            ("归还标尺", "deadline", "offset", "collected_at", "PT1H", None),
+            ("归还标尺", "deadline", "offset", "published_at", "P1M", None),
+        ]
+        for quote, kind, derivation, anchor, value, expected in cases:
+            with self.subTest(value=value, anchor=anchor):
+                evidence = dict(input_id=self.record["input_id"], quote=quote)
+                stamp = dict(value=value, precision="datetime", derivation=derivation, anchor=anchor, basis=quote)
+                task, = self.compile(dict(self.draft, evidence=[evidence], times=[dict(evidence, kind=kind, normalized=stamp)]))
+                self.assertEqual(task["valid_until"], expected)
 
     def test_R15_R64_optional_mail_fields_survive_the_first_model_response(self):
         good = dict(self.draft, evidence=[{"span_id": "q0"}], prerequisites=["送到走廊"])
