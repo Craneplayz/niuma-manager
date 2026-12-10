@@ -76,6 +76,8 @@ def compile_drafts(response, record, *, spans=None):
         # Generation constraints are not retroactively applied to saved drafts.
         schema = draft_schema(schema_record, historical=spans is None)
         mail = mail_import.is_import(record)
+        if mail:
+            mail_rules.normalize_optional_fields(envelope)
         try:
             Draft202012Validator(schema).validate(envelope)
         except ValidationError as error:
@@ -132,9 +134,11 @@ def compile_drafts(response, record, *, spans=None):
                     if any(step in ref["quote"] for step in draft["prerequisites"]):
                         ref["supports"].append("prerequisites")
             require(any(ref["input_id"] == record["input_id"] for ref in evidence))
-            # Prerequisites are quotations, unlike the summarized title/description.
-            require(all(any(step in ref["quote"] for ref in evidence)
-                        for step in draft["prerequisites"]))
+            quoted_steps = [step for step in draft["prerequisites"] if any(step in ref["quote"] for ref in evidence)]
+            if mail:
+                draft["prerequisites"] = quoted_steps
+            else:
+                require(len(quoted_steps) == len(draft["prerequisites"]))
             reasons = list(draft["review_reasons"])
             target = draft["target"]
             require(draft["notice_type"] != "create" or target is None)
@@ -228,8 +232,8 @@ def compile_drafts(response, record, *, spans=None):
                 task.update(type=kind, content_type=mail_import.TYPES[kind][3],
                             valid_until=mail_rules.validity(deadline, events, no_time_reason),
                             needs_review=bool(draft["review_reasons"]), review_reasons=draft["review_reasons"])
-                if task["valid_until"] is None and no_time_reason not in task["description"]:
-                    task["description"] = (task["description"] + "\n" + no_time_reason).strip()
+                if task["valid_until"] is None and deadline["basis"] not in task["description"]:
+                    task["description"] = (task["description"] + "\n" + deadline["basis"]).strip()
             validate_tasks([task], record)
             # Mail expiration and uncertain items are handled when publishing or displaying a trial.
             keep, extra_reasons, filtered = (True, [], None) if mail else classify(task, draft, record)

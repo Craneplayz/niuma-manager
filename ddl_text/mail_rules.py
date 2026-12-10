@@ -3,7 +3,7 @@ from datetime import datetime, time, timezone
 from zoneinfo import ZoneInfo
 
 from contracts.mail_import import DEFAULTS, TYPES
-from .contracts import nonempty, require
+from .contracts import nonempty
 
 
 REVIEW = {"audience": "收件人是否属于适用对象有待确认。", "action": "是否需要收件人办理有待确认。",
@@ -50,6 +50,19 @@ def schema(task, header_type):
     task["required"] = list(props)
 
 
+def normalize_optional_fields(envelope):
+    """Keep the generation schema strict while tolerating unusable optional mail details."""
+    drafts = envelope.get("tasks") if isinstance(envelope, dict) else None
+    if not isinstance(drafts, list):
+        return
+    for draft in drafts:
+        if isinstance(draft, dict):
+            if not nonempty(draft.get("no_time_reason")):
+                draft["no_time_reason"] = None
+            steps = draft.get("prerequisites")
+            draft["prerequisites"] = [s for s in steps if nonempty(s)] if isinstance(steps, list) else []
+
+
 def classify(draft, record):
     profile = record["mail_profile"]
     kind, review = draft.pop("type"), draft.pop("review")
@@ -83,8 +96,7 @@ def time_reference(ref, source):
 def validity(deadline, events, no_time_reason):
     value = deadline["value"] or events.get("event_end") or events.get("event_start")
     if value is None:
-        require(nonempty(no_time_reason))
-        deadline["basis"] = no_time_reason
+        deadline["basis"] = no_time_reason or "来信未给出可确定的办理期限或活动时间。"
         return None
     if len(value) == 10:
         stamp = datetime.combine(datetime.fromisoformat(value).date(), time(23, 59), ZoneInfo("Asia/Shanghai"))

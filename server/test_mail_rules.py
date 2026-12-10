@@ -110,7 +110,29 @@ class MailRuleTests(unittest.TestCase):
         self.assertEqual(task["deadline"]["basis"], self.draft["no_time_reason"])
         self.assertIn(self.draft["no_time_reason"], task["description"])
         self.assertFalse(task["needs_review"])
-        with self.assertRaises(AgentError):
-            self.compile(dict(self.draft, no_time_reason=None))
         self.record["text_quality"] = "partial"
         self.assertFalse(self.compile(self.draft)[0]["needs_review"])
+
+    def test_R15_R64_optional_mail_fields_survive_the_first_model_response(self):
+        good = dict(self.draft, evidence=[{"span_id": "q0"}], prerequisites=["送到走廊"])
+        incomplete = dict(good, prerequisites=["搬到廊道", "送到走廊", "", None])
+        del incomplete["no_time_reason"]
+        for field in ({}, {"no_time_reason": None}, {"no_time_reason": "  "}):
+            with self.subTest(field=field):
+                client = Mock()
+                client.generate.return_value = json.dumps({
+                    "tasks": [dict(incomplete, **field), good], "excluded_types": []})
+                first, second = ExtractionAdapter(client).extract(self.record, Settings(mode="real"), 0)
+                client.generate.assert_called_once()
+                self.assertIsNone(first["valid_until"])
+                self.assertFalse(first["needs_review"])
+                self.assertTrue(first["deadline"]["basis"].strip())
+                self.assertIn(first["deadline"]["basis"], first["description"])
+                self.assertEqual(first["prerequisites"], ["送到走廊"])
+                self.assertIn("prerequisites", first["evidence"][0]["supports"])
+                self.assertEqual(second["deadline"]["basis"], good["no_time_reason"])
+        unquoted = self.compile(dict(self.draft, prerequisites=["搬到廊道"]))[0]
+        self.assertEqual(unquoted["prerequisites"], [])
+        self.assertNotIn("prerequisites", unquoted["evidence"][0]["supports"])
+        with self.assertRaises(AgentError):
+            self.compile(dict(self.draft, evidence=[dict(self.ref, quote="未出现在信里的引文")]))
