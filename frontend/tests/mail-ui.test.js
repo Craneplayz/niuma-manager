@@ -344,3 +344,21 @@ test("binding failures name the fix for a wrong code, IMAP switched off and an u
     assert.match(form.error.textContent, pattern, code);
   }
 });
+
+test("typing a supported address narrows the guide links and names that mailbox's code", async t => {
+  const f = fixture(t, { "/api/mail/providers": { consent_version: "mail-2026-12b", providers: [
+    { id: "qq", label: "QQ邮箱", domains: ["qq.com"], password_label: "授权码", help_url: "https://q" },
+    { id: "gmail", label: "Gmail", domains: ["gmail.com"], password_label: "应用专用密码", help_url: "https://g" },
+  ] } });
+  await f.ui.load();
+  const links = [{ dataset: { mailHelp: "qq.com" }, hidden: false }, { dataset: { mailHelp: "gmail.com" }, hidden: false }];
+  const label = { textContent: "授权码" };
+  const form = { querySelectorAll: () => links, querySelector: () => label };
+  const address = value => ({ name: "address", value, dataset: {}, closest: () => form });
+  assert.equal(f.ui.input(address(" Me@Gmail.com ")), true);
+  assert.deepEqual(links.map(link => link.hidden), [true, false]);
+  assert.equal(label.textContent, "应用专用密码");
+  f.ui.input(address("me@example.org"));
+  assert.deepEqual(links.map(link => link.hidden), [false, false]);
+  assert.equal(label.textContent, "授权码");
+});
