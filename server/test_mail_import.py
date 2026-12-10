@@ -617,13 +617,15 @@ class MailProcessingTests(MailCase):
                 [(12, 4, 2), (12, 5, 1), (12, 6, 1)])
 
     def test_R24_admissions_use_beijing_day_even_when_a_check_crosses_midnight(self):
-        from datetime import datetime
+        from datetime import datetime, timedelta
         aid = self.bind()
-        before = datetime(2026, 12, 10, 23, 59, 59, tzinfo=mail_tasks.BEIJING).timestamp()
-        after = before + 2
         with app.connection() as db:
+            bound = datetime.fromtimestamp(mail_store.account(db, "a", aid)["bound_at"], mail_tasks.BEIJING)
+            midnight = (bound + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            before, after = midnight.timestamp() - 1, midnight.timestamp() + 1
+            first_day, next_day = bound.date().isoformat(), midnight.date().isoformat()
             db.executemany("INSERT INTO mail_admissions VALUES('a',?,?,?,1,1)",
-                           ((aid, f"previous{i}", "2026-12-10") for i in range(99)))
+                           ((aid, f"previous{i}", first_day) for i in range(99)))
         self.box.put(100, before, "阶段作业")
         self.box.put(101, after, "返校登记")
         clock = [before]
@@ -637,7 +639,7 @@ class MailProcessingTests(MailCase):
         with app.connection() as db:
             self.assertEqual([tuple(r) for r in db.execute(
                 "SELECT day,count(*) FROM mail_admissions GROUP BY day ORDER BY day")],
-                [("2026-12-10", 100), ("2026-12-11", 1)])
+                [(first_day, 100), (next_day, 1)])
         self.assertEqual(self.model.call_count, 2)
 
     def test_R4_R7_R8_domain_override_and_malformed_requests_have_contract_errors(self):
