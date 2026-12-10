@@ -48,6 +48,8 @@
   - `due`：截止时间，没有时为 `null`；
   - `valid_until`：按 R64 规则得到的有效期，没有时为 `null`；
   - `expired`：相对 `reference_time` 是否过期。
+  - `event_time`：可选，活动结束时间（没有结束时间时为开始时间），供标注工具换算 `valid_until`，评测忽略。
+- `mails[].labelled`：可选，标注工具使用。为 `false` 的邮件尚未标完，评测时跳过；缺少该字段视为已标完。
 
 ## 存放
 
