@@ -17,8 +17,9 @@ from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legac
 from source_jobs import connection
 
 
-def rows(db, tid):
-    return db.execute("SELECT * FROM mail_trial_messages WHERE trial_id=? ORDER BY uid DESC", (tid,)).fetchall()
+def result_rows(db, tid):
+    return db.execute("""SELECT mail_id,received,header,model,category,reason,items
+        FROM mail_trial_messages WHERE trial_id=? ORDER BY uid DESC""", (tid,)).fetchall()
 
 
 def origin(row):
@@ -31,7 +32,7 @@ def view(db, acc):
     if not db.in_transaction:
         db.execute("BEGIN")
     trial = store.trial(db, acc)
-    messages = rows(db, trial["trial_id"])
+    messages = result_rows(db, trial["trial_id"])
     total = trial["total"] or 0
     sensitive = total - len(messages)
     items, unextracted = [], []
@@ -77,8 +78,9 @@ def rerun(db, acc, body, path, ApiError):
     trial = store.trial(db, acc)
     if trial["decision"]:
         raise store.MailError("decision_conflict")
-    messages = rows(db, trial["trial_id"])
-    if trial["state"] == "running" or trial["total"] is None or any(r["header"] is None for r in messages):
+    messages = db.execute("""SELECT mail_id,header IS NULL AS unread,l1 FROM mail_trial_messages
+        WHERE trial_id=?""", (trial["trial_id"],)).fetchall()
+    if trial["state"] == "running" or trial["total"] is None or any(r["unread"] for r in messages):
         raise store.MailError("trial_not_ready")
     now = time.time()
     if not remaining(db, trial, now):
@@ -226,11 +228,18 @@ def read_mail(db, acc, trial, inbox):
                            ((store.new_id("m"), acc["user_id"], tid, n) for n in uids))
             db.execute("UPDATE mail_trials SET total=? WHERE trial_id=?", (len(uids), tid))
     ignored = {r[0] for r in db.execute("SELECT sender_address FROM mail_ignored WHERE account_id=?", (acc["account_id"],))}
-    for row in rows(db, tid):
+    messages = db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=?
+        AND (header IS NULL OR reason IS NULL) ORDER BY uid DESC""", (tid,)).fetchall()
+    unread = [row["uid"] for row in messages if row["header"] is None]
+    fetched = inbox.read_headers(unread, lambda: sync.guard(db, acc))
+    for row in messages:
         sync.guard(db, acc)
         if row["header"] is None:
             try:
-                received, raw = inbox.header(row["uid"])
+                _, entry = next(fetched)
+                if entry is None:
+                    raise MessageVanished()
+                received, raw = entry
                 mail = headers(raw)
                 reason, category = header_filter(mail, types, ignored)
                 body = None
@@ -273,7 +282,8 @@ def run(path, aid, ApiError):
                     inbox = stack.enter_context(sync.session(acc["address"], password, wait=True, check_binding=lambda: sync.guard(db, acc)))
                     pending = read_mail(db, acc, trial, inbox)
                 else:
-                    pending = (r for r in rows(db, trial["trial_id"]) if r["reason"] is None)
+                    pending = db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=?
+                        AND reason IS NULL ORDER BY uid DESC""", (trial["trial_id"],)).fetchall()
                 for row in pending:
                     worker = threading.Thread(target=recognize, daemon=True,
                                 args=(path, acc, row, ApiError, False, jobs[-1] if jobs else None))
@@ -293,7 +303,8 @@ def run(path, aid, ApiError):
                 worker.join()
         db.execute("BEGIN IMMEDIATE")
         sync.guard(db, acc)
-        if any(r["reason"] in (None, "failed") for r in rows(db, trial["trial_id"])):
+        if db.execute("""SELECT 1 FROM mail_trial_messages WHERE trial_id=?
+            AND (reason IS NULL OR reason='failed') LIMIT 1""", (trial["trial_id"],)).fetchone():
             state = "failed"
         db.execute("UPDATE mail_trials SET state=? WHERE trial_id=?", (state, trial["trial_id"]))
 
@@ -323,7 +334,7 @@ def decide(db, acc, body, path, ApiError):
     # The UI preselects every unexpired item; an unchanged selection is a weaker label.
     changed = not skipped and added != {i["item_id"] for i in result["items"] if not i["expired"]}
     now, saved = time.time(), []
-    for row in rows(db, trial["trial_id"]):
+    for row in result_rows(db, trial["trial_id"]):
         items = [i for i in json.loads(row["items"]) if i["item_id"] in added]
         if items:
             plan = PublishPlan(db, acc, json.loads(row["header"]), row["mail_id"], row["received"], now, decision="confirmed", legacy_category=row["category"])
@@ -357,8 +368,10 @@ def force_missed(path, aid, ApiError):
         acc = db.execute("SELECT * FROM mail_accounts WHERE account_id=?", (aid,)).fetchone()
         if not acc:
             return
-        for row in rows(db, store.trial(db, acc)["trial_id"]):
-            if row["missed"] != "pending" or row["retry_at"] > time.time():
+        pending = db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=?
+            AND missed='pending' ORDER BY uid DESC""", (store.trial(db, acc)["trial_id"],)).fetchall()
+        for row in pending:
+            if row["retry_at"] > time.time():
                 continue
             with db:
                 db.execute("BEGIN IMMEDIATE")

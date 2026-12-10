@@ -70,6 +70,62 @@ class ImapPeer:
         self.stream.seek(pos)
 
 
+class HeaderBatchTests(unittest.TestCase):
+    def setUp(self):
+        self.inbox = mail_imap.ReadOnlyInbox("reader@stu.pku.edu.cn")
+        self.peer = self.inbox._client = Mock()
+        self.guard = Mock()
+
+    def test_R3_R10_R15_R32_uid_order_dates_literals_and_vanished_mail(self):
+        def reply(command, uid_set, fields):
+            self.assertEqual(command, "FETCH")
+            self.assertIn("BODY.PEEK[HEADER.FIELDS", fields)
+            response = []
+            for uid in reversed(list(map(int, uid_set.split(",")))):
+                if uid == 33:
+                    continue
+                head = f"Subject: {uid}\r\nX-Test: UID 888\r\n\r\n".encode()
+                attrs = f'UID {uid} INTERNALDATE "09-Dec-2026 00:00:{uid % 60:02d} +0000"'.encode()
+                section = f"BODY[HEADER.FIELDS (SUBJECT)] {{{len(head)}}}".encode()
+                if uid % 2:
+                    response.extend([(b"7 (" + attrs + b" " + section, head), b")"])
+                else:
+                    response.extend([(b"7 (" + section, head), b" " + attrs + b")"])
+            return "OK", response
+        self.peer.uid.side_effect = reply
+        uids = list(range(65, 0, -1))
+        records = list(self.inbox.read_headers(uids, self.guard))
+        self.assertEqual([uid for uid, _ in records], uids)
+        for uid, entry in records:
+            if uid == 33:
+                self.assertIsNone(entry)
+            else:
+                self.assertEqual(entry[0] % 60, uid % 60)
+                self.assertTrue(entry[1].startswith(f"Subject: {uid}\r\n".encode()))
+        self.assertEqual([len(c.args[1].split(",")) for c in self.peer.uid.call_args_list], [30, 30, 5])
+        self.assertEqual(self.guard.call_count, 3)
+        self.assertEqual(list(self.inbox.read_headers([], self.guard)), [])
+        self.assertEqual(self.peer.uid.call_count, 3)
+
+    def test_R3_R15_group_refusal_or_ambiguous_uid_retries_safely_in_order(self):
+        literal = (b'3 (INTERNALDATE "09-Dec-2026 00:00:00 +0000" BODY[HEADER.FIELDS (SUBJECT)] {2}', b"ok")
+        tagged = (literal[0].replace(b"3 (", b"3 (UID 18 "), literal[1])
+        failures = {"refused": ("NO", [b"refused"]), "missing UID": ("OK", [literal, b")"]),
+                    "duplicate UID": ("OK", [tagged, b")", tagged, b")"])}
+        for cause, ambiguous in failures.items():
+            with self.subTest(cause=cause):
+                self.peer.reset_mock()
+                self.peer.uid.side_effect = [ambiguous, ("OK", [literal, b")"]), ("OK", [None])]
+                first, second = self.inbox.read_headers([18, 4], self.guard)
+                self.assertEqual((first[0], first[1][1], second), (18, b"ok", (4, None)))
+                self.assertEqual([c.args[1] for c in self.peer.uid.call_args_list], ["18,4", "18", "4"])
+        self.peer.reset_mock()
+        self.peer.uid.side_effect = mail_imap.imaplib.IMAP4.abort("disconnected")
+        with self.assertRaises(mail_imap.imaplib.IMAP4.abort):
+            list(self.inbox.read_headers([18, 4], self.guard))
+        self.assertEqual(self.peer.uid.call_count, 1)
+
+
 class MailProbeTests(unittest.TestCase):
     def probe(self, peer, address="Case.Tag@PKU.EDU.CN"):
         out, err = io.StringIO(), io.StringIO()

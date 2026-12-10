@@ -46,6 +46,15 @@ class Inbox:
     def header(self, uid):
         return self.messages[uid][:2]
 
+    def read_headers(self, uids, check_binding):
+        for uid in uids:
+            check_binding()
+            try:
+                fetched = self.header(uid)
+            except mail_imap.MessageVanished:
+                fetched = None
+            yield uid, fetched
+
     def text(self, uid):
         self.body_reads.append(uid)
         return self.messages[uid][2], 0

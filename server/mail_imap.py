@@ -111,18 +111,63 @@ class ReadOnlyInbox:
         data = _checked(self._client.uid("SEARCH", None, *criteria))
         return sorted(n for n in map(int, data[0].split()) if n >= first and (last is None or n <= last))
 
-    def header(self, uid):
+    def _fetch_headers(self, uids):
         query = "(UID INTERNALDATE " + HEADER_FETCH[1:].replace("FROM SUBJECT", "FROM TO CC SUBJECT")
-        data = _checked(self._client.uid("FETCH", str(uid), query))
-        for part in data:
-            if isinstance(part, tuple) and b"BODY[HEADER.FIELDS " in part[0].upper():
-                tail = b" ".join(x for x in data if isinstance(x, bytes))
-                stamp = re.search(rb'\bINTERNALDATE "([^"]+)"', part[0] + b" " + tail, re.I)
-                if stamp:
-                    return datetime.strptime(stamp[1].decode().strip(), "%d-%b-%Y %H:%M:%S %z").timestamp(), part[1]
-        if not any(data):
+        data = _checked(self._client.uid("FETCH", ",".join(map(str, uids)), query))
+        found = {}
+        for index, part in enumerate(data):
+            if isinstance(part, bytes) and b"BODY[HEADER.FIELDS " in part.upper():
+                raise imaplib.IMAP4.error("Missing header literal")
+            if not isinstance(part, tuple) or b"BODY[HEADER.FIELDS " not in part[0].upper():
+                continue
+            # UID and INTERNALDATE may follow the literal in this FETCH response.
+            # Never parse the literal itself or borrow attributes from the next response.
+            tail = data[index + 1] if index + 1 < len(data) else None
+            meta = part[0]
+            if isinstance(tail, bytes) and not re.match(rb"\s*\d+\s+\(", tail):
+                meta += b" " + tail
+            identity = re.search(rb"\bUID (\d+)\b", meta, re.I)
+            stamp = re.search(rb'\bINTERNALDATE "([^"]+)"', meta, re.I)
+            if not stamp or (not identity and len(uids) != 1):
+                raise imaplib.IMAP4.error("Incomplete header attributes")
+            uid = int(identity[1]) if identity else uids[0]
+            if uid in uids:
+                if uid in found:
+                    raise imaplib.IMAP4.error("Duplicate header response")
+                try:
+                    received = datetime.strptime(stamp[1].decode().strip(), "%d-%b-%Y %H:%M:%S %z")
+                except ValueError:
+                    raise imaplib.IMAP4.error("Invalid message date") from None
+                found[uid] = received.timestamp(), part[1]
+        if not found and any(data):
+            raise imaplib.IMAP4.error("Missing message header")
+        return found
+
+    def header(self, uid):
+        result = self._fetch_headers([uid])
+        if uid not in result:
             raise MessageVanished()
-        raise imaplib.IMAP4.error("Missing message header")
+        return result[uid]
+
+    def read_headers(self, uids, check_binding):
+        """Yield one (UID, header or None) per requested UID, in caller order."""
+        for start in range(0, len(uids), 30):
+            group = uids[start:start + 30]
+            check_binding()
+            try:
+                found = self._fetch_headers(group)
+            except imaplib.IMAP4.abort:
+                raise
+            except imaplib.IMAP4.error:
+                if len(group) == 1:
+                    raise
+                # Some providers reject UID sets or omit identifying attributes.
+                for uid in group:
+                    check_binding()
+                    yield uid, self._fetch_headers([uid]).get(uid)
+            else:
+                for uid in group:
+                    yield uid, found.get(uid)
 
     def text(self, uid):
         data = _checked(self._client.uid("FETCH", str(uid), "(BODYSTRUCTURE)"))

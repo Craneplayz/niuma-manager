@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +22,45 @@ class TrialTests(MailCase):
         code, result = self.api(f"/mail/accounts/{aid}/trial")
         self.assertEqual((code, result["state"]), (200, "ready"), result)
         return result
+
+    def test_R35_R37_R70_R71_poll_decide_and_start_rerun_do_not_read_original_bodies(self):
+        self.box.put(99, time.time(), "交一份轮值表")
+        aid = self.bind()
+        ready = self.run_trial(aid)
+        def deny_original(action, table, column, *_):
+            if action == sqlite3.SQLITE_READ and (table, column) == ("mail_trial_messages", "body"):
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        with app.connection() as db:
+            acc = mail_store.account(db, "a", aid)
+            db.set_authorizer(deny_original)
+            self.assertEqual(mail_trial.view(db, acc), ready)
+            db.rollback()
+            running = mail_trial.rerun(db, acc, {}, self.path, app.ApiError)
+            self.assertEqual((running["state"], running["run"]), ("running", 2))
+        second = self.run_trial(aid)
+        self.assertEqual(second["items"][0]["title"], ready["items"][0]["title"])
+        with app.connection() as db:
+            db.set_authorizer(deny_original)
+            choice = dict(add_item_ids=[second["items"][0]["item_id"]], missed_mail_ids=[])
+            receipt = mail_trial.decide(db, acc, choice, self.path, app.ApiError)
+            self.assertEqual(len(receipt["added_task_ids"]), 1)
+
+    def test_R15_R32_R35_resume_only_fetches_missing_headers_in_original_order(self):
+        for uid in (97, 98, 99):
+            self.box.put(uid, time.time(), str(uid))
+        aid = self.bind()
+        with app.connection() as db:
+            acc = mail_store.account(db, "a", aid)
+            trial = mail_store.trial(db, acc)
+            pending = mail_trial.read_mail(db, acc, trial, self.box)
+            self.assertEqual(next(pending)["uid"], 99)
+            pending.close()
+            with patch.object(self.box, "read_headers", wraps=self.box.read_headers) as fetch:
+                replay = list(mail_trial.read_mail(db, acc, mail_store.trial(db, acc), self.box))
+            self.assertEqual(fetch.call_args.args[0], [98, 97])
+            self.assertEqual([(r["uid"], r["body"]) for r in replay], [(99,"99"), (98,"98"), (97,"97")])
+            self.assertEqual(self.box.body_reads, [99, 98, 97])
 
     def test_R70_R71_R72_rerun_uses_saved_originals_new_profile_and_fresh_decision_ids(self):
         now = time.time()

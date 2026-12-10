@@ -157,10 +157,12 @@ def scan(path, acc, inbox, clock, ApiError, jobs):
         uids = set(inbox.uids(acc["next_uid"], since=since))
         uids.update(r["uid"] for r in pending if r["validity"] == validity)
         ignores = {r[0] for r in db.execute("SELECT sender_address FROM mail_ignored WHERE account_id=?", (aid,))}
-        for uid in sorted(uids):
+        for uid, fetched in inbox.read_headers(sorted(uids), lambda: guard(db, acc)):
+            if fetched is None:
+                continue
             guard(db, acc)
             try:
-                received, raw = inbox.header(uid)
+                received, raw = fetched
                 mail = headers(raw)
                 mid = discover(db, acc, uid, received, mail, clock())
                 if not mid:
