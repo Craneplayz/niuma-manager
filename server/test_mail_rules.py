@@ -1,7 +1,7 @@
 import json
 import unittest
 from datetime import datetime
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import mail_filters
 import mail_profile
@@ -61,10 +61,10 @@ class MailRuleTests(unittest.TestCase):
                          [("course_work",False),("talk",False),("survey",True),("survey",False)])
         for task in choices:
             self.assertEqual(task["content_type"], TYPES[task["type"]][3])
-        for kind in ("talk", "activity", "recruit", "survey"):
+        for kind in ("talk", "activity", "recruit", "survey", "digest", "receipt"):
             for enabled in (False, True):
-                self.record["mail_profile"]["types"][kind] = enabled
-                self.assertEqual(bool(self.compile(dict(self.draft, type=kind))), enabled)
+                with patch.dict(self.record["mail_profile"]["types"], {kind: enabled}):
+                    self.assertEqual(bool(self.compile(dict(self.draft, type=kind))), enabled)
         for reason in ("audience","action","type"):
             self.assertTrue(self.compile(dict(self.draft, review=reason))[0]["needs_review"])
         self.assertIn("category_ignored", self.compile(excluded=["digest"]).warnings)

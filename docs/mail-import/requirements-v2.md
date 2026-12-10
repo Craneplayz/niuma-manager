@@ -70,7 +70,7 @@
 | `blocked` | 广告推广、验证码、登录与安全提醒 | | 关（固定） | — | **否** | 邮件头规则 + AI |
 | `other` | 其他 | 以上都不是 | 开（固定） | task | **否** | AI 兜底 |
 
-- **类型按识别项判断，不按整封邮件判断。** 汇总信逐项按实际目的定类型，`digest` 关闭只过滤资讯本身，其中针对本人的作业仍按 `course_work` 处理。邮件级的 `mail_category` 字段废弃，改为每项的 `type`。
+- **类型按识别项判断，不按整封邮件判断。** 汇总信逐项按实际目的定类型。纯资讯汇编按 `digest` 的开关保留或过滤，其中针对本人的作业独立按 `course_work` 处理。邮件级的 `mail_category` 字段废弃，改为每项的 `type`。
 - v1 R19 中只凭邮件头把整封邮件归为 `promotion` 并跳过的规则**取消**：群发、退订等邮件头信号作为上下文交给 AI，由 AI 按项判断。`code_platform`、`security`（并入 `blocked`）、`sensitive`、`auto_reply`、忽略名单的邮件头规则保持不变。
 - v1 类别映射（R57）：`course_admin` → `course_work`、`course_change`、`result`；`activity` → `talk`、`activity`、`recruit`；`school_admin` → `admin`；`code_platform` → `code_platform`；`promotion` → `digest`；`security` → 不映射（固定关闭）。
 
