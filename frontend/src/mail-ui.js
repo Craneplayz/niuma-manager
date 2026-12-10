@@ -184,14 +184,14 @@ export function createMailUI(host) {
   const header = title => `<header class="dialog-header"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-mail-action="close" aria-label="关闭">${host.icon("close")}</button></header>`;
   const domains = () => providers.flatMap(provider => provider.domains).map(domain => "@" + domain).join("、");
   const helpLinks = () => providers.filter(provider => provider.help_url)
-    .map(provider => `<a href="${esc(provider.help_url)}" target="_blank" rel="noopener noreferrer">${esc(provider.label)}授权码说明 ↗</a>`).join(" · ");
+    .map(provider => `<a href="${esc(provider.help_url)}" target="_blank" rel="noopener noreferrer">${esc(provider.label)}${esc(provider.password_label)}说明 ↗</a>`).join(" · ");
 
   function openBind() {
     host.openDialog(`<form class="mail-form" data-mail-form="bind">${header("绑定邮箱")}
-      <label class="field">邮箱地址<input name="address" type="email" required maxlength="254" autocomplete="email" placeholder="学号@stu.pku.edu.cn"></label>
+      <label class="field">邮箱地址<input name="address" type="email" required maxlength="254" autocomplete="email" placeholder="name@example.com"></label>
       <p class="field-hint">目前支持 ${esc(domains())}。</p>
-      <label class="field">客户端授权密码<input name="password" type="password" required maxlength="200" autocomplete="off"></label>
-      <p class="field-hint">不是网页登录密码：需要先在邮箱网页版的设置里开启 IMAP，并生成客户端授权密码。${helpLinks()}</p>
+      <label class="field">授权码<input name="password" type="password" required maxlength="200" autocomplete="off"></label>
+      <p class="field-hint">不是邮箱的登录密码：需要先在邮箱网页版的设置里开启 IMAP，并生成授权码（各邮箱的叫法见下方说明）。${helpLinks()}</p>
       <p class="field-hint">会按你的识别偏好挑出需要处理的邮件，偏好可以随时在本页的“识别偏好”里修改。</p>
       <section class="mail-consent"><p>${esc(CONSENT_TEXT)}</p><label><input type="checkbox" name="consent" required> 我已阅读并同意</label></section>
       <div class="error" data-mail-error hidden></div>
@@ -220,7 +220,7 @@ export function createMailUI(host) {
   function openCredentials(account) {
     host.openDialog(`<form class="mail-form" data-mail-form="credentials" data-account="${esc(account.account_id)}">${header("更新授权码")}
       <p class="status-note">${esc(account.address)}</p>
-      <label class="field">客户端授权密码<input name="password" type="password" required maxlength="200" autocomplete="off"></label>
+      <label class="field">授权码<input name="password" type="password" required maxlength="200" autocomplete="off"></label>
       <p class="field-hint">验证通过后，会从上次中断的位置继续检查，中间收到的邮件不会遗漏。</p>
       <div class="error" data-mail-error hidden></div>
       <div class="dialog-actions"><button class="btn primary" type="submit">验证并保存</button></div></form>`);
@@ -238,7 +238,7 @@ export function createMailUI(host) {
     else if (!locked && submit.dataset.label) submit.textContent = submit.dataset.label;
   }
   function describe(error) {
-    if (error.code === "auth_failed") return "邮箱登录失败：请确认填写的是客户端授权密码，而不是网页登录密码，并且已在邮箱设置中开启 IMAP。";
+    if (error.code === "auth_failed") return "邮箱登录失败：请确认填写的是授权码，而不是邮箱登录密码，并且已在邮箱设置中开启 IMAP。";
     if (error.code === "imap_unreachable" || error.code === "busy") return "暂时连不上邮箱服务器，请稍后再试。";
     if (error.code === "rerun_limited") return "今天的重跑次数已用完，明天再试。";
     if (error.code === "trial_not_ready") return "试跑还没完成，完成后再重跑。";
