@@ -122,7 +122,8 @@ def validate_candidate(c,r):
         require(d['timezone'] is not None)
         dt=instant(d['value']);require(dt.astimezone(ZoneInfo(d['timezone'])).utcoffset()==dt.utcoffset())
     uncertain=d['status'] in ['unknown','conflict','inferred'] or r['text_quality'] in ['partial','summary'] or c['course_basis']=='inferred' or c['notice_type']=='uncertain'
-    if uncertain: require(c['needs_review'])
+    from contracts.mail_import import is_import
+    if uncertain and not is_import(r): require(c['needs_review'])
     sources={x['input_id']:x for x in [r]+r['context']}
     if d['raw'] is not None:
         raw_strings=[x['text'] for x in sources.values()]
@@ -190,8 +191,10 @@ def validate_result(request,result):
         candidates=[c for c in output['tasks'] if c['input_id']==rid]
         from contracts import mail_import
         if mail_import.is_import(r):
-            record_result['mail_category'] = mail_import.category(record_result.get('mail_category'))
-            require(all(c.get('content_type') in ('task','notice') for c in candidates))
+            for c in candidates:
+                require(c.get('type') in mail_import.TYPES and c['type'] != 'blocked')
+                require(c['content_type'] == mail_import.TYPES[c['type']][3])
+                if c['valid_until'] is not None: instant(c['valid_until'])
         require(record_result['task_ids']==[c['candidate_id'] for c in candidates])
         require(record_result['status'] in ['success','no_tasks','failed'])
         require((record_result['status']=='success')==bool(candidates))

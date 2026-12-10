@@ -64,9 +64,10 @@ def model_result(request, ApiError, **kw):
     text = r["text"]
     typ = "update" if "延期" in text else "create"
     reasons = ["需要确认"] if "核对" in text else []
-    candidate = dict(candidate_id=r["input_id"] + ":1", input_id=r["input_id"], title=text.split("。")[0],
+    kind = "course_change" if typ == "update" else "talk" if "通知" in text else "course_work"
+    candidate = dict(type=kind, valid_until=None, candidate_id=r["input_id"] + ":1", input_id=r["input_id"], title=text.split("。")[0],
                      description=text, prerequisites=[], course_or_project=None, course_basis="unknown",
-                     content_type="notice" if "通知" in text else "task", notice_type=typ, target_reference=None,
+                     content_type=spec.TYPES[kind][3], notice_type=typ, target_reference=None,
                      deadline=dict(value=None, precision="unknown", timezone="Asia/Shanghai", kind="unknown",
                                    status="not_provided", raw=None, basis="邮件没有期限", alternatives=[]),
                      needs_review=bool(reasons), review_reasons=reasons,
@@ -75,11 +76,13 @@ def model_result(request, ApiError, **kw):
     if "过期" in text:
         candidate["deadline"].update(value="2020-01-02", precision="date", status="explicit", kind="deadline", raw=text)
         candidate["evidence"][0]["supports"].append("deadline")
-    tasks = [] if "无事项" in text else [candidate]
+        candidate["valid_until"] = "2020-01-02T15:59:00Z"
+    ignored = "推广" in text or not r["mail_profile"]["types"][kind]
+    tasks = [] if ignored or "无事项" in text else [candidate]
     status = "success" if tasks else "no_tasks"
     return dict(contract_version="0.2", request_id=request["request_id"], status=status, tasks=tasks, errors=[],
                 record_results=[dict(input_id=r["input_id"], status=status, task_ids=[t["candidate_id"] for t in tasks],
-                                     warnings=[], mail_category="promotion" if "推广" in text else "course_admin")])
+                                     warnings=["category_ignored"] if ignored else [])])
 
 
 class MailCase(unittest.TestCase):
@@ -148,19 +151,18 @@ class MailAccountTests(MailCase):
         self.assertEqual((code, result["contract_version"], result["consent_version"]), (200, spec.VERSION, spec.CONSENT))
         self.assertEqual([p["domains"] for p in result["providers"]], [["pku.edu.cn"], ["stu.pku.edu.cn"]])
         self.assertTrue(all(set(p) == {"id","label","domains","password_label","help_url"} for p in result["providers"]))
-        categories = self.api("/mail/categories")[1]["categories"]
+        categories = self.api("/mail/types")[1]["types"]
         self.assertEqual({c["id"]:c["default"] for c in categories if c["configurable"]}, spec.DEFAULTS)
-        self.assertTrue(all(set(c) == {"id","label","description","default","configurable"} for c in categories))
+        self.assertTrue(all(set(c) == {"id","label","description","default","configurable","kind"} for c in categories))
         for req, error in ((self.binding("x@qq.com"), "unsupported_domain"), (self.binding() | {"consent_version":"old"}, "consent_required"),
                            (self.binding(categories={"other":"ignore"}), "invalid_request")):
             self.assertEqual(self.api("/mail/accounts", req)[1]["error"]["code"], error)
         self.verify.assert_not_called()
-        aid = self.bind(categories={"activity":"ignore"})
+        aid = self.bind()
         account = self.api("/mail/accounts")[1]["accounts"][0]
         self.assertEqual(set(account), {"account_id","address","provider","state","bound_at","last_checked_at","next_check_at",
-                                        "last_error","categories","counts","trial"})
+                                        "last_error","counts","trial"})
         self.assertEqual(account["counts"], dict(processed=0, filtered=0, recognized=0, added_tasks=0, added_notices=0, failed=0, held=0))
-        self.assertEqual(account["categories"], spec.DEFAULTS | {"activity":"ignore"})
         self.assertEqual(account["trial"], dict(state="running",decided=False))
         self.assertEqual(account["address"], "Student@pku.edu.cn")
         with app.connection() as db:
@@ -260,6 +262,23 @@ REAL_VERIFY = mail_connection.verify
 
 
 class MailProcessingTests(MailCase):
+    def test_R65_independent_items_in_one_message_with_the_same_date_survive_publication(self):
+        aid = self.bind()
+        self.box.put(100, time.time(), "两件分开办理的事情")
+        def separate(request, error, **options):
+            result = model_result(request, error, **options)
+            first = result["tasks"][0]
+            second = dict(first, candidate_id=first["candidate_id"] + "b", title="领取独立申请材料")
+            result["tasks"].append(second)
+            result["record_results"][0]["task_ids"].append(second["candidate_id"])
+            return result
+        self.model.side_effect = separate
+        self.check(aid)
+        self.assertEqual(len(self.tasks()), 2)
+        self.check(aid)
+        self.assertEqual(len(self.tasks()), 2)
+        self.assertEqual(self.model.call_count, 1)
+
     def test_R19_R20_A3_header_rules_local_code_variants_and_education_lists(self):
         box, now = self.box, time.time()
         aid = self.bind()
@@ -273,7 +292,6 @@ class MailProcessingTests(MailCase):
             ("课程通知", "blocked@external.test", {}, "ignored_sender"),
             ("提交讨论", "x@notify.github.com", {}, "category_ignored"),
             ("登录提醒", "no-reply@provider.test", {}, "category_ignored"),
-            ("订阅", "news@outside.test", {"List-Unsubscribe":"<https://example.test/u>", "Precedence":"list"}, "category_ignored"),
         ]
         for word in ("验证码","校验码","动态码","一次性密码","verification code","one-time","OTP","重置密码","reset password"):
             header_cases.append((word,"x@example.test",{},"sensitive"))
@@ -285,7 +303,8 @@ class MailProcessingTests(MailCase):
             for token in ("1234","98AB01","ABCDEFGH","aBcDe"):
                 box.put(100+len(reasons), now, f"{word}：{token}")
                 reasons.append("sensitive")
-        for sender, extra in (("system@dept.edu.cn", {"List-Unsubscribe":"<x>", "Precedence":"bulk"}),
+        for sender, extra in (("news@outside.test", {"List-Unsubscribe":"<x>", "Precedence":"list"}),
+                              ("system@dept.edu.cn", {"List-Unsubscribe":"<x>", "Precedence":"bulk"}),
                               ("system@dept.edu", {"List-Id":"<list>", "Auto-Submitted":"auto-generated"}),
                               ("system@example.test", {"Precedence":"list"})):
             box.put(100+len(reasons), now, "提交"+sender, sender=sender, **extra)
@@ -295,8 +314,8 @@ class MailProcessingTests(MailCase):
             self.assertEqual([r[0] for r in db.execute("SELECT reason FROM mail_messages ORDER BY uid")], reasons)
             requests = [r[0] for r in db.execute("SELECT request FROM recognition_batches")]
         self.assertEqual(self.box.body_reads, list(range(100+len(header_cases),100+len(reasons))))
-        self.assertEqual(len(requests),3)
-        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(len(requests),4)
+        self.assertEqual(self.model.call_count,4)
         self.assertFalse(any("98AB01" in r or "aBcDe" in r for r in requests))
 
     def test_R3_R20_mime_fetches_only_chosen_text_section(self):
@@ -331,7 +350,7 @@ class MailProcessingTests(MailCase):
         with app.connection() as db:
             self.assertEqual(db.execute("SELECT reason FROM mail_messages").fetchone()[0],"category_ignored")
             self.assertIn("私有签名",json.loads(db.execute("SELECT request FROM recognition_batches").fetchone()[0])["mail_original"])
-            self.assertEqual(db.execute("SELECT state FROM recognition_candidates").fetchone()[0],"ignored")
+            self.assertEqual(db.execute("SELECT count(*) FROM recognition_candidates").fetchone()[0],0)
 
     def test_R18_single_mail_failure_isolated_and_three_attempts_across_restarts(self):
         aid=self.bind()
@@ -392,7 +411,8 @@ class MailProcessingTests(MailCase):
         self.assertEqual((notice["content_type"],notice["planningExcluded"]),("notice",True))
         self.assertNotIn("reviewPending",notice)
         change=next(t for t in tasks if t.get("relatedTaskId")==original["id"])
-        self.assertEqual((change["reviewPending"],change["content_type"]),(True,"notice"))
+        self.assertNotIn("reviewPending", change)
+        self.assertEqual(change["content_type"], "notice")
         with app.connection() as db:
             self.assertEqual(db.execute("SELECT reason FROM mail_messages WHERE uid=104").fetchone()[0],"expired")
         self.assertEqual(mail_tasks.title_score("Ａ B，C","abc"),1)
@@ -476,20 +496,18 @@ class MailProcessingTests(MailCase):
         record = request["records"][0]
         draft = dict(title="教室调整", description="", prerequisites=[], notice_type="create", target=None,
                      course=None, evidence=[dict(input_id=record["input_id"], quote=description)],
-                     times=[], review_reasons=[], content_type="notice")
-        for fields, expected in (({"mail_category": "school_admin"}, "school_admin"),
-                                 ({"mail_category": "invalid"}, "other"), ({}, "other")):
-            response = dict(tasks=[draft], **fields)
-            adapter = ExtractionAdapter(OfflineDraftClient([dict(record=record, response=response)]))
-            result = process_request(request, adapter, Settings(timeout_seconds=15))
-            self.assertEqual(result["status"], "success", result["errors"])
-            self.assertEqual(result["record_results"][0]["mail_category"], expected)
-            self.assertEqual(result["tasks"][0]["content_type"], "notice")
+                     times=[], review_reasons=[])
+        mail_draft = dict(draft, type="course_change", review="none", notes_match=False, no_time_reason="原文没有时间。")
+        del mail_draft["review_reasons"]
+        adapter = ExtractionAdapter(OfflineDraftClient([dict(record=record, response=dict(tasks=[mail_draft]))]))
+        result = process_request(request, adapter, Settings(timeout_seconds=15))
+        self.assertEqual(result["status"], "success", result["errors"])
+        self.assertEqual(result["tasks"][0]["type"], "course_change")
+        self.assertEqual(result["tasks"][0]["content_type"], "notice")
         from ddl_text.draft_schema import draft_schema
         for platform in ("wechat", "manual"):
             source = dict(record, platform=platform, input_id="standalone")
             envelope = dict(tasks=[dict(draft, evidence=[dict(input_id="standalone", quote=description)])])
-            del envelope["tasks"][0]["content_type"]
             adapter = ExtractionAdapter(OfflineDraftClient([dict(record=source, response=envelope)]))
             result = process_request(dict(request, request_id="standalone", records=[source]), adapter,
                                      Settings(timeout_seconds=15))
@@ -638,7 +656,7 @@ class MailProcessingTests(MailCase):
         self.check(aid)
         with app.connection() as db:
             candidates = db.execute("SELECT id,version,state FROM recognition_candidates").fetchall()
-        self.assertEqual(len(candidates), 2)
+        self.assertEqual(len(candidates), 1)
         for row in candidates:
             self.assertEqual(row["state"], "ignored")
             status, _ = self.api(f"/recognition/candidates/{row['id']}/resolve",
@@ -707,8 +725,8 @@ class MailProcessingTests(MailCase):
         self.check(aid, now)
         tasks = self.tasks()
         self.assertEqual(len(tasks), 2)
-        self.assertEqual((tasks[1]["content_type"], tasks[1]["relatedTaskId"], tasks[1]["reviewPending"]),
-                         ("notice", tasks[0]["id"], True))
+        self.assertEqual((tasks[1]["content_type"], tasks[1]["relatedTaskId"], tasks[1].get("reviewPending")),
+                         ("notice", tasks[0]["id"], None))
         self.assertEqual(len(tasks[0]["recognitionHistory"]), 1)
 
     def test_R11_missing_id_rechecks_from_inclusive_watermark_with_R29_dedup(self):

@@ -18,6 +18,7 @@ from .draft_recovery import recover
 from . import diagnostics
 from contracts.recognition_errors import validation_detail
 from contracts import mail_import
+from . import mail_rules
 
 
 SKILL_DIR = Path(__file__).resolve().parent / "skills/text-task-extraction"
@@ -75,8 +76,6 @@ def compile_drafts(response, record, *, spans=None):
         # Generation constraints are not retroactively applied to saved drafts.
         schema = draft_schema(schema_record, historical=spans is None)
         mail = mail_import.is_import(record)
-        if mail and isinstance(envelope, dict):
-            envelope["mail_category"] = mail_import.category(envelope.get("mail_category"))
         try:
             Draft202012Validator(schema).validate(envelope)
         except ValidationError as error:
@@ -87,20 +86,29 @@ def compile_drafts(response, record, *, spans=None):
             from .evidence_spans import expand
             envelope = expand(envelope, spans)
         stage = 'draft_semantics'
-        require(isinstance(envelope, dict) and set(envelope) == ({"tasks", "mail_category"} if mail else {"tasks"}))
+        excluded = envelope.pop("excluded_types", []) if mail else []
+        require(isinstance(envelope, dict) and set(envelope) == {"tasks"})
         drafts = envelope["tasks"]
         require(isinstance(drafts, list) and len(drafts) <= 100)
         available = {item["input_id"]: item for item in [record] + record["context"]}
         v02 = record.get("contract_version") == "0.2"
         tasks = CandidateTasks()
-        if mail:
-            tasks.mail_category = envelope["mail_category"]
+        if excluded:
+            require(all(k == "blocked" or record["mail_profile"]["types"].get(k) is False for k in excluded))
+            tasks.warnings.append("category_ignored")
         windows = (record.get("quick_reference") or {}).get("daily_windows", {})
         repeated = set()
         if not drafts and v02:
             tasks.warnings.append("no_action: 未识别到需要执行的行动或变更。")
         for index, draft in enumerate(drafts, 1):
-            content_type = draft.pop("content_type") if mail else None
+            if mail:
+                kind = mail_rules.classify(draft, record)
+                if kind is None:
+                    if "category_ignored" not in tasks.warnings:
+                        tasks.warnings.append("category_ignored")
+                    continue
+                no_time_reason = draft.pop("no_time_reason")
+                events = {}
             require(isinstance(draft, dict) and set(draft) - {"relevance", "repeat_window"} == {"title", "description", "prerequisites",
                     "notice_type", "target", "course", "evidence", "times", "review_reasons"})
             require(nonempty(draft["title"]) and isinstance(draft["description"], str))
@@ -164,7 +172,13 @@ def compile_drafts(response, record, *, spans=None):
                 evidence.append(time_evidence)
                 # Keep the v0.2 reference time shape, with its specific role for the calendar.
                 normalized_ref = dict(ref, kind="reference") if ref["kind"] in ("event_start", "event_end") else ref
-                value = validate_time(normalized_ref, available[ref["input_id"]])
+                source = available[ref["input_id"]]
+                if mail:
+                    normalized_ref = mail_rules.time_reference(normalized_ref, source)
+                value = validate_time(normalized_ref, source)
+                if mail and ref["kind"] in ("event_start", "event_end"):
+                    events[ref["kind"]] = value["value"]
+                    continue
                 (ends if ref["kind"] == "event_end" else times).append(value)
             deadline = combine_times(times, record.get("timezone"))
             if v02:
@@ -212,7 +226,9 @@ def compile_drafts(response, record, *, spans=None):
             # Validate even a discarded task, so an invented time/source cannot
             # silently turn an invalid response into successful filtering.
             if mail:
-                task["content_type"] = content_type
+                task.update(type=kind, content_type=mail_import.TYPES[kind][3],
+                            valid_until=mail_rules.validity(deadline, events, no_time_reason),
+                            needs_review=bool(draft["review_reasons"]), review_reasons=draft["review_reasons"])
             validate_tasks([task], record)
             # Mail expiration and uncertain items are handled when publishing or displaying a trial.
             keep, extra_reasons, filtered = (True, [], None) if mail else classify(task, draft, record)
@@ -251,19 +267,16 @@ class ExtractionAdapter:
     client: DraftClient
 
     def extract(self, record, settings, attempt):
-        instructions = load_instructions()
-        if mail_import.is_import(record):
-            teaching = (SKILL_DIR.parent / "teaching-task-extraction" / "SKILL.md").read_text(encoding="utf-8")
-            definitions = teaching.split("每项先填写 content_type，内容类型与是否审核是两个独立维度：", 1)[1].split("兼容当前接口", 1)[0]
-            instructions += "\n邮件识别沿用以下教学网定义：" + definitions
-            instructions += "\n按下列类别返回 mail_category；每项给出 content_type。可能有事就提取并标注疑点；过期项也提取。"
-            instructions += json.dumps({k: v[0] for k, v in mail_import.CATEGORIES.items()}, ensure_ascii=False)
+        data = dict(record)
+        profile = data.pop("mail_profile", None)
+        instructions = (mail_rules.instructions(profile, (data.get("upstream_hints") or {}).get("force_missed"))
+                        if profile is not None else load_instructions())
         # Exact-input offline replays deliberately retain their historical wire shape.
         if settings is None or settings.mode != 'real' or isinstance(self.client, OfflineDraftClient):
-            response = self.client.generate(instructions, json.dumps(record, ensure_ascii=False), settings, attempt)
+            response = self.client.generate(instructions, json.dumps(data, ensure_ascii=False), settings, attempt)
             return compile_drafts(response, record)
         from .evidence_spans import model_record, catalog
-        payload = model_record(record)
+        payload = model_record(data)
         instructions += ('\n本次使用证据编号：evidence、target、course、times、relevance.evidence 中的引用'
             '以 span_id 替代 input_id/quote。只能选择 evidence_catalog 中的编号；不要抄写引文。'
             'course.value 和 prerequisites 仍须逐字来自所选证据，不扩写课程缩写。'
@@ -282,8 +295,8 @@ class OfflineDraftClient:
 
     def generate(self, instructions, record_json, settings, attempt):
         record = json.loads(record_json)
-        matches = [entry for entry in self.entries if normalize_record(
-            entry["record"], record.get("contract_version", "0.1")) == record]
+        matches = [entry for entry in self.entries if {k: v for k, v in normalize_record(
+            entry["record"], record.get("contract_version", "0.1")).items() if k != "mail_profile"} == record]
         if len(matches) != 1:
             raise AgentError("agent_unavailable", False)
         return json.dumps(matches[0]["response"], ensure_ascii=False, allow_nan=False)

@@ -42,10 +42,11 @@ def headers(raw):
                 references=re.findall(r"<[^<>\s]+>", " ".join(str(msg.get(k, "")) for k in ("In-Reply-To", "References"))),
                 auto=str(msg.get("Auto-Submitted", "")).split(";")[0].strip().lower(),
                 bulk=str(msg.get("Precedence", "")).strip().lower(),
+                to_count=sum(len(getattr(msg[k], "addresses", ())) for k in ("To", "Cc")),
                 unsubscribe=bool(msg.get("List-Unsubscribe")))
 
 
-def header_filter(mail, categories, ignored):
+def header_filter(mail, types, ignored):
     subject, domain = mail["subject"], mail["sender_domain"]
     if SECRET_SUBJECT.search(subject):
         return "sensitive", None
@@ -58,10 +59,8 @@ def header_filter(mail, categories, ignored):
         category = "code_platform"
     elif SECURITY.search(subject) and re.search(r"(?:^|[._+-])(?:no[._-]?reply|do[._-]?not[._-]?reply)(?:$|[._+-])",
                                               mail["sender_address"].partition("@")[0], re.I):
-        category = "security"
-    elif domain and mail["unsubscribe"] and mail["bulk"] in ("bulk", "list") and not domain.endswith((".edu", ".edu.cn")):
-        category = "promotion"
-    return ("category_ignored" if categories.get(category) == "ignore" else None), category
+        return "category_ignored", "blocked"
+    return ("category_ignored" if category and not types.get(category, False) else None), category
 
 
 class _HtmlText(HTMLParser):

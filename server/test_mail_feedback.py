@@ -42,7 +42,7 @@ class FeedbackTests(MailCase):
         added = self.events("mail_item_added")
         self.assertEqual(len(added), 5)
         self.assertEqual(added[1], dict(account_id=aid, flagged=True, sender_domain="dept.edu.cn",
-                                        category="course_admin", content_type="notice"))
+                                        category="talk", content_type="notice"))
         tasks[0].pop("reviewPending")
         tasks[1]["status"] = "completed"
         tasks[2].update(title="另一个私密标题", course="私密课程", due=dict(date="2030-01-01", precision="date"))
@@ -52,7 +52,7 @@ class FeedbackTests(MailCase):
         self.save(tasks)
         self.assertEqual([m["via"] for m in self.events("mail_item_kept")], ["explicit","complete","edit","schedule"])
         self.assertEqual(self.events("mail_item_edited"), [dict(account_id=aid, sender_domain="dept.edu.cn",
-                              category="course_admin", fields=["title","due","course"])])
+                              category="course_work", fields=["title","due","course"])])
         tasks[2].pop("reviewPending")
         self.save(tasks)
         self.assertEqual(len(self.events("mail_item_kept")), 4)
@@ -145,7 +145,7 @@ class FeedbackTests(MailCase):
         code, entry = self.api("/mail/ignored-senders", addr)
         self.assertEqual((code, entry["source"], entry["sender_address"]), (200,"manual","Lectures@example.edu.cn"))
         self.assertEqual(self.api("/mail/ignored-senders", addr), (200,entry))
-        self.assertEqual(self.api("/mail/ignored-senders", user="b")[1], {"contract_version":"mail-import/0.1","senders":[]})
+        self.assertEqual(self.api("/mail/ignored-senders", user="b")[1], {"contract_version":"mail-import/0.2","senders":[]})
         for route in ("/mail/ignored-senders","/mail/ignored-senders/remove"):
             self.assertEqual(self.api(route, addr, user="b")[1]["error"],
                              dict(code="not_found", message="邮箱资源不存在", retryable=False))
@@ -175,7 +175,7 @@ class FeedbackTests(MailCase):
         status, result = self.api(route, user="admin")
         self.assertEqual(status, 200, result)
         self.assertEqual(set(result), {"contract_version","range","accounts","mails","items","trials","learned_ignores","model_calls"})
-        self.assertEqual(result["contract_version"], "mail-import/0.1")
+        self.assertEqual(result["contract_version"], "mail-import/0.2")
         self.assertEqual(set(result["range"]), {"from","to"})
         start, end = (datetime.fromisoformat(result["range"][k].replace("Z","+00:00")) for k in ("from","to"))
         self.assertEqual((end-start, start.utcoffset()), (timedelta(days=14), timedelta()))
@@ -239,29 +239,29 @@ class FeedbackTests(MailCase):
         self.assertEqual([m["flagged"] for m in self.events("mail_item_deleted")], [True])
         self.assertEqual(self.events("mail_item_edited"), [])
 
-    def test_R1_R6_R7_R8_R9_R16_R17_R24_R35_R36_R41_R45_R46_all_15_routes_require_session_and_exact_envelopes(self):
+    def test_R1_R6_R7_R8_R9_R16_R17_R24_R35_R36_R41_R45_R46_all_routes_require_session_and_exact_envelopes(self):
         aid, base = self.bind(), "/mail/accounts"
         mine = base + "/" + aid
         self.assertEqual(self.api(base)[1].keys(), {"contract_version","limit","accounts"})
         self.assertEqual(self.api(base)[1]["limit"], 5)
         self.assertEqual(self.api("/mail/providers")[1].keys(), {"contract_version","consent_version","providers"})
-        self.assertEqual(self.api("/mail/categories")[1].keys(), {"contract_version","categories"})
+        self.assertEqual(self.api("/mail/types")[1].keys(), {"contract_version","types"})
         self.assertEqual(self.api("/mail/providers",user="b"), self.api("/mail/providers"))
-        self.assertEqual(self.api("/mail/categories",user="b"), self.api("/mail/categories"))
+        self.assertEqual(self.api("/mail/types",user="b"), self.api("/mail/types"))
         ref = self.api(base)[1]["accounts"][0]
-        for route, body, method in (("categories", {"categories":{"activity":"recognize"}}, "PUT"),
-                                   ("credentials", {"password":"replacement"}, "POST"), ("resume", {}, "POST")):
+        for route, body, method in (("credentials", {"password":"replacement"}, "POST"), ("resume", {}, "POST")):
             self.assertEqual(self.api(mine+"/"+route, body, method), (200,ref))
-        self.assertEqual(self.api(base, user="b")[1], dict(contract_version="mail-import/0.1",limit=5,accounts=[]))
+        self.assertEqual(self.api(base, user="b")[1], dict(contract_version="mail-import/0.2",limit=5,accounts=[]))
         routes = [
-            ("/mail/providers",None,"GET"), ("/mail/categories",None,"GET"), (base,None,"GET"), (base,self.binding(),"POST"),
-            (mine+"/credentials",{"password":"new"},"POST"),(mine+"/categories",{"categories":{}},"PUT"),
+            ("/mail/providers",None,"GET"), ("/mail/types",None,"GET"), (base,None,"GET"), (base,self.binding(),"POST"),
+            (mine+"/credentials",{"password":"new"},"POST"),("/mail/profile",{}, "PUT"),
+            ("/mail/profile",None,"GET"),
             (mine+"/resume",{},"POST"), (mine+"/remove",{},"POST"), (mine+"/trial",None,"GET"),
             (mine+"/trial/decision",{"add_item_ids":[],"missed_mail_ids":[]},"POST"),
             ("/mail/ignored-senders",None,"GET"), ("/mail/ignored-senders",dict(account_id=aid,sender_address="x@dept.edu"),"POST"),
             ("/mail/ignored-senders/remove",dict(account_id=aid,sender_address="x@dept.edu"),"POST"),
             ("/admin/mail-stats",None,"GET"), (mine+"/debug/recent",None,"GET")]
-        self.assertEqual(len(routes), 15)
+        self.assertEqual(len(routes), 16)
         for route, body, method in routes:
             with self.subTest(route=route, method=method):
                 self.assertEqual(self.api(route,body,method,user="no-session"), (401,{"error":"登录已失效，请重新登录"}))

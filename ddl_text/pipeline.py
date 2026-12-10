@@ -10,7 +10,6 @@ from .contracts import ContractError, check_request, nonempty, normalize_record,
 from .time_validation import quick_reference
 from .runner import MESSAGES, run_attempt
 from contracts.recognition_errors import describe
-from contracts import mail_import
 from . import diagnostics
 
 
@@ -80,8 +79,6 @@ def process_request(request, adapter=None, settings=None, budget_seconds=None, d
             outcome["warnings"].extend(warnings)
             outcome["task_ids"] = [task["candidate_id"] for task in tasks]
             outcome["status"] = "success" if tasks else "no_tasks"
-            if mail_import.is_import(record):
-                outcome["mail_category"] = mail_import.category(getattr(tasks, "mail_category", None))
         except ContractError as error:
             diagnostics.failure(error, stage='result_validation', reason='invalid_input' if error.code=='invalid_input' else 'result_contract')
             result["errors"].append(error_result(raw["input_id"], error.code,

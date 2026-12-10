@@ -9,12 +9,12 @@ import push_reminders
 import usage
 import runtime_environment
 import source_sync
-from contracts import mail_import as spec
+import mail_profile
 from mail_connection import session
 from mail_imap import InvalidMime, MessageVanished
 from mail_filters import header_filter, headers, model_text, sensitive_body
 from mail_store import MailError, digest, new_id, timestamp
-from mail_tasks import BEIJING, PublishPlan, request_for
+from mail_tasks import BEIJING, PublishPlan, request_for, result_reason
 from source_jobs import connection
 from server.model_queue import CONCURRENCY, QUEUE_LIMIT
 
@@ -96,9 +96,9 @@ def reserve(db, acc, mid, now):
         return True
 
 
-def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous):
+def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, header_type):
     text, quality = model_text(body)
-    request = request_for(mid, mail, text, quality, received)
+    request = request_for(mid, mail, text, quality, received, profile, header_type)
     with connection(path) as db:
         def admitted():
             with db:
@@ -115,17 +115,10 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
             if result["status"] == "failed":
                 failure()
                 return
-            category = spec.category(result["record_results"][0].get("mail_category"))
-            plan = PublishPlan(db, acc, mail, mid, received, clock(), category=category)
-            if json.loads(acc["categories"]).get(category) == "ignore":
-                db.execute("""UPDATE recognition_candidates SET state='ignored',version=version+1
-                    WHERE user_id=? AND request_id=? AND state='pending'""", (acc["user_id"], req["request_id"]))
-                reason = "category_ignored"
-            else:
-                recognition.publish_results(db, acc["user_id"], req, ApiError, source="邮箱", mail_plan=plan)
-                reason = ("no_items" if not result["tasks"] else
-                          "expired" if plan.expired == len(result["tasks"]) else "has_items")
-            finish(db, acc, mid, reason, category, attachments)
+            plan = PublishPlan(db, acc, mail, mid, received, clock())
+            recognition.publish_results(db, acc["user_id"], req, ApiError, source="邮箱", mail_plan=plan)
+            reason = result_reason(result, plan.expired)
+            finish(db, acc, mid, reason, attachments=attachments)
             db.execute("UPDATE mail_messages SET tasks=?,notices=?,duplicates=?,expired=? WHERE mail_id=?",
                        (plan.tasks, plan.notices, plan.duplicates, plan.expired, mid))
         try:
@@ -172,7 +165,8 @@ def scan(path, acc, inbox, clock, ApiError, jobs):
                 mid = discover(db, acc, uid, received, mail, clock())
                 if not mid:
                     continue
-                reason, category = header_filter(mail, json.loads(acc["categories"]), ignores)
+                profile = mail_profile.get(db, acc["user_id"], received)
+                reason, category = header_filter(mail, profile["types"], ignores)
                 attachments = 0
                 if reason is None:
                     guard(db, acc)
@@ -197,7 +191,7 @@ def scan(path, acc, inbox, clock, ApiError, jobs):
                     jobs.pop(0).join()
                 previous = jobs[-1] if jobs else None
                 job = threading.Thread(target=recognize_one, daemon=True,
-                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous))
+                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, category))
                 job.start()
                 jobs.append(job)
 

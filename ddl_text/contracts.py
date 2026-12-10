@@ -78,6 +78,9 @@ def normalize_record(record, version="0.1"):
         if key in record:
             result[key] = deepcopy(record[key])
     from contracts.mail_import import is_import
+    if version == "0.2" and is_import(result):
+        from contracts.mail_import import DEFAULTS
+        result["mail_profile"] = deepcopy(record.get("mail_profile", dict(identity={}, types=DEFAULTS, notes="")))
     empty_mail = version == "0.2" and is_import(result) and result.get("text") == ""
     require(empty_mail or (nonempty(result.get("text")) and len(result["text"]) <= 200000))
     require(result["text_quality"] in {"complete", "partial", "summary"})
@@ -120,7 +123,7 @@ def validate_tasks(tasks, record):
             from .contract_v02 import validate_candidate
             from contracts.mail_import import is_import
             if is_import(record):
-                required.add("content_type")
+                required.update(("content_type", "type", "valid_until"))
             for task in tasks:
                 require(isinstance(task, dict) and required == task.keys())
                 if "content_type" in required:

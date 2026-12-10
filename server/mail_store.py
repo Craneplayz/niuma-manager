@@ -6,8 +6,10 @@ from datetime import datetime, timezone
 
 from contracts import mail_import as spec
 if __package__:
+    from . import mail_profile
     from .mail_providers import resolve_address
 else:
+    import mail_profile
     from mail_providers import resolve_address
 
 
@@ -30,7 +32,7 @@ def initialize(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS mail_accounts(
         account_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,address TEXT NOT NULL,secret BLOB NOT NULL,
-        bound_at REAL NOT NULL,consent_version TEXT NOT NULL,consented_at REAL NOT NULL,categories TEXT NOT NULL,
+        bound_at REAL NOT NULL,consent_version TEXT NOT NULL,consented_at REAL NOT NULL,
         bound_validity INTEGER NOT NULL,bound_uid INTEGER NOT NULL,validity INTEGER NOT NULL,next_uid INTEGER NOT NULL,
         since REAL NOT NULL,latest REAL,state TEXT NOT NULL DEFAULT 'active',last_check REAL,next_check REAL NOT NULL,
         first_error REAL,last_error TEXT,credential_version INTEGER NOT NULL DEFAULT 1,UNIQUE(user_id,address));
@@ -65,6 +67,15 @@ def initialize(db):
         added_account TEXT,tasks INTEGER NOT NULL DEFAULT 0,notices INTEGER NOT NULL DEFAULT 0,
         duplicates INTEGER NOT NULL DEFAULT 0,UNIQUE(trial_id,uid));
     """)
+    db.execute("BEGIN IMMEDIATE")
+    mail_profile.migrate(db)
+    if "l1" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trial_messages)")}:
+        from mail_filters import header_filter
+        db.execute("ALTER TABLE mail_trial_messages ADD COLUMN l1 TEXT")
+        for mid, raw, reason in db.execute("SELECT mail_id,header,reason FROM mail_trial_messages WHERE header IS NOT NULL"):
+            fixed, kind = header_filter(json.loads(raw), spec.DEFAULTS, set())
+            l1 = "ignored_sender" if reason == "ignored_sender" else kind or fixed
+            db.execute("UPDATE mail_trial_messages SET l1=? WHERE mail_id=?", (l1, mid))
     if "started_at" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trials)")}:
         db.execute("ALTER TABLE mail_trials ADD COLUMN started_at REAL")
 
@@ -79,13 +90,6 @@ def new_id(prefix):
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest() if value else None
-
-
-def settings(values, current=None):
-    if not isinstance(values, dict) or any(k not in spec.DEFAULTS or v not in ("ignore", "recognize")
-                                           for k, v in values.items()):
-        raise MailError("invalid_request")
-    return {**(spec.DEFAULTS if current is None else current), **values}
 
 
 def account(db, user, aid):
@@ -116,5 +120,5 @@ def view(db, acc):
                 state=acc["state"], bound_at=timestamp(acc["bound_at"]), last_checked_at=timestamp(acc["last_check"]),
                 next_check_at=timestamp(acc["next_check"]) if acc["state"] == "active" else None,
                 last_error=json.loads(acc["last_error"]) if acc["last_error"] else None,
-                categories=json.loads(acc["categories"]), counts=dict(counts),
+                counts=dict(counts),
                 trial=dict(state=t["state"], decided=t["decision"] is not None))

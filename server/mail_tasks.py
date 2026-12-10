@@ -5,6 +5,8 @@ import unicodedata
 from collections import Counter
 from datetime import datetime, time, timedelta, timezone
 
+from contracts import mail_import as spec
+import mail_profile
 import mail_feedback
 import usage
 import recognition
@@ -19,7 +21,7 @@ def due_at(due):
     if not due:
         return None
     day = datetime.fromisoformat(due["date"]).date()
-    clock = time.fromisoformat(due["time"]) if due["precision"] == "datetime" else time.max
+    clock = time.fromisoformat(due["time"]) if due["precision"] == "datetime" else time(23, 59)
     return datetime.combine(day, clock, BEIJING).timestamp()
 
 
@@ -48,13 +50,14 @@ def threshold():
     return float(os.environ.get("NIUMA_MAIL_DICE_THRESHOLD", "0.6"))
 
 
-def match(db, user, draft, mail, change=False, extra=(), thread=()):
+def match(db, user, draft, mail, change=False, extra=(), thread=(), exclude=()):
     hashes = [digest(ref) for ref in thread_keys(mail)]
     thread = set(thread)
     for key in hashes:
         thread.update(r[0] for r in db.execute("SELECT task_id FROM mail_threads WHERE user_id=? AND message_hash=?", (user, key)))
     row = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (user,)).fetchone()
-    return best_match([*(json.loads(row[0]) if row else []), *extra], draft, change, thread)
+    tasks = [*(json.loads(row[0]) if row else []), *extra]
+    return best_match((t for t in tasks if t["id"] not in exclude), draft, change, thread)
 
 
 def best_match(tasks, draft, change, thread):
@@ -72,45 +75,70 @@ def best_match(tasks, draft, change, thread):
     return max(candidates)[2] if candidates else None
 
 
-def request_for(mail_id, mail, body, quality, received):
+def request_for(mail_id, mail, body, quality, received, profile=None, header_type=None):
     input_id = "mail:" + mail_id
     published = dict(value=timestamp(received), precision="datetime", basis="source")
     context = dict(input_id=input_id + ":header", platform="email", source_url=None, source_label="邮件头",
                    timezone="Asia/Shanghai", published_at=published,
                    text="\n".join((mail["subject"], mail["sender_name"], mail["date"] or timestamp(received))))
-    record = dict(input_id=input_id, platform="email", source_item_id=mail_id, text=body or mail["subject"],
+    signals = {k: mail.get(k) for k in ("bulk", "unsubscribe", "to_count", "auto")}
+    profile = profile or mail_profile.empty()
+    record = dict(mail_profile={k: profile[k] for k in ("identity", "types", "notes")}, input_id=input_id, platform="email", source_item_id=mail_id, text=body or mail["subject"],
                   text_quality=quality, source_label="邮箱", source_url=None, published_at=published,
                   collected_at=timestamp(received), timezone="Asia/Shanghai", timezone_basis="source",
-                  context=[context], course_or_project=None, upstream_hints=None)
-    return dict(contract_version="0.2", request_id=input_id, records=[record])
+                  context=[context], course_or_project=None, upstream_hints=dict(header_type=header_type, headers=signals))
+    return dict(contract_version="0.2", request_id=input_id + ":v2", records=[record])
+
+
+def legacy_type(category, kind):
+    if category == "course_admin":
+        return "course_change" if kind == "notice" else "course_work"
+    return {"school_admin": "admin", "promotion": "digest", "activity": "activity",
+            "code_platform": "code_platform"}.get(category, "other")
+
+
+def item_timing(candidate, draft, now):
+    # Already-saved v1 candidates only carry a deadline.
+    due = due_at(draft["due"])
+    valid = candidate.get("valid_until", timestamp(due))
+    expired = valid is not None and datetime.fromisoformat(valid.replace("Z", "+00:00")).timestamp() < now - (86400 if due is not None else 0)
+    return dict(valid_until=valid, expired=expired)
+
+
+def result_reason(result, expired):
+    if not result["tasks"]:
+        return "category_ignored" if "category_ignored" in result["record_results"][0]["warnings"] else "no_items"
+    return "expired" if expired == len(result["tasks"]) else "has_items"
 
 
 class PublishPlan:
-    def __init__(self, db, acc, mail, mail_id, received, now, *, category, decision=None):
-        self.decision, self.category = decision, category
+    def __init__(self, db, acc, mail, mail_id, received, now, *, decision=None, legacy_category=None):
+        self.decision, self.legacy_category = decision, legacy_category
         self.db, self.user, self.mail, self.now = db, acc["user_id"], mail, now
         self.origin = dict(accountId=acc["account_id"], mailId=mail_id, address=acc["address"],
                            senderName=mail["sender_name"], senderAddress=mail["sender_address"],
                            subject=mail["subject"], receivedAt=timestamp(received))
         self.expired = self.duplicates = self.tasks = self.notices = 0
         self.added_ids = []
+        self.matched = set()
 
     def __call__(self, row, candidate, draft):
-        deadline = due_at(draft["due"])
-        if self.decision is None and deadline is not None and deadline < self.now - 86400:
+        self.category = candidate.get("type") or legacy_type(self.legacy_category, candidate["content_type"])
+        if self.decision is None and item_timing(candidate, draft, self.now)["expired"]:
             self.expired += 1
             return None
         change = candidate["notice_type"] in CHANGES
-        target = match(self.db, self.user, draft, self.mail, change)
+        target = match(self.db, self.user, draft, self.mail, change, exclude=self.matched)
         fields = dict(mailOrigin=self.origin)
-        draft["content_type"] = "notice" if change else candidate["content_type"]
+        draft["content_type"] = spec.TYPES[self.category][3]
         if change and target:
             fields["relatedTaskId"] = target
-        if self.decision == "missed" or self.decision is None and (change or candidate["needs_review"] or candidate["review_reasons"]):
+        if self.decision == "missed" or self.decision is None and candidate["needs_review"]:
             fields["reviewPending"] = True
         return fields, None if change else target
 
     def link(self, task_id, merge_id, draft, fields):
+        self.matched.add(task_id)  # Independent items in this mail cannot consume the same target.
         for ref in thread_keys(self.mail):
             self.db.execute("INSERT OR IGNORE INTO mail_threads VALUES(?,?,?)", (self.user, digest(ref), task_id))
         if merge_id:

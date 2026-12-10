@@ -112,7 +112,7 @@ class ReadOnlyInbox:
         return sorted(n for n in map(int, data[0].split()) if n >= first and (last is None or n <= last))
 
     def header(self, uid):
-        query = "(UID INTERNALDATE " + HEADER_FETCH[1:]
+        query = "(UID INTERNALDATE " + HEADER_FETCH[1:].replace("FROM SUBJECT", "FROM TO CC SUBJECT")
         data = _checked(self._client.uid("FETCH", str(uid), query))
         for part in data:
             if isinstance(part, tuple) and b"BODY[HEADER.FIELDS " in part[0].upper():

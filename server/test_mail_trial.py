@@ -22,6 +22,32 @@ class TrialTests(MailCase):
         self.assertEqual((code, result["state"]), (200, "ready"), result)
         return result
 
+    def test_R56_R70_R72_legacy_preview_and_receipt_survive_contract_upgrade(self):
+        self.box.put(99, time.time(), "要完成的旧事务")
+        aid = self.bind()
+        self.run_trial(aid)
+        with app.connection() as db:
+            row = db.execute("SELECT mail_id,items FROM mail_trial_messages").fetchone()
+            items = json.loads(row["items"])
+            item = items[0]
+            del item["type"], item["valid_until"]
+            item["content_type"] = "notice"
+            db.execute("UPDATE mail_trial_messages SET category='school_admin',items=?", (json.dumps(items),))
+            candidate = json.loads(db.execute("SELECT candidate FROM recognition_candidates WHERE id=?",
+                                              (item["storage_id"],)).fetchone()[0])
+            del candidate["type"], candidate["valid_until"]
+            candidate["content_type"] = "notice"
+            db.execute("UPDATE recognition_candidates SET candidate=? WHERE id=?", (json.dumps(candidate),item["storage_id"]))
+        url = f"/mail/accounts/{aid}/trial"
+        old = self.api(url)[1]["items"][0]
+        self.assertEqual((old["item_id"],old["type"],old["content_type"],old["valid_until"]),
+                         (item["item_id"],"admin","task",None))
+        decision = dict(add_item_ids=[old["item_id"]],missed_mail_ids=[])
+        receipt = self.api(url+"/decision", decision)
+        self.assertEqual(receipt[0], 200)
+        self.assertEqual(self.tasks()[0]["content_type"], old["content_type"])
+        self.assertEqual(self.api(url+"/decision", decision), receipt)
+
     def test_R32_R34_R35_R37_latest_thirty_partial_fields_originals_and_sensitive_counts(self):
         now = time.time()
         for n in range(60, 102):
@@ -47,18 +73,19 @@ class TrialTests(MailCase):
             if card and card["title"] == "广播通知":
                 card["deadline"].update(value="2039-04-16", precision="date", status="explicit", kind="deadline", raw="广播通知")
                 card["evidence"][0]["supports"].append("deadline")
+                card["valid_until"] = "2039-04-16T15:59:00Z"
             return result
         self.model.side_effect = dated
         trial = self.run_trial(aid)
         self.assertEqual(set(trial), {"contract_version","account_id","state","progress","summary","items","unextracted","decision"})
-        self.assertEqual(trial["contract_version"], "mail-import/0.1")
+        self.assertEqual(trial["contract_version"], "mail-import/0.2")
         self.assertEqual(trial["progress"], {"total":30, "done":30})
         self.assertEqual(trial["summary"], dict(scanned=30, filtered=21, sensitive=3, recognized=6, items=3, expired_items=1))
         self.assertEqual(self.box.body_reads, list(range(98, 69, -1)))
         self.assertEqual([i["title"] for i in trial["items"]], ["广播通知", "提交作业核对", "过期事项"])
         for item in trial["items"]:
             self.assertEqual(set(item), {"item_id","content_type","title","description","due","course","expired",
-                                         "needs_review","evidence","mail"})
+                                         "needs_review","evidence","mail","type","valid_until"})
             self.assertTrue(item["item_id"].startswith("ti_"))
             self.assertTrue(all(isinstance(q, str) for q in item["evidence"]))
             self.assertEqual(set(item["mail"]), {"mail_id","subject","sender_name","sender_address","received_at"})

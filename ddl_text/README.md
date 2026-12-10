@@ -43,6 +43,7 @@ ddl_text/
 ├── draft_recovery.py     # 原有预算内仅一次格式、引用和语义纠错
 ├── diagnostics.py        # 所有识别入口共用的安全事件与工作进程诊断通道
 ├── evidence_spans.py     # 文本原文句段编号及精确引文恢复
+├── mail_rules.py          # 邮箱画像提示、按项类型过滤和有效期计算
 ├── extraction.py         # 加载规则、校验原文证据、生成候选
 ├── http_server.py        # 本机 /recognize 和 /health 服务
 ├── image_reader.py       # JPG/PNG 字节核对、解码与元数据清理
