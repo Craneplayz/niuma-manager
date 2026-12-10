@@ -54,6 +54,7 @@ server/
 ├── test_mail_trial.py        试跑边界、敏感数据清除和决定幂等回归。
 ├── test_mail_import.py       邮箱契约、隔离、增量检查、识别与事务入库测试。
 ├── mail_probe.py             在测试服务器终端验证真实邮箱的 IMAP 连通性。
+├── mail_acceptance.py        在独立终端进程中，用真实邮箱验证绑定和首次试跑。
 ├── test_mail_probe.py        服务商、只读协议、探针脱敏及禁止命令扫描测试。
 ├── mail_delivery.py          阿里云邮件推送 TLS SMTP 适配，不记录凭据或验证码。
 ├── mail_budget.py            多进程共享发信预算，预占后不退款，累计额度不自动恢复。
@@ -177,6 +178,21 @@ server/
 在仓库根目录使用七牛配置运行 `python server/mail_eval.py --dataset server/mail_eval_data/dev-v1.json`。评测使用数据集的画像和参考时间，只输出汇总，零分母为 `null`。合成集可加 `--details` 查看配对；真实集使用 `source: "real"`，脚本拒绝输出详情。`by_reason.failed` 大于零时退出码为 1。
 
 在测试服务器仓库根目录运行 `python server/mail_probe.py <邮箱地址>`，按隐藏提示输入客户端授权密码。探针只需 Python 3.10+ 和项目已有的 `idna` 依赖，只输出登录、ID、EXAMINE 和读取最近五封邮件头的状态与耗时。服务端未声明 ID 时跳过该步，空收件箱会跳过读取并以非零状态退出。在 `server/` 下运行 `python -m unittest -v test_mail_probe` 可执行合成回归。
+
+维护者在部署服务器上使用当前 PR 版本、API 的 Python 环境和七牛模型配置，从仓库根目录逐项运行以下命令。
+
+```sh
+python server/mail_acceptance.py qq
+python server/mail_acceptance.py 163
+python server/mail_acceptance.py 126
+python server/mail_acceptance.py gmail
+```
+
+QQ、163 和 126 使用邮箱设置中开启 IMAP 后生成的授权码。Gmail 使用开启两步验证后生成的 16 位应用专用密码，输入时去掉分组空格。请准备收件箱中有邮件的真实账号，在地址提示后按隐藏提示输入授权码。
+
+命令用临时私有目录保存绑定密文与试跑数据，结束时清理。它按正常流程只读检查最近最多 30 封邮件，符合识别条件的内容使用环境已配置的模型。绑定完成、读到邮件且首次试跑达到 `ready` 时退出码为 0。失败时终端只给出简短原因，包括连接或 TLS 失败。
+
+验收只对该进程放行指定服务商。收到实测成功结论后，在 `mail_providers.py` 中启用对应条目，公开服务的列表和绑定共用该开关。PR 里逐项记录成功或失败，如部署网络不可达则注明。
 
 ## 邮箱注册与验证
 

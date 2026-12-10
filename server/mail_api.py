@@ -9,11 +9,11 @@ from contracts import mail_import as spec
 import mail_feedback
 import mail_admin
 import mail_connection
+import mail_providers
 import mail_store as store
 import mail_sync
 import mail_trial
 from mail_tasks import BEIJING
-from mail_providers import PROVIDERS, resolve_address
 import source_sync
 
 
@@ -34,7 +34,7 @@ def can_bind(db, uid, address):
 def bind(db, uid, body, path, ApiError):
     deadline = time.monotonic() + 25
     try:
-        address, _ = resolve_address(body.get("address"))
+        address, _ = mail_providers.resolve_address(body.get("address"))
     except ValueError as error:
         raise store.MailError(str(error)) from None
     if body.get("consent_version") != spec.CONSENT:
@@ -59,8 +59,6 @@ def bind(db, uid, body, path, ApiError):
                (uid, address, store.new_id("mt"), bound))
     result = store.view(db, store.account(db, uid, aid))
     db.commit()
-    if result["trial"]["state"] == "running":
-        mail_sync.launch(path, aid, ApiError, mail_trial.run)
     return result
 
 
@@ -121,7 +119,7 @@ def route(handler, db, uid, path, body, ApiError, database):
             result = mail_admin.recent(db, uid, match[1])
         elif path == "/api/mail/providers" and method == "GET":
             providers = [dict(id=p.id, label=p.label, domains=list(p.domains), password_label=p.password_label,
-                              help_url=p.help_url) for p in PROVIDERS if p.enabled]
+                              help_url=p.help_url) for p in mail_providers.PROVIDERS if p.enabled]
             result = dict(contract_version=spec.VERSION, providers=providers, consent_version=spec.CONSENT)
         elif path == "/api/mail/types" and method == "GET":
             result = dict(contract_version=spec.VERSION, types=[
@@ -134,6 +132,8 @@ def route(handler, db, uid, path, body, ApiError, database):
             result = dict(contract_version=spec.VERSION, accounts=[store.view(db, r) for r in rows], limit=5)
         elif path == "/api/mail/accounts" and method == "POST":
             result, status = bind(db, uid, body, database, ApiError), 201
+            if result["trial"]["state"] == "running":
+                mail_sync.launch(database, result["account_id"], ApiError, mail_trial.run)
         elif (match := re.fullmatch(r"/api/mail/accounts/([^/]+)/trial(/decision|/rerun)?", path)):
             acc = store.account(db, uid, match[1])
             if method == "GET" and not match[2]:

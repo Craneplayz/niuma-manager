@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from contextlib import contextmanager
+from dataclasses import replace
 from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
@@ -18,6 +19,7 @@ import mail_connection
 import mail_filters
 import mail_imap
 import mail_mime
+import mail_providers
 import mail_store
 import mail_sync
 import mail_tasks
@@ -155,6 +157,17 @@ class MailCase(unittest.TestCase):
 
 
 class MailAccountTests(MailCase):
+    def test_enabling_one_provider_publishes_its_help_and_only_allows_its_domains(self):
+        providers = tuple(replace(p, enabled=True) if p.id == "gmail" else p for p in mail_providers.PROVIDERS)
+        with patch.object(mail_providers, "PROVIDERS", providers):
+            listed = {p["id"]: p for p in self.api("/mail/providers")[1]["providers"]}
+            self.assertEqual(set(listed), {"pku", "pku_stu", "gmail"})
+            self.assertEqual(listed["gmail"]["password_label"], "应用专用密码")
+            self.assertIn("support.google.com/accounts/", listed["gmail"]["help_url"])
+            status, acc = self.api("/mail/accounts", self.binding("Student@GMAIL.COM"))
+            self.assertEqual((status, acc["provider"], acc["address"]), (201, "gmail", "Student@gmail.com"))
+            self.assertEqual(self.api("/mail/accounts", self.binding("x@126.com"))[1]["error"]["code"], "unsupported_domain")
+
     def test_R1_R2_R4_R5_R6_R7_R8_R9_provider_binding_consent_and_owner_contract(self):
         code, result = self.api("/mail/providers")
         self.assertEqual((code, result["contract_version"], result["consent_version"]), (200, spec.VERSION, spec.CONSENT))
@@ -163,7 +176,9 @@ class MailAccountTests(MailCase):
         categories = self.api("/mail/types")[1]["types"]
         self.assertEqual({c["id"]:c["default"] for c in categories if c["configurable"]}, spec.DEFAULTS)
         self.assertTrue(all(set(c) == {"id","label","description","default","configurable","kind"} for c in categories))
-        for req, error in ((self.binding("x@qq.com"), "unsupported_domain"), (self.binding() | {"consent_version":"old"}, "consent_required"),
+        for domain in ("qq.com", "163.com", "126.com", "gmail.com"):
+            self.assertEqual(self.api("/mail/accounts", self.binding("x@" + domain))[1]["error"]["code"], "unsupported_domain")
+        for req, error in ((self.binding() | {"consent_version":"old"}, "consent_required"),
                            (self.binding(categories={"other":"ignore"}), "invalid_request")):
             self.assertEqual(self.api("/mail/accounts", req)[1]["error"]["code"], error)
         self.verify.assert_not_called()

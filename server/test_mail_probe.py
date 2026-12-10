@@ -3,12 +3,14 @@ import getpass
 import io
 import re
 import ssl
+import tempfile
 import unittest
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
+import mail_acceptance
 import mail_imap
 import mail_probe
 import mail_providers
@@ -55,6 +57,16 @@ class ImapPeer:
             data = b"* ID NIL\r\n"
         elif verb == "EXAMINE":
             data = f"* {self.count} EXISTS\r\n".encode()
+            data += f"* OK [UIDVALIDITY 7] Valid\r\n* OK [UIDNEXT {self.count + 1}] Next\r\n".encode()
+        elif command.startswith("UID SEARCH "):
+            data = b"* SEARCH 1\r\n"
+        elif verb == "UID" and "BODY.PEEK[HEADER.FIELDS" in command:
+            data = b'* 1 FETCH (UID 1 INTERNALDATE "09-Dec-2026 10:00:00 +0800" BODY[HEADER.FIELDS (SUBJECT)] '
+            data += f"{{{len(HEADER)}}}\r\n".encode() + HEADER + b")\r\n"
+        elif command == "UID FETCH 1 (BODYSTRUCTURE)":
+            data = b'* 1 FETCH (UID 1 BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 8 1))\r\n'
+        elif command == "UID FETCH 1 (BODY.PEEK[1])":
+            data = b"* 1 FETCH (UID 1 BODY[1] {8}\r\nnew task)\r\n"
         elif verb == "FETCH":
             first, last = map(int, command.split()[1].split(":"))
             for seq in range(first, last + 1 - self.omit_last):
@@ -68,6 +80,73 @@ class ImapPeer:
         self.stream.seek(0, io.SEEK_END)
         self.stream.write(data + f"{tag} {status}\r\n".encode())
         self.stream.seek(pos)
+
+
+class AcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.private_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(tempfile, "tempdir", str(self.private_dir)))
+        self.output = io.StringIO()
+        self.enterContext(redirect_stdout(self.output))
+        self.enterContext(redirect_stderr(self.output))
+        self.tty = self.enterContext(patch.object(mail_acceptance.sys.stdin, "isatty", return_value=True))
+        self.address = self.enterContext(patch("builtins.input"))
+        self.prompt = self.enterContext(patch.object(getpass, "getpass", return_value=PASSWORD))
+        self.network = self.enterContext(patch.object(mail_acceptance.socket, "create_connection"))
+        self.enterContext(patch.object(ssl.SSLContext, "wrap_socket", return_value=MagicMock()))
+
+    def attempt(self, provider, domain, peers):
+        self.address.return_value = "Reader@" + domain
+        self.output.seek(0)
+        self.output.truncate()
+        pending = iter(peers)
+        with patch.object(mail_imap.imaplib.IMAP4_SSL, "_create_socket", autospec=True,
+                          side_effect=lambda client, timeout: next(pending).connect(client, timeout)):
+            code = mail_acceptance.main([provider])
+        self.assertEqual(list(self.private_dir.iterdir()), [])
+        output = self.output.getvalue()
+        for private in (PASSWORD, self.address.return_value, "synthetic private subject", "private@example.test", "new task"):
+            self.assertNotIn(private, output)
+        return code, output.splitlines()[-1]
+
+    def test_candidates_bind_then_reopen_and_complete_a_nonempty_trial(self):
+        from test_mail_import import model_result
+        with patch("recognition.recognize", side_effect=model_result) as recognize:
+            for provider, domain in (("qq", "qq.com"), ("163", "163.com"), ("126", "126.com"), ("gmail", "gmail.com")):
+                with self.subTest(provider=provider):
+                    bind, trial = ImapPeer(count=1), ImapPeer(count=1)
+                    code, conclusion = self.attempt(provider, domain, [bind, trial])
+                    self.assertEqual(code, 0, conclusion)
+                    self.assertTrue(conclusion.endswith(" 成功"))
+                    self.assertEqual([p.client.host for p in (bind, trial)], ["imap." + domain] * 2)
+                    for peer in (bind, trial):
+                        self.assertIn("EXAMINE INBOX", peer.commands)
+                        self.assertIn(f'LOGIN "Reader@{domain}" "{PASSWORD}"', peer.commands)
+                    self.assertIn("UID FETCH 1 (BODY.PEEK[1])", trial.commands)
+                    with self.assertRaisesRegex(ValueError, "unsupported_domain"):
+                        mail_providers.resolve_address(self.address.return_value)
+            self.assertEqual(recognize.call_count, 4)
+
+    def test_rejected_login_failed_or_empty_trial_do_not_pass(self):
+        for peers, reason in (([ImapPeer(refuse="LOGIN")], "邮箱拒绝登录"),
+                              ([ImapPeer(), ImapPeer(refuse="LOGIN")], "试跑时邮箱拒绝登录"),
+                              ([ImapPeer(), ImapPeer(refuse="EXAMINE")], "试跑读取收件箱未完成"),
+                              ([ImapPeer(count=0), ImapPeer(count=0)], "收件箱没有可供验证的邮件")):
+            self.assertEqual(self.attempt("gmail", "gmail.com", peers), (1, f"Gmail 失败（{reason}）"))
+        with patch("recognition.recognize", side_effect=ValueError(PASSWORD)):
+            self.assertEqual(self.attempt("gmail", "gmail.com", [ImapPeer(), ImapPeer()]),
+                             (1, "Gmail 失败（试跑识别失败）"))
+
+    def test_unknown_address_network_failure_and_noninteractive_input(self):
+        self.assertEqual(self.attempt("gmail", "gmail.com.example", [])[0], 1)
+        self.network.assert_not_called()
+        self.network.side_effect = TimeoutError(PASSWORD)
+        self.assertEqual(self.attempt("gmail", "gmail.com", []), (1, "Gmail 失败（当前网络无法连接 IMAP）"))
+        self.tty.return_value = False
+        self.assertEqual(mail_acceptance.main(["gmail"]), 2)
+        self.assertEqual(mail_acceptance.main(["gmail", PASSWORD]), 2)
+        self.assertNotIn(PASSWORD, self.output.getvalue())
+        self.prompt.assert_not_called()
 
 
 class HeaderBatchTests(unittest.TestCase):
@@ -148,6 +227,7 @@ class MailProbeTests(unittest.TestCase):
             "stu.pku.edu.cn": ("imaphz.qiye.163.com", True),
             "qq.com": ("imap.qq.com", False), "163.com": ("imap.163.com", False),
             "126.com": ("imap.126.com", False),
+            "gmail.com": ("imap.gmail.com", False),
         })
         for p in mail_providers.PROVIDERS:
             self.assertEqual(p.port, 993)
@@ -167,7 +247,7 @@ class MailProbeTests(unittest.TestCase):
     def test_R2_R4_disabled_unknown_and_invalid_addresses_never_prompt_or_connect(self):
         with (patch.object(getpass, "getpass") as prompt,
               patch.object(mail_imap.imaplib, "IMAP4_SSL") as connect):
-            for domain in ("qq.com", "126.com", "163.com", "pku.edu.cn.example",
+            for domain in ("qq.com", "126.com", "163.com", "gmail.com", "pku.edu.cn.example",
                            "127.0.0.1", "pku.edu.cn:993", "pku.edu.cn\r\n"):
                 out = io.StringIO()
                 with self.subTest(domain=domain), redirect_stdout(out):

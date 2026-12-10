@@ -19,7 +19,7 @@ def _step(name, action, *args, quiet_success=False):
             print(f"{name} {status} {time.monotonic() - start:.3f}s", flush=True)
 
 
-def _password(label):
+def prompt_password(label):
     with warnings.catch_warnings():
         # getpass otherwise falls back to echoed input on a non-interactive terminal.
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -32,7 +32,7 @@ def main(args):
         return 2
     try:
         inbox = _step("地址校验", ReadOnlyInbox, args[0], quiet_success=True)
-        password = _step("授权码输入", _password, inbox.provider.password_label, quiet_success=True)
+        password = _step("授权码输入", prompt_password, inbox.provider.password_label, quiet_success=True)
         try:
             _step("登录", inbox.login, password)
             _step("ID", inbox.identify)
