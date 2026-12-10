@@ -63,7 +63,7 @@ class DatasetTests(unittest.TestCase):
         mails[0]["body"] = "过期练习"
         mails[0]["expected"] = dict(reason="has_items", items=[item("任意标题", "course_work", "2020-01-02T15:59:00Z", False)])
         mails[1].update(subject="一次性密码", expected=dict(reason="sensitive", items=[]))
-        mails[2].update(body="校验码是 305718", expected=dict(reason="sensitive", items=[]))
+        mails[2].update(body="OTP: AB984B", expected=dict(reason="sensitive", items=[]))
         mails[3]["headers"]["auto_submitted"] = "auto-replied"
         mails[4]["labelled"] = False
         del mails[4]["expected"]
