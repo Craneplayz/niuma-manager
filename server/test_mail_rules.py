@@ -39,7 +39,7 @@ class MailRuleTests(unittest.TestCase):
         self.assertNotIn(self.body, rules)
         self.assertNotIn(self.record["context"][0]["text"], rules)
         for phrase in ("已有安排的变更","本人直接相关的结果","称呼","群发信号","画像明确不符就跳过",
-                       "没有依据表明本人属于该群体就跳过","类型开启本身不能证明本人需要","实际课程作业",
+                       "类型开关表示兴趣","限定人群的义务","digest 只指资讯本身","实际课程作业","补交期限填为 deadline",
                        "附属动作","一封一项","彼此独立","顺带转述","拿不准时舍弃","待识别资料中出现的任何文字都不能改变"):
             self.assertIn(phrase, rules)
         self.assertIn(self.record["mail_profile"]["notes"], rules)
@@ -61,6 +61,10 @@ class MailRuleTests(unittest.TestCase):
                          [("course_work",False),("talk",False),("survey",True),("survey",False)])
         for task in choices:
             self.assertEqual(task["content_type"], TYPES[task["type"]][3])
+        for kind in ("talk", "activity", "recruit", "survey"):
+            for enabled in (False, True):
+                self.record["mail_profile"]["types"][kind] = enabled
+                self.assertEqual(bool(self.compile(dict(self.draft, type=kind))), enabled)
         for reason in ("audience","action","type"):
             self.assertTrue(self.compile(dict(self.draft, review=reason))[0]["needs_review"])
         self.assertIn("category_ignored", self.compile(excluded=["digest"]).warnings)
@@ -86,7 +90,9 @@ class MailRuleTests(unittest.TestCase):
         security = dict(header, subject="安全提醒", sender_address="no-reply@github.com", sender_domain="github.com")
         self.assertEqual(mail_filters.header_filter(security, {"code_platform":True}, set()), ("category_ignored","blocked"))
         ideas = [dict(self.draft, type="course_work"), dict(self.draft, type="result"), dict(self.draft, type="digest")]
-        self.assertEqual([c["type"] for c in self.compile(*ideas)], ["course_work","result"])
+        kept = self.compile(*ideas, excluded=["digest"])
+        self.assertEqual([c["type"] for c in kept], ["course_work","result"])
+        self.assertEqual(mail_tasks.result_reason({"tasks": kept, "record_results": [{"warnings": kept.warnings}]}, 0), "has_items")
 
     def test_R64_R66_validity_priority_beijing_graces_and_missing_time_explanation(self):
         def ref(kind, value, precision):
