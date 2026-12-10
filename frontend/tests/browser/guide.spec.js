@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 const teachingTask = { id: "synced-1", title: "教学网同步来的作业", due: "2026-11-02", dueTime: "23:59", course: "高等数学", category: "课程作业", priority: "medium", status: "not_started", source: "教学网", subtasks: [], plans: [], createdAt: "2026-10-28T00:00:00Z" };
 
-async function workspace(page, { connected = true, devices = [] } = {}) {
+async function workspace(page, { connected = true, devices = [], mailAccounts = [] } = {}) {
   await page.clock.setFixedTime(new Date("2026-10-29T04:00:00Z"));
   const unknown = [], errors = [], submitted = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -35,6 +35,7 @@ async function workspace(page, { connected = true, devices = [] } = {}) {
     else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs: [] };
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: true, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/materials/imports") value = { jobs: [] };
+    else if (path === "/api/mail/accounts") value = { accounts: mailAccounts, limit: 5 };
     else { unknown.push(path); return route.fulfill({ status: 404, json: { error: "Unknown synthetic API" } }); }
     await route.fulfill({ json: value });
   });
@@ -43,7 +44,7 @@ async function workspace(page, { connected = true, devices = [] } = {}) {
   return { unknown, errors, submitted };
 }
 
-const taskStep = page => page.locator(".guide-step").nth(1);
+const taskStep = page => page.locator(".guide-step").filter({ hasText: "试着添加一个任务" });
 
 test("synced tasks do not tick the task step; the step opens a ready-to-add example", async ({ page }) => {
   const state = await workspace(page);
@@ -149,6 +150,22 @@ test("connecting the teaching site is followed by a walk to where it lives", asy
   expect(state.errors).toEqual([]);
 });
 
+test("the mailbox guide step reflects the account's trial decision", async ({ page }) => {
+  const mailAccounts = [{ account_id: "ma_guide", trial: { state: "ready", decided: false } }];
+  const state = await workspace(page, { mailAccounts });
+  const toggle = page.locator('[data-action="guide-toggle"]');
+  const step = page.locator(".guide-step").filter({ hasText: "绑定邮箱" });
+  await toggle.click();
+  await expect(step.locator('[data-action="guide-mail"]')).toBeVisible();
+  mailAccounts[0].trial.decided = true;
+  await page.reload();
+  await toggle.click();
+  await expect(step.locator('[data-nav="mail"]')).toBeVisible();
+  await expect(step).toHaveClass(/is-done/);
+  expect(state.unknown).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
 test("the guide only counts a local subscription bound to this account and device", async ({ page }) => {
   const endpoint = "https://push.example.test/guide";
   const endpointHash = createHash("sha256").update(endpoint).digest("hex");
@@ -161,14 +178,14 @@ test("the guide only counts a local subscription bound to this account and devic
   const devices = [{ current: false, endpointHash }, { current: true, endpointHash: "old-endpoint" }];
   const state = await workspace(page, { devices });
   await page.locator('[data-action="guide-toggle"]').click();
-  const reminder = page.locator(".guide-step").nth(2);
-  await expect(page.locator(".guide-count")).toHaveText("1/3");
+  const reminder = page.locator(".guide-step").filter({ hasText: "开启作业提醒" });
+  await expect(page.locator(".guide-count")).toHaveText("1/4");
   await expect(reminder).not.toHaveClass(/is-done/);
   devices[1].endpointHash = endpointHash;
   await page.reload();
   await page.locator('[data-action="guide-toggle"]').click();
   await expect(reminder).toHaveClass(/is-done/);
-  await expect(page.locator(".guide-count")).toHaveText("2/3");
+  await expect(page.locator(".guide-count")).toHaveText("2/4");
   expect(state.errors).toEqual([]);
 });
 
