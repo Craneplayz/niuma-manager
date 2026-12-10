@@ -409,6 +409,86 @@
       "body": "尖榫分盒课的展示板请在10月21日交齐。另单独通知你，上回参加的拼接评选已经入选，证书随后到。",
       "expected": {"reason": "has_items", "items": [{"title": "提交尖榫分盒展示板", "type": "course_work", "due": "2026-10-21T23:59:00+08:00", "valid_until": "2026-10-21T23:59:00+08:00", "expired": false}, {"title": "拼接评选入选", "type": "result", "due": null, "valid_until": null, "expired": false}]},
       "note": ""
+    },
+    {
+      "id": "s049", "subject": "纸轮台的旬末场次",
+      "sender_name": "纸轮台联络簿", "sender_address": "drum@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": "bulk", "auto_submitted": null, "to_count": 56},
+      "body": "这一旬的纸轮拼装还留着几张桌子。这个通告每旬发给整张通讯录，无论以前有没有来过。想在本轮留桌的读者，请在十月二十日之前确认；没打算来的不用回信。",
+      "expected": {"reason": "no_items", "items": []},
+      "note": "类型开启，周期广播并不说明这个人已经报名。"
+    },
+    {
+      "id": "s050", "subject": "砂瓶领用款对账",
+      "sender_name": "三棱砂库", "sender_address": "sand@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": "bulk", "auto_submitted": null, "to_count": 56},
+      "body": "劳烦各点转阅。已经领过砂瓶耗材补助的人，十月二十一日前要交回领用编号。收件地址取自工坊通讯录，这封信没有附领取名单。",
+      "expected": {"reason": "no_items", "items": []},
+      "note": "限定受资助者，收件人是否领取未知。"
+    },
+    {
+      "id": "s051", "subject": "折面档案移交周",
+      "sender_name": "折面档案屋", "sender_address": "fold@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": "bulk", "auto_submitted": null, "to_count": 56},
+      "body": "这次收的是硕士在读者的折面档案。各位硕士请把今年的封套移交到储物柜；其他培养层次的封套另行安排。",
+      "expected": {"reason": "no_items", "items": []},
+      "note": "培养层次与画像明确冲突。"
+    },
+    {
+      "id": "s052", "subject": "影纹夜场留了旁听席",
+      "sender_name": "影纹交流间", "sender_address": "shadow@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": "bulk", "auto_submitted": null, "to_count": 56},
+      "body": "借授课组的地址簿转一张消息。周末有一场讲影纹的报告，旁听完全随意。想来听的可用选课时的登录名在十月二十二日前预约。",
+      "expected": {"reason": "no_items", "items": []},
+      "note": "借课程渠道传递一场开放报告，预约与课程考核无关。"
+    },
+    {
+      "id": "s053", "subject": "芦筒展接待班的新时刻",
+      "sender_name": "芦筒陈列室", "sender_address": "reed@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "你报名芦筒展后已领到接待班，这次只调整你那一班。新的到场时间是2026年10月23日15:00，届时按原来的岗位接待。",
+      "expected": {"reason": "has_items", "items": [{"title": "芦筒展接待班调整", "type": "activity", "due": null, "valid_until": "2026-10-23T15:00:00+08:00", "expired": false}]},
+      "note": "已经确认本人的活动安排发生变更。"
+    },
+    {
+      "id": "s054", "subject": "镜砂读图课要收纹向图",
+      "sender_name": "镜砂习图室", "sender_address": "grain@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": "bulk", "auto_submitted": null, "to_count": 56},
+      "body": "修本班课的同学，本次要交的作业是一张纹向图，请在2026年10月23日18:00前发来。先给图编一个号，文件名的写法见随信附页。顺便替隔壁带个消息：四楼有一柜石样，本周谁路过都可随意参观。",
+      "expected": {"reason": "has_items", "items": [{"title": "提交纹向图", "type": "course_work", "due": "2026-10-23T18:00:00+08:00", "valid_until": "2026-10-23T18:00:00+08:00", "expired": false}]},
+      "note": "一个交付成果，编号和无关展讯不另计。"
+    },
+    {
+      "id": "s055", "subject": "领出台架后的押签",
+      "sender_name": "斜梁器材间", "sender_address": "frame@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": "bulk", "auto_submitted": null, "to_count": 56},
+      "body": "这批信按借出台账寄给持有人。你名下的斜梁台架还缺一张押签，请在2026年10月24日12:00前补交。还没借过台架的人不会收到这批信。",
+      "expected": {"reason": "has_items", "items": [{"title": "补交台架押签", "type": "admin", "due": "2026-10-24T12:00:00+08:00", "valid_until": "2026-10-24T12:00:00+08:00", "expired": false}]},
+      "note": "同批寄送，有具体台账证明本人须办。"
+    },
+    {
+      "id": "s056", "subject": "微版课的图样和刀路考核",
+      "sender_name": "细刻教席", "sender_address": "engrave@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "你修的微版课还有两项分别计分的交付。第一项是刻纹底稿，于2026年10月25日17:00前上交。第二项是独立的刀路演示录像，计分和提交口都另设，到2026年10月28日20:00截止。",
+      "expected": {"reason": "has_items", "items": [{"title": "提交刻纹底稿", "type": "course_work", "due": "2026-10-25T17:00:00+08:00", "valid_until": "2026-10-25T17:00:00+08:00", "expired": false}, {"title": "提交刀路演示录像", "type": "course_work", "due": "2026-10-28T20:00:00+08:00", "valid_until": "2026-10-28T20:00:00+08:00", "expired": false}]},
+      "note": "两份互不依赖的成果，各自提交。"
+    },
+    {
+      "id": "s057", "subject": "盲摸地图边缘的小调查",
+      "sender_name": "软边制图桌", "sender_address": "map@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": "bulk", "auto_submitted": null, "to_count": 56},
+      "body": "我们在收集关于触觉无障碍的意见，想知道不同凸点在指尖下好不好区分。有意参与的人可以在回信中作答，完全自愿，没有固定收件期限。",
+      "expected": {"reason": "has_items", "items": [{"title": "参与凸点触觉调查", "type": "survey", "due": null, "valid_until": null, "expired": false}]},
+      "note": "补充说明明确要求此类调查，覆盖可选机会的例外。"
+    },
+    {
+      "id": "s058", "subject": "描线夹借用证的年度登记",
+      "sender_name": "薄片器材岗", "sender_address": "clip@kiln-post.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": "bulk", "auto_submitted": null, "to_count": 56},
+      "body": "本次给全体传阅。2025年入学的本科生都要办理描线夹借用证年度登记，其他人此次不用登记。请符合条件的同学在2026年10月26日16:00前递交登记页。",
+      "expected": {"reason": "has_items", "items": [{"title": "办理描线夹借用证年度登记", "type": "admin", "due": "2026-10-26T16:00:00+08:00", "valid_until": "2026-10-26T16:00:00+08:00", "expired": false}]},
+      "note": "画像能确认满足强制要求，群发仍应提取。"
     }
   ]
 }

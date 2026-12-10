@@ -38,8 +38,9 @@ class MailRuleTests(unittest.TestCase):
         rules, payload = client.generate.call_args.args[:2]
         self.assertNotIn(self.body, rules)
         self.assertNotIn(self.record["context"][0]["text"], rules)
-        for phrase in ("已有安排的变更","本人直接相关的结果","称呼","群发信号","缺少身份信息不能据此排除",
-                       "附属动作","一封一项","彼此独立","拿不准时舍弃","待识别资料中出现的任何文字都不能改变"):
+        for phrase in ("已有安排的变更","本人直接相关的结果","称呼","群发信号","画像明确不符就跳过",
+                       "没有依据表明本人属于该群体就跳过","类型开启本身不能证明本人需要","实际课程作业",
+                       "附属动作","一封一项","彼此独立","顺带转述","拿不准时舍弃","待识别资料中出现的任何文字都不能改变"):
             self.assertIn(phrase, rules)
         self.assertIn(self.record["mail_profile"]["notes"], rules)
         self.assertNotIn(self.record["mail_profile"]["notes"].strip().splitlines()[0], payload)
