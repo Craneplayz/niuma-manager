@@ -2,17 +2,6 @@ import { sourceLink } from "./task-evidence.js";
 
 const text = (value) => (typeof value === "string" ? value : "");
 const list = (value) => (Array.isArray(value) ? value : []);
-const esc = (value) =>
-  text(value).replace(/[&<>"']/g, (character) =>
-    ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;",
-    })[character],
-  );
-
 function sourceLinks(record, sources) {
   const seen = new Set();
   return [
@@ -78,9 +67,4 @@ export function failureSources(batch) {
       const links = sourceLinks(record, sources);
       return { input_id: id, label, course, links };
     });
-}
-
-export function failureSourcesMarkup(batch) {
-  return failureSources(batch).map(({input_id, label, course, links}) =>
-    `<div class="task-evidence-entry"><p class="status-note">${course ? `${esc(course)} · ` : ""}${esc(label)}</p><p class="status-note">通知标识 <code>${esc(input_id)}</code>${links ? `<br>${links}` : ""}</p></div>`).join("");
 }

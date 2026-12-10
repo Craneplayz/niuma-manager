@@ -40,7 +40,7 @@ export function importStatusMarkup(status) {
 }
 
 // Counts describe the original import; colors and order describe current actions.
-export function importCategorySummaries(collections, host, counts = {}) {
+export function importCategorySummaries(collections, counts = {}) {
   const definitions = [["error", "错误", "条"], ["review", "历史记录", "项"], ["added", "新增", "项"], ["updated", "修改", "项"]];
   return definitions.map(([key, label, unit]) => {
     const items = collections[key] || [], count = counts[key] ?? items.length;

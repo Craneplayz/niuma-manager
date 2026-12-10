@@ -6,7 +6,6 @@ import {
   session,
   accountVersion,
   flushStore,
-
   acceptStoredCandidates,
   readStoredCandidates,
 } from "./team-store.js";
@@ -128,12 +127,10 @@ export function createImportUI(host) {
       else host.toast(status.message);
     },
   });
-  const syncIsActive = () => sourceSync.isBusy();
   const syncOwnsBatch = batch => batch?.sourceSyncManaged === true || sourceSync.ownsRequest(batch?.request?.request_id);
-  const refreshSourceSync = () => sourceSync.load();
   const schedule = createSyncScheduleUI({
     ...host, isDemo: demo, isConnected: () => Boolean(credentials?.configured),
-    isBusy: () => blocked() || stopping || sourceSync.isBusy(),
+    isBusy: () => busy || stopping || sourceSync.isBusy(),
     isRunning: () => sourceSync.isRunning(),
     getProgressLabel: () => sourceSync.progressLabel(),
     canStop: () => sourceSync.canStop(),
@@ -141,8 +138,8 @@ export function createImportUI(host) {
     start: () => sourceSync.start(),
   });
   // Background teaching runs own their start/stop controls, not the whole import page.
-  const blocked = () => loading || busy;
-  const credentialsBlocked = () => blocked() || credentialsLoading || stopping || sourceSync.isBusy() || schedule.isBusy();
+  const historyBusy = () => loading || busy;
+  const credentialsBlocked = () => busy || credentialsLoading || stopping || sourceSync.isBusy() || schedule.isBusy();
   const allowed = () => {
     if (demo()) {
       host.toast("示例预览暂不发送，请登录后导入");
@@ -207,7 +204,7 @@ export function createImportUI(host) {
       if (!valid(stamp)) throw new Error('账号已切换，请重新操作');
       if (expectedRevision === batchesRevision) acceptHistory(next);
     } catch (error) {
-      if (valid(stamp)) historyError = error;
+      if (valid(stamp) && expectedRevision === batchesRevision) historyError = error;
       throw error;
     } finally {
       if (valid(stamp)) refresh();
@@ -269,7 +266,7 @@ export function createImportUI(host) {
     if (source() === "mail") return mail.load();
     if (source() === "teaching") {
       void loadCredentials();
-      void schedule.load();
+      return schedule.load();
     }
     await loadHistory();
   }
@@ -335,7 +332,7 @@ export function createImportUI(host) {
     const labels = { added: "新增", review: "历史记录", updated: "修改", error: "错误" };
     const selected = historyCategories.get(group.id), category = collections[selected]?.length ? selected : null;
     const token = encodeURIComponent(group.id), region = `import-batch-${token}`;
-    const summary = importCategorySummaries(collections, { ...host, getCandidate: itemById }).map(({ key, label, count, unit, tone, description }) =>
+    const summary = importCategorySummaries(collections).map(({ key, label, count, unit, tone, description }) =>
       `<button id="${esc(region)}-${key}" class="sync-category sync-category-${tone}" type="button" data-import-history-category="${key}" data-import-history-batch="${esc(group.id)}" aria-expanded="${category === key}" aria-controls="${esc(region)}" title="${esc(description)}" aria-description="${esc(description)}">${label} ${count} ${unit}</button>`).join("");
     const items = collections[category] || [];
     const names = items.map((item, index) => {
@@ -348,11 +345,12 @@ export function createImportUI(host) {
     const results = group.added.length || group.review.length || group.updated.length;
     const statusLabel = group.job ? jobLabels[group.job.state] : group.batches.every(batch => batch.result?.status === 'no_tasks') ? '未识别出任务' : null;
     const archive = !group.job || !["queued", "recognizing"].includes(group.job.state)
-      ? `<button class="btn quiet" type="button" data-import-history-archive="${esc(group.id)}" ${blocked() ? "disabled" : ""}>归档本次导入</button>` : "";
-    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${archive || retry.length ? `<div class="candidate-actions">${archive}${retry.length ? `<button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${blocked() ? "disabled" : ""}>处理未完成</button>` : ""}</div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
+      ? `<button class="btn quiet" type="button" data-import-history-archive="${esc(group.id)}" ${historyBusy() ? "disabled" : ""}>归档本次导入</button>` : "";
+    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${archive || retry.length ? `<div class="candidate-actions">${archive}${retry.length ? `<button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${historyBusy() ? "disabled" : ""}>处理未完成</button>` : ""}</div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
   }
   function renderTeaching() {
-    if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
+    if (session.user && !session.changing && !demo() && !credentialsLoaded && !credentialsLoading && !credentialsError)
+      queueMicrotask(() => loadCredentials());
     return `<section class="import-input">${teachingPanel()}
         ${busy && progress ? `<div class="import-progress" role="status"><span class="status-note">${esc(progress)}</span><button class="btn quiet" type="button" data-import-action="stop">停止导入</button></div>` : ""}
         ${errorMarkup(error)}${notice && !busy ? `<p class="status-note" role="status">${esc(notice)}</p>` : ""}
@@ -362,7 +360,7 @@ export function createImportUI(host) {
   function renderHistoryPage() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
     const history = independentHistory().map(group => ({ time: group.time, render: () => independentBatchMarkup(group) }));
-    const list = !demo() ? sourceSync.renderHistory({ entries: history, includeSync: true }) : "";
+    const list = !demo() ? sourceSync.renderHistory(history) : "";
     const empty = !list && !historyError && !loading
       ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、获取公开活动或粘贴识别后，每次导入的结果都会记录在这里。</p></div>' : "";
     return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>
@@ -386,9 +384,6 @@ export function createImportUI(host) {
       <p class="page-intro">${INTROS[view]}</p>
       ${view === "public" ? publicSources.render() : view === "mail" ? mail.render() : view === "history" ? renderHistoryPage() : renderTeaching()}
     </div>`;
-  }
-  function switchSource() {
-    sourceSync.dismissRecoveryHighlight();
   }
   function dialogHeader(title) {
     return `<header class="dialog-header"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-import-action="close" aria-label="关闭">${host.icon("close")}</button></header>`;
@@ -419,16 +414,6 @@ export function createImportUI(host) {
       }
     });
   }
-  async function recognize(body, retry = false) {
-    const next = await api(
-      retry ? "/api/recognition/retry" : "/api/recognition/batches",
-      buildRecognitionRequest(body),
-      "POST",
-      { signal: controller.signal, timeoutMs: 280000 },
-    );
-    if (!Array.isArray(next)) throw new Error("导入结果暂时无法读取");
-    return next;
-  }
   async function sync() {
     if (stopping || !allowed()) return;
     if (sourceSync.canStop()) {
@@ -443,12 +428,12 @@ export function createImportUI(host) {
       }
       return;
     }
-    if (blocked() || syncIsActive()) return;
+    if (busy || sourceSync.isBusy()) return;
     if (!credentials?.configured) { openCredentials(); return; }
     await schedule.start();
   }
   async function retryBatch(batch) {
-    if (blocked() || !allowed() || !batch || syncOwnsBatch(batch) || !["failed", "partial_success"].includes(batch.result?.status) || incomplete(batch)) return;
+    if (historyBusy() || !allowed() || !batch || syncOwnsBatch(batch) || !["failed", "partial_success"].includes(batch.result?.status) || incomplete(batch)) return;
     const stamp = current();
     busy = true;
     error = "";
@@ -457,10 +442,10 @@ export function createImportUI(host) {
     controller = new AbortController();
     refresh();
     try {
-      const next = await recognize(batch.request, true);
+      const next = await api("/api/recognition/retry", buildRecognitionRequest(batch.request), "POST",
+        { signal: controller.signal, timeoutMs: 280000 });
       if (!valid(stamp)) return;
       acceptBatches(next);
-      if (!valid(stamp)) return;
       await host.refresh();
       if (!valid(stamp)) return;
       const retried = next.find(item => item.request?.request_id === batch.request.request_id);
@@ -485,7 +470,7 @@ export function createImportUI(host) {
   async function click(button) {
     const d = button.dataset;
     if (d.importAction === "reprocessing") {
-      if (!allowed() || demo() || session.changing) return true;
+      if (!allowed()) return true;
       host.openDialog(`${dialogHeader("重新识别已保存来源")}<div id="reprocessing-panel">
         <p class="status-note">使用已保存的内容重新识别。已确认的任务和人工决定会保留。</p>
         <div data-reprocess-sources></div><p class="status-note" data-reprocess-status role="status"></p>
@@ -494,29 +479,20 @@ export function createImportUI(host) {
       return true;
     }
     if (d.importAction === "submissions") {
-      if (!allowed() || demo() || session.changing) return true;
+      if (!allowed()) return true;
       host.openDialog(`${dialogHeader("作业与提交状态")}<div id="teaching-submissions"></div>`);
       await mountSubmissions(document.getElementById("teaching-submissions"), { escapeHtml: esc, refreshResults });
       return true;
     }
     if (d.publicAction) { if (allowed()) await publicSources.click(button); return true; }
     if (d.mailAction) { if (allowed() || d.mailAction === "close") await mail.click(button); return true; }
-    if (d.importSource) {
-      if (["teaching", "public", "mail"].includes(d.importSource) && source() !== d.importSource) {
-        sourceSync.dismissRecoveryHighlight();
-        host.onImportSourceChange(d.importSource);
-        refresh();
-        await load();
-      }
-      return true;
-    }
     if (d.sourceSyncAction) {
       if (allowed()) await sourceSync.click(button);
       return true;
     }
     if (d.syncScheduleAction) return schedule.click(button);
     if (d.importHistoryArchive) {
-      if (blocked() || !allowed()) return true;
+      if (historyBusy() || !allowed()) return true;
       const group = independentHistory().find(item => item.id === d.importHistoryArchive);
       if (!group || ["queued", "recognizing"].includes(group.job?.state)) return true;
       const ids = group.batches.map(batch => batch.request.request_id);
@@ -571,12 +547,6 @@ export function createImportUI(host) {
       }
       return true;
     }
-    if (d.importRetry) {
-      await retryBatch(
-        batches.find((batch) => batch.request.request_id === d.importRetry),
-      );
-      return true;
-    }
     const action = d.importAction;
     if (!action) return false;
     if (action === 'retry-history') { await loadHistory(); return true; }
@@ -595,7 +565,7 @@ export function createImportUI(host) {
       return true;
     }
     if (action === "refresh") {
-      if (allowed()) { await host.refresh(); await load(); await refreshSourceSync(); }
+      if (allowed()) { await host.refresh(); await load(); await sourceSync.load(); }
       return true;
     }
     if (action === "credentials") {
@@ -666,43 +636,38 @@ export function createImportUI(host) {
   }
   async function submit(form) {
     if (form.dataset.mailForm) return allowed() ? mail.submit(form) : true;
-    const kind = form.dataset.importForm;
-    if (!kind) return false;
-    if (blocked() || !allowed()) return true;
+    if (form.dataset.importForm !== "credentials") return false;
+    if (credentialsBlocked() || !allowed()) return true;
     const values = Object.fromEntries(new FormData(form));
     const stamp = current();
-    if (kind === "credentials") {
-      if (credentialsBlocked()) return true;
-      busy = true;
-      formError(form, "");
-      lockForm(form, true);
-      refresh();
-      try {
-        const result = await api("/api/sources/credentials", {
-          username: String(values.username || "").trim(),
-          password: values.password,
-        });
-        if (valid(stamp)) {
-          credentials = result;
-          credentialsLoaded = true;
-          credentialsError = null;
-          credentialsRevision++;
-          if (formIsOpen(form)) host.closeDialog();
-          host.toast("教学网已连接");
-          void schedule.load();
-        }
-      } catch (e) {
-        if (valid(stamp)) formError(form, describeImportError(e));
-      } finally {
-        if (valid(stamp)) {
-          busy = false;
-          lockForm(form, false);
-          refresh();
-        }
+    busy = true;
+    formError(form, "");
+    lockForm(form, true);
+    refresh();
+    try {
+      const result = await api("/api/sources/credentials", {
+        username: String(values.username || "").trim(),
+        password: values.password,
+      });
+      if (valid(stamp)) {
+        credentials = result;
+        credentialsLoaded = true;
+        credentialsError = null;
+        credentialsRevision++;
+        if (formIsOpen(form)) host.closeDialog();
+        host.toast("教学网已连接");
+        void schedule.load();
       }
-      return true;
+    } catch (e) {
+      if (valid(stamp)) formError(form, describeImportError(e));
+    } finally {
+      if (valid(stamp)) {
+        busy = false;
+        lockForm(form, false);
+        refresh();
+      }
     }
-    return false;
+    return true;
   }
   function setVisible(visible) {
     sourceSync.setVisible(visible && !["public", "mail"].includes(source()));
@@ -717,7 +682,7 @@ export function createImportUI(host) {
     // The page may still be reading its history; the connect form does not depend on it.
     if (!credentials?.configured && !credentialsLoading && !stopping && allowed()) openCredentials();
   }
-  return { render, click, submit, input, reset, load, switchSource, credentialsBusy: () => credentialsLoading,
+  return { render, click, submit, input, reset, load, credentialsBusy: () => credentialsLoading,
     teachingConnected, ensureCredentials: () => loadCredentials(), connectTeaching,
     mailGuideDone: () => mail.guideDone(), ensureMail: () => mail.ensureAccounts(), connectMail: () => mail.connect(),
     setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };

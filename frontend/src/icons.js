@@ -15,7 +15,6 @@ const paths = {
   check: "M5 12l4 4L19 6",
   chevron: "M9 5l7 7-7 7",
   close: "M6 6l12 12M6 18L18 6",
-  cow: "M3 4l5 5h8l5-5M5 11v7l7 4 7-4v-7M9 14h.1M15 14h.1",
   import: "M12 4v11M7 10l5 5 5-5M4 17v3h16v-3",
   megaphone: "M3 10v4h3l7 4V6l-7 4H3M16.5 9.5a3.5 3.5 0 0 1 0 5M19 7a7 7 0 0 1 0 10",
   timer: "M12 5a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 9v4l2.5 1.5M10 2h4M18.5 6.5L20 5",

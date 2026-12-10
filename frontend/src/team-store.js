@@ -1,7 +1,6 @@
 // Maps the task UI to the account workspace API.
 import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit } from "./task-model.js";
 import { appendOperation, readOperations, removeOperations, archiveQuickDrafts, readQuickDrafts, removeQuickDraft, clearJournal } from './task-journal.js';
-import { newId } from './id.js';
 export const session = {
   user: null,
   recoveredDrafts: [],
@@ -30,7 +29,7 @@ let staging = Promise.resolve(), journalLoaded = null, order = 0, taskGeneration
 let taskWriteDelta = false, taskUpdates = false, refreshing = null;
 // The focus round from the last workspace read, so the launcher can show a running timer.
 let workspaceFocus = null;
-export const storedFocus = userId => workspaceFocus?.owner === userId ? workspaceFocus.value : null;
+export const storedFocus = userId => userId != null && workspaceFocus?.owner === userId ? workspaceFocus.record : null;
 export const supportsTaskUpdates = () => taskUpdates;
 // Other tabs only get a revision hint. The receiving tab still validates the
 // authenticated snapshot, generation and pending edits before updating its UI.
@@ -346,7 +345,7 @@ async function loadSession(discardPending = false) {
         continue;
       }
       session.user = result.user;
-      workspaceFocus = { owner: result.user.id, value: next.focus?.value || null };
+      workspaceFocus = { owner: result.user.id, record: next.focus ?? { value: null, version: 0 } };
       taskWriteDelta = next.taskWriteDelta === true;
       taskUpdates = next.taskUpdates === true;
       acceptStoredTimetable(next.timetable || { value: [], version: 0 });

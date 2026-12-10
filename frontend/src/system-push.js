@@ -25,6 +25,35 @@ const stages = {
 };
 const permissions = { granted: '已允许', denied: '已拒绝', default: '尚未授权', unavailable: '当前不可用' };
 
+async function readSettings(owner) {
+  const result = await api('/api/push/settings?owner=' + encodeURIComponent(owner));
+  if (result.owner !== owner) throw Object.assign(new Error('账号已切换，请刷新页面。'), { status: 409 });
+  return result;
+}
+
+async function hashEndpoint(subscription) {
+  if (!subscription) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subscription.endpoint));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function deviceConnected(data, subscription, endpointHash) {
+  if (!subscription || !endpointHash || globalThis.Notification?.permission !== 'granted' || data?.service !== 'ready') return false;
+  const key = applicationKey(subscription);
+  return (!key || key === data.publicKey) && data.devices.some(device => device.current && device.endpointHash === endpointHash);
+}
+
+export async function readDeviceReminder(owner) {
+  try {
+    if (globalThis.Notification?.permission !== 'granted') return false;
+    const registration = await globalThis.navigator?.serviceWorker?.getRegistration('/');
+    const subscription = await registration?.pushManager?.getSubscription();
+    if (!subscription || session.user?.id !== owner) return false;
+    const [data, hash] = await Promise.all([readSettings(owner), hashEndpoint(subscription)]);
+    return deviceConnected(data, subscription, hash);
+  } catch { return false; }
+}
+
 export function createPushPanel(host) {
   const esc = host.escapeHtml;
   let panel, owner, data, registration, subscription, endpointHash, busy, message, failure, revision = 0, timer, actionFocus, editor;
@@ -36,9 +65,7 @@ export function createPushPanel(host) {
     if (!current()) return;
     const support = browserSupport();
     const here = data?.devices.find(item => item.current);
-    const localKey = applicationKey(subscription);
-    const connected = here && subscription && support.permission === 'granted' && data.service === 'ready' &&
-      (!localKey || localKey === data.publicKey) && here.endpointHash === endpointHash;
+    const connected = deviceConnected(data, subscription, endpointHash);
     const available = data?.service === 'ready' && !support.help && registration;
     const guidance = [support.help, data?.service === 'unconfigured' ? '本站尚未配置推送服务，请联系管理员启用。' :
       data?.service === 'test_account_required' ? '此测试环境只对指定账号发送提醒，请联系测试负责人开通。' : ''].filter(Boolean);
@@ -71,7 +98,7 @@ export function createPushPanel(host) {
     if (data?.reminderSchedule) {
       if (!editor) {
         editor = createScheduleEditor(form, footer, { icon: host.icon, owner, current: () => form.isConnected && current(),
-          readLatest: readSettings, accountChanged });
+          readLatest: () => readSettings(owner), accountChanged });
       }
       editor.accept(data.reminderSchedule);
     } else {
@@ -108,15 +135,9 @@ export function createPushPanel(host) {
       })]);
     } finally { clearTimeout(timeout); }
   }
-  async function readSettings() {
-    const requestedOwner = owner;
-    const result = await api('/api/push/settings?owner=' + encodeURIComponent(requestedOwner));
-    if (result.owner !== requestedOwner) throw Object.assign(new Error('账号已切换，请刷新页面。'), { status: 409 });
-    return result;
-  }
   async function refresh(token, checkBrowser = true) {
     clearTimeout(timer);
-    const result = await readSettings();
+    const result = await readSettings(owner);
     if (token !== revision || !current()) return;
     const previousDevice = data?.devices.find(item => item.current);
     data = result;
@@ -126,7 +147,7 @@ export function createPushPanel(host) {
     if (checkBrowser && here && browserSupport().permission === 'denied') {
       await api('/api/push/unbind', { owner, deviceId: here.id });
       if (token !== revision || !current()) return;
-      const updated = await readSettings();
+      const updated = await readSettings(owner);
       if (token !== revision || !current()) return;
       data = updated;
       message = '通知权限已撤销，本机已解绑。';
@@ -139,21 +160,20 @@ export function createPushPanel(host) {
       registration = ready;
       // WebKit may wait indefinitely for its push daemon before first consent.
       const sub = Notification.permission === 'granted' ? await browserStep(ready.pushManager.getSubscription()) : null;
-      const hash = sub ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
-        new TextEncoder().encode(sub.endpoint))), byte => byte.toString(16).padStart(2, '0')).join('') : null;
+      const hash = await hashEndpoint(sub);
       if (token !== revision || !current()) return;
       subscription = sub;
       endpointHash = hash;
     }
     if (token !== revision || !current()) return;
+    host.onDeviceReminderChange?.(deviceConnected(data, subscription, endpointHash));
     paint();
     if (['queued','sending','accepted'].includes(data.test?.state)) {
       timer = setTimeout(() => run('poll'), data.test.state === 'accepted' ? 4000 : 1500);
     }
   }
   async function run(action, deviceId) {
-    if (!current() || (busy && action !== 'poll')) return;
-    if (action === 'poll' && busy) return;
+    if (!current() || busy) return;
     const token = ++revision, same = () => token === revision && current();
     const here = data?.devices.find(item => item.current);
     if (action !== 'poll') {
@@ -207,7 +227,7 @@ export function createPushPanel(host) {
         if (error.status === 409 && action === 'enable') {
           // A bind conflict can come from the subscription or a changed account.
           try {
-            const latest = await readSettings();
+            const latest = await readSettings(owner);
             if (!same()) return;
             data = latest;
           } catch {

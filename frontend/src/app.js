@@ -37,7 +37,6 @@ import {
   filterTasks,
   countTaskScopes,
   isNotice,
-  taskEditSnapshot,
   assertCurrentTaskEdit,
   deadlineLabel,
   deadlineSummary,
@@ -54,7 +53,8 @@ import { submitMaterialFiles } from "./quick-import-data.js";
 import { renderTaskDrawer } from "./task-drawer.js";
 import { renderPageHeading } from "./page-layout.js";
 import { renderSettingsPage } from "./settings-page.js";
-import { readGuide, writeGuide, reminderEnabled, renderGuide, guideComplete, manualTask, GUIDE_TASK_EXAMPLE } from "./guide.js";
+import { readGuide, writeGuide, renderGuide, guideComplete, manualTask, GUIDE_TASK_EXAMPLE } from "./guide.js";
+import { readDeviceReminder } from "./system-push.js";
 import { createCoach } from "./coach.js";
 import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
@@ -248,16 +248,16 @@ const host = {
     render();
     if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
   },
-  isTaskBusy: id => taskBusy(id),
   getCancelledTasks: () => demo ? [] : readCancelledTasks(),
   isDemo: () => demo,
   getImportSource: () => ui.importSource,
-  onImportSourceChange(source) {
-    ui.importSource = source;
-    syncNavigation();
-  },
   isImportVisible: () => ui.page === "import",
-  feedbackBox: () => demo ? "" : feedbackBox(),
+  onDeviceReminderChange(enabled) {
+    guideReminderRead = null;
+    if (guideReminder === enabled) return;
+    guideReminder = enabled;
+    if (ui.page === "tasks") render();
+  },
   setState(next) {
     state = next;
     demo = false;
@@ -265,7 +265,6 @@ const host = {
     url.searchParams.delete("demo");
     history.replaceState(null, "", url);
     loadError = "";
-    resetAccountUI();
     render();
     if (new URLSearchParams(location.search).has("reminder")) setTimeout(openReminder, 0);
     if (ui.page === "import") void imports.load();
@@ -325,26 +324,6 @@ function clearQuickEntry() {
   readQuickDraft = null;
   drawer.replaceChildren();
   drawer.classList.remove("is-quick-entry", "is-anchored");
-}
-function resetAccountUI() {
-  clearBulkSelection(true);
-  bulkRunning = false;
-  clearUndo();
-  clearQuickEntry();
-  recentTaskId = "";
-  busyTasks.clear();
-  imports.reset();
-  syncHealth.reset();
-  guideReminder = null;
-  teachingStateRequested = "";
-  ui.query = "";
-  ui.course = "";
-  ui.source = "";
-  ui.kind = "";
-  ui.dateFrom = "";
-  ui.dateTo = "";
-  drawer.close();
-  drawerId = null;
 }
 function syncNavigation(method = "push") {
   const url = navigationURL(location.href, ui);
@@ -498,9 +477,6 @@ dialog.addEventListener("close", () => {
     trashBulkMode = false;
     trashBulkSelection.clear();
     account.closed?.();
-    // The reminder panel may have just turned push on; check again quietly.
-    if (session.user && !demo && guideReminder === false && !guideReminderChecking)
-      void reminderEnabled().then(value => { if (value !== guideReminder) { guideReminder = value; render(); } });
     if (pendingTours.length) scheduleTour();
   }
 });
@@ -509,9 +485,7 @@ async function refresh() {
   state = await refreshStore();
   render();
 }
-const syncCourseIdentity = () => syncCourseColors([
-  ...state.tasks.map((task) => task.course),
-], {
+const syncCourseIdentity = () => syncCourseColors(state.tasks.map(task => task.course), {
   scope: demo ? "demo" : session.user?.id ? `account:${session.user.id}` : "anonymous",
 });
 const editableTask = id => state.tasks.find(task => task.id === id);
@@ -689,26 +663,28 @@ function listEmptyState() {
   return `<div class="empty-panel" role="status"><p class="empty-title">${title}</p><p class="empty-copy">${copy}</p></div>`;
 }
 // "开始使用" guide state lives per account in localStorage; step status is derived.
-let guideReminder = null, guideReminderChecking = false, teachingStateRequested = "", mailStateRequested = "";
+let guideReminder = null, guideReminderRead = null, teachingStateRequested = "", mailStateRequested = "";
 // Read the teaching connection once per account, outside the render that asked for it.
 function requestTeachingState() {
   const owner = session.user?.id;
-  if (!owner || demo || teachingStateRequested === owner || imports.teachingConnected() !== null) return;
+  if (!owner || session.changing || demo || teachingStateRequested === owner || imports.teachingConnected() !== null) return;
   teachingStateRequested = owner;
   queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureCredentials(); });
 }
-function guideStatus() {
-  if (!guideReminderChecking && guideReminder === null && session.user && !demo) {
-    guideReminderChecking = true;
-    void reminderEnabled().then(value => { guideReminder = value; guideReminderChecking = false; render(); });
+function guideStatus(saved) {
+  if (!guideReminderRead && guideReminder === null && !session.changing) {
+    const read = readDeviceReminder(session.user.id);
+    guideReminderRead = read;
+    void read.then(enabled => {
+      if (guideReminderRead === read) host.onDeviceReminderChange(enabled);
+    });
   }
-  requestTeachingState();
   const owner = session.user.id;
   if (!demo && mailStateRequested !== owner && imports.mailGuideDone() === null) {
     mailStateRequested = owner;
     queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureMail(); });
   }
-  const tried = readGuide(session.user.id).taskTried || state.tasks.some(manualTask) || state.trash.some(manualTask);
+  const tried = saved.taskTried || state.tasks.some(manualTask) || state.trash.some(manualTask);
   return { teaching: imports.teachingConnected(), mail: imports.mailGuideDone(), task: tried, reminder: guideReminder };
 }
 // When a guide step turns done during this visit, walk the user to where that
@@ -722,7 +698,7 @@ function watchGuideProgress() {
   if (guideSeen.owner !== owner) { guideSeen = { owner, status: {} }; pendingTours = []; }
   // The task step is queued by the quick entry itself: task lists arrive and
   // change for many reasons, so a status change there says nothing.
-  const status = guideStatus();
+  const status = guideStatus(readGuide(owner));
   for (const key of ["teaching", "mail", "reminder"]) {
     if (status[key] === null || status[key] === undefined) continue;
     if (guideSeen.status[key] === false && status[key] === true) queueTour(key);
@@ -752,10 +728,11 @@ function startTour(key) {
 }
 function guideMarkup(full) {
   if (demo || !session.user || ui.scope !== "all") return "";
-  const saved = readGuide(session.user.id), status = guideStatus();
+  const saved = readGuide(session.user.id);
   if (saved.dismissed) return "";
-  if (guideComplete(status)) return renderGuide({ status, mode: "finished", mobile: mobileLayout(), escapeHtml: esc, icon });
-  return renderGuide({ status, mode: full ? "full" : "compact", expanded: ui.guideOpen, mobile: mobileLayout(), mascot: mascotPeek, escapeHtml: esc, icon });
+  const status = guideStatus(saved);
+  const mode = guideComplete(status) ? "finished" : full ? "full" : "compact";
+  return renderGuide({ status, mode, expanded: ui.guideOpen, mobile: mobileLayout(), mascot: mascotPeek, escapeHtml: esc, icon });
 }
 function onboardingPanel() {
   return guideMarkup(true) || `<div class="empty-panel" role="status"><p class="empty-title">当前还没有任务</p><p class="empty-copy">点「添加任务」手动输入或粘贴通知，也可以在设置里连接教学网自动同步。</p></div>`;
@@ -955,6 +932,7 @@ function render() {
     end = focus?.selectionEnd;
   const epoch = accountVersion();
   const counts = taskCounts();
+  if (!loading && (ui.page === "tasks" || ui.page === "settings")) requestTeachingState();
   const page = loading ? `${workspaceHeading({ title: "全部任务" })}${loadingSkeleton()}`
     : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>`
     : ui.page === "settings" ? settingsPage()
@@ -1035,22 +1013,18 @@ function navigateTo(key) {
     navigatePage("tasks", "all");
   } else if (["all", "near", "done", "trash"].includes(key)) navigatePage("tasks", key);
   else if (key === "teaching" || key === "public" || key === "history" || key === "mail") {
-    if (ui.page === "import" && ui.importSource !== key) imports.switchSource?.(key);
+    if (ui.page === "import" && ui.importSource !== key) imports.dismissRecoveryHighlight();
     ui.importSource = key;
     navigatePage("import");
-    void imports.load?.();
+    void imports.load();
   } else if (key === "settings") navigatePage("settings");
-}
-function settingsTeaching() {
-  if (demo || !session.user) return null;
-  requestTeachingState();
-  return imports.teachingConnected();
 }
 function settingsPage() {
   return renderSettingsPage({
     heading: workspaceHeading, escapeHtml: esc, icon, mascot: mascotPeek, demo, user: session.user,
     profile: () => account.profile(), tools: () => host.accountTools?.render(account.isBusy()) || "",
-    feedback: () => host.feedbackBox(), feedbackOpen: ui.feedbackOpen, signingOut: account.isBusy(), teaching: settingsTeaching(), readingCredentials: imports.credentialsBusy(),
+    feedback: feedbackBox, feedbackOpen: ui.feedbackOpen, signingOut: account.isSigningOut(), accountBusy: account.isBusy(),
+    teaching: imports.teachingConnected(), readingCredentials: imports.credentialsBusy(),
   });
 }
 function requireAccount() {
@@ -1102,7 +1076,7 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
         quickAdds.track(job);
         if (session.user && !demo) {
           // Only the add that completes the step earns the tour.
-          const before = guideStatus().task;
+          const before = guideStatus(readGuide(session.user.id)).task;
           writeGuide(session.user.id, { ...readGuide(session.user.id), taskTried: true });
           if (!before) queueTour("task");
         }
@@ -1625,8 +1599,8 @@ const actions = {
   },
   "guide-reset": () => {
     if (!session.user) return;
-    writeGuide(session.user.id, { dismissed: false });
-    guideReminder = null;
+    writeGuide(session.user.id, { ...readGuide(session.user.id), dismissed: false });
+    guideReminderRead = guideReminder = null;
     ui.guideOpen = true;
     navigatePage("tasks", "all");
   },
@@ -1675,7 +1649,6 @@ const actions = {
       render();
     }
   },
-  "open-trash": () => navigateTo("trash"),
 };
 document.addEventListener("pointerover", (event) => {
   const button = event.target.closest?.("#sidebar [data-sidebar-label]");
@@ -2077,7 +2050,11 @@ window.addEventListener("niuma:account-reset", () => {
   clearUndo();
   state = readStore();
   busyTasks.clear();
-  imports.reset();
+  syncHealth.reset();
+  teachingSummary = null;
+  teachingStateRequested = "";
+  guideReminderRead = guideReminder = null;
+  ui.guideOpen = ui.feedbackOpen = false;
   timetable.reset();
   drawer.close();
   drawerId = null;
