@@ -64,8 +64,11 @@ class MailRuleTests(unittest.TestCase):
             self.assertTrue(self.compile(dict(self.draft, review=reason))[0]["needs_review"])
         self.assertIn("category_ignored", self.compile(excluded=["digest"]).warnings)
         self.assertNotIn("category_ignored", self.compile().warnings)
+        # An excluded audience can belong to an enabled type; keep independent valid predictions.
+        self.assertNotIn("category_ignored", self.compile(excluded=["admin"]).warnings)
+        self.assertEqual(len(self.compile(self.draft, excluded=["admin"])), 1)
         with self.assertRaises(AgentError):
-            self.compile(excluded=["admin"])
+            self.compile(dict(self.draft, type="code_platform"))
         self.record["upstream_hints"]["header_type"] = "code_platform"
         self.assertFalse(self.compile(self.draft))
         self.record["mail_profile"]["types"]["code_platform"] = True
@@ -75,6 +78,8 @@ class MailRuleTests(unittest.TestCase):
         header = mail_filters.headers(b"From: info@somewhere.invalid\r\nTo: a@a.invalid,b@b.invalid\r\n"
                                       b"Cc: c@c.invalid\r\nList-Unsubscribe: <mailto:r@none.invalid>\r\nPrecedence: bulk\r\n\r\n")
         self.assertEqual((header["to_count"], mail_filters.header_filter(header, self.profile["types"], set())), (3,(None,None)))
+        security = dict(header, subject="安全提醒", sender_address="no-reply@github.com", sender_domain="github.com")
+        self.assertEqual(mail_filters.header_filter(security, {"code_platform":True}, set()), ("category_ignored","blocked"))
         ideas = [dict(self.draft, type="course_work"), dict(self.draft, type="result"), dict(self.draft, type="digest")]
         self.assertEqual([c["type"] for c in self.compile(*ideas)], ["course_work","result"])
 
@@ -99,6 +104,7 @@ class MailRuleTests(unittest.TestCase):
         task = self.compile(self.draft)[0]
         self.assertIsNone(task["valid_until"])
         self.assertEqual(task["deadline"]["basis"], self.draft["no_time_reason"])
+        self.assertIn(self.draft["no_time_reason"], task["description"])
         self.assertFalse(task["needs_review"])
         with self.assertRaises(AgentError):
             self.compile(dict(self.draft, no_time_reason=None))

@@ -93,8 +93,7 @@ def compile_drafts(response, record, *, spans=None):
         available = {item["input_id"]: item for item in [record] + record["context"]}
         v02 = record.get("contract_version") == "0.2"
         tasks = CandidateTasks()
-        if excluded:
-            require(all(k == "blocked" or record["mail_profile"]["types"].get(k) is False for k in excluded))
+        if excluded and all(k == "blocked" or not record["mail_profile"]["types"].get(k, True) for k in excluded):
             tasks.warnings.append("category_ignored")
         windows = (record.get("quick_reference") or {}).get("daily_windows", {})
         repeated = set()
@@ -229,6 +228,8 @@ def compile_drafts(response, record, *, spans=None):
                 task.update(type=kind, content_type=mail_import.TYPES[kind][3],
                             valid_until=mail_rules.validity(deadline, events, no_time_reason),
                             needs_review=bool(draft["review_reasons"]), review_reasons=draft["review_reasons"])
+                if task["valid_until"] is None and no_time_reason not in task["description"]:
+                    task["description"] = (task["description"] + "\n" + no_time_reason).strip()
             validate_tasks([task], record)
             # Mail expiration and uncertain items are handled when publishing or displaying a trial.
             keep, extra_reasons, filtered = (True, [], None) if mail else classify(task, draft, record)

@@ -54,12 +54,10 @@ def header_filter(mail, types, ignored):
         return "auto_reply", None
     if mail["sender_address"] in ignored:
         return "ignored_sender", None
-    category = None
-    if any(domain == host or domain.endswith("." + host) for host in CODE_HOSTS):
-        category = "code_platform"
-    elif SECURITY.search(subject) and re.search(r"(?:^|[._+-])(?:no[._-]?reply|do[._-]?not[._-]?reply)(?:$|[._+-])",
+    if SECURITY.search(subject) and re.search(r"(?:^|[._+-])(?:no[._-]?reply|do[._-]?not[._-]?reply)(?:$|[._+-])",
                                               mail["sender_address"].partition("@")[0], re.I):
         return "category_ignored", "blocked"
+    category = "code_platform" if any(domain == host or domain.endswith("." + host) for host in CODE_HOSTS) else None
     return ("category_ignored" if category and not types.get(category, False) else None), category
 
 

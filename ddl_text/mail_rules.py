@@ -13,7 +13,7 @@ RULES = """从待识别资料中判断收件人的主要事项，输出结构由
 结合称呼、投递范围、群发信号和措辞区分个人邀请与泛泛号召。收件人身份明确不符合面向群体时跳过，缺少身份信息不能据此排除。
 单纯告知、背景介绍、可选的附属操作不成项。关注渠道、阅读指南等细节可以归入主要事项的描述。
 默认一封一项；仅当多个事项彼此独立、各有自己的时间或要求时分别提取。汇总信内的个别事项分别判断，群发或退订信号不能决定整封邮件的类型。
-一般资讯不因为 other 固定开启就成为任务。关闭类型的可选机会且补充说明未要求时，交给类型过滤；仅因开关关闭或广告被舍弃的主项只在 excluded_types 填写类型，无需生成草稿；其他原因不填。
+一般资讯不因为 other 固定开启就成为任务。关闭类型的可选机会且补充说明未要求时，交给类型过滤；有兴趣的类型即使活动可选或群发也应提取。excluded_types 默认填空数组；只列这封信中因开关关闭或广告而排除的主要事项类型。
 有明确归属的代码平台提醒按邮件头给出的类型。自动回执与对本人有实质意义的审核结果应区分。固定关闭项始终过滤。
 明确命中补充说明才设 notes_match。类型有疑问但可能需要本人处理时保留。仅对本人义务、安排变化、个人结果有疑时宁多勿漏；
 在纯告知、可选机会或附属动作上拿不准时舍弃。review 只表示对象、行动必要性或类型不确定；缺少课程、期限或变更目标本身均填 none。
@@ -39,11 +39,12 @@ def instructions(profile, force_missed=False):
     return "\n".join(rows)
 
 
-def schema(task):
+def schema(task, header_type):
     props = task["properties"]
     for key in ("relevance", "review_reasons"):
         del props[key]
-    props.update(type={"enum": list(TYPES)}, review={"enum": ["none", *REVIEW]},
+    allowed = [k for k in TYPES if k != "code_platform" or k == header_type]
+    props.update(type={"enum": allowed}, review={"enum": ["none", *REVIEW]},
                  notes_match={"type": "boolean"}, no_time_reason={"type": ["null", "string"]})
     props["times"]["items"]["properties"]["kind"]["enum"] = ["deadline", "event_start", "event_end"]
     task["required"] = list(props)
@@ -54,7 +55,7 @@ def classify(draft, record):
     kind, review = draft.pop("type"), draft.pop("review")
     if draft["notice_type"] == "create":
         draft["target"] = None
-    notes_match = draft.pop("notes_match") and bool(profile["notes"])
+    notes_match = draft.pop("notes_match") and bool(profile["notes"].strip())
     if kind != "blocked" and (record.get("upstream_hints") or {}).get("header_type") == "code_platform":
         kind = "code_platform"
     force_missed = (record.get("upstream_hints") or {}).get("force_missed", False)
