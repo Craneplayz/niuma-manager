@@ -293,7 +293,7 @@ def run(path, aid, ApiError):
             return
         except Exception as error:
             state = "failed"
-            if isinstance(error, store.MailError) and error.payload["code"] == "auth_failed":
+            if isinstance(error, store.MailError) and error.payload["code"] in ("auth_failed", "imap_disabled"):
                 with db:
                     db.execute("BEGIN IMMEDIATE")
                     sync.guard(db, acc)

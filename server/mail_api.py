@@ -119,7 +119,7 @@ def route(handler, db, uid, path, body, ApiError, database):
             result = mail_admin.recent(db, uid, match[1])
         elif path == "/api/mail/providers" and method == "GET":
             providers = [dict(id=p.id, label=p.label, domains=list(p.domains), password_label=p.password_label,
-                              help_url=p.help_url) for p in mail_providers.PROVIDERS if p.enabled]
+                              help_url=p.help_url) for p in mail_providers.enabled_providers()]
             result = dict(contract_version=spec.VERSION, providers=providers, consent_version=spec.CONSENT)
         elif path == "/api/mail/types" and method == "GET":
             result = dict(contract_version=spec.VERSION, types=[

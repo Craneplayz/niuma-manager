@@ -19,15 +19,17 @@ def session(address, password, *, wait=False, check_binding=None):
     try:
         if check_binding:
             check_binding()
-        inbox = ReadOnlyInbox(address)
         try:
-            inbox.login(password)
-        except LoginRefused:
-            raise MailError("auth_failed") from None
+            inbox = ReadOnlyInbox(address)
+        except ValueError as error:
+            raise MailError(str(error)) from None
+        inbox.login(password)
         if check_binding:
             check_binding()
         inbox.identify()
         yield inbox
+    except LoginRefused as error:
+        raise MailError(error.code) from None
     except (OSError, imaplib.IMAP4.error):
         raise MailError("imap_unreachable") from None
     finally:

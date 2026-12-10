@@ -1,6 +1,7 @@
 import ast
 import getpass
 import io
+import os
 import re
 import ssl
 import tempfile
@@ -25,9 +26,10 @@ FIELDS = ("FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES LIST-ID LIST-UNSU
 class ImapPeer:
     """In-memory IMAP responses below imaplib's command encoder and literal parser."""
 
-    def __init__(self, count=8, supports_id=True, refuse=None, omit_last=False):
+    def __init__(self, count=8, supports_id=True, refuse=None, omit_last=False, refusal=None):
         self.count, self.supports_id = count, supports_id
         self.refuse, self.omit_last = refuse, omit_last
+        self.refusal = refusal
         self.authenticated = False
         self.commands = []
         self.stream = io.BytesIO(b"* OK synthetic inbox\r\n")
@@ -46,7 +48,7 @@ class ImapPeer:
         verb = command.split()[0]
         data, status = b"", "OK done"
         if verb == self.refuse:
-            status = f"NO {PASSWORD} private@example.test synthetic private subject"
+            status = self.refusal or f"NO {PASSWORD} private@example.test synthetic private subject"
         elif verb == "CAPABILITY":
             # The greeting and the authenticated session deliberately disagree on ID.
             has_id = self.supports_id if self.authenticated else not self.supports_id
@@ -84,6 +86,7 @@ class ImapPeer:
 
 class AcceptanceTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, NIUMA_ENVIRONMENT="production", NIUMA_MAIL_IMPORT_PROVIDERS=""))
         self.private_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(tempfile, "tempdir", str(self.private_dir)))
         self.output = io.StringIO()
@@ -221,7 +224,7 @@ class MailProbeTests(unittest.TestCase):
         return code, rows
 
     def test_R1_R2_provider_table(self):
-        by_domain = {d: (p.host, p.enabled) for p in mail_providers.PROVIDERS for d in p.domains}
+        by_domain = {d: (p.host, p.always_enabled) for p in mail_providers.PROVIDERS for d in p.domains}
         self.assertEqual(by_domain, {
             "pku.edu.cn": ("imap.pku.edu.cn", True),
             "stu.pku.edu.cn": ("imaphz.qiye.163.com", True),
@@ -245,7 +248,8 @@ class MailProbeTests(unittest.TestCase):
                 self.assertEqual(inbox.address, "Case+Tag@" + normalized)
 
     def test_R2_R4_disabled_unknown_and_invalid_addresses_never_prompt_or_connect(self):
-        with (patch.object(getpass, "getpass") as prompt,
+        with (patch.dict(os.environ, NIUMA_ENVIRONMENT="production", NIUMA_MAIL_IMPORT_PROVIDERS=""),
+              patch.object(getpass, "getpass") as prompt,
               patch.object(mail_imap.imaplib, "IMAP4_SSL") as connect):
             for domain in ("qq.com", "126.com", "163.com", "gmail.com", "pku.edu.cn.example",
                            "127.0.0.1", "pku.edu.cn:993", "pku.edu.cn\r\n"):

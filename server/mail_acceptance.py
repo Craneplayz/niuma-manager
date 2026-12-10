@@ -34,6 +34,8 @@ def bind_and_try(path, address, password):
         except mail_store.MailError as error:
             if error.payload["code"] == "auth_failed":
                 return "失败（邮箱拒绝登录）"
+            if error.payload["code"] == "imap_disabled":
+                return "失败（邮箱未开启 IMAP）"
             if error.payload["code"] == "imap_unreachable":
                 return "失败（绑定时 IMAP 只读检查未完成）"
             return "失败（绑定未完成）"
@@ -64,7 +66,7 @@ def main(args):
     try:
         # Only this standalone process can bind the selected candidate. The
         # HTTP service keeps its own registry and has no override parameter.
-        mail_providers.PROVIDERS = (replace(provider, enabled=True),)
+        mail_providers.PROVIDERS = (replace(provider, always_enabled=True),)
         address, _ = mail_providers.resolve_address(input("邮箱地址：").strip())
         try:
             with socket.create_connection((provider.host, provider.port), timeout=20) as sock:

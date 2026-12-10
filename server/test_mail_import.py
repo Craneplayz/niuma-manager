@@ -6,7 +6,6 @@ import threading
 import time
 import unittest
 from contextlib import contextmanager
-from dataclasses import replace
 from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
@@ -19,7 +18,6 @@ import mail_connection
 import mail_filters
 import mail_imap
 import mail_mime
-import mail_providers
 import mail_store
 import mail_sync
 import mail_tasks
@@ -102,7 +100,8 @@ class MailCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / "test.sqlite3"
         self.enable(patch.object(app, "DB", self.path))
-        self.enable(patch.dict(os.environ, NIUMA_ENVIRONMENT="test", NIUMA_ADMIN_USER_IDS="admin"))
+        self.enable(patch.dict(os.environ, NIUMA_ENVIRONMENT="test", NIUMA_ADMIN_USER_IDS="admin",
+                               NIUMA_MAIL_IMPORT_PROVIDERS=""))
         app.initialize()
         with app.connection() as db:
             for user in ("a", "b", "admin"):
@@ -157,9 +156,34 @@ class MailCase(unittest.TestCase):
 
 
 class MailAccountTests(MailCase):
-    def test_enabling_one_provider_publishes_its_help_and_only_allows_its_domains(self):
-        providers = tuple(replace(p, enabled=True) if p.id == "gmail" else p for p in mail_providers.PROVIDERS)
-        with patch.object(mail_providers, "PROVIDERS", providers):
+    def test_R90_development_lists_and_binds_each_provider_through_its_first_trial(self):
+        from test_mail_probe import ImapPeer
+        self.verify.side_effect = REAL_VERIFY
+        self.launch.side_effect = lambda path, aid, error, run: run(path, aid, error)
+        with (patch.dict(os.environ, NIUMA_ENVIRONMENT="development"),
+              patch.object(mail_sync, "session", mail_connection.session)):
+            os.environ.pop("NIUMA_MAIL_IMPORT_PROVIDERS", None)
+            providers = self.api("/mail/providers")[1]["providers"]
+            self.assertEqual([p["id"] for p in providers], ["pku", "pku_stu", "qq", "163", "126", "gmail"])
+            for provider in providers[2:]:
+                domain = provider["domains"][0]
+                peers = [ImapPeer(count=1), ImapPeer(count=1)]
+                pending = iter(peers)
+                with (self.subTest(provider=provider["id"]),
+                      patch.object(mail_imap.imaplib.IMAP4_SSL, "_create_socket", autospec=True,
+                                   side_effect=lambda client, timeout: next(pending).connect(client, timeout))):
+                    aid = self.bind(address="Reader@" + domain)
+                    trial = self.api(f"/mail/accounts/{aid}/trial")[1]
+                    self.assertEqual((trial["state"], trial["summary"]["scanned"]), ("ready", 1))
+                    self.assertEqual([p.client.host for p in peers], ["imap." + domain] * 2)
+                    self.assertIn("UID FETCH 1 (BODY.PEEK[1])", peers[1].commands)
+
+    def test_R90_production_enables_only_configured_providers_and_can_withdraw_one(self):
+        with patch.dict(os.environ, NIUMA_ENVIRONMENT="production"):
+            os.environ.pop("NIUMA_MAIL_IMPORT_PROVIDERS", None)
+            self.assertEqual([p["id"] for p in self.api("/mail/providers")[1]["providers"]], ["pku", "pku_stu"])
+            self.assertEqual(self.api("/mail/accounts", self.binding("x@gmail.com"))[1]["error"]["code"], "unsupported_domain")
+            os.environ["NIUMA_MAIL_IMPORT_PROVIDERS"] = " gmail, imap.example.test"
             listed = {p["id"]: p for p in self.api("/mail/providers")[1]["providers"]}
             self.assertEqual(set(listed), {"pku", "pku_stu", "gmail"})
             self.assertEqual(listed["gmail"]["password_label"], "应用专用密码")
@@ -167,6 +191,14 @@ class MailAccountTests(MailCase):
             status, acc = self.api("/mail/accounts", self.binding("Student@GMAIL.COM"))
             self.assertEqual((status, acc["provider"], acc["address"]), (201, "gmail", "Student@gmail.com"))
             self.assertEqual(self.api("/mail/accounts", self.binding("x@126.com"))[1]["error"]["code"], "unsupported_domain")
+            self.assertEqual(self.api("/mail/accounts", self.binding("x@imap.example.test"))[1]["error"]["code"], "unsupported_domain")
+            del os.environ["NIUMA_MAIL_IMPORT_PROVIDERS"]
+            self.assertEqual(self.api("/mail/accounts")[1]["accounts"][0]["provider"], "gmail")
+            with patch.object(mail_imap.imaplib, "IMAP4_SSL") as connect:
+                self.verify.side_effect = REAL_VERIFY
+                self.assertEqual(self.api(f"/mail/accounts/{acc['account_id']}/credentials", {"password":"new"})[1]["error"]["code"], "unsupported_domain")
+                connect.assert_not_called()
+            self.assertEqual(self.api(f"/mail/accounts/{acc['account_id']}/remove", {})[0], 200)
 
     def test_R1_R2_R4_R5_R6_R7_R8_R9_provider_binding_consent_and_owner_contract(self):
         code, result = self.api("/mail/providers")
@@ -204,8 +236,9 @@ class MailAccountTests(MailCase):
             self.bind(address=f"s{i}@pku.edu.cn")
         self.assertEqual(self.api("/mail/accounts",self.binding("last@pku.edu.cn"))[1]["error"]["code"], "limit_reached")
 
-    def test_R7_R14_failed_login_writes_nothing_and_busy_is_retryable(self):
-        for code, status, retryable in (("auth_failed",401,False), ("imap_unreachable",502,True), ("busy",503,True)):
+    def test_R7_R14_R91_failed_login_writes_nothing_and_busy_is_retryable(self):
+        for code, status, retryable in (("auth_failed",401,False), ("imap_disabled",401,False),
+                                       ("imap_unreachable",502,True), ("busy",503,True)):
             self.verify.side_effect = mail_store.MailError(code)
             got, result = self.api("/mail/accounts", self.binding())
             self.assertEqual((got, result["error"]["code"],result["error"]["retryable"]), (status,code,retryable))
@@ -216,6 +249,40 @@ class MailAccountTests(MailCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM mail_accounts").fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM mail_trials").fetchone()[0], 0)
         self.assertFalse((self.path.parent/"credential.key").exists())
+
+    def test_R91_imap_replies_and_connection_failures_reach_the_binding_page(self):
+        from test_mail_probe import ImapPeer
+        self.verify.side_effect = REAL_VERIFY
+        cases = [
+            ("LOGIN", "[AUTHENTICATIONFAILED] Invalid credentials", "auth_failed"),
+            ("LOGIN", "[ALERT] IMAP access is disabled for your domain.", "imap_disabled"),
+            ("LOGIN", "IMAP service is disabled or the password is incorrect", "auth_failed"),
+            ("LOGIN", "Login fail. Service is not open, password is incorrect, or login is too frequent", "auth_failed"),
+            ("EXAMINE", "未开启IMAP/SMTP服务，请在网页端开启。", "imap_disabled"),
+            ("LOGIN", "[UNAVAILABLE] Service temporarily unavailable", "imap_unreachable"),
+        ]
+        for verb, diagnostic, code in cases:
+            peer = ImapPeer(refuse=verb, refusal="NO " + diagnostic)
+            with (self.subTest(diagnostic=diagnostic),
+                  patch.object(mail_imap.imaplib.IMAP4_SSL, "_create_socket", autospec=True, side_effect=peer.connect)):
+                status, result = self.api("/mail/accounts", self.binding())
+                self.assertEqual((status, result["error"]["code"]), (502 if code == "imap_unreachable" else 401, code))
+                self.assertNotIn(diagnostic, result["error"]["message"])
+        with patch.object(mail_imap.imaplib, "IMAP4_SSL", side_effect=TimeoutError):
+            status, result = self.api("/mail/accounts", self.binding())
+            self.assertEqual((status, result["error"]["code"], result["error"]["retryable"]), (502, "imap_unreachable", True))
+        self.assertEqual(self.api("/mail/accounts")[1]["accounts"], [])
+
+    def test_R91_disabled_imap_pauses_a_bound_account_during_trial_or_scheduled_check(self):
+        import mail_trial
+        for run in (mail_trial.run, mail_sync.check):
+            aid = self.bind(address=run.__name__ + "@pku.edu.cn")
+            with patch.object(mail_sync, "session", side_effect=mail_store.MailError("imap_disabled")):
+                run(self.path, aid, app.ApiError)
+            accounts = self.api("/mail/accounts")[1]["accounts"]
+            account = next(a for a in accounts if a["account_id"] == aid)
+            self.assertEqual((account["state"], account["next_check_at"]), ("paused_auth", None))
+            self.assertEqual(self.api(f"/mail/accounts/{aid}/credentials", {"password": "renewed"})[1]["state"], "active")
 
     def test_R7_R14_deadline_and_four_connection_limit(self):
         import contextlib
@@ -286,19 +353,20 @@ REAL_VERIFY = mail_connection.verify
 
 
 class MailProcessingTests(MailCase):
-    def test_R65_independent_items_in_one_message_with_the_same_date_survive_publication(self):
+    def test_R65_R92_independent_items_in_one_message_with_the_same_date_survive_publication(self):
         aid = self.bind()
         self.box.put(100, time.time(), "两件分开办理的事情")
         def separate(request, error, **options):
             result = model_result(request, error, **options)
             first = result["tasks"][0]
-            second = dict(first, candidate_id=first["candidate_id"] + "b", title="领取独立申请材料")
+            second = dict(first, candidate_id=first["candidate_id"] + "b", title="领取独立申请材料", type="personal")
             result["tasks"].append(second)
             result["record_results"][0]["task_ids"].append(second["candidate_id"])
             return result
         self.model.side_effect = separate
         self.check(aid)
-        self.assertEqual(len(self.tasks()), 2)
+        self.assertEqual({t["title"]: t["mailOrigin"]["type"] for t in self.tasks()},
+                         {"两件分开办理的事情": "course_work", "领取独立申请材料": "personal"})
         self.check(aid)
         self.assertEqual(len(self.tasks()), 2)
         self.assertEqual(self.model.call_count, 1)
@@ -417,7 +485,8 @@ class MailProcessingTests(MailCase):
         self.assertIs(original["reviewPending"],True)
         self.assertNotIn("reviewCandidateId",original)
         self.assertEqual(original["source"],"邮箱")
-        self.assertEqual(set(original["mailOrigin"]),{"accountId","mailId","address","senderName","senderAddress","subject","receivedAt"})
+        self.assertEqual(set(original["mailOrigin"]),{"accountId","mailId","address","senderName","senderAddress","subject","receivedAt","type"})
+        self.assertEqual(original["mailOrigin"]["type"], "course_work")
         self.assertEqual(set(original["recognitionHistory"][0]),{"storageId","requestId","candidateId","action"})
         self.box.put(101,now,"交 报告，核对！")
         self.box.put(102,now,"完全不同的主题",**{"In-Reply-To":"<m100@example.test>"})
@@ -434,6 +503,7 @@ class MailProcessingTests(MailCase):
         notice=next(t for t in tasks if t["title"]=="本周停课通知")
         self.assertEqual((notice["content_type"],notice["planningExcluded"]),("notice",True))
         self.assertNotIn("reviewPending",notice)
+        self.assertEqual(notice["mailOrigin"]["type"], "talk")
         change=next(t for t in tasks if t.get("relatedTaskId")==original["id"])
         self.assertNotIn("reviewPending", change)
         self.assertEqual(change["content_type"], "notice")

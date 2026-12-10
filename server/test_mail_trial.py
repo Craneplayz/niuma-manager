@@ -125,6 +125,7 @@ class TrialTests(MailCase):
         receipt = self.api(url+"/decision", decision)
         self.assertEqual(receipt[0], 200)
         self.assertEqual(self.tasks()[0]["content_type"], old["content_type"])
+        self.assertEqual(self.tasks()[0]["mailOrigin"]["type"], old["type"])
         self.assertEqual(self.api(url+"/decision", decision), receipt)
 
     def test_R71_three_per_beijing_day_per_mailbox_survive_restart(self):
