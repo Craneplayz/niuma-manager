@@ -56,6 +56,20 @@ class DatasetTests(unittest.TestCase):
             self.assertIsNone(empty[key])
         self.assertEqual(empty["sensitive_to_ai"], 0)
 
+    def test_R81_R82_only_unmatched_expired_predictions_leave_false_add_and_split_counts(self):
+        matched, expired, visible = item("alpha", expired=True), item("bravo", expired=True), item("charlie")
+        mails = [sample(0, [item("alpha")]), sample(1, []), sample(2, [])]
+        outputs = [[matched, expired], [expired, visible], [expired]]
+        def predict(mail, *_):
+            return "has_items", [dict(p, needs_review=True) for p in outputs[int(mail["id"])]]
+        with patch.object(mail_eval, "predict", side_effect=predict):
+            result = mail_eval.evaluate(dataset(mails))
+            invisible = mail_eval.evaluate(dataset(mails[2:]))
+        self.assertEqual((result["predicted_items"], result["paired_items"], result["false_add_rate"]), (5, 1, 1/2))
+        self.assertEqual((result["excess_split_rate"], result["expiration_error_rate"], result["needs_review_rate"]), (1/3, 1, 1))
+        self.assertIsNone(invisible["false_add_rate"])
+        self.assertEqual(invisible["excess_split_rate"], 0)
+
     def test_R70_R80_R82_R83_real_filters_synthetic_inputs_reference_time_and_no_storage(self):
         import sqlite3
         import mail_connection

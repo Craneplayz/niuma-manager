@@ -83,9 +83,12 @@ def evaluate(dataset, details=False):
             reason, predicted = "failed", []
         reasons[reason] += 1
         matches = pairs(expected, predicted)
+        paired_indices = {j for _, j in matches}
+        visible_extras = sum(not p["expired"] for j, p in enumerate(predicted) if j not in paired_indices)
+        counts["visible_extras"] += visible_extras
         counts["positive"] += bool(expected)
         counts["missed"] += len(matches) < len(expected)
-        counts["excess"] += len(predicted) > len(expected)
+        counts["excess"] += len(matches) + visible_extras > len(expected)
         counts["predicted"] += len(predicted)
         counts["paired"] += len(matches)
         counts["review"] += sum(p["needs_review"] for p in predicted)
@@ -98,8 +101,9 @@ def evaluate(dataset, details=False):
     def rate(n, d):
         return n / d if d else None
     n, paired = counts["predicted"], counts["paired"]
+    extras = counts["visible_extras"]
     result = dict(mails=sum(reasons.values()), positive_mails=counts["positive"], predicted_items=n, paired_items=paired,
-                  missed_rate=rate(counts["missed"], counts["positive"]), false_add_rate=rate(n - paired, n),
+                  missed_rate=rate(counts["missed"], counts["positive"]), false_add_rate=rate(extras, paired + extras),
                   type_accuracy=rate(counts["typed"], paired), expiration_error_rate=rate(counts["expiry_errors"], paired),
                   needs_review_rate=rate(counts["review"], n), excess_split_rate=rate(counts["excess"], sum(reasons.values())),
                   sensitive_to_ai=counts["sensitive_to_ai"], model_calls=counts["model_calls"], by_reason=reasons)
