@@ -29,7 +29,33 @@ class MessageVanished(Exception):
 
 
 class LoginRefused(imaplib.IMAP4.error):
-    pass
+    code = "auth_failed"
+
+
+class ImapDisabled(LoginRefused):
+    code = "imap_disabled"
+
+
+# IMAP has no standard response code for a disabled client service. Accept a
+# definite server statement. A generic authentication rejection can mean either cause.
+_DISABLED = re.compile(
+    r"(?:imap(?:4)?(?:[/、][a-z0-9]+)?(?:\s*(?:access|service|服务|功能))?\s*(?:(?:is|has been)\s+)?"
+    r"(?:disabled|not enabled|not open|未开启|未开通|已关闭|已禁用)"
+    r"|(?:your |this )?account is not enabled for imap(?: use)?"
+    r"|(?:您(?:的邮箱)?|邮箱)?(?:尚未|未)开启\s*imap(?:[/、][a-z0-9]+)?(?:\s*服务)?)"
+    r"(?:\s+(?:for|by|on) (?:this |your |the )?(?:account|domain|administrator|user|mailbox))?"
+    r"(?:[.。!！，,]\s*(?:please\b.*|请.*|\(failure\))?)?", re.I)
+
+
+def _failure_text(detail):
+    if isinstance(detail, bytes):
+        detail = detail.decode("utf-8", errors="replace")
+    return str(detail).strip()
+
+
+def _imap_disabled(detail):
+    text = re.sub(r"^(?:\[[^\]]+\]\s*)+", "", _failure_text(detail))
+    return _DISABLED.fullmatch(text.strip()) is not None
 
 
 class ReadOnlyInbox:
@@ -51,7 +77,12 @@ class ReadOnlyInbox:
             self._client.login(f'"{user}"'.encode("utf-8"), password)
         except imaplib.IMAP4.abort:
             raise
-        except imaplib.IMAP4.error:
+        except imaplib.IMAP4.error as error:
+            detail = _failure_text(error.args[0]) if error.args else ""
+            if detail.upper().startswith("[UNAVAILABLE]"):
+                raise imaplib.IMAP4.error("Mailbox service unavailable") from None
+            if _imap_disabled(detail):
+                raise ImapDisabled("IMAP access disabled") from None
             raise LoginRefused("Mailbox login refused") from None
 
     def identify(self):
@@ -63,7 +94,10 @@ class ReadOnlyInbox:
 
     def examine_inbox(self):
         # imaplib sends EXAMINE for readonly=True and returns the EXISTS count.
-        data = _checked(self._client.select("INBOX", readonly=True))
+        response = self._client.select("INBOX", readonly=True)
+        if response[0] == "NO" and any(_imap_disabled(detail) for detail in response[1]):
+            raise ImapDisabled("IMAP access disabled")
+        data = _checked(response)
         if not data or not isinstance(data[0], bytes) or not data[0].isdigit():
             raise imaplib.IMAP4.error("Missing EXISTS count")
         return int(data[0])

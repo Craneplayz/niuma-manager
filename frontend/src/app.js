@@ -69,7 +69,7 @@ import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
-import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
+import { describeUserError, userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
 
 const esc = (value) =>
   String(value ?? "").replace(
@@ -837,13 +837,55 @@ function teachingAlert() {
   const failure = !demo && session.user && ui.page === "tasks" ? syncHealth.alert() : null;
   return failure ? `<div class="connection-alert teaching-sync-alert" role="alert"><div class="sync-error-message"><strong>教学网同步出现问题</strong><p>${esc(failure.message)}</p></div><div class="alert-actions"><button type="button" class="btn" data-nav="history">查看详情</button><button type="button" class="btn quiet" data-action="sync-alert-dismiss">忽略</button></div></div>` : "";
 }
+const MAIL_ALERT_KEY = "niuma.mail-alert-dismissed";
+const mailAlertDismissed = () => { try { return new Set(JSON.parse(localStorage.getItem(MAIL_ALERT_KEY) || "[]")); } catch { return new Set(); } };
+let mailAlertRequested = "";
+function mailAlert() {
+  if (demo || !session.user || ui.page !== "tasks") return "";
+  const alert = imports.mailPauseAlert(mailAlertDismissed());
+  if (alert === null && mailAlertRequested !== session.user.id) {
+    const owner = mailAlertRequested = session.user.id;
+    queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureMail(); });
+  }
+  return alert ? `<div class="connection-alert mail-pause-alert" role="alert"><div class="sync-error-message"><strong>邮箱暂停检查</strong><p>${esc(alert.message)}</p></div><div class="alert-actions"><button type="button" class="btn" data-nav="mail">去处理</button><button type="button" class="btn quiet" data-action="mail-alert-dismiss" data-mail-alert-keys="${esc(alert.keys.join(" "))}">忽略</button></div></div>` : "";
+}
+// After a flagged mail task is deleted: ignore its sender, or stop extracting its type.
+async function openMailFollowUp(origin, epoch) {
+  const type = await imports.mailTypeChoice(origin.type).catch(() => null);
+  if (epoch !== accountVersion()) return;
+  const choices = [
+    type && `<button type="button" class="btn" data-follow-up="type"><strong>不再提取「${esc(type.label)}」</strong><small>所有邮箱都不再自动加入这一类，可以随时在识别偏好里打开</small></button>`,
+    origin.senderAddress && `<button type="button" class="btn" data-follow-up="sender"><strong>忽略 ${esc(origin.senderAddress)}</strong><small>这个发件人以后的邮件都不再识别</small></button>`,
+  ].filter(Boolean).join("");
+  if (!choices) return;
+  openDialog(`<header class="dialog-header"><h2>以后少收到这类内容</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭">${icon("close")}</button></header><p class="status-note">刚删除的任务来自邮件${origin.subject ? `「${esc(origin.subject)}」` : ""}。选一种方式，以后少加入类似内容：</p><div class="mail-follow-up">${choices}</div><p class="error" data-follow-up-error role="alert"></p>`);
+  for (const button of dialog.querySelectorAll("[data-follow-up]")) button.onclick = async () => {
+    const kind = button.dataset.followUp;
+    for (const other of dialog.querySelectorAll("[data-follow-up]")) other.disabled = true;
+    try {
+      if (kind === "type") {
+        closeDialog();
+        if (await imports.disableMailType(type.id) && epoch === accountVersion()) toast(`以后不再提取「${type.label}」，可在识别偏好里重新打开`);
+      } else {
+        await ignoreSender(origin.accountId, origin.senderAddress);
+        closeDialog();
+        if (epoch === accountVersion()) toast(`以后不再识别 ${origin.senderAddress} 的邮件`);
+      }
+    } catch (error) {
+      if (dialog.open) {
+        dialog.querySelector("[data-follow-up-error]").textContent = describeUserError(error).message;
+        for (const other of dialog.querySelectorAll("[data-follow-up]")) other.disabled = false;
+      } else toastError(error);
+    }
+  };
+}
 function syncAlert() {
   return loadError
     ? `<div class="connection-alert">${userErrorMarkup(loadError, "tasks_load")}<button type="button" class="btn quiet" data-action="reconnect">重新连接</button></div>`
     : session.sync === "error" && !demo
       ? `<div class="connection-alert task-save-alert"><div class="sync-error-message">${userErrorMarkup(session.failure || session.error, "tasks_save")}<p>${taskWritesAreOnlineOnly() ? '待保存操作仅保留在当前页面，刷新或关闭后无法自动恢复。' : '待保存操作保留在当前浏览器。'}${session.conflict ? '重新读取将放弃本页待保存的修改。' : '重试前会先核对服务器是否已经保存。'}</p></div><button type="button" class="btn quiet" data-action="${session.conflict ? "reload" : "retry-save"}">${session.conflict ? "重新读取" : "重试保存"}</button></div>`
       : !demo && session.user && taskWritesAreOnlineOnly()
-        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : teachingAlert();
+        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : teachingAlert() + mailAlert();
 }
 function focusToken(el) {
   if (el?.id) return { id: el.id };
@@ -1316,14 +1358,10 @@ async function trashTask() {
   try {
     await saving;
     if (epoch !== accountVersion()) return;
-    // Deleting a still-flagged mail item may mean the sender is noise (R41).
-    const sender = task.reviewPending && task.mailOrigin?.senderAddress && task.mailOrigin.accountId ? task.mailOrigin : null;
-    toast("已移入回收站", () => restoreTask(id), sender && {
-      label: "忽略此发件人",
-      run: async () => {
-        await ignoreSender(sender.accountId, sender.senderAddress);
-        if (epoch === accountVersion()) toast(`以后不再识别 ${sender.senderAddress} 的邮件`);
-      },
+    // Deleting a still-flagged mail item may mean the sender or the whole type is noise (R41, R92).
+    const origin = task.reviewPending && task.mailOrigin?.accountId ? task.mailOrigin : null;
+    toast("已移入回收站", () => restoreTask(id), origin && (origin.senderAddress || origin.type) && {
+      label: "以后少收到这类", run: () => openMailFollowUp(origin, epoch),
     });
   } catch (error) {
     if (epoch === accountVersion() && session.sync !== "error") {
@@ -1624,6 +1662,11 @@ const actions = {
     await imports.connectTeaching();
   },
   "sync-alert-dismiss": () => syncHealth.dismiss(),
+  "mail-alert-dismiss": () => {
+    const keys = document.querySelector("[data-mail-alert-keys]")?.dataset.mailAlertKeys.split(" ").filter(Boolean) || [];
+    try { localStorage.setItem(MAIL_ALERT_KEY, JSON.stringify([...new Set([...mailAlertDismissed(), ...keys])].slice(-50))); } catch {}
+    render();
+  },
   "open-study-availability": () => {
     if (!session.user || session.changing) return;
     openDialog(`<header class="dialog-header"><h2>学习时间</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭学习时间">${icon("close")}</button></header>${studyAvailabilityForm()}`);

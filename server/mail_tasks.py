@@ -125,14 +125,14 @@ class PublishPlan:
         self.matched = set()
 
     def __call__(self, row, candidate, draft):
-        self.category = candidate.get("type") or legacy_type(self.legacy_category, candidate["content_type"])
         if self.decision is None and item_timing(candidate, draft, self.now)["expired"]:
             self.expired += 1
             return None
         change = candidate["notice_type"] in CHANGES
         target = match(self.db, self.user, draft, self.mail, change, exclude=self.matched)
-        fields = dict(mailOrigin=self.origin)
-        draft["content_type"] = spec.TYPES[self.category][3]
+        category = candidate.get("type") or legacy_type(self.legacy_category, candidate["content_type"])
+        fields = dict(mailOrigin=dict(self.origin, type=category))
+        draft["content_type"] = spec.TYPES[category][3]
         if change and target:
             fields["relatedTaskId"] = target
         if self.decision == "missed" or self.decision is None and candidate["needs_review"]:
@@ -156,5 +156,6 @@ class PublishPlan:
             stamp = due_at(draft["due"])
             if self.decision is None and stamp is not None and self.now <= stamp <= self.now + 48 * 3600:
                 urgent = stamp
-        mail_feedback.added(self.db, self.user, task_id, self.origin, self.category, bool(fields.get("reviewPending")),
+        origin = fields["mailOrigin"]
+        mail_feedback.added(self.db, self.user, task_id, origin, origin["type"], bool(fields.get("reviewPending")),
                             draft["content_type"], urgent, self.decision == "confirmed")

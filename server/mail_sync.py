@@ -237,7 +237,7 @@ def check(path, aid, ApiError, now=None):
                 guard(db, acc)
             except Detached:
                 return
-            if error.payload["code"] == "auth_failed":
+            if error.payload["code"] in ("auth_failed", "imap_disabled"):
                 db.execute("UPDATE mail_accounts SET state='paused_auth',last_check=?,first_error=NULL,last_error=NULL WHERE account_id=?", (started, aid))
             else:
                 first = acc["first_error"] if acc["first_error"] is not None else started

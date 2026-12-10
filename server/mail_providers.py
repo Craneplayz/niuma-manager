@@ -1,7 +1,15 @@
 """Provider configuration for read-only mailbox import."""
+import os
 from dataclasses import dataclass
 
 import idna
+
+if __package__:
+    from .runtime_environment import environment
+else:
+    from runtime_environment import environment
+
+PROVIDERS_ENV = "NIUMA_MAIL_IMPORT_PROVIDERS"
 
 
 @dataclass(frozen=True)
@@ -10,7 +18,7 @@ class Provider:
     label: str
     domains: tuple[str, ...]
     host: str
-    enabled: bool
+    always_enabled: bool
     help_url: str
     password_label: str = "客户端授权密码"
     port: int = 993
@@ -37,7 +45,15 @@ PROVIDERS = (
 )
 
 
-def resolve_address(address):
+def enabled_providers():
+    extra = os.environ.get(PROVIDERS_ENV)
+    if extra is None and environment() == "development":
+        return PROVIDERS
+    ids = {part.strip() for part in (extra or "").split(",")}
+    return tuple(p for p in PROVIDERS if p.always_enabled or p.id in ids)
+
+
+def resolve_address(address, *, enabled_only=True):
     if not isinstance(address, str) or address.count("@") != 1:
         raise ValueError("invalid_request")
     local, domain = address.split("@")
@@ -47,7 +63,7 @@ def resolve_address(address):
         domain = idna.encode(domain, uts46=True, std3_rules=True).decode("ascii").lower()
     except idna.IDNAError:
         raise ValueError("invalid_request") from None
-    for provider in PROVIDERS:
-        if provider.enabled and domain in provider.domains:
+    for provider in (enabled_providers() if enabled_only else PROVIDERS):
+        if domain in provider.domains:
             return f"{local}@{domain}", provider
     raise ValueError("unsupported_domain")

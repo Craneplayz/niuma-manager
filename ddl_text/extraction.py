@@ -180,7 +180,8 @@ def compile_drafts(response, record, *, spans=None):
                     normalized_ref = mail_rules.time_reference(normalized_ref, source)
                 value = validate_time(normalized_ref, source)
                 if mail and ref["kind"] in ("event_start", "event_end"):
-                    events[ref["kind"]] = value["value"]
+                    if value["value"] is not None:
+                        events[ref["kind"]] = value["value"]
                     continue
                 (ends if ref["kind"] == "event_end" else times).append(value)
             deadline = combine_times(times, record.get("timezone"))
@@ -282,6 +283,9 @@ class ExtractionAdapter:
             return compile_drafts(response, record)
         from .evidence_spans import model_record, catalog
         payload = model_record(data)
+        if profile is not None and (received := mail_rules.local_receipt(record)) is not None:
+            payload["published_at"]["value"] = received.isoformat()
+            payload["received_iso_weekday"] = received.isoweekday()
         instructions += ('\n本次使用证据编号：evidence、target、course、times、relevance.evidence 中的引用'
             '以 span_id 替代 input_id/quote。只能选择 evidence_catalog 中的编号；不要抄写引文。'
             'course.value 和 prerequisites 仍须逐字来自所选证据，不扩写课程缩写。'

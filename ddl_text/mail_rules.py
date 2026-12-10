@@ -1,9 +1,10 @@
 """Mail-only generation rules and deterministic per-item decisions."""
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from contracts.mail_import import DEFAULTS, TYPES
 from .contracts import nonempty
+from .time_validation import DAY_WORD, RELATIVE_DAYS, _nearest_year
 
 
 REVIEW = {"audience": "收件人是否属于适用对象有待确认。", "action": "是否需要收件人办理有待确认。",
@@ -12,17 +13,19 @@ RULES = """从待识别资料中判断收件人的主要事项，输出结构由
 先找出正文中的独立事项，逐项按目的定类型，核对培养层次、收信时的年级、院系和原文限定的资格。画像明确不符就跳过。
 机会类的类型开关表示兴趣。凡有向收件人开放的具体邀约，把参与这件事作为一个候选放入 tasks，标上实际的 talk、activity、recruit 或 survey。由服务端逐项按开关保留或过滤。群发、自愿、无需回复或可以直接到场都是正常的参与方式，提取机会无需另有个人义务或补充说明。
 听报告归 talk，参加比赛或公益活动归 activity，加入组织或应聘归 recruit。课程渠道转发、报名时要交材料都不足以归入 course_work，后者需要实际课程作业、考核或选退课的依据。
+区分交办关系和课程要求。导师、组内同事或合作伙伴特意交给收件人的工作、约定和回复归 personal，即便需要交付成果、有时限或涉及学术研究。面向修课者的教学要求仍归 course_work；称呼中出现人名并不能把统一布置的作业改成 personal。
 对 admin、other 等义务类事项，仍需有本人办理或回应的要求、已有安排的变更、与本人直接相关的结果，或适用于本人的明确需要。结合称呼、投递范围、群发信号和措辞判断。
 限定人群的义务要分别核实两件事：谁必须办，以及什么证据表明收件人属于这些人。群发中的条件说明只回答前者。画像和原文均未证实本人资格时，跳过这一项。催办次数和临近期限不构成资格依据。
 汇总信先逐段检查，再应用开关。digest 只指资讯本身。一封纯资讯汇编可形成一条 digest；收件人通过开关选择是否接收这类通知。即使 digest 关闭，也要把内含的个人作业放进 tasks 并定为 course_work，其他独立适用事项同理。不要就同一内容再建一条摘要。
 默认一封一项。先找这封信希望收件人完成或知晓的主要结果。同一次参与的邀请、办理方式和提醒合成一项，即使分别写在不同段落。把前置步骤、确认方式、阅读指引等附属动作归入描述。不同日期或多个动词本身不足以拆分；顺带转述的无关消息也不另成项。
+周期性群发中，对所有读者重复提供的联络渠道、回执请求和订阅指引，本身没有独立交付结果。只保留符合条件的主事项；主事项被过滤时，这些步骤也随之舍弃。另段专门给某个人交办的实质工作仍独立判断。
 以完成结果判断事项是否彼此独立。完成一次就同时满足的要求只列一项；需要分别交付、做完一项仍欠另一项，且各自符合上述条件时分别列出。单纯的背景介绍跳过。
 excluded_types 默认填空数组，只列已排除且没有放进 tasks 的类型。检查完正文中的各个事项后才决定 tasks 是否为空。
 本人的自动收件回执按 receipt 交给开关过滤。实质审核结论按 result。有明确归属的代码平台提醒按邮件头给出的类型。固定关闭项始终过滤。
 明确命中补充说明才设 notes_match。对有个人依据的义务、安排变化、个人结果或具体类型存疑时保留并标记。没有具体机会或本人要求的泛泛号召，或附属动作，拿不准时舍弃。review 只表示对象、行动必要性或类型不确定；缺少课程、期限或变更目标本身均填 none。
-即使已经过期也提取。times 中 deadline 只用于办理或报名截止；event_start、event_end 分别指活动开始、结束，可同时存在。
+即使时间已过也按原文提取。逐项核对正文和主题中属于这次行动的时间，把每个有效时间及其证据写入 times。办理窗口取最后可办理的时间为 deadline；约见、上课、开场等发生时刻用 event_start，持续区间还填 event_end。没有写报名期限的活动也要填活动时间。改期取替换后的安排；发信、背景和被替换的日期不能给行动续期。
 原截止已过但作业仍接受补交，保留这份作业。原文明示补交期限时，只把当前可用的补交期限填为 deadline，把旧期限当背景。只说还能提交而未给新期限时，不推算日期。
-只引用与此事项有关的时间，不把发信日、过去的旧安排当新期限。仅有日期保持 date。相对日期以邮件发表时间推算；填补年份用 missing_year。完整日期用 absolute。日期 value 为 YYYY-MM-DD，时刻为带秒和时区的 ISO 8601。
+以 published_at 的本地日期推算相对日期，周一为每周第一天。期限恰在某一相对日时，derivation 填 relative，anchor 可选引文中对应的日词，由程序换算；从某天再推若干天的表达按完整含义换算。省略年份用 missing_year。完整日期用 absolute。仅有日期保持 date，value 为 YYYY-MM-DD；时刻为带秒和时区的 ISO 8601。
 prerequisites 默认空，仅保留原文逐字写出的必要前提，附属步骤写入描述。没有可用时间时，no_time_reason 必须说明原文未给出该事项的时间，否则填 null。证据和时间必须引用资料中的原话，evidence 至少选一段邮件正文。普通新事项用 create、target 填 null；变更时 target 才引用原安排。
 例如写信人单独请你复核一张海图，只提取复核。纯粹介绍读图方法的材料没有待办或参与机会，返回空。
 title 简短、保留原文的事项名和关键动作。无独立事项返回空 tasks。每个 JSON 字段只写一次，evidence 使用由引用对象组成的一维数组。"""
@@ -50,7 +53,9 @@ def schema(task, header_type):
     allowed = [k for k in TYPES if k != "code_platform" or k == header_type]
     props.update(type={"enum": allowed}, review={"enum": ["none", *REVIEW]},
                  notes_match={"type": "boolean"}, no_time_reason={"type": ["null", "string"]})
-    props["times"]["items"]["properties"]["kind"]["enum"] = ["deadline", "event_start", "event_end"]
+    time_fields = props["times"]["items"]["properties"]
+    time_fields["kind"]["enum"] = ["deadline", "event_start", "event_end"]
+    time_fields["normalized"]["properties"]["anchor"]["enum"].extend(RELATIVE_DAYS)
     task["required"] = list(props)
 
 
@@ -116,17 +121,39 @@ def classify(draft, record):
     return kind
 
 
+def local_receipt(source):
+    publication = source["published_at"]
+    if publication["precision"] == "datetime" and publication["basis"] == "source" and source.get("timezone"):
+        return datetime.fromisoformat(publication["value"].replace("Z", "+00:00")).astimezone(ZoneInfo(source["timezone"]))
+    return None
+
+
 def time_reference(ref, source):
     """The receipt supplies both the civil time zone and the anchor for relative dates."""
     n = dict(ref["normalized"])
+    word = n["anchor"]
     n["anchor"] = None if n["derivation"] in ("absolute", "unresolved") else "published_at"
-    if n["precision"] == "datetime" and n["value"]:
+    if n["value"]:
         try:
-            stamp = datetime.fromisoformat(n["value"].replace("Z", "+00:00"))
             zone = ZoneInfo(source["timezone"])
-            if "T" in n["value"]:
-                n["value"] = (stamp.replace(tzinfo=zone) if stamp.tzinfo is None else stamp.astimezone(zone)).isoformat()
-        except ValueError:
+            if n["precision"] == "datetime" and "T" in n["value"]:
+                stamp = datetime.fromisoformat(n["value"].replace("Z", "+00:00"))
+                local = stamp.replace(tzinfo=zone) if stamp.tzinfo is None else stamp.astimezone(zone)
+                n["value"] = local.isoformat()
+            receipt = local_receipt(source)
+            if receipt is not None:
+                day = receipt.date()
+                if n["derivation"] == "relative" and word in RELATIVE_DAYS:
+                    offset = RELATIVE_DAYS[word]
+                    if offset not in {RELATIVE_DAYS[token] for token in DAY_WORD.findall(ref["quote"])}:
+                        n.update(value=None, precision="unknown", derivation="unresolved", anchor=None)
+                        return dict(ref, normalized=n)
+                    day += timedelta(days=offset)
+                    n["value"] = day.isoformat() + n["value"][10:]
+                elif n["derivation"] == "missing_year":
+                    month_day = date.fromisoformat("2000" + n["value"][4:10])
+                    n["value"] = _nearest_year(month_day, day).isoformat() + n["value"][10:]
+        except (ValueError, OverflowError):
             pass  # The shared validator will reject the value.
     return dict(ref, normalized=n)
 

@@ -21,6 +21,7 @@ class MailError(Exception):
             "invalid_request": (400, "请求字段缺失或格式错误"), "unsupported_domain": (400, "暂不支持此邮箱域名"),
             "consent_required": (400, "请同意当前版本的邮箱绑定声明"), "not_found": (404, "邮箱资源不存在"),
             "auth_failed": (401, "邮箱登录失败，请确认使用的是客户端授权密码"),
+            "imap_disabled": (401, "邮箱未开启 IMAP 客户端访问，请在邮箱设置中开启后重试"),
             "already_bound": (409, "此邮箱已绑定"), "limit_reached": (409, "最多绑定五个邮箱"),
             "rerun_limited": (429, "今天的重跑次数已用完"),
             "decision_conflict": (409, "试跑决定已经提交"), "trial_not_ready": (409, "试跑尚未完成"),
@@ -122,7 +123,7 @@ def view(db, acc):
     counts["added_tasks"] += added[0] or 0
     counts["added_notices"] += added[1] or 0
     t = trial(db, acc)
-    return dict(account_id=acc["account_id"], address=acc["address"], provider=resolve_address(acc["address"])[1].id,
+    return dict(account_id=acc["account_id"], address=acc["address"], provider=resolve_address(acc["address"], enabled_only=False)[1].id,
                 state=acc["state"], bound_at=timestamp(acc["bound_at"]), last_checked_at=timestamp(acc["last_check"]),
                 next_check_at=timestamp(acc["next_check"]) if acc["state"] == "active" else None,
                 last_error=json.loads(acc["last_error"]) if acc["last_error"] else None,

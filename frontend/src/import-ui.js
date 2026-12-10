@@ -718,7 +718,8 @@ export function createImportUI(host) {
   }
   return { render, click, submit, input, reset, load, credentialsBusy: () => credentialsLoading,
     teachingConnected, ensureCredentials: () => loadCredentials(), connectTeaching,
-    mailGuideDone: () => mail.guideDone(), ensureMail: () => mail.ensureAccounts(), connectMail: () => mail.connect(),
+    mailGuideDone: () => mail.guideDone(), mailPauseAlert: dismissed => mail.pauseAlert(dismissed),
+    mailTypeChoice: id => mail.typeChoice(id), disableMailType: id => mail.disableType(id), ensureMail: () => mail.ensureAccounts(), connectMail: () => mail.connect(),
     setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), focusHistory,
     toggle(event) {
       const group = event.target?.dataset?.historyGroup;
