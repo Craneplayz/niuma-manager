@@ -1,0 +1,94 @@
+// The import history page grouped by source (contracts/docs/import-history-v0.1.md):
+// teaching site, mailboxes (one group per mailbox), text and files, public activities.
+export const SECTIONS = [
+  { key: "teaching", title: "教学网", empty: "还没有教学网同步记录。", nav: "teaching", navLabel: "去连接教学网" },
+  { key: "mail", title: "邮箱", empty: "还没有邮件导入记录。", nav: "mail", navLabel: "去绑定邮箱" },
+  { key: "text", title: "文本与文件", empty: "还没有粘贴识别或文件导入记录。" },
+  { key: "public", title: "公开活动", empty: "还没有导入过公开活动。", nav: "public", navLabel: "去看公开活动" },
+];
+const KINDS = new Set(SECTIONS.map(section => section.key));
+const RUNS = { trial: "试跑", check: "定时检查", legacy: "早期记录" };
+export const PAGE_SIZE = 10;
+
+// Older servers send no importKind: mail batches still carry their platform.
+export function batchKind(batch) {
+  if (KINDS.has(batch?.importKind)) return batch.importKind;
+  if (batch?.request?.records?.some?.(record => record.platform === "email")) return "mail";
+  if (batch?.importSource === "教学网" || batch?.request?.records?.some?.(record => record.platform === "teaching_web")) return "teaching";
+  return "text";
+}
+
+const stamp = value => Date.parse(value) || 0;
+const zone = { timeZone: "Asia/Shanghai" };
+export function historyTime(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const day = date.toLocaleDateString("zh-CN", { ...zone, month: "numeric", day: "numeric" });
+  const clock = date.toLocaleTimeString("zh-CN", { ...zone, hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${day} ${clock}`;
+}
+
+// entries: { id, time, render, error?, pinned?, kind, mail?, label? }
+export function buildSections(entries) {
+  const sections = new Map(SECTIONS.map(section => [section.key, { ...section, entries: [], accounts: new Map() }]));
+  for (const entry of entries) {
+    const section = sections.get(KINDS.has(entry.kind) ? entry.kind : "text");
+    const label = entry.label ?? (entry.mail ? RUNS[entry.mail.run] || "" : "");
+    section.entries.push({ ...entry, label });
+    if (section.key !== "mail") continue;
+    const key = entry.mail?.accountId || "unknown";
+    if (!section.accounts.has(key)) section.accounts.set(key, { key, address: entry.mail?.address || "", unbound: false, entries: [] });
+    const account = section.accounts.get(key);
+    account.entries.push({ ...entry, label });
+    account.unbound ||= Boolean(entry.mail?.unbound);
+    account.address ||= entry.mail?.address || "";
+  }
+  const summarize = group => {
+    group.entries.sort((a, b) => stamp(b.time) - stamp(a.time));
+    group.latest = group.entries[0]?.time || null;
+    group.errors = group.entries.filter(entry => entry.error).length;
+    return group;
+  };
+  return [...sections.values()].map(section => {
+    summarize(section);
+    section.accounts = [...section.accounts.values()].map(summarize).sort((a, b) => stamp(b.latest) - stamp(a.latest));
+    return section;
+  });
+}
+
+function meta(group, esc) {
+  if (!group.entries.length) return "暂无记录";
+  const parts = [`最近 ${esc(historyTime(group.latest))}`, `共 ${group.entries.length} 次`];
+  if (group.errors) parts.push(`<span class="history-error-count">${group.errors} 次有问题</span>`);
+  return parts.join(" · ");
+}
+
+// open: Map of section key / "mail:<accountId>" → boolean, as the user left it; unset groups open when they hold an error.
+export function renderSections(sections, { esc, open, shown }) {
+  const isOpen = (key, group) => open.get(key) ?? (group.errors > 0 || group.entries.some(entry => entry.pinned));
+  const list = (key, entries) => {
+    const limit = Math.max(PAGE_SIZE, shown.get(key) || 0);
+    const visible = entries.filter((entry, index) => index < limit || entry.pinned);
+    const rest = entries.length - visible.length;
+    return visible.map(entry => `<div class="history-entry" data-history-entry="${esc(entry.id)}"><p class="history-entry-time"><time datetime="${esc(entry.time || "")}">${esc(historyTime(entry.time))}</time>${entry.label ? ` · ${esc(entry.label)}` : ""}</p>${entry.render()}</div>`).join("")
+      + (rest > 0 ? `<button type="button" class="btn quiet history-more" data-history-more="${esc(key)}">显示更早的 ${rest} 次</button>` : "");
+  };
+  return sections.map(section => {
+    const body = !section.entries.length
+      ? `<p class="status-note">${esc(section.empty)}${section.nav ? ` <button type="button" class="mail-link" data-nav="${section.nav}">${esc(section.navLabel)}</button>` : ""}</p>`
+      : section.key === "mail"
+        ? section.accounts.map(account => {
+          const key = "mail:" + account.key;
+          return `<details class="history-account" data-history-group="${esc(key)}" ${isOpen(key, account) ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${list(key, account.entries)}</div></details>`;
+        }).join("")
+        : list(section.key, section.entries);
+    return `<details class="history-section" data-history-group="${section.key}" ${isOpen(section.key, section) ? "open" : ""}><summary><span class="history-section-title">${esc(section.title)}</span><span class="history-meta">${meta(section, esc)}</span></summary><div class="history-group-body">${body}</div></details>`;
+  }).join("");
+}
+
+// "mail:ma_1" opens the mail section and that mailbox; a bare key opens that section.
+export function focusKeys(focus) {
+  if (typeof focus !== "string" || !focus) return [];
+  const [section] = focus.split(":");
+  return KINDS.has(section) ? (focus === section ? [section] : [section, focus]) : [];
+}

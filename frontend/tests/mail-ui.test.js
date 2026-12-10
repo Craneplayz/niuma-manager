@@ -128,6 +128,8 @@ test("paused mailboxes explain the pause and offer the matching action", async t
   assert.match(f.html, /data-mail-action="resume" data-account="a2"/);
   assert.match(f.html, /最多绑定 2 个邮箱/);
   assert.match(f.html, /data-mail-action="add" disabled/);
+  assert.match(f.html, /data-nav="history:mail:a1">导入记录/);
+  assert.match(f.html, /data-nav="history:mail:a2">导入记录/);
 });
 
 test("flagged mail tasks show a keep chip until they are done, and the drawer names the mail", () => {

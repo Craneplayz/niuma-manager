@@ -437,7 +437,7 @@ export function createMailUI(host) {
     const note = notes.get(account.account_id);
     return `<article class="mail-account" data-mail-account="${id}">
       <div class="mail-account-heading"><div><h3>${esc(account.address)}</h3><p class="status-note">${esc(STATES[account.state] || "")} · ${esc(checked)}</p></div>
-      <div class="mail-account-actions"><button type="button" class="btn quiet" data-mail-action="credentials" data-account="${id}" ${busy ? "disabled" : ""}>更新授权码</button><button type="button" class="btn quiet" data-mail-action="remove" data-account="${id}" ${busy ? "disabled" : ""}>解绑</button></div></div>
+      <div class="mail-account-actions"><button type="button" class="btn quiet" data-nav="history:mail:${id}">导入记录</button><button type="button" class="btn quiet" data-mail-action="credentials" data-account="${id}" ${busy ? "disabled" : ""}>更新授权码</button><button type="button" class="btn quiet" data-mail-action="remove" data-account="${id}" ${busy ? "disabled" : ""}>解绑</button></div></div>
       ${paused}${trouble}
       <p class="mail-counts">绑定以来自动加入 ${c.added_tasks} 项任务、${c.added_notices} 条通知${c.filtered ? `，过滤 ${c.filtered} 封无关邮件` : ""}${c.failed ? `，${c.failed} 封识别失败` : ""}。</p>
       ${note ? `<p class="status-note" role="status">${esc(note)}</p>` : ""}

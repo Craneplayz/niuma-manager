@@ -273,7 +273,7 @@ const host = {
 const imports = createImportUI(host),
   account = createAccountUI(host);
 const timetable = createTimetableUI(host, { api, session, accountVersion, readStoredTimetable, acceptStoredTimetable });
-const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc,
+const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, openHistory: () => navigateTo("history:text"),
   updateProgress(id, label) {
     const note = document.querySelector(`[data-quick-status="${CSS.escape(id)}"]`);
     if (note) note.textContent = label;
@@ -1012,6 +1012,10 @@ function navigateTo(key) {
     remember();
     navigatePage("tasks", "all");
   } else if (["all", "near", "done", "trash"].includes(key)) navigatePage("tasks", key);
+  else if (key.startsWith("history:")) {
+    imports.focusHistory(key.slice("history:".length));
+    navigateTo("history");
+  }
   else if (key === "teaching" || key === "public" || key === "history" || key === "mail") {
     if (ui.page === "import" && ui.importSource !== key) imports.dismissRecoveryHighlight();
     ui.importSource = key;

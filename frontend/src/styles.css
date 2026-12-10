@@ -2526,6 +2526,29 @@ dialog p {
 .mail-rerun .status-note { flex: 1 1 240px; margin: 0; }
 .mail-link { border: 0; background: none; padding: 0 2px; font: inherit; color: var(--action-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .mail-link:disabled { color: var(--muted); cursor: default; }
+/* Import history grouped by source */
+.import-history-sources { display: grid; gap: 10px; }
+.history-toolbar { display: flex; justify-content: flex-end; }
+.history-section { border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.history-section > summary, .history-account > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.history-section > summary::-webkit-details-marker, .history-account > summary::-webkit-details-marker { display: none; }
+.history-section > summary::before, .history-account > summary::before { content: "▸"; color: var(--muted); font-size: 11px; transition: transform .15s; }
+.history-section[open] > summary::before, .history-account[open] > summary::before { transform: rotate(90deg); }
+.history-section-title { font-weight: 600; font-size: 15px; }
+.history-account-name { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
+.history-meta { color: var(--muted); font-size: 12px; }
+.history-error-count { color: var(--danger); }
+.history-group-body { padding: 0 14px 12px; }
+.history-account { border-top: 1px solid var(--line); margin: 0 -14px; }
+.history-account:first-child { border-top: 0; }
+.history-account > .history-group-body { padding-left: 28px; }
+.history-entry + .history-entry { border-top: 1px dashed var(--line); }
+.history-entry-time { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
+.history-entry .sync-run { margin-top: 4px; }
+.history-more { margin-top: 8px; }
+@media (max-width: 560px) {
+  .history-account > .history-group-body { padding-left: 14px; }
+}
 @media (max-width: 560px) {
   .task-row.has-review { grid-template-columns: 44px minmax(0, 1fr) auto; }
   .task-row.has-review .task-deadline { grid-column: 2 / -1; justify-self: start; margin-top: 0; }

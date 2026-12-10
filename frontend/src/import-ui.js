@@ -13,6 +13,7 @@ import { renderPageHeading } from "./page-layout.js";
 import { failureSources } from "./import-evidence.js";
 import { createPublicSourcesUI } from "./public-sources-ui.js";
 import { createMailUI } from "./mail-ui.js";
+import { batchKind, buildSections, renderSections, focusKeys } from "./import-history-view.js";
 import { createSourceSyncUI } from "./source-sync-ui.js";
 import { createSyncScheduleUI } from "./source-schedule-ui.js";
 import { importResultStatus, importStatusMarkup, importTypeMarkup, importCategorySummaries } from "./import-result-status.js";
@@ -58,20 +59,24 @@ export function createImportUI(host) {
     controller = null,
     revision = 0,
     batchesRevision = 0;
-  let batchesRead = null, historyError = '', historyJobs = [];
+  let batchesRead = null, historyError = '', historyJobs = [], publicImports = [];
+  const historyOpen = new Map(), historyShown = new Map();
   let credentialsLoading = false, credentialsLoaded = false, credentialsError = null, credentialsRead = null, credentialsRevision = 0;
   const candidatesById = new Map();
   const historyCategories = new Map(), historyProblems = new Map();
   const jobLabels = { queued: '等待识别', recognizing: '正在识别', success: '识别完成',
     partial_success: '部分完成', no_tasks: '未识别出任务', failed: '识别失败', stopped: '已停止', interrupted: '识别中断' };
   async function readHistory() {
-    const [next, text] = await Promise.all([api('/api/recognition/batches'), api('/api/recognition/text-jobs')]);
+    // Public activity imports are optional: a server without that list still shows the rest.
+    const [next, text, pub] = await Promise.all([api('/api/recognition/batches'), api('/api/recognition/text-jobs'),
+      api('/api/sources/public/imports').catch(() => null)]);
     if (!Array.isArray(next) || !Array.isArray(text.jobs)) throw new Error('导入结果暂时无法读取');
-    return { batches: next, jobs: text.jobs };
+    return { batches: next, jobs: text.jobs, publicImports: Array.isArray(pub?.imports) ? pub.imports : [] };
   }
   function acceptHistory(next) {
     acceptBatches(next.batches);
     historyJobs = next.jobs;
+    publicImports = next.publicImports || [];
   }
   const current = () => ({ epoch: accountVersion(), revision });
   const valid = (stamp) =>
@@ -279,11 +284,12 @@ export function createImportUI(host) {
     for (const batch of batches) {
       if (syncOwnsBatch(batch) || batch.request.contract_version === "0.3.1") continue;
       const id = batch.importId || batch.request.request_id;
-      if (!groups.has(id)) groups.set(id, { id, batches: [], time: batch.importedAt || batch.request.records?.[0]?.collected_at });
+      if (!groups.has(id)) groups.set(id, { id, batches: [], time: batch.importedAt || batch.request.records?.[0]?.collected_at,
+        kind: batchKind(batch), mail: batch.importMail || null });
       groups.get(id).batches.push(batch);
     }
     for (const job of historyJobs) {
-      if (!groups.has(job.request_id)) groups.set(job.request_id, { id: job.request_id, batches: [], time: job.created_at });
+      if (!groups.has(job.request_id)) groups.set(job.request_id, { id: job.request_id, batches: [], time: job.created_at, kind: "text" });
       groups.get(job.request_id).job = job;
     }
     // Build the joins once, keeping task order and the first matching receipt.
@@ -356,11 +362,30 @@ export function createImportUI(host) {
         ${errorMarkup(error)}${notice && !busy ? `<p class="status-note" role="status">${esc(notice)}</p>` : ""}
       </section>`;
   }
-  // Every import — teaching sync, public activities, pasted text and files — is listed together here.
+  function publicImportMarkup(record) {
+    const tasks = new Map((host.getState().tasks || []).map(task => [task.id, task]));
+    const items = (record.added || []).map((item, index) => {
+      const live = tasks.has(item.task_id);
+      return `<li><button class="sync-result-name" type="button" data-import-history-public="${esc(item.task_id || "")}" ${live ? "" : 'aria-disabled="true"'}><span class="sync-result-title">${esc(item.title)}</span>${live ? "" : '<small class="sync-item-changes">已删除</small>'}</button></li>`;
+    }).join("");
+    return `<article class="sync-run"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">加入 ${(record.added || []).length} 项活动</strong></div></div>${items ? `<ul class="sync-result-list">${items}</ul>` : ""}</article>`;
+  }
+  // Opens the history page at one source, or one mailbox ("mail:<accountId>").
+  function focusHistory(focus) {
+    for (const key of focusKeys(focus)) historyOpen.set(key, true);
+    if (focus) globalThis.requestAnimationFrame?.(() => globalThis.document?.querySelector(`[data-history-group="${CSS.escape(focusKeys(focus).at(-1) || "")}"]`)?.scrollIntoView({ block: "start" }));
+  }
+  // Every import is listed here, grouped by source: teaching site, mailboxes, text and files, public activities.
   function renderHistoryPage() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
-    const history = independentHistory().map(group => ({ time: group.time, render: () => independentBatchMarkup(group) }));
-    const list = !demo() ? sourceSync.renderHistory(history) : "";
+    const entries = demo() ? [] : [
+      ...independentHistory().map(group => ({ id: group.id, time: group.time, kind: group.kind, mail: group.mail,
+        error: group.problems.length > 0, render: () => independentBatchMarkup(group) })),
+      ...sourceSync.historyEntries().map(entry => ({ ...entry, kind: "teaching" })),
+      ...publicImports.map(record => ({ id: record.import_id, time: record.imported_at, kind: "public", label: record.source_label,
+        render: () => publicImportMarkup(record) })),
+    ];
+    const list = entries.length ? `<div class="import-history-sources"><div class="history-toolbar"><button type="button" class="btn quiet" data-import-action="refresh">刷新</button></div>${renderSections(buildSections(entries), { esc, open: historyOpen, shown: historyShown })}</div>` : "";
     const empty = !list && !historyError && !loading
       ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、获取公开活动或粘贴识别后，每次导入的结果都会记录在这里。</p></div>' : "";
     return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>
@@ -371,13 +396,13 @@ export function createImportUI(host) {
     teaching: "连接教学网账号后，课程作业与通知会自动整理进任务清单。",
     public: "获取学校公开讲座与活动，识别后的活动会加入任务清单。",
     mail: "绑定邮箱后，每小时自动从新邮件中提取任务与通知，无关邮件会被过滤。",
-    history: "教学网同步、公开活动和粘贴识别的每次导入结果。",
+    history: "每次导入的结果，按来源分开：教学网、邮箱、文本与文件、公开活动。",
   };
   function render() {
     const view = TITLES[source()] ? source() : "teaching";
-    const actions = session.user && !demo() && view === "history"
-      ? '<button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
-      : "";
+    const actions = !session.user || demo() ? ""
+      : view === "history" ? '<button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
+      : `<button type="button" class="btn quiet" data-nav="history:${view}">查看导入记录</button>`;
     // Import sources are settings: the page always offers the way back.
     const navigation = `<button type="button" class="btn quiet page-back" data-nav="settings">${host.icon("chevron", "flip")}设置</button>`;
     return `${(host.renderPageHeading || renderPageHeading)({ title: TITLES[view], actions, navigation, escapeHtml: esc })}<div class="page-reading">
@@ -491,6 +516,15 @@ export function createImportUI(host) {
       return true;
     }
     if (d.syncScheduleAction) return schedule.click(button);
+    if (d.historyMore) {
+      historyShown.set(d.historyMore, (historyShown.get(d.historyMore) || 10) + 20);
+      refresh(); return true;
+    }
+    if (d.importHistoryPublic !== undefined) {
+      const task = (host.getState().tasks || []).find(item => item.id === d.importHistoryPublic);
+      if (task) host.openTask?.(task.id); else host.toast("这项活动已经删除");
+      return true;
+    }
     if (d.importHistoryArchive) {
       if (historyBusy() || !allowed()) return true;
       const group = independentHistory().find(item => item.id === d.importHistoryArchive);
@@ -685,5 +719,10 @@ export function createImportUI(host) {
   return { render, click, submit, input, reset, load, credentialsBusy: () => credentialsLoading,
     teachingConnected, ensureCredentials: () => loadCredentials(), connectTeaching,
     mailGuideDone: () => mail.guideDone(), ensureMail: () => mail.ensureAccounts(), connectMail: () => mail.connect(),
-    setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
+    setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), focusHistory,
+    toggle(event) {
+      const group = event.target?.dataset?.historyGroup;
+      if (group) { historyOpen.set(group, event.target.open); return true; }
+      return sourceSync.toggle(event);
+    } };
 }

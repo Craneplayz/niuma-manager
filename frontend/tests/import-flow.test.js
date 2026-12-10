@@ -211,7 +211,7 @@ test('retrying a saved teaching failure outside background runs sends its identi
  f.batches.A.push({request:structuredClone(source.request),result:{...structuredClone(source.result),status:'failed',tasks:[],errors:[{code:'agent_timeout',message:'agent_timeout',retryable:true}]},items:[]});
  await f.login();const ui=createImportUI(f.host);await ui.load();
  const html=ui.render();
- assert.match(html,/历史导入 · 1/);assert.doesNotMatch(html,/历史导入 · 识别未完成/);
+ assert.match(html,/data-history-group="teaching" open/);assert.match(html,/共 1 次/);
  assert.ok(html.includes(`data-import-history-retry="${source.run.request_id}"`));
  await ui.click({dataset:{importHistoryCategory:'error',importHistoryBatch:source.run.request_id}});
  await ui.click({dataset:{importHistoryItem:'0',importHistoryBatch:source.run.request_id}});
@@ -237,7 +237,7 @@ test('hidden sync failures cannot reappear or retry through legacy history while
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await new Promise(r=>setImmediate(r));
  const html=ui.render();
- assert.match(html,/历史导入 · 1/);assert.doesNotMatch(html,/历史导入 · 识别未完成/);
+ assert.match(html,/data-history-group="teaching" open/);assert.match(html,/共 1 次/);
  assert.doesNotMatch(html,new RegExp(`data-import-retry="${managed.run.request_id}"`));
  assert.ok(html.includes(`data-import-history-retry="${legacy.run.request_id}"`));
  assert.doesNotMatch(html,/data-import-review="candidate-A"/);
@@ -257,14 +257,16 @@ test('sync runs and independent recognition batches share one history with in-ba
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await ui.loadSourceSync();await new Promise(r=>setImmediate(r));
  const html=ui.render();
- assert.equal((html.match(/<summary>历史导入/g)||[]).length,1);assert.match(html,/历史导入 · 2/);
+ assert.equal((html.match(/data-history-group="teaching"/g)||[]).length,1);assert.match(html,/教学网<\/span><span class="history-meta">最近 [^<]+ · 共 2 次/);
  assert.match(html,/新增 1 项/);assert.match(html,/错误 1 条/);assert.doesNotMatch(html,/识别未完成|data-task-status|history-status/);
- await ui.toggle({target:{dataset:{sourceSyncHistory:''},open:true,isConnected:true}});
+ await ui.toggle({target:{dataset:{historyGroup:'teaching'},open:false,isConnected:true}});
+ assert.match(ui.render(),/data-history-group="teaching" >/);
+ await ui.toggle({target:{dataset:{historyGroup:'teaching'},open:true,isConnected:true}});
  await ui.click({dataset:{importHistoryCategory:'error',importHistoryBatch:legacy.run.request_id}});
  await ui.click({dataset:{importHistoryItem:'0',importHistoryBatch:legacy.run.request_id}});
  assert.match(ui.render(),/sync-problem/);assert.match(ui.render(),/data-error-feedback=/);
  assert.match(ui.render(), /通知 &lt;报告&gt;/);assert.doesNotMatch(ui.render(), /通知 <报告>/);
- await ui.load();assert.match(ui.render(),/data-source-sync-history open/);
+ await ui.load();assert.match(ui.render(),/data-history-group="teaching" open/);
 
 });
 
@@ -278,7 +280,7 @@ test('records from one independent import remain one batch with candidates and e
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await new Promise(r=>setImmediate(r));
  assert.equal((ui.render().match(/data-import-history-batch-entry=/g)||[]).length,1);
- assert.match(ui.render(),/历史导入 · 1/);assert.match(ui.render(),/新增 1 项/);assert.match(ui.render(),/错误 1 条/);
+ assert.match(ui.render(),/共 1 次/);assert.match(ui.render(),/新增 1 项/);assert.match(ui.render(),/错误 1 条/);
  await ui.click({dataset:{importHistoryCategory:'added',importHistoryBatch:'batch:shared'}});
  await ui.click({dataset:{importHistoryItem:'0',importHistoryBatch:'batch:shared'}});
  assert.equal(f.dialog,'');
@@ -439,4 +441,31 @@ test('a late failed history read cannot replace a newer bulk receipt', async t =
  await new Promise(setImmediate);
  assert.match(ui.render(), /还没有导入记录/);
  assert.doesNotMatch(ui.render(), /重试读取导入历史/);
+});
+
+test('history groups mail checks by mailbox, lists public imports and links each source page to its records',async t=>{
+ const one=teachingCase('date-only'),two=teachingCase('no-deadline');
+ const f=fixture({syncCases:[one,two],intercept(path,body,method){
+  if(path==='/api/sources/public/imports'&&method==='GET')return {contract_version:'import-history/0.1',imports:[{import_id:'pi_1',imported_at:'2026-12-09T02:00:00Z',source_label:'讲座',added:[{task_id:'gone',title:'已删的讲座'}]}]};
+ }});f.host.importSource='history';
+ const mail={accountId:'ma_1',address:'me@qq.com',run:'check'};
+ f.batches.A=[
+  {importId:'check:1',importKind:'mail',importMail:mail,importedAt:'2026-12-10T02:00:00Z',request:structuredClone(one.request),result:structuredClone(one.result),items:[{...structuredClone(item),id:'c1',state:'applied'}]},
+  {importId:'check:1',importKind:'mail',importMail:mail,importedAt:'2026-12-10T02:00:00Z',request:structuredClone(two.request),result:structuredClone(two.result),items:[{...structuredClone(item),id:'c2',state:'applied'}]},
+ ];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ await new Promise(r=>setImmediate(r));
+ ui.focusHistory('mail:ma_1');
+ const html=ui.render();
+ assert.equal((html.match(/data-import-history-batch-entry=/g)||[]).length,1,'one check is one record');
+ assert.match(html,/data-history-group="mail" open/);assert.match(html,/data-history-group="mail:ma_1" open/);
+ assert.match(html,/me@qq\.com/);assert.match(html,/· 定时检查/);
+ assert.match(html,/· 讲座<\/p><article class="sync-run"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">加入 1 项活动/);
+ assert.match(html,/已删的讲座<\/span><small class="sync-item-changes">已删除/);
+ await ui.click({dataset:{importHistoryPublic:'gone'}});
+ assert.equal(f.messages.at(-1),'这项活动已经删除');
+ for(const view of ['teaching','public','mail']){
+  f.host.importSource=view;
+  assert.match(ui.render(),new RegExp(`data-nav="history:${view}">查看导入记录`));
+ }
 });
