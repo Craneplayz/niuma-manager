@@ -231,14 +231,14 @@ export function createMailUI(host) {
   const header = title => `<header class="dialog-header"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-mail-action="close" aria-label="关闭">${host.icon("close")}</button></header>`;
   const domains = () => providers.flatMap(provider => provider.domains).map(domain => "@" + domain).join("、");
   const helpLinks = () => providers.filter(provider => provider.help_url)
-    .map(provider => `<a href="${esc(provider.help_url)}" target="_blank" rel="noopener noreferrer">${esc(provider.label)}${esc(provider.password_label)}说明 ↗</a>`).join(" · ");
+    .map(provider => `<a href="${esc(provider.help_url)}" target="_blank" rel="noopener noreferrer" data-mail-help="${esc(provider.domains.join(" "))}">${esc(provider.label)}${esc(provider.password_label)}说明 ↗</a>`).join("");
 
   function openBind() {
     host.openDialog(`<form class="mail-form" data-mail-form="bind">${header("绑定邮箱")}
       <label class="field">邮箱地址<input name="address" type="email" required maxlength="254" autocomplete="email" placeholder="name@example.com"></label>
       <p class="field-hint">目前支持 ${esc(domains())}。</p>
-      <label class="field">授权码<input name="password" type="password" required maxlength="200" autocomplete="off"></label>
-      <p class="field-hint">不是邮箱的登录密码：需要先在邮箱网页版的设置里开启 IMAP，并生成授权码（各邮箱的叫法见下方说明）。${helpLinks()}</p>
+      <label class="field"><span data-mail-password-label>授权码</span><input name="password" type="password" required maxlength="200" autocomplete="off"></label>
+      <p class="field-hint">不是邮箱的登录密码：需要先在邮箱网页版的设置里开启 IMAP，并生成授权码（各邮箱的叫法见下方说明）。</p><p class="mail-help-links">${helpLinks()}</p>
       <p class="field-hint">会按你的识别偏好挑出需要处理的邮件，偏好可以随时在本页的“识别偏好”里修改。</p>
       <section class="mail-consent"><p>${esc(CONSENT_TEXT)}</p><label><input type="checkbox" name="consent" required> 我已阅读并同意</label></section>
       <div class="error" data-mail-error hidden></div>
@@ -350,6 +350,16 @@ export function createMailUI(host) {
   }
 
   function input(target) {
+    // Once the address names a supported mailbox, show only that mailbox's guide and wording.
+    if (target.name === "address" && target.closest?.('[data-mail-form="bind"]')) {
+      const form = target.closest('[data-mail-form="bind"]');
+      const domain = String(target.value).trim().toLowerCase().split("@")[1] || "";
+      const provider = providers.find(item => item.domains.includes(domain));
+      for (const link of form.querySelectorAll("[data-mail-help]")) link.hidden = Boolean(provider) && !link.dataset.mailHelp.split(" ").includes(domain);
+      const label = form.querySelector("[data-mail-password-label]");
+      if (label) label.textContent = provider?.password_label || "授权码";
+      return true;
+    }
     if (target.name === "notes" && target.closest?.('[data-mail-form="profile"]')) {
       const counter = target.closest('[data-mail-form="profile"]').querySelector("[data-mail-notes-count]");
       if (counter) counter.textContent = `${target.value.length} / 300`;
