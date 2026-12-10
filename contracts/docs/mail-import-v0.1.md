@@ -117,7 +117,7 @@
 - `state=running` 时，`items` 和 `unextracted` 返回已经处理完的部分。前端每 2 秒查询一次，直到状态变为 `ready` 或 `failed`。
 - `unextracted[].reason` 的取值：`auto_reply` / `ignored_sender` / `category_ignored` / `no_items` / `expired`。`sensitive` 类邮件**不出现**在列表里，只计入 `summary.sensitive`。
 - `items` 中，过期项（`expired: true`）排在最后；其余按截止时间升序排列，没有截止时间的排在过期项之前。
-- `decision` 在提交决定后变为 `{"added_item_ids": [...], "missed_mail_ids": [...], "decided_at": "..."}`。
+- `decision` 在提交决定后变为 `{"added_item_ids": [...], "missed_mail_ids": [...], "skipped": false, "selection_changed": true, "decided_at": "..."}`。`selection_changed` 由服务端计算：最终选择是否不同于默认勾选（全部未过期项）。早期决定可能缺少这两个字段，按 `false` 读取。
 - `due` 的格式和工作区任务中的 `due` 一致；没有截止时间时为 `null`。
 
 ### 任务上的邮件字段（写入工作区 `tasks`）
@@ -152,7 +152,7 @@
 | POST | `/api/mail/accounts/{account_id}/resume` | `{}` | 200 MailAccount。`paused_volume` → `active`，暂停的邮件在当天的上限之外继续处理；其他状态下调用无效果，直接返回 |
 | POST | `/api/mail/accounts/{account_id}/remove` | `{}` | 200 `{"removed": true}`（R42） |
 | GET | `/api/mail/accounts/{account_id}/trial` | — | TrialResult |
-| POST | `/api/mail/accounts/{account_id}/trial/decision` | `{"add_item_ids": [], "missed_mail_ids": []}` | 200 `{"decision", "added_task_ids": [], "tasks_version": 17}`。`missed_mail_ids` 对应邮件的识别在后台进行，结果之后出现在任务列表中（R36） |
+| POST | `/api/mail/accounts/{account_id}/trial/decision` | `{"add_item_ids": [], "missed_mail_ids": [], "skipped"?: false}` | 200 `{"decision", "added_task_ids": [], "tasks_version": 17}`。`missed_mail_ids` 对应邮件的识别在后台进行，结果之后出现在任务列表中（R36） |
 | GET | `/api/mail/ignored-senders` | — | `{"contract_version", "senders": [{"account_id", "sender_address", "source": "manual"\|"learned", "created_at"}]}` |
 | POST | `/api/mail/ignored-senders` | `{"account_id", "sender_address"}` | 200 该条目。重复添加幂等 |
 | POST | `/api/mail/ignored-senders/remove` | `{"account_id", "sender_address"}` | 200 `{"removed": true}` |
@@ -161,7 +161,7 @@
 
 补充说明：
 - `POST /api/mail/accounts` 和 `/credentials` 会真实登录 IMAP，最长 25 秒。前端需要显示加载状态，**不能自动重试** `auth_failed`。
-- `trial/decision` 中的 `add_item_ids` 必须是该试跑 `items` 里的 id，`missed_mail_ids` 必须是 `unextracted` 里的 id，否则返回 `invalid_request`。两个数组都可以为空（相当于“全部跳过”，仍然算已提交决定）。
+- `trial/decision` 中的 `add_item_ids` 必须是该试跑 `items` 里的 id，`missed_mail_ids` 必须是 `unextracted` 里的 id，否则返回 `invalid_request`。两个数组都可以为空（选了零项，仍然算已提交决定）。用户点“跳过”时传 `skipped: true`，此时两个数组必须为空，否则返回 `invalid_request`；跳过不入库，也不作为标注数据（评测时排除），只计入统计。重复提交时 `skipped` 也参与是否相同的判断。
 - 来自邮件的任务被删除时，前端如果要提供“忽略此发件人”，就调用 `POST /api/mail/ignored-senders`，`sender_address` 取自任务的 `mailOrigin.senderAddress`。
 
 ### 管理员统计
@@ -175,12 +175,13 @@
             "sensitive": 150, "no_items": 1500, "has_items": 700, "expired": 30, "failed": 20}},
   "items": {"added": 820, "flagged": 210, "kept": 160, "deleted_flagged": 40, "deleted_unflagged": 25,
             "duplicates_skipped": 90},
+  "trials": {"decided": 9, "skipped": 2, "default_accepted": 4},
   "learned_ignores": 6,
   "model_calls": 2250
 }
 ```
 
-只包含计数，**不包含**地址、主题或任何内容。
+`trials.default_accepted`：未跳过、未改动默认勾选且未标记漏项的决定数。只包含计数，**不包含**地址、主题或任何内容。
 
 ## 示例：绑定
 

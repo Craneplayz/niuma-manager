@@ -129,3 +129,14 @@ class EvaluationTests(MailCase):
         report, output = self.cli("--user","a",status=1)
         self.assertEqual((report["by_reason"]["failed"], report["missed_rate"]), (1,1))
         self.assertNotIn("private upstream message", output)
+
+    def test_R44_skipped_trials_are_not_labels(self):
+        now = time.time()
+        self.box.put(99, now, "课程作业", subject="练习", sender="B@dept.edu.cn")
+        aid = self.bind()
+        mail_trial.run(self.path, aid, app.ApiError)
+        path = f"/mail/accounts/{aid}/trial/decision"
+        self.assertEqual(self.api(path, dict(add_item_ids=[], missed_mail_ids=[], skipped=True))[0], 200)
+        report, _ = self.cli("--user", "a")
+        self.assertEqual((report["labelled_trials"], report["skipped_trials"], report["mails"]), (0, 1, 0))
+        self.assertIsNone(report["false_add_rate"])

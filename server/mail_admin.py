@@ -56,4 +56,13 @@ def stats(handler, db, uid, ApiError):
                  duplicates_skipped=totals["mail_duplicate_skipped"])
     return dict(contract_version=spec.VERSION, range=period, accounts=accounts,
                 mails=dict(processed=sum(reasons.values()), by_reason=reasons), items=items,
-                learned_ignores=totals["mail_sender_learned"], model_calls=totals["mail_model_call"])
+                trials=trial_counts(db, period), learned_ignores=totals["mail_sender_learned"],
+                model_calls=totals["mail_model_call"])
+
+
+def trial_counts(db, period):
+    row = db.execute("""SELECT count(*),sum(json_extract(metadata,'$.skipped')),
+        sum(NOT json_extract(metadata,'$.skipped') AND NOT json_extract(metadata,'$.selection_changed'))
+        FROM usage_events WHERE event='mail_trial_decided' AND julianday(occurred_at) BETWEEN julianday(?) AND julianday(?)""",
+        (period["from"], period["to"])).fetchone()
+    return dict(decided=row[0], skipped=row[1] or 0, default_accepted=row[2] or 0)

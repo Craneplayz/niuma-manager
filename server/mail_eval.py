@@ -79,6 +79,11 @@ def evaluate(db, user=None):
     samples, labels_by_user = [], defaultdict(list)
     for trial in trials:
         decision = json.loads(trial["decision"])
+        if decision.get("skipped"):
+            # A skipped trial was never reviewed, so its items are not negative labels.
+            counts["skipped_trials"] += 1
+            continue
+        counts["default_accepted_trials"] += int(decision.get("selection_changed") is False and not decision["missed_mail_ids"])
         selected, missed = set(decision["added_item_ids"]), set(decision["missed_mail_ids"])
         categories = json.loads(trial["categories"]) if trial["categories"] else spec.DEFAULTS
         ignored = {r[0] for r in db.execute("SELECT sender_address FROM mail_ignored WHERE account_id=?", (trial["account_id"],))}
@@ -133,7 +138,8 @@ def evaluate(db, user=None):
             "duplicates_skipped", "simulated_creates", "duplicate_creates", "sensitive_to_ai")
     return dict(A1_definition=f"按正例邮件计。标为其实有事仍无识别项，或至少一个已选项未命中，均按一封漏检。"
                 f"每个已选项单独匹配一个结果，规范化标题 Dice ≥ {threshold():g}，截止日期相同或都无截止日期。",
-                labelled_trials=len(trials), mails=sum(reasons.values()), **{k: counts[k] for k in keys},
+                labelled_trials=len(trials) - counts["skipped_trials"], skipped_trials=counts["skipped_trials"],
+                default_accepted_trials=counts["default_accepted_trials"], mails=sum(reasons.values()), **{k: counts[k] for k in keys},
                 missed_rate=rate("missed_mails", "positive_mails"), false_add_rate=rate("unselected_items", "proposed_items"),
                 duplicate_rate=rate("duplicate_creates", "simulated_creates"), by_reason=reasons,
                 feedback={k: feedback.get("mail_item_" + k, 0) for k in ("added", "kept", "edited", "deleted")})

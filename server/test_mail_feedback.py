@@ -174,7 +174,7 @@ class FeedbackTests(MailCase):
         self.assertEqual(self.api(route, user="missing")[0], 401)
         status, result = self.api(route, user="admin")
         self.assertEqual(status, 200, result)
-        self.assertEqual(set(result), {"contract_version","range","accounts","mails","items","learned_ignores","model_calls"})
+        self.assertEqual(set(result), {"contract_version","range","accounts","mails","items","trials","learned_ignores","model_calls"})
         self.assertEqual(result["contract_version"], "mail-import/0.1")
         self.assertEqual(set(result["range"]), {"from","to"})
         start, end = (datetime.fromisoformat(result["range"][k].replace("Z","+00:00")) for k in ("from","to"))

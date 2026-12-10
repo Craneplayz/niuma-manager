@@ -102,7 +102,8 @@ class TrialTests(MailCase):
         code, receipt = self.api(path+"/decision", body)
         self.assertEqual(code, 200, receipt)
         self.assertEqual(set(receipt), {"decision","added_task_ids","tasks_version"})
-        self.assertEqual(set(receipt["decision"]), {"added_item_ids","missed_mail_ids","decided_at"})
+        self.assertEqual(set(receipt["decision"]), {"added_item_ids","missed_mail_ids","skipped","selection_changed","decided_at"})
+        self.assertEqual((receipt["decision"]["skipped"], receipt["decision"]["selection_changed"]), (False, True))
         self.assertEqual(set(receipt["added_task_ids"]), {t["id"] for t in self.tasks()})
         self.assertEqual(len(self.tasks()), 2)
         self.assertEqual(self.model.call_count, before)
@@ -191,3 +192,34 @@ class TrialTests(MailCase):
             app.environment_tools().reset(db, "a", self.path, app.ApiError)
             for table in ("mail_trials","mail_trial_messages","recognition_batches","recognition_candidates"):
                 self.assertIsNone(db.execute(f"SELECT 1 FROM {table} WHERE user_id='a'").fetchone())
+
+    def test_R36_R37_skip_adds_nothing_and_default_selection_is_recorded(self):
+        now = time.time()
+        self.box.put(98, now, "选中的核对项")
+        self.box.put(97, now, "过期事项")
+        a = self.bind()
+        result = self.run_trial(a)
+        path = f"/mail/accounts/{a}/trial/decision"
+        ids = [i["item_id"] for i in result["items"]]
+        for bad in ({"add_item_ids": ids, "missed_mail_ids": [], "skipped": True},
+                    {"add_item_ids": [], "missed_mail_ids": [], "skipped": "yes"},
+                    {"add_item_ids": [], "missed_mail_ids": [], "extra": 1}):
+            self.assertEqual(self.api(path, bad)[1]["error"]["code"], "invalid_request")
+        code, receipt = self.api(path, dict(add_item_ids=[], missed_mail_ids=[], skipped=True))
+        self.assertEqual(code, 200, receipt)
+        self.assertEqual((receipt["decision"]["skipped"], receipt["decision"]["selection_changed"], receipt["added_task_ids"]),
+                         (True, False, []))
+        self.assertEqual(self.tasks(), [])
+        self.assertEqual(self.api(path, dict(add_item_ids=[], missed_mail_ids=[], skipped=True)), (200, receipt))
+        self.assertEqual(self.api(path, dict(add_item_ids=[], missed_mail_ids=[]))[1]["error"]["code"], "decision_conflict")
+        self.box.messages.clear()
+        self.box.put(98, now, "选中的核对项")
+        self.box.put(97, now, "过期事项")
+        b = self.bind(user="b")
+        mail_trial.run(self.path, b, app.ApiError)
+        result = self.api(f"/mail/accounts/{b}/trial", user="b")[1]
+        default = [i["item_id"] for i in result["items"] if not i["expired"]]
+        receipt = self.api(f"/mail/accounts/{b}/trial/decision", dict(add_item_ids=default, missed_mail_ids=[]), user="b")[1]
+        self.assertEqual((receipt["decision"]["skipped"], receipt["decision"]["selection_changed"]), (False, False))
+        stats = self.api("/admin/mail-stats?days=1", user="admin")[1]
+        self.assertEqual(stats["trials"], {"decided": 2, "skipped": 1, "default_accepted": 1})

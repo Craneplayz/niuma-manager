@@ -241,18 +241,24 @@ def decide(db, acc, body, path, ApiError):
     trial = store.trial(db, acc)
     if trial["state"] != "ready":
         raise store.MailError("trial_not_ready")
-    if set(body) != {"add_item_ids", "missed_mail_ids"} or any(
-            not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) for ids in body.values()):
+    ids = {k: body.get(k) for k in ("add_item_ids", "missed_mail_ids")}
+    skipped = body.get("skipped", False)
+    if not {"add_item_ids", "missed_mail_ids"} <= set(body) <= {"add_item_ids", "missed_mail_ids", "skipped"} or any(
+            not isinstance(v, list) or not all(isinstance(i, str) for i in v) for v in ids.values()
+    ) or not isinstance(skipped, bool) or skipped and any(ids.values()):
         raise store.MailError("invalid_request")
-    added, missed = (set(body[k]) for k in ("add_item_ids", "missed_mail_ids"))
+    added, missed = (set(v) for v in ids.values())
     if trial["decision"]:
         old = json.loads(trial["decision"])
-        if added != set(old["added_item_ids"]) or missed != set(old["missed_mail_ids"]):
+        if (added != set(old["added_item_ids"]) or missed != set(old["missed_mail_ids"])
+                or skipped != old.get("skipped", False)):
             raise store.MailError("decision_conflict")
         return json.loads(trial["receipt"])
     result = view(db, acc)
     if added - {i["item_id"] for i in result["items"]} or missed - {m["mail_id"] for m in result["unextracted"]}:
         raise store.MailError("invalid_request")
+    # The UI preselects every unexpired item; an unchanged selection is a weaker label.
+    changed = not skipped and added != {i["item_id"] for i in result["items"] if not i["expired"]}
     now, saved = time.time(), []
     for row in rows(db, trial["trial_id"]):
         items = [i for i in json.loads(row["items"]) if i["item_id"] in added]
@@ -268,7 +274,10 @@ def decide(db, acc, body, path, ApiError):
         if row["mail_id"] in missed:
             db.execute("UPDATE mail_trial_messages SET missed='pending',retry_at=? WHERE mail_id=?", (now, row["mail_id"]))
     version = db.execute("SELECT version FROM workspace WHERE user_id=? AND name='tasks'", (acc["user_id"],)).fetchone()
-    decision = dict(added_item_ids=sorted(added), missed_mail_ids=sorted(missed), decided_at=store.timestamp(now))
+    decision = dict(added_item_ids=sorted(added), missed_mail_ids=sorted(missed), skipped=skipped,
+                    selection_changed=changed, decided_at=store.timestamp(now))
+    usage.record(db, acc["user_id"], "mail_trial_decided",
+                 metadata=dict(account_id=acc["account_id"], skipped=skipped, selection_changed=changed))
     receipt = dict(decision=decision, added_task_ids=saved, tasks_version=version[0] if version else 0)
     db.execute("UPDATE mail_trials SET decision=?,receipt=? WHERE trial_id=?",
                (json.dumps(decision), json.dumps(receipt), trial["trial_id"]))
