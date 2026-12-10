@@ -7,6 +7,7 @@
 | code | HTTP | 场景 |
 | --- | --- | --- |
 | `rerun_limited` | 429 | 当天重跑次数已用完（`retryable: false`） |
+| `imap_disabled` | 401 | 能连上服务器，但邮箱未开启 IMAP 或客户端登录（第三轮 R91）。服务器无法与授权码错误区分时，统一返回 `auth_failed` |
 
 试跑已提交决定后再请求重跑，返回 0.1 的 `decision_conflict`（409）；试跑正在运行时请求重跑，返回 `trial_not_ready`（409）。
 
@@ -72,6 +73,10 @@
 - `reruns_left`：当天还能重跑的次数（0–3）；已提交决定时为 `0`。
 - `run`：这是第几次识别结果，首次为 1，每次重跑加 1。
 - `unextracted[].reason` 中 `category_ignored` 的含义改为“该邮件的全部识别项都属于已关闭的类型”，名称不变。
+
+### 邮件任务的变化（第三轮 R92）
+
+`mailOrigin` 增加 `type`，取值为该识别项的类型 id，例如 `"type": "talk"`。之前入库的任务没有这个字段，前端按缺失处理。
 
 ### 管理员统计的变化
 
