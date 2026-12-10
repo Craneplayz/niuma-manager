@@ -451,13 +451,14 @@ test('history groups mail checks by mailbox, lists public imports and links each
  const mail={accountId:'ma_1',address:'me@qq.com',run:'check'};
  f.batches.A=[
   {importId:'check:1',importKind:'mail',importMail:mail,importedAt:'2026-12-10T02:00:00Z',request:structuredClone(one.request),result:structuredClone(one.result),items:[{...structuredClone(item),id:'c1',state:'applied'}]},
-  {importId:'check:1',importKind:'mail',importMail:mail,importedAt:'2026-12-10T02:00:00Z',request:structuredClone(two.request),result:structuredClone(two.result),items:[{...structuredClone(item),id:'c2',state:'applied'}]},
+  {importId:'check:1',importKind:'mail',importMail:mail,importedAt:'2026-12-10T02:00:00Z',request:structuredClone(two.request),result:{...structuredClone(two.result),status:'failed',tasks:[],errors:[{code:'agent_timeout',message:'agent_timeout',retryable:true}]},items:[]},
  ];
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await new Promise(r=>setImmediate(r));
  ui.focusHistory('mail:ma_1');
  const html=ui.render();
  assert.equal((html.match(/data-import-history-batch-entry=/g)||[]).length,1,'one check is one record');
+ assert.doesNotMatch(html,/data-import-history-retry="check:1"/,'mail failures are retried by the mailbox worker');
  assert.match(html,/data-history-group="mail" open/);assert.match(html,/data-history-group="mail:ma_1" open/);
  assert.match(html,/me@qq\.com/);assert.match(html,/· 定时检查/);
  assert.match(html,/· 讲座<\/p><article class="sync-run"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">加入 1 项活动/);
@@ -468,4 +469,17 @@ test('history groups mail checks by mailbox, lists public imports and links each
   f.host.importSource=view;
   assert.match(ui.render(),new RegExp(`data-nav="history:${view}">查看导入记录`));
  }
+});
+
+test('file imports appear under text and files',async t=>{
+ const one=teachingCase('date-only');
+ const f=fixture({syncCases:[one]});f.host.importSource='history';
+ const request={...structuredClone(one.request),contract_version:'0.3.1',request_id:'material:1'};
+ request.records=request.records.map(record=>({...record,platform:'wechat'}));
+ f.batches.A=[{request,result:structuredClone(one.result),items:[{...structuredClone(item),id:'m1',state:'applied'}]}];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ await new Promise(r=>setImmediate(r));
+ const html=ui.render();
+ assert.match(html,/文本与文件<\/span><span class="history-meta">最近 [^<]+ · 共 1 次/);
+ assert.match(html,/data-import-history-batch-entry="material:1"/);
 });

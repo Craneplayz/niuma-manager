@@ -282,7 +282,8 @@ export function createImportUI(host) {
   function independentHistory() {
     const groups = new Map(), tasks = host.getState().tasks || [];
     for (const batch of batches) {
-      if (syncOwnsBatch(batch) || batch.request.contract_version === "0.3.1") continue;
+      // File imports (0.3.1) belong under 文本与文件 like pasted text.
+      if (syncOwnsBatch(batch)) continue;
       const id = batch.importId || batch.request.request_id;
       if (!groups.has(id)) groups.set(id, { id, batches: [], time: batch.importedAt || batch.request.records?.[0]?.collected_at,
         kind: batchKind(batch), mail: batch.importMail || null });
@@ -347,7 +348,8 @@ export function createImportUI(host) {
     }).join("");
     const problem = category === "error" ? items[historyProblems.get(group.id)] : null;
     const detail = problem ? `<div class="sync-problem" role="region" aria-label="${esc(problem.label)}的处理情况"><strong>${esc(problem.label)}</strong>${errorMarkup(batchErrorReport(problem.batch, problem.input_id), "teaching_sync", JSON.stringify(["recognition",problem.batch.request.request_id,problem.input_id]))}${problem.links ? `<p class="status-note">${problem.links}</p>` : ""}</div>` : "";
-    const retry = group.job ? [] : group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch));
+    // The mailbox worker retries its own failures; the generic retry would be refused (409).
+    const retry = group.job || group.kind === "mail" ? [] : group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch));
     const results = group.added.length || group.review.length || group.updated.length;
     const statusLabel = group.job ? jobLabels[group.job.state] : group.batches.every(batch => batch.result?.status === 'no_tasks') ? '未识别出任务' : null;
     const archive = !group.job || !["queued", "recognizing"].includes(group.job.state)
@@ -556,6 +558,7 @@ export function createImportUI(host) {
       const group = independentHistory().find(item => item.id === (d.importHistoryBatch || d.importHistoryRetry));
       if (!group) return true;
       if (d.importHistoryRetry) {
+        if (group.kind === "mail") return true;
         const stamp = current();
         for (const batch of group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch))) {
           if (!valid(stamp)) break;
