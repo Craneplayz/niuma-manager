@@ -523,6 +523,8 @@ class MailProcessingTests(MailCase):
     def test_R12_R13_R14_first_scheduled_tick_and_hourly_checks_with_simulated_clock(self):
         aid, other = self.bind(), self.bind("b")
         with app.connection() as db:
+            db.execute("UPDATE mail_trials SET state='ready'")
+            self.launch.reset_mock()
             first = mail_store.account(db, "a", aid)["next_check"]
             db.execute("UPDATE mail_accounts SET state='paused_auth' WHERE account_id=?", (other,))
         self.box.put(100, first - 3599, "第一次检查")

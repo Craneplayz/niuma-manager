@@ -1,0 +1,295 @@
+"""One read-only trial per owner/address, followed by one atomic selection."""
+import json
+import threading
+import time
+from datetime import datetime
+
+import mail_store as store
+import mail_sync as sync
+import recognition
+import source_sync
+from contracts import mail_import as spec
+from mail_filters import header_filter, headers, model_text, sensitive_body
+from mail_imap import MessageVanished
+from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, match, request_for, thread_keys
+from source_jobs import connection
+
+
+def rows(db, tid):
+    return db.execute("SELECT * FROM mail_trial_messages WHERE trial_id=? ORDER BY uid DESC", (tid,)).fetchall()
+
+
+def origin(row):
+    header = json.loads(row["header"])
+    return dict(mail_id=row["mail_id"], subject=header["subject"], sender_name=header["sender_name"],
+                sender_address=header["sender_address"], received_at=store.timestamp(row["received"]))
+
+
+def view(db, acc):
+    if not db.in_transaction:
+        db.execute("BEGIN")
+    trial = store.trial(db, acc)
+    messages = rows(db, trial["trial_id"])
+    total = trial["total"] or 0
+    sensitive = total - len(messages)
+    items, unextracted = [], []
+    for row in messages:
+        if row["reason"] in (None, "failed"):
+            continue
+        mail = origin(row)
+        for item in json.loads(row["items"]):
+            del item["storage_id"]
+            items.append(dict(item, mail=mail))
+        if row["reason"] != "has_items":
+            unextracted.append(dict(mail, reason=row["reason"]))
+    items.sort(key=lambda i: (i["expired"], i["due"] is None, due_at(i["due"]) or 0))
+    return dict(contract_version=spec.VERSION, account_id=acc["account_id"], state=trial["state"],
+                progress=dict(total=total, done=sensitive + sum(r["reason"] is not None for r in messages)),
+                summary=dict(scanned=sensitive + sum(r["header"] is not None for r in messages),
+                             filtered=sum(bool(r["reason"]) and not r["model"] for r in messages),
+                             sensitive=sensitive, recognized=sum(r["model"] for r in messages),
+                             items=len(items), expired_items=sum(i["expired"] for i in items)),
+                items=items, unextracted=unextracted,
+                decision=json.loads(trial["decision"]) if trial["decision"] else None)
+
+
+def request(row, missed=False):
+    mail = json.loads(row["header"])
+    text, quality = model_text(row["body"])
+    req = request_for(row["mail_id"], mail, text, quality, row["received"])
+    if missed:
+        req["request_id"] += ":missed"
+    return req
+
+
+def preview_items(db, acc, row, req, result, now):
+    mail = json.loads(row["header"])
+    extra, thread = [], set()
+    for other in db.execute("SELECT header,items FROM mail_trial_messages WHERE trial_id=? AND items!='[]'",
+                            (row["trial_id"],)):
+        for item in json.loads(other["items"]):
+            extra.append(dict(item, id=item["item_id"]))
+            if thread_keys(mail) & thread_keys(json.loads(other["header"])):
+                thread.add(item["item_id"])
+    stored = {json.loads(r[1])["candidate_id"]: r[0] for r in db.execute(
+        "SELECT id,candidate FROM recognition_candidates WHERE user_id=? AND request_id=?",
+        (acc["user_id"], req["request_id"]))}
+    items = []
+    for candidate in result["tasks"]:
+        draft, _ = recognition.candidate_draft(candidate, req["records"][0], "邮箱")
+        change = candidate["notice_type"] in CHANGES
+        draft["content_type"] = "notice" if change else candidate["content_type"]
+        if not change and match(db, acc["user_id"], draft, mail, extra=extra, thread=thread):
+            continue
+        stamp = due_at(draft["due"])
+        item = dict(draft, item_id=store.new_id("ti"), storage_id=stored[candidate["candidate_id"]],
+                    expired=stamp is not None and stamp < now - 86400,
+                    needs_review=bool(change or candidate["needs_review"] or candidate["review_reasons"]),
+                    evidence=list(dict.fromkeys(e["quote"] for e in candidate["evidence"])))
+        items.append(item)
+        extra.append(dict(item, id=item["item_id"]))
+    return items
+
+
+def add_counts(db, row, acc, plan):
+    db.execute("""UPDATE mail_trial_messages SET added_account=?,tasks=tasks+?,notices=notices+?,
+        duplicates=duplicates+? WHERE mail_id=?""",
+        (acc["account_id"], plan.tasks, plan.notices, plan.duplicates, row["mail_id"]))
+
+
+def recognize(path, acc, row, ApiError, missed=False, previous=None):
+    with connection(path) as db:
+        mid, user, aid = row["mail_id"], acc["user_id"], acc["account_id"]
+        req = request(row, missed)
+        def admitted():
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                sync.guard(db, acc)
+                day = datetime.now(BEIJING).date().isoformat()
+                db.execute("""INSERT INTO mail_admissions VALUES(?,?,?,?,0,1)
+                    ON CONFLICT(mail_id,day) DO UPDATE SET calls=calls+1""", (user, aid, mid, day))
+        def fail():
+            sync.guard(db, acc)
+            if missed:
+                db.execute("""UPDATE mail_trial_messages SET missed=CASE WHEN missed_attempts>=3 THEN 'failed'
+                    ELSE 'pending' END,retry_at=? WHERE mail_id=?""", (time.time()+3600, mid))
+            else:
+                db.execute("UPDATE mail_trial_messages SET reason='failed' WHERE mail_id=?", (mid,))
+        def publish(db, request_data, result):
+            if result["status"] == "failed":
+                fail()
+                return
+            category = spec.category(result["record_results"][0].get("mail_category"))
+            if missed:
+                plan = PublishPlan(db, acc, json.loads(row["header"]), mid, row["received"], time.time(), decision="missed")
+                recognition.publish_results(db, user, request_data, ApiError, source="邮箱", mail_plan=plan)
+                add_counts(db, row, acc, plan)
+                db.execute("UPDATE mail_trial_messages SET missed='done' WHERE mail_id=?", (mid,))
+                return
+            ignored = json.loads(acc["categories"]).get(category) == "ignore"
+            items = [] if ignored else preview_items(db, acc, row, req, result, time.time())
+            reason = ("category_ignored" if ignored else "no_items" if not result["tasks"] else
+                      "expired" if items and all(i["expired"] for i in items) else "has_items")
+            db.execute("UPDATE mail_trial_messages SET items=?,category=?,reason=? WHERE mail_id=?",
+                       (json.dumps(items), category, reason, mid))
+            db.execute("""UPDATE recognition_candidates SET state='ignored',version=version+1
+                WHERE user_id=? AND request_id=? AND state='pending'""", (user, req["request_id"]))
+        try:
+            recognition.process_batch(db, user, req, ApiError, retry=missed, before_save=lambda conn: sync.guard(conn, acc),
+                                      on_admitted=admitted, mail_publish=publish, mail_original=row["body"],
+                                      mail_wait=previous.join if previous else None)
+            db.commit()
+        except sync.Detached:
+            db.rollback()
+        except Exception:
+            db.rollback()
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                try:
+                    fail()
+                except sync.Detached:
+                    pass
+        finally:
+            if previous:
+                previous.join()
+
+
+def read_mail(db, acc, trial, inbox):
+    tid = trial["trial_id"]
+    if inbox.watermark()[0] != acc["bound_validity"]:
+        raise store.MailError("imap_unreachable")
+    if trial["total"] is None:
+        uids = sorted(inbox.uids(last=acc["bound_uid"]-1), reverse=True)[:30]
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            sync.guard(db, acc)
+            db.executemany("INSERT INTO mail_trial_messages(mail_id,user_id,trial_id,uid) VALUES(?,?,?,?)",
+                           ((store.new_id("m"), acc["user_id"], tid, n) for n in uids))
+            db.execute("UPDATE mail_trials SET total=? WHERE trial_id=?", (len(uids), tid))
+    ignored = {r[0] for r in db.execute("SELECT sender_address FROM mail_ignored WHERE account_id=?", (acc["account_id"],))}
+    for row in rows(db, tid):
+        sync.guard(db, acc)
+        if row["header"] is None:
+            try:
+                received, raw = inbox.header(row["uid"])
+                mail = headers(raw)
+                reason, category = header_filter(mail, json.loads(acc["categories"]), ignored)
+                body = None
+                if reason != "sensitive":
+                    sync.guard(db, acc)
+                    body, _ = inbox.text(row["uid"])
+                    if sensitive_body(body):
+                        reason = "sensitive"
+            except MessageVanished:
+                reason = "vanished"
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                sync.guard(db, acc)
+                if reason in ("sensitive", "vanished"):
+                    db.execute("DELETE FROM mail_trial_messages WHERE mail_id=?", (row["mail_id"],))
+                    if reason == "vanished":
+                        db.execute("UPDATE mail_trials SET total=total-1 WHERE trial_id=?", (tid,))
+                    continue
+                db.execute("""UPDATE mail_trial_messages SET header=?,body=?,received=?,reason=?,category=?,model=?
+                    WHERE mail_id=?""", (json.dumps(mail), body, received, reason, category, int(not reason), row["mail_id"]))
+                row = db.execute("SELECT * FROM mail_trial_messages WHERE mail_id=?", (row["mail_id"],)).fetchone()
+        if row["reason"] is None:
+            yield row
+
+
+def run(path, aid, ApiError):
+    with connection(path) as db:
+        acc = db.execute("SELECT * FROM mail_accounts WHERE account_id=?", (aid,)).fetchone()
+        if not acc:
+            return
+        trial = store.trial(db, acc)
+        if trial["state"] != "running":
+            return
+        password = source_sync.cipher(path.parent / "credential.key", ApiError).decrypt(acc["secret"]).decode()
+        jobs, state = [], "ready"
+        try:
+            with sync.session(acc["address"], password, wait=True, check_binding=lambda: sync.guard(db, acc)) as inbox:
+                for row in read_mail(db, acc, trial, inbox):
+                    worker = threading.Thread(target=recognize, daemon=True,
+                                args=(path, acc, row, ApiError, False, jobs[-1] if jobs else None))
+                    worker.start()
+                    jobs.append(worker)
+        except sync.Detached:
+            return
+        except Exception as error:
+            state = "failed"
+            if isinstance(error, store.MailError) and error.payload["code"] == "auth_failed":
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    sync.guard(db, acc)
+                    db.execute("UPDATE mail_accounts SET state='paused_auth' WHERE account_id=?", (aid,))
+        finally:
+            for worker in jobs:
+                worker.join()
+        db.execute("BEGIN IMMEDIATE")
+        sync.guard(db, acc)
+        if any(r["reason"] in (None, "failed") for r in rows(db, trial["trial_id"])):
+            state = "failed"
+        db.execute("UPDATE mail_trials SET state=? WHERE trial_id=?", (state, trial["trial_id"]))
+
+
+def decide(db, acc, body, path, ApiError):
+    db.execute("BEGIN IMMEDIATE")
+    acc = store.account(db, acc["user_id"], acc["account_id"])
+    trial = store.trial(db, acc)
+    if trial["state"] != "ready":
+        raise store.MailError("trial_not_ready")
+    if set(body) != {"add_item_ids", "missed_mail_ids"} or any(
+            not isinstance(ids, list) or not all(isinstance(i, str) for i in ids) for ids in body.values()):
+        raise store.MailError("invalid_request")
+    added, missed = (set(body[k]) for k in ("add_item_ids", "missed_mail_ids"))
+    if trial["decision"]:
+        old = json.loads(trial["decision"])
+        if added != set(old["added_item_ids"]) or missed != set(old["missed_mail_ids"]):
+            raise store.MailError("decision_conflict")
+        return json.loads(trial["receipt"])
+    result = view(db, acc)
+    if added - {i["item_id"] for i in result["items"]} or missed - {m["mail_id"] for m in result["unextracted"]}:
+        raise store.MailError("invalid_request")
+    now, saved = time.time(), []
+    for row in rows(db, trial["trial_id"]):
+        items = [i for i in json.loads(row["items"]) if i["item_id"] in added]
+        if items:
+            plan = PublishPlan(db, acc, json.loads(row["header"]), row["mail_id"], row["received"], now, decision="confirmed")
+            for item in items:
+                db.execute("UPDATE recognition_candidates SET state='pending' WHERE id=? AND user_id=?",
+                           (item["storage_id"], acc["user_id"]))
+                recognition.publish_results(db, acc["user_id"], request(row), ApiError, source="邮箱",
+                                            candidate_id=item["storage_id"], mail_plan=plan)
+            saved.extend(plan.added_ids)
+            add_counts(db, row, acc, plan)
+        if row["mail_id"] in missed:
+            db.execute("UPDATE mail_trial_messages SET missed='pending',retry_at=? WHERE mail_id=?", (now, row["mail_id"]))
+    version = db.execute("SELECT version FROM workspace WHERE user_id=? AND name='tasks'", (acc["user_id"],)).fetchone()
+    decision = dict(added_item_ids=sorted(added), missed_mail_ids=sorted(missed), decided_at=store.timestamp(now))
+    receipt = dict(decision=decision, added_task_ids=saved, tasks_version=version[0] if version else 0)
+    db.execute("UPDATE mail_trials SET decision=?,receipt=? WHERE trial_id=?",
+               (json.dumps(decision), json.dumps(receipt), trial["trial_id"]))
+    db.commit()
+    if missed:
+        sync.launch(path, acc["account_id"], ApiError, force_missed)
+    return receipt
+
+
+def force_missed(path, aid, ApiError):
+    with connection(path) as db:
+        acc = db.execute("SELECT * FROM mail_accounts WHERE account_id=?", (aid,)).fetchone()
+        if not acc:
+            return
+        for row in rows(db, store.trial(db, acc)["trial_id"]):
+            if row["missed"] != "pending" or row["retry_at"] > time.time():
+                continue
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                sync.guard(db, acc)
+                reason, _ = header_filter(json.loads(row["header"]), {}, set())
+                if reason == "sensitive" or sensitive_body(row["body"]) or row["missed_attempts"] >= 3:
+                    db.execute("UPDATE mail_trial_messages SET missed='failed' WHERE mail_id=?", (row["mail_id"],))
+                    continue
+                db.execute("UPDATE mail_trial_messages SET missed_attempts=missed_attempts+1 WHERE mail_id=?", (row["mail_id"],))
+            recognize(path, acc, row, ApiError, missed=True)

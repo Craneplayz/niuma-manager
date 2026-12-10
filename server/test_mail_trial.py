@@ -1,0 +1,193 @@
+import json
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+
+import app
+import mail_store
+import mail_sync
+import mail_tasks
+import mail_trial
+from test_mail_import import MailCase, model_result
+
+
+REAL_LAUNCH = mail_sync.launch
+
+
+class TrialTests(MailCase):
+    def run_trial(self, aid):
+        mail_trial.run(self.path, aid, app.ApiError)
+        code, result = self.api(f"/mail/accounts/{aid}/trial")
+        self.assertEqual((code, result["state"]), (200, "ready"), result)
+        return result
+
+    def test_R32_R34_R35_R37_latest_thirty_partial_fields_originals_and_sensitive_counts(self):
+        now = time.time()
+        for n in range(60, 102):
+            self.box.put(n, now, f"原文{n}", subject="自动回复")
+        self.box.put(99, now, "敏感主题的正文不应读取", subject="Verification code")
+        self.box.put(98, now, "验证码：A5BF29", subject="保密的主题", sender="private@github.com")
+        self.box.put(97, now, "不可显示的code为123456", sender="hidden@example.test")
+        self.box.put(96, now, "未入选的原文与签名\n-- \n落款", sender="noreply@github.com")
+        self.box.put(95, now, "提交作业核对")
+        self.box.put(94, now, "过期事项")
+        self.box.put(93, now, "无事项")
+        self.box.put(92, now, "推广活动")
+        self.box.put(91, now, "广播通知")
+        self.box.put(90, now, "同一事项的另一封信", **{"References":"<m95@example.test>"})
+        aid = self.bind()
+        with app.connection() as db:
+            db.execute("INSERT INTO mail_ignored VALUES(?,?,?,?,?)", ("a", aid, "hidden@example.test", "manual", now))
+            today = mail_tasks.datetime.fromtimestamp(now, mail_tasks.BEIJING).date().isoformat()
+            db.executemany("INSERT INTO mail_admissions VALUES('a',?,?,?,1,1)", ((aid, str(i), today) for i in range(100)))
+        def dated(request, error, **options):
+            result = model_result(request, error, **options)
+            card = next(iter(result["tasks"]), None)
+            if card and card["title"] == "广播通知":
+                card["deadline"].update(value="2039-04-16", precision="date", status="explicit", kind="deadline", raw="广播通知")
+                card["evidence"][0]["supports"].append("deadline")
+            return result
+        self.model.side_effect = dated
+        trial = self.run_trial(aid)
+        self.assertEqual(set(trial), {"contract_version","account_id","state","progress","summary","items","unextracted","decision"})
+        self.assertEqual(trial["contract_version"], "mail-import/0.1")
+        self.assertEqual(trial["progress"], {"total":30, "done":30})
+        self.assertEqual(trial["summary"], dict(scanned=30, filtered=21, sensitive=3, recognized=6, items=3, expired_items=1))
+        self.assertEqual(self.box.body_reads, list(range(98, 69, -1)))
+        self.assertEqual([i["title"] for i in trial["items"]], ["广播通知", "提交作业核对", "过期事项"])
+        for item in trial["items"]:
+            self.assertEqual(set(item), {"item_id","content_type","title","description","due","course","expired",
+                                         "needs_review","evidence","mail"})
+            self.assertTrue(item["item_id"].startswith("ti_"))
+            self.assertTrue(all(isinstance(q, str) for q in item["evidence"]))
+            self.assertEqual(set(item["mail"]), {"mail_id","subject","sender_name","sender_address","received_at"})
+        self.assertEqual({m["reason"] for m in trial["unextracted"]}, {"auto_reply","category_ignored","expired","no_items"})
+        self.assertTrue(all(set(m) == {"mail_id","subject","sender_name","sender_address","received_at","reason"}
+                            for m in trial["unextracted"]))
+        self.assertFalse(self.tasks())
+        self.assertIsNone(trial["decision"])
+        self.assertEqual(self.api("/mail/accounts")[1]["accounts"][0]["counts"]["recognized"], 0)
+        self.assertEqual(self.api("/mail/accounts")[1]["accounts"][0]["state"], "active")
+        with app.connection() as db:
+            retained = json.dumps([tuple(r) for r in db.execute("SELECT * FROM mail_trial_messages")], ensure_ascii=False)
+            for secret in ("保密的主题", "A5BF29", "123456", "hidden@example.test", "敏感主题的正文"):
+                self.assertNotIn(secret, retained)
+            self.assertIn("未入选的原文与签名", retained)
+            self.assertEqual(db.execute("SELECT count(*) FROM recognition_batches").fetchone()[0], 6)
+        self.assertEqual(self.model.call_count, 6)
+        self.assertEqual(self.run_trial(aid), trial)
+        self.assertEqual(self.model.call_count, 6)
+
+    def test_R33_R36_once_per_owner_address_and_idempotent_selected_and_missed_decisions(self):
+        now = time.time()
+        self.box.put(98, now, "选中的核对项")
+        self.box.put(97, now, "过期事项")
+        self.box.put(96, now, "应当调课", subject="调课", sender="bot@github.com")
+        self.box.put(95, now, "无事项", subject="无事", sender="bot@github.com")
+        a = self.bind()
+        path = f"/mail/accounts/{a}/trial"
+        self.assertEqual(self.api(path+"/decision", dict(add_item_ids=[], missed_mail_ids=[]))[1]["error"]["code"], "trial_not_ready")
+        result = self.run_trial(a)
+        for method, body in (("GET", None), ("POST", {"add_item_ids":[], "missed_mail_ids":[]})):
+            suffix = "/decision" if body is not None else ""
+            self.assertEqual(self.api(path+suffix, body, method, "b")[1]["error"]["code"], "not_found")
+        ids = [i["item_id"] for i in result["items"]]
+        mids = [m["mail_id"] for m in result["unextracted"] if m["reason"] == "category_ignored"]
+        for bad in ({}, {"add_item_ids": ["foreign"], "missed_mail_ids": []},
+                    {"add_item_ids": [], "missed_mail_ids": ids}, {"add_item_ids": "string", "missed_mail_ids": []}):
+            self.assertEqual(self.api(path+"/decision", bad)[1]["error"]["code"], "invalid_request")
+        body = dict(add_item_ids=ids, missed_mail_ids=mids)
+        before = self.model.call_count
+        code, receipt = self.api(path+"/decision", body)
+        self.assertEqual(code, 200, receipt)
+        self.assertEqual(set(receipt), {"decision","added_task_ids","tasks_version"})
+        self.assertEqual(set(receipt["decision"]), {"added_item_ids","missed_mail_ids","decided_at"})
+        self.assertEqual(set(receipt["added_task_ids"]), {t["id"] for t in self.tasks()})
+        self.assertEqual(len(self.tasks()), 2)
+        self.assertEqual(self.model.call_count, before)
+        self.assertFalse(any("reviewPending" in t for t in self.tasks()))
+        self.assertEqual(self.api(path+"/decision", dict(add_item_ids=ids[::-1], missed_mail_ids=mids[::-1])), (200,receipt))
+        self.assertEqual(self.api(path+"/decision", dict(add_item_ids=[], missed_mail_ids=[]))[1]["error"]["code"], "decision_conflict")
+        mail_trial.force_missed(self.path, a, app.ApiError)
+        mail_trial.force_missed(self.path, a, app.ApiError)
+        self.assertEqual(self.model.call_count, before+2)
+        self.assertEqual([t["title"] for t in self.tasks() if t.get("reviewPending")], ["应当调课"])
+        self.assertEqual(self.api("/mail/accounts")[1]["accounts"][0]["counts"]["added_tasks"], 3)
+        self.assertEqual(self.api(path)[1]["decision"], receipt["decision"])
+        self.assertEqual(self.api(f"/mail/accounts/{a}/remove", {})[0], 200)
+        self.verify.return_value = (15, 888)
+        new = self.bind(address="Student@pku.edu.cn")
+        rebound = self.api(f"/mail/accounts/{new}/trial")[1]
+        self.assertEqual(rebound, result | {"account_id":new, "decision":receipt["decision"]})
+        self.assertEqual(self.api(path)[0], 404)
+        other = self.bind(user="b")
+        self.assertEqual(self.api(f"/mail/accounts/{other}/trial", user="b")[1]["state"], "running")
+        with app.connection() as db:
+            self.assertEqual(mail_store.account(db,"a",new)["bound_uid"], 888)
+            self.assertEqual(db.execute("SELECT count(*) FROM mail_trials").fetchone()[0], 2)
+
+    def test_R34_R35_binding_returns_while_model_runs_and_poll_shows_completed_part(self):
+        waiting, release = threading.Event(), threading.Event()
+        self.box.put(99, time.time(), "自动应答", subject="自动回复")
+        self.box.put(98, time.time(), "等待模型")
+        def blocked(req, error, **kwargs):
+            waiting.set()
+            release.wait(5)
+            return model_result(req, error, **kwargs)
+        self.model.side_effect = blocked
+        self.launch.side_effect = REAL_LAUNCH
+        start = time.monotonic()
+        try:
+            aid = self.bind()
+            self.assertLess(time.monotonic()-start, 2)
+            self.assertTrue(waiting.wait(3))
+            current = self.api(f"/mail/accounts/{aid}/trial")[1]
+            self.assertEqual((current["state"], current["progress"]), ("running", {"done":1, "total":2}))
+            self.assertEqual(current["unextracted"][0]["reason"], "auto_reply")
+            self.assertFalse(self.tasks())
+        finally:
+            release.set()
+        while time.monotonic()-start < 5:
+            current = self.api(f"/mail/accounts/{aid}/trial")[1]
+            if current["state"] == "ready":
+                break
+            time.sleep(.02)
+        self.assertEqual((current["state"], current["progress"]["done"]), ("ready", 2))
+
+    def test_R36_R37_concurrent_decisions_share_one_receipt_and_rollback_is_complete(self):
+        self.box.put(99, time.time(), "选中的任务")
+        aid = self.bind()
+        result = self.run_trial(aid)
+        path = f"/mail/accounts/{aid}/trial/decision"
+        body = {"add_item_ids":[result["items"][0]["item_id"]], "missed_mail_ids":[]}
+        with patch.object(mail_tasks.PublishPlan, "link", side_effect=RuntimeError("synthetic rollback")):
+            self.assertGreaterEqual(self.api(path, body)[0], 400)
+        self.assertFalse(self.tasks())
+        self.assertIsNone(self.api(f"/mail/accounts/{aid}/trial")[1]["decision"])
+        with ThreadPoolExecutor(2) as callers:
+            receipts = list(callers.map(lambda _: self.api(path, body), range(2)))
+        self.assertEqual(receipts[0], receipts[1])
+        self.assertEqual(receipts[0][0], 200)
+        self.assertEqual(len(self.tasks()), 1)
+        second = self.bind(address="empty@pku.edu.cn")
+        self.run_trial(second)
+        self.assertEqual(self.api(f"/mail/accounts/{second}/trial/decision",
+                                 {"add_item_ids":[], "missed_mail_ids":[]})[1]["added_task_ids"], [])
+
+    def test_R33_R34_R37_R43_interrupted_trial_keeps_completed_results_and_reset_erases_originals(self):
+        self.box.put(99, time.time(), "已完成的试跑")
+        self.box.put(98, time.time(), "仍待处理的信")
+        aid = self.bind()
+        # Simulate a process exit after one completed result and one local read.
+        with app.connection() as db:
+            acc = mail_store.account(db, "a", aid)
+            rows = list(mail_trial.read_mail(db, acc, mail_store.trial(db, acc), self.box))
+        mail_trial.recognize(self.path, acc, rows[0], app.ApiError)
+        result = self.run_trial(aid)
+        self.assertEqual((result["progress"]["done"], self.model.call_count), (2, 2))
+        self.assertEqual(self.box.body_reads, [99,98])
+        with app.connection() as db:
+            app.environment_tools().reset(db, "a", self.path, app.ApiError)
+            for table in ("mail_trials","mail_trial_messages","recognition_batches","recognition_candidates"):
+                self.assertIsNone(db.execute(f"SELECT 1 FROM {table} WHERE user_id='a'").fetchone())

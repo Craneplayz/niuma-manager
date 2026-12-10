@@ -256,8 +256,14 @@ def launch(path, aid, ApiError, run=check):
 
 
 def tick(path, ApiError):
+    import mail_trial
     with connection(path) as db:
         accounts = db.execute("SELECT account_id FROM mail_accounts WHERE state='active' AND next_check<=?",
                               (time.time(),)).fetchall()
+        trials = db.execute("""SELECT a.account_id,t.state,t.trial_id FROM mail_accounts a JOIN mail_trials t
+            USING(user_id,address) WHERE t.state='running' OR EXISTS(SELECT 1 FROM mail_trial_messages m
+            WHERE m.trial_id=t.trial_id AND missed='pending' AND retry_at<=?)""", (time.time(),)).fetchall()
     for row in accounts:
         launch(path, row["account_id"], ApiError)
+    for row in trials:
+        launch(path, row["account_id"], ApiError, mail_trial.run if row["state"] == "running" else mail_trial.force_missed)

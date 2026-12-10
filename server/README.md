@@ -41,6 +41,8 @@ server/
 ├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
 ├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
 ├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
+├── mail_trial.py             首次试跑、标注、确认入库和后台补识别。
+├── test_mail_trial.py        试跑边界、敏感数据清除和决定幂等回归。
 ├── test_mail_import.py       邮箱契约、隔离、增量检查、识别与事务入库测试。
 ├── mail_probe.py             在测试服务器终端验证真实邮箱的 IMAP 连通性。
 ├── test_mail_probe.py        服务商、只读协议、探针脱敏及禁止命令扫描测试。

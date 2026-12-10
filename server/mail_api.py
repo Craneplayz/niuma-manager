@@ -9,6 +9,7 @@ from contracts import mail_import as spec
 import mail_connection
 import mail_store as store
 import mail_sync
+import mail_trial
 from mail_tasks import BEIJING
 from mail_providers import PROVIDERS, resolve_address
 import source_sync
@@ -54,6 +55,8 @@ def bind(db, uid, body, path, ApiError):
     db.execute("INSERT OR IGNORE INTO mail_trials(user_id,address,trial_id) VALUES(?,?,?)", (uid, address, store.new_id("mt")))
     result = store.view(db, store.account(db, uid, aid))
     db.commit()
+    if result["trial"]["state"] == "running":
+        mail_sync.launch(path, aid, ApiError, mail_trial.run)
     return result
 
 
@@ -91,6 +94,8 @@ def update(db, uid, aid, action, body, path, ApiError):
             db.execute("UPDATE mail_messages SET release_day=?,state='pending' WHERE account_id=? AND state='held'", (day, aid))
             db.execute("UPDATE mail_accounts SET state='active',next_check=? WHERE account_id=?", (time.time(), aid))
         elif action == "remove":
+            db.execute("UPDATE mail_trials SET state='failed' WHERE user_id=? AND address=? AND state='running'",
+                       (uid, acc["address"]))
             db.execute("DELETE FROM mail_ignored WHERE account_id=?", (aid,))
             db.execute("DELETE FROM mail_accounts WHERE account_id=?", (aid,))
             return {"removed": True}
@@ -120,6 +125,14 @@ def route(handler, db, uid, path, body, ApiError, database):
             result = dict(contract_version=spec.VERSION, accounts=[store.view(db, r) for r in rows], limit=5)
         elif path == "/api/mail/accounts" and method == "POST":
             result, status = bind(db, uid, body, database, ApiError), 201
+        elif (match := re.fullmatch(r"/api/mail/accounts/([^/]+)/trial(/decision)?", path)):
+            acc = store.account(db, uid, match[1])
+            if method == "GET" and not match[2]:
+                result = mail_trial.view(db, acc)
+            elif method == "POST" and match[2]:
+                result = mail_trial.decide(db, acc, body, database, ApiError)
+            else:
+                raise store.MailError("not_found")
         else:
             match = re.fullmatch(r"/api/mail/accounts/([^/]+)/(credentials|categories|resume|remove)", path)
             if not match or method != ("PUT" if match[2] == "categories" else "POST"):

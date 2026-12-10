@@ -34,22 +34,34 @@ def title_score(left, right):
     return 2 * sum((x & y).values()) / max(1, sum(x.values()) + sum(y.values()))
 
 
-def match(db, user, draft, mail, change=False):
-    hashes = [digest(ref) for ref in mail["references"]]
-    thread = set()
+def thread_keys(mail):
+    return {ref for ref in [mail["message_id"], *mail["references"]] if ref}
+
+
+def same_date(left, right):
+    return (left.get("due") or {}).get("date") == (right.get("due") or {}).get("date")
+
+
+def threshold():
+    return float(os.environ.get("NIUMA_MAIL_DICE_THRESHOLD", "0.6"))
+
+
+def match(db, user, draft, mail, change=False, extra=(), thread=()):
+    hashes = [digest(ref) for ref in thread_keys(mail)]
+    thread = set(thread)
     for key in hashes:
         thread.update(r[0] for r in db.execute("SELECT task_id FROM mail_threads WHERE user_id=? AND message_hash=?", (user, key)))
     row = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (user,)).fetchone()
-    threshold = float(os.environ.get("NIUMA_MAIL_DICE_THRESHOLD", "0.6"))
+    minimum = threshold()
     candidates = []
-    for task in json.loads(row[0]) if row else []:
+    for task in [*(json.loads(row[0]) if row else []), *extra]:
         if task.get("recycleBin") or task.get("status") == "cancelled":
             continue
-        if not change and (task.get("due") or {}).get("date") != (draft["due"] or {}).get("date"):
+        if not change and not same_date(task, draft):
             continue
         same_thread = task["id"] in thread
         score = title_score(draft["title"], task.get("title", ""))
-        if same_thread or score >= threshold:
+        if same_thread or score >= minimum:
             candidates.append((same_thread, score, task["id"]))
     return max(candidates)[2] if candidates else None
 
@@ -68,7 +80,8 @@ def request_for(mail_id, mail, body, quality, received):
 
 
 class PublishPlan:
-    def __init__(self, db, acc, mail, mail_id, received, now):
+    def __init__(self, db, acc, mail, mail_id, received, now, *, decision=None):
+        self.decision = decision
         self.db, self.user, self.mail, self.now = db, acc["user_id"], mail, now
         self.origin = dict(accountId=acc["account_id"], mailId=mail_id, address=acc["address"],
                            senderName=mail["sender_name"], senderAddress=mail["sender_address"],
@@ -78,7 +91,7 @@ class PublishPlan:
 
     def __call__(self, row, candidate, draft):
         deadline = due_at(draft["due"])
-        if deadline is not None and deadline < self.now - 86400:
+        if self.decision is None and deadline is not None and deadline < self.now - 86400:
             self.expired += 1
             return None
         change = candidate["notice_type"] in CHANGES
@@ -87,14 +100,13 @@ class PublishPlan:
         draft["content_type"] = "notice" if change else candidate["content_type"]
         if change and target:
             fields["relatedTaskId"] = target
-        if change or candidate["needs_review"] or candidate["review_reasons"]:
+        if self.decision == "missed" or self.decision is None and (change or candidate["needs_review"] or candidate["review_reasons"]):
             fields["reviewPending"] = True
         return fields, None if change else target
 
     def link(self, task_id, merge_id, draft):
-        key = digest(self.mail["message_id"])
-        if key:
-            self.db.execute("INSERT OR IGNORE INTO mail_threads VALUES(?,?,?)", (self.user, key, task_id))
+        for ref in thread_keys(self.mail):
+            self.db.execute("INSERT OR IGNORE INTO mail_threads VALUES(?,?,?)", (self.user, digest(ref), task_id))
         if merge_id:
             self.duplicates += 1
             return

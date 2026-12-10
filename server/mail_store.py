@@ -50,6 +50,12 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS mail_trials(user_id TEXT NOT NULL,address TEXT NOT NULL,trial_id TEXT NOT NULL UNIQUE,
         state TEXT NOT NULL DEFAULT 'running',total INTEGER,decision TEXT,receipt TEXT,
         PRIMARY KEY(user_id,address));
+    CREATE TABLE IF NOT EXISTS mail_trial_messages(
+        mail_id TEXT PRIMARY KEY,user_id TEXT NOT NULL,trial_id TEXT NOT NULL,uid INTEGER NOT NULL,
+        received REAL,header TEXT,body TEXT,model INTEGER NOT NULL DEFAULT 0,category TEXT,reason TEXT,
+        items TEXT NOT NULL DEFAULT '[]',missed TEXT,missed_attempts INTEGER NOT NULL DEFAULT 0,retry_at REAL,
+        added_account TEXT,tasks INTEGER NOT NULL DEFAULT 0,notices INTEGER NOT NULL DEFAULT 0,
+        duplicates INTEGER NOT NULL DEFAULT 0,UNIQUE(trial_id,uid));
     """)
 
 
@@ -90,6 +96,11 @@ def view(db, acc):
         coalesce(sum(tasks),0) added_tasks,coalesce(sum(notices),0) added_notices,
         count(CASE WHEN state='failed' THEN 1 END) failed,count(CASE WHEN state='held' THEN 1 END) held
         FROM mail_messages WHERE account_id=? AND user_id=?""", (acc["account_id"], acc["user_id"])).fetchone()
+    counts = dict(counts)
+    added = db.execute("SELECT sum(tasks),sum(notices) FROM mail_trial_messages WHERE added_account=?",
+                       (acc["account_id"],)).fetchone()
+    counts["added_tasks"] += added[0] or 0
+    counts["added_notices"] += added[1] or 0
     t = trial(db, acc)
     return dict(account_id=acc["account_id"], address=acc["address"], provider=resolve_address(acc["address"])[1].id,
                 state=acc["state"], bound_at=timestamp(acc["bound_at"]), last_checked_at=timestamp(acc["last_check"]),
