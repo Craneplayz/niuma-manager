@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 globalThis.window = new EventTarget();
 globalThis.sessionStorage = { getItem: () => null };
 const { session } = await import("../src/team-store.js");
-const { createMailUI, mailGuideDone, defaultSelection, decisionBody, mailAdditions, dueLabel, profileBody } = await import("../src/mail-ui.js");
+const { createMailUI, mailGuideDone, defaultSelection, decisionBody, mailAdditions, dueLabel, profileBody, mailPauseAlert } = await import("../src/mail-ui.js");
 const { renderTaskRow } = await import("../src/task-views.js");
 const { renderTaskDrawer } = await import("../src/task-drawer.js");
 
@@ -282,5 +282,63 @@ test("the preference dialog shows saved values and asks for the new consent only
     assert.doesNotMatch(dialog, /type:blocked|type:other/);
     assert.match(dialog, />实验室<\/textarea>/);
     assert.equal(/name="consent"/.test(dialog), asked);
+  }
+});
+
+test("paused mailboxes become one task-page alert until each pause is dismissed", () => {
+  const a = { account_id: "a1", address: "a@qq.com", state: "paused_auth" };
+  const b = { account_id: "a2", address: "b@163.com", state: "paused_volume" };
+  assert.equal(mailPauseAlert([{ ...a, state: "active" }]), null);
+  assert.match(mailPauseAlert([a]).message, /a@qq\.com 的授权码已失效/);
+  assert.match(mailPauseAlert([b]).message, /b@163\.com 短时间内新邮件太多/);
+  const both = mailPauseAlert([a, b]);
+  assert.match(both.message, /a@qq\.com、b@163\.com 已暂停检查新邮件/);
+  assert.deepEqual(both.keys, ["a1:paused_auth", "a2:paused_volume"]);
+  assert.equal(mailPauseAlert([a], new Set(["a1:paused_auth"])), null);
+  assert.ok(mailPauseAlert([a], new Set(["a1:paused_volume"])), "a new kind of pause alerts again");
+});
+
+test("the page-level alert waits for the account list", async t => {
+  const f = fixture(t, { "/api/mail/accounts": { accounts: [{ ...account, state: "paused_auth" }], limit: 5 } });
+  assert.equal(f.ui.pauseAlert(new Set()), null);
+  await f.ui.ensureAccounts();
+  assert.match(f.ui.pauseAlert(new Set()).message, /授权码已失效/);
+});
+
+test("deleting a flagged mail task can turn its type off with the saved preferences", async t => {
+  const saved = { ...profile, identity: { stage: "master", entry_year: 2024, department: "数学" }, notes: "要讲座", consent_version: "mail-2026-12b" };
+  const f = fixture(t, { "/api/mail/profile": saved });
+  assert.deepEqual(await f.ui.typeChoice("talk"), { id: "talk", label: "讲座、论坛、学术报告" });
+  assert.equal(await f.ui.typeChoice("survey"), null, "a type already off is not offered");
+  assert.equal(await f.ui.typeChoice("other"), null, "a fixed type is not offered");
+  assert.equal(await f.ui.typeChoice(undefined), null);
+  let sent;
+  t.mock.method(globalThis, "fetch", async (path, options = {}) => {
+    assert.equal(path, "/api/mail/profile"); assert.equal(options.method, "PUT");
+    sent = JSON.parse(options.body);
+    return { ok: true, status: 200, json: async () => ({ ...saved, ...sent }) };
+  });
+  assert.equal(await f.ui.disableType("talk"), true);
+  assert.deepEqual(sent, { identity: saved.identity, notes: "要讲座", consent_version: "mail-2026-12b",
+    types: { course_work: true, talk: false, survey: false } });
+});
+
+test("turning a type off without the current consent opens the preferences instead", async t => {
+  const f = fixture(t);
+  assert.equal(await f.ui.disableType("talk"), false);
+  assert.equal(f.calls.filter(call => call.method === "PUT").length, 0);
+  assert.match(f.dialogs.at(-1), /识别偏好/);
+});
+
+test("binding failures name the fix for a wrong code, IMAP switched off and an unreachable server", async t => {
+  const f = fixture(t, { "/api/mail/accounts": { accounts: [], limit: 5 } });
+  await f.ui.load();
+  const form = fakeForm(t, "bind", [field("address", "me@qq.com"), field("password", "x"), field("consent", "on", { checked: true })]);
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => reply);
+  for (const [code, status, pattern] of [["auth_failed", 401, /不是邮箱登录密码/], ["imap_disabled", 401, /还没开启 IMAP/], ["imap_unreachable", 502, /网络问题/]]) {
+    reply = { ok: false, status, json: async () => ({ error: "x", code }) };
+    await f.ui.submit(form);
+    assert.match(form.error.textContent, pattern, code);
   }
 });

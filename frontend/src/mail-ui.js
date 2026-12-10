@@ -62,6 +62,22 @@ export function mailGuideDone(accounts) {
 
 export const STAGES = { undergraduate: "本科生", master: "硕士生", phd: "博士生", other: "其他" };
 
+// One alert for every paused mailbox the user has not dismissed in this state.
+// dismissed: Set of "accountId:state" keys.
+export function mailPauseAlert(accounts, dismissed = new Set()) {
+  const paused = (accounts || []).filter(account => ["paused_auth", "paused_volume"].includes(account.state)
+    && !dismissed.has(account.account_id + ":" + account.state));
+  if (!paused.length) return null;
+  const auth = paused.filter(account => account.state === "paused_auth");
+  const names = list => list.map(account => account.address).join("、");
+  const message = auth.length === paused.length
+    ? `${names(auth)} 的授权码已失效，新邮件暂停检查。更新授权码后会从中断处继续。`
+    : !auth.length
+      ? `${names(paused)} 短时间内新邮件太多，已暂停识别，需要你确认后继续。`
+      : `${names(paused)} 已暂停检查新邮件，需要你处理。`;
+  return { message, keys: paused.map(account => account.account_id + ":" + account.state) };
+}
+
 // Reads the preference form into a PUT /api/mail/profile body; returns an error message instead when invalid.
 export function profileBody(values, types, consentVersion) {
   const text = name => String(values.get(name) ?? "").trim();
@@ -170,6 +186,37 @@ export function createMailUI(host) {
     await load();
   }
   const guideDone = () => loaded || summaryLoaded ? mailGuideDone(accounts) : null;
+  // Deleting a flagged mail task can turn its type off without opening the mail page.
+  async function ensurePreferences() {
+    const [catalogue, catalogueTypes, savedProfile] = await Promise.all([
+      consentVersion ? null : api(root + "/providers", undefined, "GET"),
+      types.length ? null : api(root + "/types", undefined, "GET"),
+      profile ? null : api(root + "/profile", undefined, "GET"),
+    ]);
+    if (catalogue) { providers = catalogue.providers; consentVersion = catalogue.consent_version; }
+    if (catalogueTypes) types = catalogueTypes.types;
+    if (savedProfile) profile = savedProfile;
+  }
+  async function typeChoice(id) {
+    if (!id) return null;
+    await ensurePreferences();
+    const type = configurable().find(item => item.id === id);
+    return type && (profile.types[type.id] ?? type.default) ? { id: type.id, label: type.label } : null;
+  }
+  // Returns false when the saved preferences predate the current consent: the dialog then asks for it.
+  async function disableType(id) {
+    await ensurePreferences();
+    if (profile.consent_version !== consentVersion) { openProfile(); return false; }
+    const body = {
+      identity: profile.identity, notes: profile.notes || "", consent_version: consentVersion,
+      types: Object.fromEntries(configurable().map(type => [type.id, type.id === id ? false : Boolean(profile.types[type.id] ?? type.default)])),
+    };
+    profile = await api(root + "/profile", body, "PUT");
+    host.render();
+    return true;
+  }
+  // The task page warns about paused mailboxes, so a stale code is noticed without opening the mail page.
+  const pauseAlert = dismissed => loaded || summaryLoaded ? mailPauseAlert(accounts, dismissed) : null;
 
   function reset() {
     summaryLoaded = bindWhenEmpty = false;
@@ -238,8 +285,10 @@ export function createMailUI(host) {
     else if (!locked && submit.dataset.label) submit.textContent = submit.dataset.label;
   }
   function describe(error) {
-    if (error.code === "auth_failed") return "邮箱登录失败：请确认填写的是授权码，而不是邮箱登录密码，并且已在邮箱设置中开启 IMAP。";
-    if (error.code === "imap_unreachable" || error.code === "busy") return "暂时连不上邮箱服务器，请稍后再试。";
+    // R91: a wrong code, IMAP switched off and an unreachable server each need a different fix.
+    if (error.code === "auth_failed") return "邮箱登录失败：请确认填写的是授权码（不是邮箱登录密码），没有多余的空格，并且已在邮箱设置中开启 IMAP。授权码作废后需要重新生成。";
+    if (error.code === "imap_disabled") return "这个邮箱还没开启 IMAP：请先在邮箱网页版的设置里开启 IMAP 服务，再生成授权码后重试。";
+    if (error.code === "imap_unreachable" || error.code === "busy") return "暂时连不上邮箱服务器：可能是网络问题或邮箱服务器繁忙，请稍后再试。";
     if (error.code === "rerun_limited") return "今天的重跑次数已用完，明天再试。";
     if (error.code === "trial_not_ready") return "试跑还没完成，完成后再重跑。";
     return error.message;
@@ -460,5 +509,5 @@ export function createMailUI(host) {
     </section>`;
   }
 
-  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone };
+  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone, pauseAlert, typeChoice, disableType };
 }
