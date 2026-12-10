@@ -389,7 +389,7 @@ export function createImportUI(host) {
     ];
     const list = entries.length ? `<div class="import-history-sources"><div class="history-toolbar"><button type="button" class="btn quiet" data-import-action="refresh">刷新</button></div>${renderSections(buildSections(entries), { esc, open: historyOpen, shown: historyShown })}</div>` : "";
     const empty = !list && !historyError && !loading
-      ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、获取公开活动或粘贴识别后，每次导入的结果都会记录在这里。</p></div>' : "";
+      ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、绑定邮箱、粘贴文本或上传文件、导入公开活动后，每次的结果都会按来源记录在这里。</p></div>' : "";
     return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>
       ${historyError ? errorMarkup(historyError) + '<button type="button" class="btn quiet" data-import-action="retry-history">重试读取导入历史</button>' : ""}`;
   }
