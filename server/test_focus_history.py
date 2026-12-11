@@ -69,6 +69,19 @@ class FocusHistoryTests(AccountHttpFixture, unittest.TestCase):
         self.assertEqual(self.seconds(),20)
         self.assertEqual(self.seconds(),20)
 
+    def test_resaved_running_snapshot_with_updated_countdown_preserves_elapsed_time(self):
+        start = running(MONDAY,90,'')
+        self.put(MONDAY,start,0)
+        self.put(MONDAY+5000,dict(start,remaining=85),1)
+        self.put(MONDAY+8000,dict(start,running=False,remaining=82),2)
+        self.assertEqual(self.seconds(),8)
+        resume = running(MONDAY+30000,90,'',remaining=82)
+        self.put(MONDAY+30000,resume,3)
+        self.put(MONDAY+35000,dict(resume,remaining=77),4)
+        early = dict(resume,remaining=0,running=False,elapsedSeconds=20,endsAt=MONDAY+42000)
+        self.put(MONDAY+42000,early,5)
+        self.assertEqual(self.seconds(),20)
+
     def test_zero_seconds_paused_finish_and_legacy_totals_do_not_add_time(self):
         self.assertEqual(self.write()[0],200)
         old = dict(running(MONDAY-300000),settledSecondsByTask={'a':70000})

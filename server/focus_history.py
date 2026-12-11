@@ -49,8 +49,9 @@ def record(db, uid, version, previous, state, task):
         stop = now
         if (paused or 'elapsedSeconds' in state) and previous.get('duration') == state['duration']:
             left = state['duration'] - state['elapsedSeconds'] if 'elapsedSeconds' in state else state['remaining']
-            elapsed = max(0, previous['remaining'] - left)
-            stop = min(now, last['started_ms'] + elapsed * 1000)
+            # A refresh may have reduced previous.remaining without moving
+            # the deadline. Only the recorded interval is a stable origin.
+            stop = min(now, last['ends_ms'] - left * 1000)
         lower_bound = max(last['started_ms'], min(stop, last['ends_ms']))
         db.execute('UPDATE focus_segments SET ends_ms=?,state_version=? WHERE user_id=? AND state_version=?',
                    (lower_bound, version if paused else version - 1, uid, version - 1))
