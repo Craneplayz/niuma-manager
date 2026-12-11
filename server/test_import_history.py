@@ -219,6 +219,47 @@ class MailHistoryTests(MailCase):
         self.assertEqual([b["result"]["status"] for b in self.history()], ["success"])
         self.assertEqual(len(self.tasks()), 1)
 
+    def test_partial_trial_groups_a_model_exception_and_recovers_the_event_in_the_same_run(self):
+        now = time.time()
+        self.box.put(99, now, "归还录音设备")
+        self.box.put(98, now, "展厅开放通知")
+        aid = self.bind()
+        url = f"/mail/accounts/{aid}/trial"
+
+        def offline(request, error, **options):
+            if request["records"][0]["text"] == "展厅开放通知":
+                raise error(503, "private provider response")
+            return model_result(request, error, **options)
+
+        self.model.side_effect = offline
+        mail_trial.run(self.path, aid, app.ApiError)
+        trial = self.api(url)[1]
+        item, = trial["items"]
+        failed, = trial["unextracted"]
+        self.assertEqual((trial["state"], failed["reason"]), ("ready", "failed"))
+        self.assertEqual(self.history(), [])
+        status, receipt = self.api(url + "/decision", dict(add_item_ids=[item["item_id"]], missed_mail_ids=[failed["mail_id"]]))
+        self.assertEqual(status, 200, receipt)
+        before = self.history()
+        self.assertCountEqual([b["result"]["status"] for b in before], ["success", "failed"])
+        self.assertNotIn("private provider response", json.dumps(before))
+        group, = {b["importId"] for b in before}
+
+        def recovered(request, error, **options):
+            result = model_result(request, error, **options)
+            result["tasks"][0]["valid_until"] = "2038-06-18T07:45:00Z"
+            return result
+
+        self.model.side_effect = recovered
+        mail_trial.force_missed(self.path, aid, app.ApiError)
+        after = self.history()
+        self.assertEqual([b["result"]["status"] for b in after], ["success", "success"])
+        self.assertEqual({(b["importId"], b["importedAt"]) for b in after}, {(group, receipt["decision"]["decided_at"])})
+        notice = next(t for t in self.tasks() if t["title"] == "展厅开放通知")
+        self.assertIsNone(notice["due"])
+        self.assertEqual(notice["eventAt"], dict(date="2038-06-18", time="15:45", precision="datetime"))
+        self.assertEqual(notice["mailOrigin"]["accountId"], aid)
+
     def test_confirmation_with_only_a_missed_message_keeps_its_time_through_recovery(self):
         self.box.put(99, time.time(), "填写回执", sender="bot@github.com")
         aid = self.bind()

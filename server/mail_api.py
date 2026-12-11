@@ -7,6 +7,7 @@ import time
 
 from contracts import mail_import as spec
 import mail_feedback
+import mail_reuse
 import mail_admin
 import mail_connection
 import mail_providers
@@ -72,8 +73,8 @@ def write_before(db, deadline):
 
 def update(db, uid, aid, action, body, path, ApiError):
     acc = store.account(db, uid, aid)
-    allowed = {"password"} if action == "credentials" else set()
-    if body.keys() - allowed:
+    allowed = {"credentials": {"password"}, "remove": {"delete_tasks"}}.get(action, set())
+    if body.keys() - allowed or ("delete_tasks" in body and type(body["delete_tasks"]) is not bool):
         raise store.MailError("invalid_request")
     if action == "credentials":
         deadline = time.monotonic() + 25
@@ -98,7 +99,9 @@ def update(db, uid, aid, action, body, path, ApiError):
                        (uid, acc["address"]))
             db.execute("DELETE FROM mail_ignored WHERE account_id=?", (aid,))
             db.execute("DELETE FROM mail_accounts WHERE account_id=?", (aid,))
-            return {"removed": True}
+            trashed = mail_reuse.trash_from_account(db, acc) if body.get("delete_tasks") else 0
+            db.commit()
+            return {"removed": True, "trashed": trashed}
     result = store.view(db, store.account(db, uid, aid))
     db.commit()
     if (action, acc["state"]) in (("credentials", "paused_auth"), ("resume", "paused_volume")):
@@ -114,6 +117,8 @@ def route(handler, db, uid, path, body, ApiError, database):
     try:
         if path == "/api/admin/mail-stats" and method == "GET":
             result = mail_admin.stats(handler, db, uid, ApiError)
+        elif path == "/api/mail/ignored-items" and method == "GET":
+            result = dict(items=mail_reuse.ignored_items(db, uid))
         elif path in ("/api/mail/ignored-senders", "/api/mail/ignored-senders/remove"):
             result = mail_feedback.ignored(db, uid, method, path.endswith("/remove"), body)
         elif (match := re.fullmatch(r"/api/mail/accounts/([^/]+)/debug/recent", path)) and method == "GET":

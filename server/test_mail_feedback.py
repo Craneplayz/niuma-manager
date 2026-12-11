@@ -78,14 +78,14 @@ class FeedbackTests(MailCase):
         url = f"/mail/accounts/{aid}/trial"
         selected = self.api(url)[1]["items"][0]["item_id"]
         values = dict(add_item_ids=[selected], missed_mail_ids=[])
-        with patch.object(mail_trial, "add_counts", side_effect=RuntimeError("test rollback")):
+        with patch.object(mail_trial.PublishPlan, "record_trial_counts", side_effect=RuntimeError("test rollback")):
             self.assertGreaterEqual(self.api(url + "/decision", values)[0], 400)
         self.assertEqual(self.events("mail_item_added"), [])
         for _ in range(2):
             self.assertEqual(self.api(url + "/decision", values)[0], 200)
         self.assertEqual(len(self.events("mail_item_added")), 1)
         self.assertFalse(self.events("mail_item_added")[0]["flagged"])
-        self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {}), (200, {"removed": True}))
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {}), (200, {"removed": True, "trashed": 0}))
         self.delete(self.tasks()[0]["id"])
         self.assertEqual(len(self.events("mail_item_deleted")), 1)
         self.box.put(100, time.time(), "他人任务")

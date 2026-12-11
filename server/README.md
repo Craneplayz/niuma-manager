@@ -44,6 +44,7 @@ server/
 ├── mail_history.py           邮箱试跑与定时检查的导入回执、整组归档和旧批次归并。
 ├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
 ├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
+├── mail_reuse.py             查找和补加已忽略的邮件识别项，解绑时按任务来源移入回收站。
 ├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
 ├── mail_trial.py             首次试跑、基于原文的重跑、决定和确认入库。
 ├── mail_feedback.py          工作区反馈与精确发件地址的忽略名单。
@@ -53,6 +54,7 @@ server/
 ├── test_mail_feedback.py     反馈、忽略、推送、运维接口及账号隔离回归。
 ├── test_mail_eval.py         评测分母、逐项配对、隐私及数据集重放回归。
 ├── test_mail_trial.py        试跑边界、敏感数据清除和决定幂等回归。
+├── test_mail_reuse.py        验证多来源解绑、回收站恢复与历史邮件项加入。
 ├── test_mail_import.py       邮箱契约、隔离、增量检查、识别与事务入库测试。
 ├── mail_probe.py             在测试服务器终端验证真实邮箱的 IMAP 连通性。
 ├── mail_acceptance.py        在独立终端进程中，用真实邮箱验证绑定和首次试跑。

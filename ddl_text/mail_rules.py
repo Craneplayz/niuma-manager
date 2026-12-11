@@ -16,6 +16,8 @@ RULES = """从待识别资料中判断收件人的主要事项，输出结构由
 先找出正文中的独立事项，逐项按目的定类型，核对培养层次、收信时的年级、院系和原文限定的资格。画像明确不符就跳过。
 机会类的类型开关表示兴趣。凡有向收件人开放的具体邀约，把参与这件事作为一个候选放入 tasks，标上实际的 talk、activity、recruit 或 survey。由服务端逐项按开关保留或过滤。群发、自愿、无需回复或可以直接到场都是正常的参与方式，提取机会无需另有个人义务或补充说明。
 听报告归 talk，参加比赛或公益活动归 activity，加入组织或应聘归 recruit。课程渠道转发、报名时要交材料都不足以归入 course_work，后者需要实际课程作业、考核或选退课的依据。
+课程资源发布本身没有交付要求。回放、录播、讲义、课件只供查阅时，哪怕写明上线或下架时间，也不产生观看任务。教师布置的作业、要求在期限前完成或明确列作考前必看的内容，才构成观看义务。另有独立作业时只取布置的行动。
+按办理方和办理目的判断校务。校方或受校方委托办理学校手续的要求归 admin。商家核验学生资格仍是商业事务，明确要求本人办理的行动通常归 other。客服答疑、介绍办理规则或留下可选的联系渠道，本身没有事项。只有引文明确说出已经对收件人作出的具体决定，才将其作为 result。以上原则同样适用于外文来信。
 区分交办关系和课程要求。导师、组内同事或合作伙伴特意交给收件人的工作、约定和回复归 personal，即便需要交付成果、有时限或涉及学术研究。面向修课者的教学要求仍归 course_work；称呼中出现人名并不能把统一布置的作业改成 personal。
 对 admin、other 等义务类事项，仍需有本人办理或回应的要求、已有安排的变更、与本人直接相关的结果，或适用于本人的明确需要。结合称呼、投递范围、群发信号和措辞判断。
 限定人群的义务要分别核实两件事：谁必须办，以及什么证据表明收件人属于这些人。群发中的条件说明只回答前者。画像和原文均未证实本人资格时，跳过这一项。催办次数和临近期限不构成资格依据。
@@ -33,7 +35,7 @@ excluded_types 默认填空数组。只有独立事项确实因类型关闭而�
 明确从收信时刻起算的时长用 derivation=offset、anchor=published_at、precision=datetime，value 写 ISO 8601 时长，保留原文数量和单位（如 PT45M、P2DT3H），由程序计算时刻。活动本身的时长或从别的事件起算的间隔不能用作收信偏移。
 prerequisites 默认空，仅保留原文逐字写出的必要前提，附属步骤写入描述。没有可用时间时，no_time_reason 必须说明原文未给出该事项的时间，否则填 null。证据和时间必须引用资料中的原话，evidence 至少选一段邮件正文。普通新事项用 create、target 填 null；变更时 target 才引用原安排。
 例如写信人单独请你复核一张海图，只提取复核。纯粹介绍读图方法的材料没有待办或参与机会，返回空。
-title 简短、保留原文的事项名和关键动作。无独立事项返回空 tasks。每个 JSON 字段只写一次，evidence 使用由引用对象组成的一维数组。"""
+title 简短、保留原文的事项名和关键动作。无独立事项返回空 tasks。逐项填写 optional_use：候选的全部内容只是供人自行查阅资料时填 reference_only，只是提供后续联系的选择时填 contact_only。其余一律填 null，包括确实布置的观看任务、具体的审核决定和参加活动的邀约。每个 JSON 字段只写一次，evidence 使用由引用对象组成的一维数组。"""
 
 
 def instructions(profile, force_missed=False):
@@ -57,6 +59,7 @@ def schema(task, header_type, relative_days=None):
         del props[key]
     allowed = [k for k in TYPES if k != "code_platform" or k == header_type]
     props.update(type={"enum": allowed}, review={"enum": ["none", *REVIEW]},
+                 optional_use={"enum": [None, "reference_only", "contact_only"]},
                  notes_match={"type": "boolean"}, no_time_reason={"type": ["null", "string"]})
     time_fields = props["times"]["items"]["properties"]
     time_fields["kind"]["enum"] = ["deadline", "event_start", "event_end"]
@@ -106,6 +109,9 @@ def normalize_envelope(envelope, record, spans, time_validator, excluded_items):
     envelope["excluded_types"] = []
     for draft in drafts:
         if isinstance(draft, dict):
+            # Advisory context may be absent from previously generated drafts.
+            if draft.get("optional_use") not in ("reference_only", "contact_only"):
+                draft["optional_use"] = None
             if not nonempty(draft.get("no_time_reason")):
                 draft["no_time_reason"] = None
             steps = draft.get("prerequisites")
@@ -155,6 +161,8 @@ def dominant_closed_type(excluded_items, record):
 
 def classify(draft, record, excluded_items):
     profile = record["mail_profile"]
+    if draft.pop("optional_use") is not None:
+        return None
     kind, review = draft.pop("type"), draft.pop("review")
     if draft["notice_type"] == "create":
         draft["target"] = None

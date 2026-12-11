@@ -206,6 +206,7 @@ def batches(db,uid):
                 item['candidate'] = teaching.submission.decorate(db,uid,row['request_id'],card)
             request = teaching.request_view(request)
         elif request.get('contract_version') == '0.2':
+            request.pop('mail_source', None)
             output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
         sync_managed = row['request_id'] in sync_requests
         if row['run']:
@@ -257,7 +258,7 @@ def require_unarchived_import(db, uid, request_id, ApiError):
 
 
 def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before_save=None, on_admitted=None,
-                  mail_publish=None, mail_original=None, mail_wait=None, mail_recognize=None):
+                  mail_publish=None, mail_original=None, mail_source=None, mail_wait=None, mail_recognize=None):
     """Share validation, idempotency and candidate persistence with durable text jobs."""
     previous=None
     if demo:
@@ -338,6 +339,8 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             model_experiment.accept(db,exposure,result['status'])
             db.execute('INSERT OR IGNORE INTO recognition_import_records VALUES(?,?,?,?,?,0)',(uid,request['request_id'],request['request_id'],datetime.now(timezone.utc).isoformat(),''))
             saved = dict(request, mail_original=mail_original) if mail_original is not None else request
+            if mail_source is not None and result['tasks']:
+                saved = dict(saved, mail_source=mail_source)
             db.execute('INSERT INTO recognition_batches VALUES(?,?,?,?,?,?,?)',(uid,request['request_id'],fingerprint,json.dumps(saved),json.dumps(result),int(demo),attempt_id))
             for c in result['tasks']: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c)))
             for record in request['records']:
@@ -512,7 +515,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
             return set()
         request = teaching.request_view(request)
     records = {r['input_id']: r for r in request['records']}
-    rows = db.execute("""SELECT id,version,candidate FROM recognition_candidates
+    rows = db.execute("""SELECT id,version,candidate,request_id FROM recognition_candidates
         WHERE user_id=? AND request_id=? AND state='pending' AND (? IS NULL OR id=?)""",
         (uid, request['request_id'], candidate_id, candidate_id)).fetchall()
     for row in rows:
@@ -620,9 +623,11 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         batch = db.execute('SELECT request,demo FROM recognition_batches WHERE user_id=? AND request_id=?',
                            (uid, row['request_id'])).fetchone()
         request = json.loads(batch['request'])
-        if any(is_mail_import(r) for r in request.get('records', [])):
-            raise ApiError(409,'邮箱识别项已按邮箱设置处理')
         db.execute('UPDATE recognition_candidates SET state="pending",version=version+1,resolution=NULL WHERE id=?',(cid,))
+        if any(is_mail_import(r) for r in request.get('records', [])):
+            import mail_reuse
+            mail_reuse.reopen(db, uid, request, cid, ApiError)
+            return
         # Persist the manual pause before the candidate can become a task. Its
         # version also lets older reopened rows recover the pause after restart.
         submission_runtime.refresh_request(db,uid,row['request_id'],reopened_candidate_id=cid)

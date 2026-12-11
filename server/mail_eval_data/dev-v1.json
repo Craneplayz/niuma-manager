@@ -705,6 +705,110 @@
       "body": "Mira, your recording slot starts at 00:00 on January 1, 2027. Please come to the small studio at that time.",
       "expected": {"reason": "has_items", "items": [{"title": "Attend the recording slot", "type": "personal", "due": null, "valid_until": "2027-01-01T00:00:00+08:00", "expired": false, "time_evidence": ["00:00 on January 1, 2027"]}]},
       "note": ""
+    },
+    {
+      "id": "s086", "subject": "云砾书架来信",
+      "sender_name": "云砾阅读服务台", "sender_address": "desk-86@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "我司客服看到你咨询学生版资格的问题，已在这张服务单里说明了规则。如果还有资料想说明，可以在此留言。",
+      "expected": {"reason": "no_items", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s087", "subject": "Message on your student plan inquiry",
+      "sender_name": "Paper Bend Help Desk", "sender_address": "desk-87@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "Thanks for contacting our subscription service about student pricing. This thread is available if you would like to tell us anything else.",
+      "expected": {"reason": "no_items", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s088", "subject": "海纹工具订阅缺件",
+      "sender_name": "海纹软件客户中心", "sender_address": "desk-88@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "你在我们公司发起的学生套餐申请缺一张在读证明。要继续开通套餐，请在10月21日把证明上传至本服务单。",
+      "expected": {"reason": "has_items", "items": [{"title": "上传在读证明", "type": "other", "due": "2026-10-21T23:59:00+08:00", "valid_until": "2026-10-21T23:59:00+08:00", "expired": false, "time_evidence": ["10月21日"]}]},
+      "note": ""
+    },
+    {
+      "id": "s089", "subject": "The scan needed for your repair claim",
+      "sender_name": "Tin Spool Customer Care", "sender_address": "desk-89@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "We need the invoice scan from you to process the warranty claim for your drawing tablet. Please upload it to your case by October 23.",
+      "expected": {"reason": "has_items", "items": [{"title": "Upload the invoice scan", "type": "other", "due": "2026-10-23T23:59:00+08:00", "valid_until": "2026-10-23T23:59:00+08:00", "expired": false, "time_evidence": ["October 23"]}]},
+      "note": ""
+    },
+    {
+      "id": "s090", "subject": "学期注册材料需补签",
+      "sender_name": "学院学籍办公室", "sender_address": "desk-90@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "本院正在办理学期注册。你的学籍确认表还缺签名，请于10月20日到学院窗口补签。",
+      "expected": {"reason": "has_items", "items": [{"title": "补签学籍确认表", "type": "admin", "due": "2026-10-20T23:59:00+08:00", "valid_until": "2026-10-20T23:59:00+08:00", "expired": false, "time_evidence": ["10月20日"]}]},
+      "note": ""
+    },
+    {
+      "id": "s091", "subject": "Fellowship decision",
+      "sender_name": "Glass Forest Awards", "sender_address": "desk-91@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "We have completed the review of your fellowship application and awarded you the fellowship. You need not submit anything else.",
+      "expected": {"reason": "has_items", "items": [{"title": "Fellowship award", "type": "result", "due": null, "valid_until": null, "expired": false}]},
+      "note": ""
+    },
+    {
+      "id": "s092", "subject": "纤维弯折课回看入口",
+      "sender_name": "纤维实验课程组", "sender_address": "desk-92@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "纤维弯折第三讲的视频已经上传到课程空间，错过演示的同学可以点开再看。",
+      "expected": {"reason": "no_items", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s093", "subject": "Stencil geometry handouts",
+      "sender_name": "Stencil Geometry Teaching Team", "sender_address": "desk-93@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "The slides from our stencil geometry seminar are now available on the course page for anyone who wants a copy.",
+      "expected": {"reason": "no_items", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s094", "subject": "镜坯工艺的视频保留日期",
+      "sender_name": "镜坯工艺教研组", "sender_address": "desk-94@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "本周课程录影供自愿回顾，播放入口开放到10月23日。",
+      "expected": {"reason": "no_items", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s095", "subject": "Missed the ribbon demo?",
+      "sender_name": "Ribbon Forms Studio", "sender_address": "desk-95@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "You can now stream the demonstration you missed in session four. Feel free to watch it whenever it suits you.",
+      "expected": {"reason": "no_items", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s096", "subject": "底纹构成课视听作业",
+      "sender_name": "底纹构成课程组", "sender_address": "desk-96@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "本周的必做作业是观看压纹示范全片，请在10月22日完成，系统按观看进度计分。",
+      "expected": {"reason": "has_items", "items": [{"title": "观看压纹示范全片", "type": "course_work", "due": "2026-10-22T23:59:00+08:00", "valid_until": "2026-10-22T23:59:00+08:00", "expired": false, "time_evidence": ["10月22日"]}]},
+      "note": ""
+    },
+    {
+      "id": "s097", "subject": "Required preparation for the mosaic exam",
+      "sender_name": "Mosaic Course Staff", "sender_address": "desk-97@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "You must view the colour matching recording before the practical exam on October 24 at 09:00. It is required preparation for everyone enrolled.",
+      "expected": {"reason": "has_items", "items": [{"title": "View the colour matching recording", "type": "course_work", "due": "2026-10-24T09:00:00+08:00", "valid_until": "2026-10-24T09:00:00+08:00", "expired": false, "time_evidence": ["October 24 at 09:00"]}]},
+      "note": ""
+    },
+    {
+      "id": "s098", "subject": "折角工作室课后资料",
+      "sender_name": "折角课助教", "sender_address": "desk-98@sample-desk.invalid", "received_at": "2026-10-15T10:00:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "随附上节课的动画，感兴趣的同学可以复看。另请所有同学在10月25日前提交一份轴测草图作业。",
+      "expected": {"reason": "has_items", "items": [{"title": "提交轴测草图", "type": "course_work", "due": "2026-10-25T23:59:00+08:00", "valid_until": "2026-10-25T23:59:00+08:00", "expired": false, "time_evidence": ["10月25日"]}]},
+      "note": ""
     }
   ]
 }

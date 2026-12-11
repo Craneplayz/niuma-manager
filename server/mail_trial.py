@@ -16,7 +16,7 @@ from server import mail_history
 from contracts import mail_import as spec
 from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_imap import MessageVanished
-from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, request_for, result_outcome, thread_keys
+from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, publication_source, request_for, result_outcome, thread_keys
 from source_jobs import connection
 
 
@@ -142,7 +142,7 @@ def preview_items(db, acc, row, req, result, now):
         change = candidate["notice_type"] in CHANGES
         draft["content_type"] = candidate["content_type"]
         if not change:
-            target = match(db, acc["user_id"], draft, mail, extra=extra, thread=thread, exclude=matched)
+            target = match(db, acc["user_id"], draft, thread_keys(mail), extra=extra, thread=thread, exclude=matched)
             if target:
                 matched.add(target)
                 continue
@@ -152,12 +152,6 @@ def preview_items(db, acc, row, req, result, now):
                     evidence=list(dict.fromkeys(e["quote"] for e in candidate["evidence"])))
         items.append(item)
     return items
-
-
-def add_counts(db, row, acc, plan):
-    db.execute("""UPDATE mail_trial_messages SET added_account=?,tasks=tasks+?,notices=notices+?,
-        duplicates=duplicates+? WHERE mail_id=?""",
-        (acc["account_id"], plan.tasks, plan.notices, plan.duplicates, row["mail_id"]))
 
 
 def fail_missed(db, mid):
@@ -173,6 +167,7 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
         profile = mail_profile.get(db, user, at)
         req = request(row, profile, trial["run"], missed)
         group = mail_history.trial_id(trial)
+        source = publication_source(acc, json.loads(row["header"]), mid, row["received"])
         def admitted():
             with db:
                 db.execute("BEGIN IMMEDIATE")
@@ -199,9 +194,9 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
             mail_history.attach(db, user, request_data["request_id"], group)
             if missed:
                 mail_history.clear_trial_error(db, user, group, mid)
-                plan = PublishPlan(db, acc, json.loads(row["header"]), mid, row["received"], time.time(), decision="missed")
+                plan = PublishPlan(db, user, source, time.time(), decision="missed")
                 recognition.publish_results(db, user, request_data, ApiError, source="邮箱", mail_plan=plan)
-                add_counts(db, row, acc, plan)
+                plan.record_trial_counts()
                 db.execute("UPDATE mail_trial_messages SET missed='done' WHERE mail_id=?", (mid,))
                 return
             items = preview_items(db, acc, row, req, result, time.time())
@@ -215,7 +210,7 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
         try:
             recognition.process_batch(db, user, req, ApiError, retry=True, before_save=lambda conn: sync.guard(conn, acc),
                                       mail_recognize=None if missed else sync.recognize_with_retry,
-                                      on_admitted=admitted, mail_publish=publish, mail_original=row["body"],
+                                      on_admitted=admitted, mail_publish=publish, mail_original=row["body"], mail_source=source,
                                       mail_wait=previous.join if previous else None)
             db.commit()
         except sync.Detached:
@@ -226,8 +221,7 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     fail()
-                    if missed:
-                        mail_history.save_error(db, user, group, mid, getattr(exc, "_recognition_failure", None))
+                    mail_history.save_error(db, user, group, mid, getattr(exc, "_recognition_failure", None))
                 except sync.Detached:
                     pass
         finally:
@@ -398,16 +392,18 @@ def decide(db, acc, body, path, ApiError):
     for row in result_rows(db, trial["trial_id"]):
         items = [i for i in json.loads(row["items"]) if i["item_id"] in added]
         if items:
-            plan = PublishPlan(db, acc, json.loads(row["header"]), row["mail_id"], row["received"], now, decision="confirmed", legacy_category=row["category"])
+            source = publication_source(acc, json.loads(row["header"]), row["mail_id"], row["received"])
+            plan = PublishPlan(db, acc["user_id"], source, now, decision="confirmed", legacy_category=row["category"])
             for item in items:
-                db.execute("UPDATE recognition_candidates SET state='pending' WHERE id=? AND user_id=?",
-                           (item["storage_id"], acc["user_id"]))
+                if not db.execute("""UPDATE recognition_candidates SET state='pending'
+                        WHERE id=? AND user_id=? AND state='ignored'""", (item["storage_id"], acc["user_id"])).rowcount:
+                    continue
                 saved_request = db.execute("""SELECT b.request FROM recognition_candidates c JOIN recognition_batches b
                     USING(user_id,request_id) WHERE c.id=? AND c.user_id=?""", (item["storage_id"], acc["user_id"])).fetchone()
                 recognition.publish_results(db, acc["user_id"], json.loads(saved_request[0]), ApiError, source="邮箱",
                                             candidate_id=item["storage_id"], mail_plan=plan)
             saved.extend(plan.added_ids)
-            add_counts(db, row, acc, plan)
+            plan.record_trial_counts()
         if row["mail_id"] in missed:
             db.execute("UPDATE mail_trial_messages SET missed='pending',retry_at=? WHERE mail_id=?", (now, row["mail_id"]))
     version = db.execute("SELECT version FROM workspace WHERE user_id=? AND name='tasks'", (acc["user_id"],)).fetchone()

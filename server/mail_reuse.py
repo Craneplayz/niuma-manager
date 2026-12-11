@@ -1,0 +1,183 @@
+"""Reuse stored mail candidates and detach their workspace links when unbinding."""
+import json
+import time
+
+import mail_feedback
+import mail_store
+import mail_tasks
+import recognition
+import task_bulk
+import task_operations
+import usage
+
+
+def ignored_items(db, user):
+    # A skipped trial or a quiet check can have recoverable items without a visible run.
+    # Trial members also exist before confirmation and for rounds superseded by a rerun.
+    rows = db.execute("""SELECT c.id,c.version,c.candidate FROM recognition_candidates c
+        JOIN mail_import_members m USING(user_id,request_id)
+        LEFT JOIN mail_import_runs r USING(user_id,import_id)
+        LEFT JOIN recognition_import_records i ON i.user_id=c.user_id AND i.request_id=c.request_id
+        WHERE c.user_id=? AND c.state='ignored' AND m.import_id IS NOT NULL
+          AND coalesce(r.archived,0)=0 AND coalesce(i.archived,0)=0
+          AND (r.import_id IS NOT NULL OR m.import_id NOT LIKE 'mail:trial:%' OR EXISTS (
+              SELECT 1 FROM mail_trials t WHERE t.user_id=c.user_id AND t.decision IS NOT NULL
+                AND m.import_id='mail:trial:' || t.trial_id || ':' || t.run))
+        ORDER BY c.rowid DESC""", (user,))
+    return [dict(id=row["id"], version=row["version"], state="ignored", candidate=json.loads(row["candidate"])) for row in rows]
+
+
+def stored_source(db, user, request, known=None):
+    """Read the private delivery snapshot. Older imports have separate trial or sync records."""
+    if "mail_source" in request:
+        return request["mail_source"]
+    record = request["records"][0]
+    mid = record["source_item_id"]
+    trial = db.execute("""SELECT m.header,m.received,m.category,t.address,
+        coalesce(m.added_account,(SELECT a.account_id FROM mail_admissions a
+            WHERE a.user_id=m.user_id AND a.mail_id=m.mail_id ORDER BY a.day LIMIT 1),b.account_id,'') account_id
+        FROM mail_trial_messages m JOIN mail_trials t USING(user_id,trial_id)
+        LEFT JOIN mail_accounts b ON b.user_id=t.user_id AND b.address=t.address
+        WHERE m.user_id=? AND m.mail_id=?""", (user, mid)).fetchone()
+    if trial and trial["header"]:
+        source = mail_tasks.publication_source(trial, json.loads(trial["header"]), mid, trial["received"])
+        return dict(source, category=trial["category"])
+    message = db.execute("""SELECT m.account_id,m.received,m.category,m.message_hash,b.address,d.sender_address
+        FROM mail_messages m LEFT JOIN mail_accounts b USING(user_id,account_id)
+        LEFT JOIN mail_debug d USING(user_id,account_id,mail_id)
+        WHERE m.user_id=? AND m.mail_id=?""", (user, mid)).fetchone()
+    if not message:
+        return None
+    # Production did not retain the full sender address of an ignored scheduled item.
+    # The delivered context contains the subject and the sender's display name.
+    header = (record["context"][0]["text"] + "\n\n").split("\n", 2)
+    origin = dict(accountId=message["account_id"], address=message["address"] or "", mailId=mid,
+                  senderName=header[1], senderAddress=message["sender_address"] or "", subject=header[0],
+                  receivedAt=mail_store.timestamp(message["received"]))
+    if known:
+        origin.update(known)
+    if not origin["address"]:
+        binding = db.execute("""SELECT t.address FROM mail_admissions a
+            JOIN mail_trial_messages m USING(user_id,mail_id) JOIN mail_trials t USING(user_id,trial_id)
+            WHERE a.user_id=? AND a.account_id=? LIMIT 1""", (user, origin["accountId"])).fetchone()
+        if binding:
+            origin["address"] = binding[0]
+    return dict(origin=origin, category=message["category"],
+                threads=[message["message_hash"]] if message["message_hash"] else [])
+
+
+def reopen(db, user, request, cid, ApiError):
+    source = stored_source(db, user, request)
+    if source is None:
+        raise ApiError(409, '该邮件的来源记录已不可用')
+    plan = mail_tasks.PublishPlan(db, user, source, time.time(), decision="confirmed")
+    recognition.publish_results(db, user, request, ApiError, source="邮箱", candidate_id=cid, mail_plan=plan)
+    mid = source["origin"]["mailId"]
+    counts = (plan.tasks, plan.notices, plan.duplicates, user, mid)
+    if not db.execute("""UPDATE mail_messages SET tasks=tasks+?,notices=notices+?,duplicates=duplicates+?
+                         WHERE user_id=? AND mail_id=?""", counts).rowcount:
+        plan.record_trial_counts()
+
+
+def linked_sources(db, user, tasks):
+    # Only read candidates actually linked from this user's workspace. A merged entry
+    # has no mailOrigin on the task when its original creator was another source.
+    ids = {h.get("storageId") for t in tasks for h in (t.get("recognitionHistory") or []) if isinstance(h, dict)}
+    origins = {t["mailOrigin"].get("mailId"): t["mailOrigin"] for t in tasks if isinstance(t.get("mailOrigin"), dict)}
+    rows = db.execute("""SELECT id,request_id,json_extract(candidate,'$.sources[0].platform') platform,
+        json_extract(candidate,'$.sources[0].label') label,json_extract(candidate,'$.type') kind,
+        json_extract(candidate,'$.content_type') content_type,json_extract(candidate,'$.input_id') input_id
+        FROM recognition_candidates WHERE user_id=? AND id IN (SELECT value FROM json_each(?))""",
+        (user, json.dumps(list(ids))))
+    linked, sources = {}, {}
+    for row in rows:
+        rid = row["request_id"]
+        if row["platform"] != "email" or not (row["input_id"] or "").startswith("mail:"):
+            label = {"teaching_web": "教学网", "manual": "一句话添加", "wechat": "微信"}.get(row["platform"])
+            linked[row["id"]] = dict(label=label or row["label"] or "文本识别")
+            continue
+        if rid not in sources:
+            batch = db.execute("SELECT request FROM recognition_batches WHERE user_id=? AND request_id=?", (user, rid)).fetchone()
+            sources[rid] = stored_source(db, user, json.loads(batch[0]), origins.get(row["input_id"][5:])) if batch else None
+        source = sources[rid]
+        if source:
+            kind = row["kind"] or mail_tasks.legacy_type(source.get("category"), row["content_type"])
+            linked[row["id"]] = dict(label="邮箱", origin=dict(source["origin"], type=kind), threads=source["threads"])
+    return linked
+
+
+def from_account(origin, account):
+    return isinstance(origin, dict) and (origin.get("accountId") == account["account_id"] or origin.get("address") == account["address"])
+
+
+def detach_shared(db, user, task, remaining, removed, sources, primary_removed):
+    task["recognitionHistory"] = remaining
+    kept = [sources.get(h.get("storageId"), {}) for h in remaining if isinstance(h, dict)]
+    if primary_removed:
+        old = task.pop("mailOrigin")
+        replacement = next((s["origin"] for s in kept if s.get("origin")), None)
+        db.execute("DELETE FROM mail_feedback_items WHERE user_id=? AND task_id=? AND account_id=?",
+                   (user, task["id"], old.get("accountId")))
+        if replacement:
+            task["mailOrigin"] = replacement
+            if not db.execute("SELECT 1 FROM mail_feedback_items WHERE user_id=? AND task_id=?",
+                              (user, task["id"])).fetchone():
+                mail_feedback.remember(db, user, task["id"], replacement["accountId"],
+                                       replacement["senderAddress"], replacement["type"])
+        elif task.get("source") == "邮箱":
+            task["source"] = next((s["label"] for s in kept if s.get("label")), "导入记录")
+    removed_keys = {key for cid in removed for key in sources.get(cid, {}).get("threads", [])}
+    kept_keys = {key for source in kept for key in source.get("threads", [])}
+    if not task.get("mailOrigin") and not any("origin" in source for source in kept):
+        db.execute("DELETE FROM mail_threads WHERE user_id=? AND task_id=?", (user, task["id"]))
+    else:
+        db.executemany("DELETE FROM mail_threads WHERE user_id=? AND task_id=? AND message_hash=?",
+                       ((user, task["id"], key) for key in removed_keys - kept_keys))
+    db.executemany("""UPDATE recognition_candidates SET state='ignored',version=version+1,resolution=NULL
+        WHERE user_id=? AND id=? AND state='applied'""", ((user, cid) for cid in removed))
+
+
+def trash_from_account(db, account):
+    user = account["user_id"]
+    workspace = task_operations.workspace(db, user)
+    tasks = workspace["value"]
+    sources = linked_sources(db, user, tasks)
+    deleted_at = mail_store.timestamp(time.time())
+    before_trash, after_trash = [], []
+    changed = False
+    for task in tasks:
+        primary = task.get("mailOrigin")
+        primary_removed = from_account(primary, account)
+        history = task.get("recognitionHistory") or []
+        remaining, removed = [], []
+        for entry in history:
+            cid = entry.get("storageId") if isinstance(entry, dict) else None
+            info = sources.get(cid)
+            # Older clients can retain a request link after the candidate is gone.
+            same_request = (not info and primary_removed and isinstance(entry, dict) and primary.get("mailId")
+                            and (entry.get("requestId") or "").startswith("mail:" + primary["mailId"] + ":"))
+            if same_request or from_account((info or {}).get("origin"), account):
+                removed.append(cid)
+            else:
+                remaining.append(entry)
+        if not primary_removed and not removed:
+            continue
+        if primary_removed:
+            other_source = task.get("source") not in (None, "", "邮箱")
+        else:
+            # A manual task may have no source label and only one (merged) mail link.
+            other_source = bool(primary) or task.get("source") != "邮箱"
+        if remaining or other_source:
+            detach_shared(db, user, task, remaining, removed, sources, primary_removed)
+        elif not task.get("recycleBin"):
+            before_trash.append(dict(task))
+            task.update(task_bulk.trash_fields(task, deleted_at))
+            after_trash.append(task)
+        else:
+            continue
+        changed = True
+    if changed:
+        task_operations.write_tasks(db, user, tasks, workspace["version"] + 1)
+    if before_trash:
+        usage.workspace_changes(db, user, before_trash, after_trash)
+    return len(after_trash)
