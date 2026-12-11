@@ -21,7 +21,7 @@ ALIASES = (
     ('高等数学', '高数', 'advanced mathematics'),
     ('离散数学', '离散', 'discrete mathematics'),
     ('编译原理', '编原', 'compilers', 'compiler principles'),
-    ('人工智能引论', 'introduction to artificial intelligence'),
+    ('人工智能引论', '人工智能导论', 'ai导论', 'introduction to artificial intelligence'),
     ('数据库', '数据库系统', '数据库系统概论', 'database systems', 'database', 'db'),
     ('算法设计与分析', '算法分析与设计', '算分', 'design and analysis of algorithms', 'algorithm design and analysis'),
     ('数学分析', '数分', 'mathematical analysis'),
@@ -48,8 +48,9 @@ NUM = r'[0-9零〇一二两三四五六七八九十百]{1,8}'
 DIGITS = '零一二三四五六七八九'
 SECTION = re.compile(rf'(?:第?({NUM}|[a-z])班|(?:班号|section|class)\s*[:#]?\s*([0-9]+|[a-z])'
                      r'|\(\s*([0-9]{1,3}|[a-z])\s*\)$)')
+TITLE_SECTION = re.compile(rf'第?({NUM}|(?<![a-z])[a-z])班(?!级)|\b(?:section|class)\s*[:#]?\s*([0-9]+|[a-z]\b)')
 YEAR = re.compile(r'(?:19|20)[0-9]{2}(?:\s*[-~—/]\s*(?:19|20)[0-9]{2})?(?:学年|年)?')
-SEMESTER = re.compile(r'(?:[春夏秋冬](?:季(?:学期)?|学期|(?=\W|$)|(?<=\d.))|第?[一二12]学期'
+SEMESTER = re.compile(r'(?:(?<=\d)[春夏秋冬](?:季)?(?:学期)?|[春夏秋冬](?:季(?:学期)?|学期|(?=\W|$))|第?[一二12]学期'
                       r'|\b(?:spring|fall|autumn|summer|winter)\b)')
 LEVEL = re.compile('初级|中级|高级')
 
@@ -93,7 +94,7 @@ def course_of(value):
     semester = re.sub('季|第|学期', '', term[0]) if term else ''
     semester = {'spring': '春', 'fall': '秋', 'autumn': '秋', 'summer': '夏', 'winter': '冬',
                 '一': '1', '二': '2'}.get(semester, semester)
-    literal = compact(LEVEL.sub('', SEMESTER.sub('', YEAR.sub('', SECTION.sub('', raw)))))
+    literal = compact(LEVEL.sub('', YEAR.sub('', SEMESTER.sub('', SECTION.sub('', raw)))))
     return Course(COURSES.get(literal, literal), section_id, year[0][:4] if year else '',
                   semester, level[0] if level else '')
 
@@ -109,11 +110,12 @@ def course_conflict(a, b):
         return 'course'
     # Unregistered abbreviations and translations are hypotheses only. Keep
     # incompatible course codes (B1/B2) and distinct full names separate.
-    short, long = sorted((a.name, b.name), key=len)
+    short, long = sorted((a.name, b.name), key=lambda name: (len(name), name))
     if re.search('[0-9]', short+long):
         return 'course'
     letters = iter(long)
     if (short.isascii() != long.isascii() or short in long or
+            any(not name.isascii() and re.search('[a-z]{2,}', name) for name in (short, long)) or
             (short.isascii() and len(short) <= 4) or
             (len(short) < len(long) and (len(short) <= 2 or all(c in letters for c in short)))):
         return 'unknown_course_alias'
@@ -151,10 +153,11 @@ TRAILING = re.compile(r'(?:报名截止|提交截止|报名|截止时间|截止|
 WORDS = {
     'homework|assignment|hw': '作业', r'problem\s*sets?|pset|exercises?': '练习',
     'labs?|experiment': '实验', 'quiz|quizzes': '测验', 'exam': '考试',
-    'presentation|slides?|pptx?': '展示', 'term paper|final paper': '期末论文',
+    'presentation|slides?|pptx?': '展示', r'(?:term|final)\s+paper': '期末论文',
+    r'(?:first|initial)\s+draft': '初稿', r'final\s+draft': '终稿', r'peer\s+review': '互评',
     'project': '项目', 'report': '报告', 'paper': '论文', 'code': '代码',
     'final': '期末', 'midterm': '期中', 'online': '在线', 'reading': '阅读',
-    r'chapter|ch\.?': '章', 'week': '周', 'problem|question': '题', 'group': '组',
+    r'chapter|ch\.?': '章', 'week': '周', 'problem|question': '题', 'group': '组', 'unit': '单元',
     'submit|complete|submission|upload|please': '',
 }
 TRANSLATE = re.compile('(?<![a-z])(?:' + '|'.join('('+p+')' for p in WORDS) + ')(?![a-z])')
@@ -183,6 +186,12 @@ def english_ordinal(match):
 
 def action_title(raw, course):
     raw = re.sub(r'[【】\[\]（）()]', ' ', fold(raw)).strip()
+    section = TITLE_SECTION.search(raw)
+    if section:
+        label = number(section[1] or section[2])
+        if not course.section or course.section == label:
+            course = replace(course, section=label)
+            raw = raw[:section.start()] + ' ' + raw[section.end():]
     raw = TIME_WORDS.sub('', REMINDER.sub('', raw))
     raw = TRANSLATE.sub(lambda m: TRANSLATIONS[m.lastindex-1], raw)
     raw = EN_ORDINAL.sub(english_ordinal, raw)
@@ -198,7 +207,7 @@ def action_title(raw, course):
             break
     text = TRAILING.sub('', LEADING.sub('', text))
     text = re.sub('习题|练习题', '练习', text)
-    text = re.sub('小测验?|(?:随堂|课堂)测验', '测验', text)
+    text = re.sub('(?:随堂|课堂)?(?:小测验?|测验)', '测验', text)
     text = re.sub('幻灯片|演示文稿|汇报|演示', '展示', text)
     text = re.sub('课堂展示|展示展示', '展示', text)
     text = re.sub('结课论文', '期末论文', text)
@@ -279,6 +288,10 @@ def deliverables_differ(left, right):
         x, y = set(pattern.findall(left)), set(pattern.findall(right))
         if x and y and x != y:
             return True
+    # Distinct named projects in one specification are still separate actions.
+    projects = [re.fullmatch('([a-z]+)项目', core(t)) for t in (left, right)]
+    if all(projects) and projects[0][1] != projects[1][1]:
+        return True
     return False
 
 
@@ -397,4 +410,7 @@ def compare_actions(a, b, left, right):
     if same_day and ((course and (same_number or specific)) or (specific and len(a.text) >= 5)
                      or (thread and (same_number or specific))):
         return 'same', 'action_date'
+    if (course and same_day and a.clock and a.clock == b.clock and not GENERIC.fullmatch(a.text)
+            and (len(a.text) >= 3 or any(pattern.fullmatch(a.text) for pattern in DISTINCTIONS))):
+        return 'same', 'action_time'
     return 'review', 'insufficient_context'
