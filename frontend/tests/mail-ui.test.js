@@ -393,3 +393,26 @@ test("without a mailbox the add button stays the main action under the empty sta
   assert.ok(f.html.indexOf("还没有绑定邮箱") < f.html.indexOf('class="mail-toolbar"'));
   assert.match(f.html, /class="btn primary" data-mail-action="add"/);
 });
+
+test("a failed trial offers a rerun while today's reruns last", async t => {
+  const failed = { ...trial, state: "failed", items: [], unextracted: [], reruns_left: 2 };
+  const f = fixture(t, { "/api/mail/accounts/ma_1/trial": failed,
+    "/api/mail/accounts/ma_1/trial/rerun": { ...trial, state: "running", run: 2, items: [], unextracted: [], progress: { done: 0, total: 30 } } });
+  await f.ui.load();
+  f.ui.render();
+  let html = f.ui.render();
+  assert.match(html, /试跑没有完成/);
+  assert.match(html, /今天还能重新试跑 2 次/);
+  assert.match(html, /data-mail-action="rerun"[^>]*>重新试跑/);
+  await f.ui.click(button({ mailAction: "rerun", account: "ma_1" }));
+  assert.ok(f.calls.some(call => call.path === "/api/mail/accounts/ma_1/trial/rerun" && call.method === "POST"));
+  assert.match(f.ui.render(), /正在按当前偏好重新识别/);
+});
+
+test("a failed trial with no reruns left says so and disables the button", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/trial": { ...trial, state: "failed", items: [], unextracted: [], reruns_left: 0 } });
+  await f.ui.load();
+  const html = f.ui.render();
+  assert.match(html, /今天的重跑次数已用完/);
+  assert.match(html, /data-mail-action="rerun"[^>]*disabled[^>]*>重新试跑/);
+});
