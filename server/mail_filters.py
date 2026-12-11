@@ -1,5 +1,6 @@
 """Header filtering, local sensitive-text checks and mail text preparation."""
 import re
+import unicodedata
 from email import policy
 from email.parser import BytesHeaderParser
 from email.headerregistry import Address
@@ -12,7 +13,40 @@ from html.parser import HTMLParser
 CODE_HOSTS = ("github.com", "gitlab.com", "gitee.com", "bitbucket.org")
 SECRET_SUBJECT = re.compile(
     r"验证码|校验码|动态码|一次性密码|重置密码|密码重置|verification[\s-]+code|one[\s-]+time|(?a:\botp\b)|reset[\s-]+password|password[\s-]+reset", re.I)
-SECURITY = re.compile(r"登录提醒|安全提醒|异地登录|new sign[ -]in|security alert", re.I)
+SECURITY = re.compile(r"登[录入](?:提醒|通知|警报)|异地登[录入]|[账帐][户号]安全(?:提醒|通知|警报)"
+                      r"|\b(?:new|unusual|suspicious|unrecogni[sz]ed) (?:sign in|log ?in)\b"
+                      r"|\b(?:sign in|log ?in) (?:alert|notification)\b|\bsecurity alert\b", re.ASCII)
+_SECURITY_SUBJECT = re.compile(r"安全提醒$|^(?:\[|【)?安全(?:提醒|通知|警报)(?=$|[\s:】\]])")
+# Pair a security object with an event in the same sentence. An instructional
+# mention of a credential, device or account setting alone is ordinary mail.
+_CREDENTIAL = re.compile(r"\b(?:access tokens?|api (?:keys?|tokens?))\b|(?:访问|存取)令牌|(?:api|接口)\s*(?:密钥|秘钥|令牌)", re.ASCII)
+_ISSUANCE = re.compile(r"\b(?:created|added|issued|(?:re)?generated|renewed|rotated|expires?|expired|expiring|expiry|expiration)\b"
+                       r"|(?:已(?:经)?|刚刚?|重新|成功|被)(?:被|为[您你])?(?:创建|新建|生成|签发|轮换|添加)"
+                       r"|(?:创建|新建|生成|签发|轮换|添加)(?:了|成功|通知)|到期|过期|失效", re.ASCII)
+_APP = re.compile(r"\b(?:apps?|applications?|oauth|third party)\b|应用")
+_GRANT = re.compile(r"\bauthori[sz]ed\b|\bnew (?:(?:oauth|app|application|third party) ){0,2}authori[sz]ation\b"
+                    r"|\b(?:granted|given|gave|gained|received|has) (?:\w+ ){0,3}(?:access|permissions?)\b"
+                    r"|\b(?:access|permissions?) (?:\w+ ){0,3}granted\b|\b(?:connected|linked|added) to your account\b"
+                    r"|(?:已(?:经)?|刚刚?|成功|获(?:得)?|取得|授予|新增|完成)(?:[了对向给您你的此项账户号 ]{0,8})授权"
+                    r"|授权(?:了|成功|通知|提醒|访问)|(?:获准|已允许|已获准|获得|取得|授予).{0,24}(?:访问|权限)"
+                    r"|(?:已(?:经)?|刚刚?)(?:连接|关联|绑定)(?:到|至)(?:[您你]的|此)[账帐][户号]", re.ASCII)
+_ACCOUNT_ACCESS = re.compile(r"\baccess to your account\b|访问[您你]的[账帐][户号]")
+_DIRECT_GRANT = re.compile(r"\b(?:granted|given|gave|allowed|authori[sz]ed)\b|已(?:允许|授权)|授予了")
+_DEVICE = re.compile(r"\b(?:new|unknown|unfamiliar|different|unrecogni[sz]ed) (?:device|location|browser)\b"
+                     r"|(?:新|陌生|未知|不熟悉|未识别|不同)(?:的)?(?:设备|装置|地点|位置|浏览器)|异地")
+_LOGIN = re.compile(r"\b(?:sign(?:ed|ing)? in|log(?:ged|ging)? in|login|signin)\b|登[录入陆]")
+_PROTECTION = re.compile(r"\b(?:password|passphrase|2fa|2sv|mfa|(?:two|2|multi) (?:step|factor) (?:authentication|verification))\b"
+                         r"|密码|(?:双重|双因素|两步|二步|两因素|二次|多因素)(?:身份)?(?:认证|验证)", re.ASCII)
+_CHANGE = re.compile(r"\b(?:changed|updated|modified|reset|enabled|disabled|activated|deactivated|removed|(?:turned|switched) (?:on|off))\b"
+                     r"|\bchange (?:(?:was|is) )?(?:confirmed|confirmation|successful|notice|notification|alert)\b"
+                     r"|(?:已(?:经)?|刚刚?|成功|发生了?)(?:被|经)?(?:修改|更改|变更|重设|重置|更新|开启|启用|停用|禁用|关闭)"
+                     r"|(?:修改|更改|变更|重设|重置|更新|开启|启用|停用|禁用|关闭)(?:了|成功|通知|提醒)")
+_SECURITY_EVENTS = ((_CREDENTIAL, _ISSUANCE), (_APP, _GRANT), (_ACCOUNT_ACCESS, _DIRECT_GRANT),
+                    (_DEVICE, _LOGIN), (_PROTECTION, _CHANGE))
+_SEPARATOR = re.compile(r"[\s_\-‐‑‒–—−]+")
+_SENTENCE = re.compile(r"[。！？!?；;]|\.(?=\s|$)|\n\s*\n")
+_SAME_OBJECT = re.compile(r"^(?:it\b|this (?:token|key|app|application|setting)\b|该(?:令牌|密钥|应用|设置)|它"
+                          r"|(?:has been|has just|was|will)\b|已|即将|将于|现已)")
 AUTO_REPLY = re.compile(r"自动回复|\bout of office\b|\bautomatic reply\b", re.I)
 CODE_WORD = r"(?:验证码|动态码|校验码|一次性密码|(?a:\botp\b)|(?a:\bcode\b))"
 TOKEN = r"(?<![a-zA-Z0-9])[a-zA-Z0-9]{4,8}(?![a-zA-Z0-9])"
@@ -46,17 +80,35 @@ def headers(raw):
                 unsubscribe=bool(msg.get("List-Unsubscribe")))
 
 
+def _security_notice(subject, body=""):
+    title = unicodedata.normalize("NFKC", subject).casefold().strip()
+    if _SECURITY_SUBJECT.search(title):
+        return True
+    # Link adjacent clauses only when the second refers back to the same object.
+    text = title + "\n\n" + unicodedata.normalize("NFKC", body).casefold()
+    previous = ""
+    for sentence in _SENTENCE.split(text):
+        sentence = _SEPARATOR.sub(" ", sentence).strip()
+        context = previous + " " + sentence if _SAME_OBJECT.match(sentence) else sentence
+        if SECURITY.search(sentence) or any(obj.search(context) and event.search(sentence) for obj, event in _SECURITY_EVENTS):
+            return True
+        if sentence:
+            previous = sentence
+    return False
+
+
+def sensitive_mail(mail, body=""):
+    return bool(SECRET_SUBJECT.search(mail["subject"]) or BODY_SECRET.search(body) or _security_notice(mail["subject"], body))
+
+
 def header_filter(mail, types, ignored):
     subject, domain = mail["subject"], mail["sender_domain"]
-    if SECRET_SUBJECT.search(subject):
+    if sensitive_mail(mail):
         return "sensitive", None
     if mail["auto"] == "auto-replied" or AUTO_REPLY.search(subject):
         return "auto_reply", None
     if mail["sender_address"] in ignored:
         return "ignored_sender", None
-    if SECURITY.search(subject) and re.search(r"(?:^|[._+-])(?:no[._-]?reply|do[._-]?not[._-]?reply)(?:$|[._+-])",
-                                              mail["sender_address"].partition("@")[0], re.I):
-        return "category_ignored", "blocked"
     category = "code_platform" if any(domain == host or domain.endswith("." + host) for host in CODE_HOSTS) else None
     return ("category_ignored" if category and not types.get(category, False) else None), category
 
@@ -89,10 +141,6 @@ def html_text(value):
     parser.feed(value)
     parser.close()
     return "".join(parser.text)
-
-
-def sensitive_body(text):
-    return BODY_SECRET.search(text) is not None
 
 
 def model_text(text):

@@ -12,7 +12,7 @@ import source_sync
 import mail_profile
 from mail_connection import session
 from mail_imap import InvalidMime, MessageVanished
-from mail_filters import header_filter, headers, model_text, sensitive_body
+from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_store import MailError, digest, new_id, timestamp
 from mail_tasks import BEIJING, PublishPlan, request_for, result_reason
 from source_jobs import connection
@@ -183,7 +183,7 @@ def scan(path, acc, inbox, clock, ApiError, jobs, check_run):
                 if reason is None:
                     guard(db, acc)
                     body, attachments = inbox.text(uid)
-                    if sensitive_body(body):
+                    if sensitive_mail(mail, body):
                         reason = "sensitive"
             except MessageVanished:
                 continue

@@ -28,6 +28,16 @@ def dataset(mails, source="synthetic"):
 
 
 class DatasetTests(unittest.TestCase):
+    def test_R96_every_labelled_sensitive_development_mail_stops_before_model_admission(self):
+        data = json.loads((Path(__file__).parent / "mail_eval_data/dev-v1.json").read_text())
+        data["mails"] = [m for m in data["mails"] if m["expected"]["reason"] == "sensitive"]
+        self.assertGreaterEqual(len(data["mails"]), 20)
+        with patch.object(mail_eval.recognition, "recognize") as model:
+            result = mail_eval.evaluate(data)
+        model.assert_not_called()
+        self.assertEqual(result["by_reason"]["sensitive"], len(data["mails"]))
+        self.assertEqual((result["model_calls"], result["sensitive_to_ai"], result["by_reason"]["failed"]), (0, 0, 0))
+
     def test_R81_one_pair_and_greedy_threshold_with_both_indexes_used_once(self):
         left = [item("无关")]
         self.assertEqual(mail_eval.pairs(left, [item("different")]), [(0, 0)])
@@ -97,6 +107,21 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(result["by_reason"]["sensitive"], 2)
         self.assertEqual(result["details"][0]["pairs"], [(0,0)])
         self.assertFalse(result["details"][0]["predicted"][0]["expired"])
+
+    def test_R97_failure_summary_counts_only_public_classes_on_real_input(self):
+        mails = [sample(n, []) for n in range(3)]
+        data = dataset(mails, source="real")
+        private = "private-sender-or-model-text"
+        failure = dict(status="failed", errors=[dict(message=private, failure={"reason":"draft_schema"},
+                       diagnostic=dict(schema_path="properties", instance_path="tasks/0/times/1", rule="type"))])
+        unknown = dict(status="failed", errors=[dict(failure={"reason":private})])
+        with patch.object(mail_eval.recognition, "recognize", side_effect=[failure, unknown, RuntimeError(private)]), \
+             patch.object(mail_eval.recognition, "validate_result", side_effect=lambda _, response: response):
+            result = mail_eval.evaluate(data, failure_summary=True)
+        self.assertEqual(result["by_reason"]["failed"], 3)
+        self.assertEqual(result["failure_summary"], {"draft_schema/times/type":1, "unclassified":2})
+        self.assertNotIn(private, json.dumps(result))
+        self.assertNotIn("details", result)
 
     def test_R83_no_content_on_error_and_real_details_refused_before_model(self):
         data = dataset([sample(1, [])], source="real")

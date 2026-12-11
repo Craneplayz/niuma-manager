@@ -489,6 +489,166 @@
       "body": "本次给全体传阅。2025年入学的本科生都要办理描线夹借用证年度登记，其他人此次不用登记。请符合条件的同学在2026年10月26日16:00前递交登记页。",
       "expected": {"reason": "has_items", "items": [{"title": "办理描线夹借用证年度登记", "type": "admin", "due": "2026-10-26T16:00:00+08:00", "valid_until": "2026-10-26T16:00:00+08:00", "expired": false}]},
       "note": "画像能确认满足强制要求，群发仍应提取。"
+    },
+    {
+      "id": "s059", "subject": "凭据面板产生新条目",
+      "sender_name": "值守通信台", "sender_address": "entry-1@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "已为您的账户创建了一个新的个人访问令牌。生成的凭据名称可在设置页查看。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s060", "subject": "A change to your workspace credentials",
+      "sender_name": "Workspace Desk", "sender_address": "entry-2@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "A new API key was created for your workspace this morning. You can review the entry in your account settings.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s061", "subject": "凭据版本记录",
+      "sender_name": "值守通信台", "sender_address": "entry-3@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "您之前使用的 API 密钥已重新生成，原版本现已作废。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s062", "subject": "Rotation receipt for your workspace",
+      "sender_name": "Workspace Desk", "sender_address": "entry-4@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "Your personal access token has been regenerated. The previous value is no longer valid.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s063", "subject": "密钥面板的日程提示",
+      "sender_name": "值守通信台", "sender_address": "entry-5@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "您名下的 API 密钥将于本月末到期，请在设置中确认有效期。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s064", "subject": "Upcoming maintenance on a workspace credential",
+      "sender_name": "Workspace Desk", "sender_address": "entry-6@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "One of your personal access tokens will expire in five days. You may renew it in your profile.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s065", "subject": "控制台状态已经改变",
+      "sender_name": "值守通信台", "sender_address": "entry-7@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "您用于数据导出的访问令牌已过期。您可进入控制台核对记录。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s066", "subject": "End of validity for a service credential",
+      "sender_name": "Workspace Desk", "sender_address": "entry-8@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "The API key you use for data export has expired. Check the settings page for its status.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s067", "subject": "新增一项关联关系",
+      "sender_name": "值守通信台", "sender_address": "entry-9@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "第三方应用已经获得了访问您账户资料的权限，您可以在连接列表查看。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s068", "subject": "Receipt for a connected integration",
+      "sender_name": "Workspace Desk", "sender_address": "entry-10@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "A third-party OAuth application was recently authorized to access your account. Its permissions are listed in settings.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s069", "subject": "账户活动简讯",
+      "sender_name": "值守通信台", "sender_address": "entry-11@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "我们发现您的账号刚刚从一台陌生设备登录。如果这是您的操作，无需回复。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s070", "subject": "Did you use this browser?",
+      "sender_name": "Workspace Desk", "sender_address": "entry-12@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "We noticed that you signed in from a new device. If this was you, there is nothing to do.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s071", "subject": "请核对本次访问地点",
+      "sender_name": "值守通信台", "sender_address": "entry-13@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "您的账户在新的位置登录了。有关本次活动的详情可在个人中心核对。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s072", "subject": "Activity outside your usual region",
+      "sender_name": "Workspace Desk", "sender_address": "entry-14@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "A login to your account was recorded from an unfamiliar location. Please review your recent activity.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s073", "subject": "个人设置回执",
+      "sender_name": "值守通信台", "sender_address": "entry-15@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "您已成功修改了账户密码，其他登录方式保持可用。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s074", "subject": "Confirmation from account settings",
+      "sender_name": "Workspace Desk", "sender_address": "entry-16@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "The password for your account has been changed. No reply is necessary.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s075", "subject": "防护设置回执",
+      "sender_name": "值守通信台", "sender_address": "entry-17@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "您的两步验证已关闭。如非本人操作，请通过账户页面核对。",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s076", "subject": "Update to your authentication preferences",
+      "sender_name": "Workspace Desk", "sender_address": "entry-18@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "Two-factor authentication has been enabled for your profile. This message confirms your selection.",
+      "expected": {"reason": "sensitive", "items": []},
+      "note": ""
+    },
+    {
+      "id": "s077", "subject": "讲义排版的最后一轮",
+      "sender_name": "值守通信台", "sender_address": "entry-19@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "小杜，请你把介绍如何创建 API 密钥的那页讲义排好版，单独发给我校样。交稿时间还没定。",
+      "expected": {"reason": "has_items", "items": [{"title": "校订讲义", "type": "personal", "due": null, "valid_until": null, "expired": false}]},
+      "note": ""
+    },
+    {
+      "id": "s078", "subject": "Edit the workshop handout",
+      "sender_name": "Workspace Desk", "sender_address": "entry-20@sample-desk.invalid", "received_at": "2026-10-15T09:12:00+08:00",
+      "headers": {"list_unsubscribe": false, "precedence": null, "auto_submitted": null, "to_count": 1},
+      "body": "Ari, please proofread our handout on how to enable two-step verification and send me your edits. We have no deadline yet.",
+      "expected": {"reason": "has_items", "items": [{"title": "Proofread the workshop handout", "type": "personal", "due": null, "valid_until": null, "expired": false}]},
+      "note": ""
     }
   ]
 }

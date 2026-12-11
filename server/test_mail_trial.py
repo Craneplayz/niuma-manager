@@ -23,6 +23,31 @@ class TrialTests(MailCase):
         self.assertEqual((code, result["state"]), (200, "ready"), result)
         return result
 
+    def test_R96_cached_security_messages_cannot_reenter_model_through_rerun_or_missed(self):
+        now = time.time()
+        for uid in (96, 97, 98):
+            self.box.put(uid, now, "无事项")
+        self.box.put(99, now, "刚刚从陌生设备登录了您的账户。")
+        aid = self.bind()
+        first = self.run_trial(aid)
+        self.assertEqual((first["summary"]["sensitive"], self.model.call_count), (1, 3))
+        self.model.reset_mock()
+        with app.connection() as db:
+            db.execute("UPDATE mail_trial_messages SET body='Your access token has expired.' WHERE uid=98")
+            db.execute("UPDATE mail_trial_messages SET l1='blocked' WHERE uid=97")
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/trial/rerun", {})[0], 202)
+        second = self.run_trial(aid)
+        self.assertEqual((second["summary"]["sensitive"], self.model.call_count), (3, 1))
+        self.model.reset_mock()
+        mid = second["unextracted"][0]["mail_id"]
+        with app.connection() as db:
+            db.execute("UPDATE mail_trial_messages SET body='已为您的账号创建了新的 API 密钥。' WHERE mail_id=?", (mid,))
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/trial/decision", {"add_item_ids": [], "missed_mail_ids":[mid]})[0], 200)
+        mail_trial.force_missed(self.path, aid, app.ApiError)
+        self.model.assert_not_called()
+        with app.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM mail_trial_messages").fetchone()[0], 0)
+
     def test_R35_R37_R70_R71_poll_decide_and_start_rerun_do_not_read_original_bodies(self):
         self.box.put(99, time.time(), "交一份轮值表")
         aid = self.bind()
