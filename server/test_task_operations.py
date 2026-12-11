@@ -14,7 +14,7 @@ import app
 import task_operations
 
 
-class TaskOperationTests(unittest.TestCase):
+class AccountHttpFixture:
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         app.DB = Path(self.tmp.name) / 'tasks.sqlite3'
@@ -45,6 +45,8 @@ class TaskOperationTests(unittest.TestCase):
         return self.call('/data/tasks', dict(value=tasks if tasks is not None else [self.task], version=version,
                         operation=operation or self.operation), user, 'PUT')
 
+
+class TaskOperationTests(AccountHttpFixture, unittest.TestCase):
     def test_conditional_task_read_is_account_and_generation_scoped(self):
         self.assertTrue(self.call('/workspace')[1]['taskUpdates'])
         self.assertEqual(self.write()[0], 200)

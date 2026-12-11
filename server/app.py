@@ -31,6 +31,7 @@ import task_operations
 import task_bulk
 import completion_minutes
 import focus_history
+import weekly_review
 import reprocessing
 import runtime_environment
 import usage
@@ -430,6 +431,8 @@ class Handler(BaseHTTPRequestHandler):
             if reprocessing.route(self,db,uid,path,body,ApiError): return
             if text_jobs.route(self,db,uid,path,body,ApiError,DB): return
             if recognition.route(self,db,uid,path,body,ApiError): return
+            if path=='/api/review/weekly' and self.command=='GET':
+                return self.reply(200, weekly_review.weekly(db,uid,self.path,ApiError))
             if completion_minutes.route(self,db,uid,path,body,ApiError): return
             if task_decomposition.route(self,db,uid,path,body,ApiError): return
             if path=='/api/auth/me' and self.command=='GET': return self.reply(200,dict(user=user))

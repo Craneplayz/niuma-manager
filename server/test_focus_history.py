@@ -6,7 +6,7 @@ import unittest
 
 import app
 import focus_history
-import test_task_operations
+from test_task_operations import AccountHttpFixture
 
 
 MONDAY = int(datetime.fromisoformat('2026-12-07T00:00:00+08:00').timestamp() * 1000)
@@ -17,12 +17,7 @@ def running(at, duration=90, task='a', remaining=None):
     return dict(duration=duration, remaining=left, running=True, endsAt=at+left*1000, taskId=task)
 
 
-class FocusHistoryTests(unittest.TestCase):
-    setUp = test_task_operations.TaskOperationTests.setUp
-    tearDown = test_task_operations.TaskOperationTests.tearDown
-    call = test_task_operations.TaskOperationTests.call
-    write = test_task_operations.TaskOperationTests.write
-
+class FocusHistoryTests(AccountHttpFixture, unittest.TestCase):
     def put(self, at, state, version, expected=200, user='alice'):
         with patch.object(focus_history, 'now_ms', return_value=at):
             result = self.call('/data/focus', dict(owner='alice', value=state, version=version), user, 'PUT')

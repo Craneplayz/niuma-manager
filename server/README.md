@@ -29,6 +29,8 @@ server/
 ├── README.md                 本目录的文件说明与启动命令。
 ├── .gitignore               排除本地凭据加密密钥。
 ├── app.py                    账号、工作区与业务路由注册。
+├── weekly_review.py         个人周回顾的北京周界、完成和逾期判定、用时与课程聚合。
+├── test_weekly_review.py    周回顾契约、日期精度、账号和跨周统计回归。
 ├── focus_history.py         与计时保存同事务的轮次分段、按周切分及删除解绑。
 ├── test_focus_history.py    跨周、重复保存、提前结束、重启和账号隔离回归。
 ├── completion_minutes.py    完成提示偏好与单任务实际用时的读取、并发校验和写入。
