@@ -160,3 +160,46 @@ class PublicationTests(unittest.TestCase):
             list(pool.map(run, range(4)))
         self.assertEqual(len(self.state()['value']), 1)
         self.assertEqual(self.state()['version'], 4)
+
+    def test_same_evidence_after_different_or_merge_never_prompts_again(self):
+        self.offer('a', title='第三次作业', course=None)
+        self.offer('b', title='作业3', course=None, platform='email')
+        first, second = self.state()['value']
+        root = '/tasks/'+first['id']+'/duplicates/'
+        body = dict(owner='alice', generation=0, operation_id='different', tasks_version=2, other_id=second['id'])
+        code, receipt = self.call(root+'different', body)
+        self.assertEqual(code, 200, receipt)
+        app.initialize(recover=False)
+        self.offer('resent', title='作业3', course=None, platform='email')
+        self.assertEqual(len(self.state()['value']), 2)
+        self.assertFalse(self.view(first['id'])['items'])
+        self.assertEqual(len(self.view(second['id'])['sources']), 2)
+        undo = dict(owner='alice', operation_id='undo', generation=0, tasks_version=4,
+                    decision_id=receipt['decision_id'])
+        self.assertEqual(self.call(root+'undo', undo)[0], 200)
+        self.assertEqual(self.call(root+'merge', dict(body, operation_id='join', tasks_version=5))[0], 200)
+        self.offer('forwarded', title='作业3', course=None, platform='email')
+        task, = self.state()['value']
+        self.assertEqual(len(task['recognitionHistory']), 4)
+        self.offer('other-week', title='作业3', course=None, platform='email', day='2026-10-07')
+        self.assertEqual(len(self.state()['value']), 2)
+
+    def test_change_replay_keeps_one_notice_and_does_not_block_later_regular_sources(self):
+        self.offer('first', title='提交需求报告', course='软件工程')
+        for rid in ('change', 'repeat'):
+            self.offer(rid, title='需求报告延期', course='软件工程', day='2026-10-03', kind='postpone')
+        self.offer('later', title='提交需求报告', course='软件工程')
+        task, notice = self.state()['value']
+        self.assertEqual([len(t['recognitionHistory']) for t in (task, notice)], [2, 2])
+        self.assertEqual(notice['relatedTaskId'], task['id'])
+        self.assertEqual(task['due']['date'], '2026-09-30')
+        self.assertEqual(notice['due']['date'], '2026-10-03')
+        self.offer('cancel', title='需求报告取消', course='软件工程', kind='cancel')
+        self.assertEqual(self.state()['value'][-1]['relatedTaskId'], task['id'])
+        self.assertEqual(len(self.state()['value']), 3)
+
+    def test_group_does_not_bridge_incompatible_courses_or_sections(self):
+        self.offer('first', title='提交期末个人总结', course='数算（1班）')
+        self.offer('bridge', title='提交期末个人总结', course='数算')
+        self.offer('last', title='提交期末个人总结', course='数算（2班）')
+        self.assertEqual(len(self.state()['value']), 2)

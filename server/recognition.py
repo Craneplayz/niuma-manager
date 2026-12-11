@@ -661,5 +661,10 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),version+1))
         if record_usage: usage.workspace_changes(db,uid,json.loads(taskrow['value']) if taskrow else [],tasks)
     db.execute('UPDATE recognition_candidates SET state=?,version=version+1,resolution=? WHERE id=?',('ignored' if action=='ignore' else 'applied',canonical,cid))
-    if action!='ignore': submission_runtime.candidate_applied(db,uid,cid,target['id'])
+    if action!='ignore':
+        submission_runtime.candidate_applied(db,uid,cid,target['id'])
+        if action == 'create' and not created:
+            # A cross-source match must never grant automatic completion rights
+            # over an existing user task that previously had no teaching history.
+            submission_runtime.manual_task_write(db, uid, tasks, previous=json.loads(taskrow['value']))
     return created

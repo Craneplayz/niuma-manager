@@ -60,6 +60,9 @@ def recognized(db, uid, task, card, entry, record):
             if len(hashes) == 1:
                 fact['attachment_sha256'] = hashes.pop()
     elif record and record.get('attachments'):
+        if task.get('source') == '一句话添加':
+            fact['source'] = 'manual_file'
+
         used = {e.get('asset_id') for e in card['evidence'] if e.get('input_id') == card['input_id']}
         hashes = set()
         for asset in record['attachments']:
@@ -70,6 +73,10 @@ def recognized(db, uid, task, card, entry, record):
                     hashes.add(row[0])
         if len(hashes) == 1:
             fact['attachment_sha256'] = hashes.pop()
+    # An explicit user decision can recognize a replay of the same evidence,
+    # without teaching a global alias from a single pair. Exclude attempt IDs.
+    fact['proof'] = digest([{k: v for k, v in fact.items() if k not in ('request_id','input_id','storage_id')},
+                            task.get('description'), [e.get('quote') for e in card['evidence']]])
     return fact
 
 
@@ -88,6 +95,8 @@ class Registry:
         self.decisions = db.execute('''SELECT id,keeper,other,action FROM event_decisions
             WHERE user_id=? ORDER BY rowid''', (uid,)).fetchall()
         self.parents = {d['other']: d['keeper'] for d in self.decisions if d['action'] != 'different'}
+        self.decided = {self.root(d[k]) for d in self.decisions if d['action'] != 'auto'
+                        for k in ('keeper', 'other')}
         self.separate = {frozenset((self.root(d['keeper']), self.root(d['other']))) for d in self.decisions
                          if d['action'] == 'different'}
         self.facts = defaultdict(list)
@@ -114,19 +123,35 @@ class Registry:
             if tid == other or not active(task) or frozenset((tid, other)) in self.separate:
                 continue
             best = None
+            conflict = False
+            same_record = False
+            replay = False
             for fact in self.facts[other]:
                 existing = same_event.features(fact)
                 for new, proposed in inputs:
                     decision, reason = same_event.compare_actions(existing, proposed, fact, new)
+                    if new.get('request_id') and new['request_id'] == fact.get('request_id') and (
+                            new.get('input_id') == fact.get('input_id')):
+                        same_record = True
+                    if reason in ('section', 'course', 'ordinal', 'action_role', 'deliverable', 'session',
+                                  'date', 'recurrence', 'date_conflict', 'time_conflict', 'distinct_records'):
+                        conflict = True
                     if decision == 'different':
                         continue
-                    if decision == 'same' and new.get('request_id') and new['request_id'] == fact.get('request_id') and (
-                            new.get('input_id') == fact.get('input_id')):
-                        decision, reason = 'review', 'same_record'
+                    if (new.get('proof') and new['proof'] == fact.get('proof') and
+                            ((other in self.decided and (proposed.day or new.get('native_id') or new.get('attachment_sha256')))
+                             or new.get('notice_type') in same_event.CHANGES)):
+                        replay = True
                     relation = 'change' if existing.change or proposed.change else 'possible_duplicate'
                     if best is None or decision == 'same':
                         best = dict(task_id=other, decision=decision, reason=reason, relation=relation)
             if best:
+                if same_record:
+                    best.update(decision='review', reason='same_record')
+                elif replay:
+                    best.update(decision='same', reason='repeated_evidence')
+                elif conflict and best['decision'] == 'same':
+                    best.update(decision='review', reason='conflicting_evidence')
                 yield best
 
 
@@ -157,16 +182,20 @@ def publish(db, uid, tasks, incoming, fact, *, automatic=True):
     remember(db, uid, incoming, fact)
     matches = list(registry.matches(incoming['id'], [fact])) if automatic else []
     tasks.append(incoming)
-    targets = [item for item in matches if item['decision'] == 'same']
+    strong = [item for item in matches if item['decision'] == 'same']
+    replay = [item for item in strong if item['reason'] == 'repeated_evidence']
+    if fact.get('notice_type') in same_event.CHANGES + ('uncertain',):
+        # A prior update must not compete with the actual target. New updates
+        # remain separate, non-reminding notices unless the evidence repeats.
+        related = [item for item in strong if registry.tasks[item['task_id']].get('content_type', 'task') == 'task']
+        if len(related) == 1:
+            incoming['relatedTaskId'] = related[0]['task_id']
+        targets = replay
+    else:
+        targets = replay or [item for item in strong if item['relation'] != 'change']
     if len(targets) != 1:
         return incoming
-    chosen = targets[0]
-    existing = registry.tasks[chosen['task_id']]
-    if chosen['relation'] == 'change':
-        if (fact.get('notice_type') in same_event.CHANGES + ('uncertain',)
-                and existing.get('content_type', 'task') == 'task'):
-            incoming['relatedTaskId'] = existing['id']
-        return incoming
+    existing = registry.tasks[targets[0]['task_id']]
     if existing.get('content_type', 'task') != incoming.get('content_type', 'task'):
         return incoming
     merge(db, uid, tasks, existing, incoming, automatic=True)
