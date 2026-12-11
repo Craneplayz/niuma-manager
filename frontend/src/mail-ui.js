@@ -44,8 +44,17 @@ export function timeLabel(value) {
   return Number.isFinite(date.getTime())
     ? date.toLocaleString("zh-CN", { ...zone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 }
-export function dueLabel(due, notice = false) {
-  if (!due?.date) return notice ? "未注明时间" : "未注明截止时间";
+// Without a deadline, an item's activity time (R64 valid_until) is still worth showing.
+export function dueLabel(due, notice = false, validUntil = null) {
+  if (!due?.date) {
+    const until = validUntil ? new Date(validUntil) : null;
+    if (until && Number.isFinite(until.getTime())) {
+      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { ...zone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+        .formatToParts(until).map(part => [part.type, part.value]));
+      return `有效至 ${parts.month}月${parts.day}日 ${parts.hour}:${parts.minute}`;
+    }
+    return notice ? "未注明时间" : "未注明截止时间";
+  }
   const [, month, day] = due.date.split("-").map(Number);
   return `${month}月${day}日${due.time ? " " + due.time : ""}${notice ? "" : " 截止"}`;
 }
@@ -490,7 +499,7 @@ export function createMailUI(host) {
     return `<li class="mail-trial-item${item.expired ? " is-expired" : ""}"><label>
       <input type="checkbox" data-mail-trial-item="${esc(item.item_id)}" data-account="${esc(account.account_id)}" ${pick.items.has(item.item_id) ? "checked" : ""} ${busy ? "disabled" : ""}>
       <span class="mail-trial-copy"><span class="mail-trial-title">${notice ? '<span class="notice-label">通知</span>' : ""}${esc(item.title)}</span>
-      <span class="mail-trial-meta"><span>${esc(dueLabel(item.due, notice))}</span>${typeLabel(item.type) ? `<span class="mail-flag">${esc(typeLabel(item.type))}</span>` : ""}${item.expired ? '<span class="mail-flag">已过期</span>' : ""}${item.needs_review ? '<span class="mail-flag">AI 不太确定</span>' : ""}</span>
+      <span class="mail-trial-meta"><span>${esc(dueLabel(item.due, notice, item.valid_until))}</span>${typeLabel(item.type) ? `<span class="mail-flag">${esc(typeLabel(item.type))}</span>` : ""}${item.expired ? '<span class="mail-flag">已过期</span>' : ""}${item.needs_review ? '<span class="mail-flag">AI 不太确定</span>' : ""}</span>
       <span class="status-note">${meta.map(esc).join(" · ")}</span></span></label>
       ${item.evidence?.length ? `<details><summary>邮件原文依据</summary>${item.evidence.map(quote => `<blockquote>${esc(quote)}</blockquote>`).join("")}</details>` : ""}</li>`;
   }

@@ -89,6 +89,7 @@ test("trial preselects unexpired items and leaves expired ones unchecked", () =>
   assert.deepEqual(decisionBody({ items: new Set(["a"]), missed: new Set() }, true), { add_item_ids: [], missed_mail_ids: [], skipped: true });
   assert.equal(dueLabel({ date: "2026-12-12", time: "23:59" }), "12月12日 23:59 截止");
   assert.equal(dueLabel(null, true), "未注明时间");
+  assert.equal(dueLabel(null, true, "2026-12-11T08:30:00Z"), "有效至 12月11日 16:30");
 });
 
 test("the mail page loads the pending trial and adds the default selection", async t => {
