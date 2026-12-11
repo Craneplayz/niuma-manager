@@ -131,6 +131,28 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertNotIn('diagnostics',diagnostics.bind(db,'user','request',error))
             self.assertNotIn('diagnostics',diagnostics.bind(db,'user','request',error,attempt_id='0'*24))
 
+    def test_history_loads_only_owned_attempts_once_and_omits_private_details_in_production(self):
+        with closing(sqlite3.connect(':memory:')) as db, patch.dict(os.environ, NIUMA_ENVIRONMENT='test'):
+            diagnostics.initialize(db)
+            with diagnostics.capture(db, 'user', 'request') as own:
+                diagnostics.event('result', status='failed', code='invalid_agent_output')
+            with diagnostics.capture(db, 'other', 'request') as foreign:
+                diagnostics.event('result', status='failed', code='agent_timeout')
+            error = dict(code='invalid_agent_output')
+            statements = []
+            db.set_trace_callback(statements.append)
+            bind = diagnostics.history_binder(db, 'user')
+            for _ in range(4):
+                result = bind('request', error, own['attempt_id'])
+                self.assertIn('invalid_agent_output', result['diagnostics'])
+                self.assertEqual(bind('different', error, own['attempt_id']), error)
+                self.assertEqual(bind('request', error, foreign['attempt_id']), error)
+                self.assertNotIn('diagnostics', bind('request', dict(error, diagnostic_id=foreign['attempt_id']), None))
+            self.assertEqual(len(statements), 1)
+            with patch.dict(os.environ, NIUMA_ENVIRONMENT='production'):
+                self.assertEqual(diagnostics.history_binder(db, 'user')('request', error, own['attempt_id']), error)
+                self.assertEqual(len(statements), 1)
+
     def test_failed_attempt_can_be_saved_after_rollback_without_committing_business_data(self):
         with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'NIUMA_ENVIRONMENT':'test'}):
             with closing(sqlite3.connect(Path(folder)/'test.sqlite3')) as db:

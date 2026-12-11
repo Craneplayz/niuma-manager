@@ -204,6 +204,23 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
                 label='合成作业.docx', excluded=True, read_state=state)]})
         self.assertEqual(self.call('/recognition/batches')[1][-1]['omittedAttachments'], unread['omittedAttachments'])
 
+    def test_more_teaching_batches_do_not_add_history_queries(self):
+        counts = []
+        for number in range(4):
+            rid = self.sync(b'broken', body=TEXT, source_suffix=str(number))['requests'][0]['request_id']
+            self.run_record(rid)
+            with app.connection() as db:
+                statements = []
+                db.set_trace_callback(statements.append)
+                history = recognition.batches(db, self.uid)
+                self.assertEqual(len(history), number + 1)
+                self.assertTrue(all(batch['omittedAttachments'] and batch['items'] for batch in history))
+                counts.append(len(statements))
+                self.assertEqual(sum('recognition_attachment_omissions' in s for s in statements), 1)
+                self.assertEqual(sum('teaching_submission_requests' in s for s in statements), 1)
+                self.assertFalse(any('teaching_sources' in s for s in statements))
+        self.assertEqual(len(set(counts)), 1, counts)
+
     def test_bad_attachment_does_not_hide_another_readable_attachment(self):
         request,_=example();record=request['records'][0]['record']
         record.update(text='请完成附件中的作业。',references=[dict(ref_id=rid,kind='attachment',label=rid,read_state='unread',text=None)

@@ -161,6 +161,8 @@ def batches(db,uid):
         by_request.setdefault(candidate['request_id'], []).append(dict(
             id=candidate['id'], candidate=json.loads(candidate['candidate']), state=candidate['state'],
             version=candidate['version'], autoApplied=was_auto_applied(candidate['resolution'])))
+    submission_states = None
+    bind_error = diagnostics.history_binder(db, uid)
     for row in db.execute('''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
             m.import_id,m.created_at,m.source AS import_source,o.omitted
         FROM recognition_batches b LEFT JOIN recognition_import_records m USING(user_id,request_id)
@@ -168,11 +170,14 @@ def batches(db,uid):
         WHERE b.user_id=? AND coalesce(m.archived,0)=0 ORDER BY b.rowid DESC''',(uid,)):
         items = by_request.pop(row['request_id'], [])
         request, output = json.loads(row['request']), json.loads(row['result'])
-        if request.get('contract_version')=='0.4':
+        version = request.get('contract_version')
+        if version == '0.4':
             import teaching
             model_classified = output.get('classification_mode') == teaching.CLASSIFICATION_MODE
-            output = teaching.submission.project_result(db,uid,row['request_id'],teaching.result_view(request,output))
-            output['errors'] = [teaching.diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
+            if submission_states is None:
+                submission_states = teaching.submission.history_states(db, uid)
+            state = submission_states.get(row['request_id'])
+            output = teaching.submission.project_cards(state, teaching.result_view(request, output))
             cards = {c['candidate_id']: c for c in output['tasks']}
             # History-filtered pending proposals leave the active review view;
             # saved model runs and already applied/ignored user decisions remain.
@@ -185,10 +190,10 @@ def batches(db,uid):
                 if model_classified:
                     for field in ('notice_type','needs_review','review_reasons'):
                         card[field]=item['candidate'][field]
-                item['candidate'] = teaching.submission.decorate(db,uid,row['request_id'],card)
+                item['candidate'] = teaching.submission.decorate_card(state, card)
             request = teaching.request_view(request)
-        elif request.get('contract_version') == '0.2':
-            output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
+        if version in ('0.4', '0.2'):
+            output['errors'] = [bind_error(row['request_id'], e, row['attempt_id']) for e in output['errors']]
         result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=row['import_id'] if row['import_id'] is not None else row['request_id'],importedAt=row['created_at'],importSource=row['import_source'],sourceSyncManaged=row['request_id'] in sync_requests))
         if row['omitted']:
             result[-1]['omittedAttachments'] = json.loads(row['omitted'])
