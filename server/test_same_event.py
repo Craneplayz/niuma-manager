@@ -73,3 +73,14 @@ class EventContractTests(unittest.TestCase):
         for chinese, english in [('第十二章第三题', 'Chapter XII Question Three'),
                                  ('第八次实验', 'Eighth Lab'), ('网络代理大作业', 'Project: 网络代理')]:
             self.assertEqual(compare(dict(event, title=chinese), dict(event, title=english))[0], 'same')
+
+    def test_class_labels_in_title_and_distinct_named_projects_remain_separate(self):
+        from server.same_event import compare
+        evidence = dict(due='2027-11-06T08:50:00+08:00', attachment_sha256='c'*64)
+        for a, b in [('OS 2班 第五次实验', 'OS 3班 第五次实验'),
+                     ('A班交第2次作业', 'B班交第2次作业'), ('Project: Parser', 'Crawler 大作业')]:
+            self.assertEqual(compare(dict(evidence, title=a, course='OS'),
+                                     dict(evidence, title=b, course='OS'))[0], 'different')
+        for x, y in [('第三次课堂小测', 'Quiz 3'), ('提交检索系统说明书', '转发：检索系统说明书今天上午8:50前交')]:
+            self.assertEqual(compare(dict(title=x, course='量子信息', due=evidence['due']),
+                                     dict(title=y, course='量子信息', due=evidence['due']))[0], 'same')
