@@ -1,12 +1,15 @@
 """Shared backup fixture and authenticated HTTP/SQLite tests with synthetic accounts only."""
 import hashlib
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from http.cookiejar import CookieJar
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
@@ -233,3 +236,146 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.preview()['items'][0]['status'], 'conflict')
         plan.update(startAt='2098-01-31T00:00:00+08:00')
         self.assertEqual(self.preview()['items'][0]['status'], 'new')
+
+    def apply(self, preview, data=None):
+        body = self.request(data, preview['previewToken'])
+        backup_format.validator('applyRequest').validate(body)
+        code, result = self.call('/backup/apply', body)
+        self.assertEqual(code, 200, result)
+        backup_format.validator('applyResponse').validate(result)
+        return result
+
+    def test_export_restore_round_trip_calendar_steps_and_replay(self):
+        source, uid = self.register('source')
+        original = self.data['tasks']
+        original[0].update(source='教学网', recognitionHistory=[dict(storageId='private')], sourceRequirements=['private'])
+        original[0]['subtasks'][0]['sourceBasis'] = ['source:private']
+        original[0]['plans'][0]['proposalId'] = 'private'
+        original.append(dict(id='trash', title='回收站', status='cancelled', due=None, plans=[], subtasks=[],
+                             recycleBin=dict(status='in_progress', deletedAt='2026-12-01T12:00:00Z')))
+        self.save(original, client=source)
+        tables = self.save_table(source)
+        data = self.export(source, uid)
+        preview = self.preview(data)
+        self.assertNotIn('tasks', self.call('/workspace')[1])
+        self.assertEqual(preview['counts'], dict(new=5, duplicate=0, conflict=0))
+        with patch.object(app.usage, 'workspace_changes', side_effect=AssertionError('false completion event')):
+            result = self.apply(preview, data)
+        self.assertEqual(result['imported'], dict(tasks=4, timetables=1))
+        self.assertEqual((result['version'], result['timetableVersion']), (1, 1))
+        workspace = self.call('/workspace')[1]
+        report, reading, notice, trash = workspace['tasks']['value']
+        self.assertEqual(workspace['timetable'], dict(value=tables, version=1))
+        self.assertEqual(trash['recycleBin'], original[-1]['recycleBin'])
+        self.assertEqual(report['dependsOn'], reading['id'])
+        self.assertEqual(report['id'], result['items'][0]['localId'])
+        self.assertNotEqual(report['id'], 'report')
+        self.assertEqual(report['source'], '备份恢复')
+        self.assertNotIn('private', json.dumps(workspace))
+        self.assertNotIn('recognitionHistory', report)
+        self.assertNotIn('sourceBasis', report['subtasks'][0])
+        self.assertEqual(self.export()['tasks'], data['tasks'])
+        self.assertEqual(self.call('/workspace', client=source)[1]['tasks']['value'], original)
+        self.assertEqual(self.call('/backup/apply', self.request(data, preview['previewToken']))[0], 409)
+        replay = self.preview(data)
+        self.assertEqual(replay['counts'], dict(new=0, duplicate=5, conflict=0))
+        self.assertEqual(self.apply(replay, data)['imported'], dict(tasks=0, timetables=0))
+        self.assertEqual(self.call('/workspace')[1], workspace)
+        calendar = self.call('/planning/blocks?from=2026-12-14&to=2026-12-16')[1]
+        self.assertEqual(calendar['blocks'], [dict(data['tasks'][0]['plans'][0], taskId=report['id'],
+                         taskStatus='in_progress', proposalId=None)])
+        body = dict(owner=self.owner, generation=0, version=1, taskId=report['id'], stepId='write', status='completed')
+        code, updated = self.call('/decomposition/steps/status', body)
+        self.assertEqual(code, 200, updated)
+        self.assertEqual(updated['value'][0]['estimatedMinutes'], 0)
+        changed = self.preview(data)
+        self.assertEqual(changed['counts'], dict(new=0, duplicate=4, conflict=1))
+        self.assertEqual(self.apply(changed, data)['version'], 2)
+        self.assertEqual(self.call('/workspace')[1]['tasks'], updated)
+
+    def test_restore_only_new_records_and_resolve_duplicate_reference(self):
+        report, reading, notice = self.data['tasks']
+        original = [dict(reading, secret='kept'), dict(notice, description='本地编辑')]
+        self.save(original)
+        preview = self.preview()
+        self.assertEqual(preview['counts'], dict(new=2, duplicate=1, conflict=1))
+        result = self.apply(preview)
+        self.assertEqual(result['imported'], dict(tasks=1, timetables=1))
+        tasks = self.call('/workspace')[1]['tasks']['value']
+        self.assertEqual(tasks[:2], original)
+        self.assertEqual(tasks[-1]['dependsOn'], reading['id'])
+        self.assertEqual(self.preview()['counts'], dict(new=0, duplicate=3, conflict=1))
+
+    def test_retired_step_and_task_scoped_ids_survive_repeated_migration(self):
+        original = self.data['tasks']
+        original[0]['plans'][0].update(stepId='retired')
+        original.append(dict(id='unrelated', title='同编号步骤', status='completed',
+                             subtasks=deepcopy(original[0]['subtasks']), plans=deepcopy(original[0]['plans'])))
+        self.save(original)
+        data = self.export()
+        plan = data['tasks'][0]['plans'][0]
+        self.assertNotIn('stepId', plan)
+        self.assertEqual(plan['retiredStepId'], 'retired')
+        self.client, self.owner = self.register('second')
+        preview = self.preview(data)
+        self.assertIn('旧步骤', preview['warnings'][-1])
+        self.apply(preview, data)
+        self.assertEqual(self.export()['tasks'], data['tasks'])
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'][0]['plans'][0]['stepId'], 'retired')
+
+    def test_confirmation_binds_exact_file_session_account_and_both_versions(self):
+        preview = self.preview()
+        token = preview['previewToken']
+        body = self.request(token=token)
+        path = '/backup/apply'
+        other, uid = self.register('other')
+        self.assertEqual(self.call(path, body, client=build_opener())[0], 401)
+        self.assertEqual(self.call(path, body, client=other)[0], 409)
+        self.assertEqual(self.call(path, dict(body, owner=uid), client=other)[0], 409)
+        self.assertNotIn('tasks', self.call('/workspace', client=other)[1])
+        self.assertEqual(self.call(path, self.request())[0], 400)
+        self.assertEqual(self.call(path, dict(body, tasks=[]))[0], 400)
+        self.assertEqual(self.call(path, dict(body, file=body['file'] + ' '))[0], 409)
+        self.assertEqual(self.call(path, dict(body, previewToken='0' * 64))[0], 409)
+        self.assertEqual(self.call(path, self.request(dict(self.data, credentials='private'), token))[0], 400)
+        self.assertNotIn('tasks', self.call('/workspace')[1])
+        self.save_table()
+        self.assertEqual(self.call(path, body)[0], 409)
+        next_token = self.preview()['previewToken']
+        self.save([])
+        self.assertEqual(self.call(path, self.request(token=next_token))[0], 409)
+        last = self.preview()
+        with app.connection() as db:
+            app.task_operations.invalidate_pending(db, self.owner)
+        self.assertEqual(self.call(path, self.request(token=last['previewToken']))[0], 409)
+        self.assertEqual(self.call('/workspace')[1]['tasks'], dict(value=[], version=1))
+        self.assertEqual(self.call('/timetable')[1]['version'], 1)
+
+    def test_failure_after_both_writes_rolls_back_and_allows_retry(self):
+        preview = self.preview()
+        before = self.call('/workspace')[1]
+        original = app.task_operations.write_tasks
+        writes = []
+
+        def fail(db, uid, tasks, version):
+            original(db, uid, tasks, version)
+            writes.append((timetable.read(db, uid)['version'], app.task_operations.workspace(db, uid)['version']))
+            raise sqlite3.OperationalError('synthetic private failure')
+
+        with patch.object(app.task_operations, 'write_tasks', side_effect=fail):
+            code, response = self.call('/backup/apply', self.request(token=preview['previewToken']))
+        self.assertEqual(writes, [(1, 1)])
+        self.assertEqual(code, 502)
+        self.assertNotIn('private', response['error'])
+        self.assertEqual(self.call('/workspace')[1], before)
+        self.assertEqual(self.apply(preview)['imported'], dict(tasks=3, timetables=1))
+
+    def test_concurrent_confirmation_commits_once(self):
+        body = self.request(token=self.preview()['previewToken'])
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: self.call('/backup/apply', body), range(2)))
+        self.assertEqual(sorted(code for code, _ in results), [200, 409])
+        workspace = self.call('/workspace')[1]
+        self.assertEqual(workspace['tasks']['version'], 1)
+        self.assertEqual(len(workspace['tasks']['value']), 3)
+        self.assertEqual(workspace['timetable'], dict(value=self.data['timetables'], version=1))

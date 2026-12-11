@@ -111,6 +111,11 @@ def read(db, uid):
     return dict(value=json.loads(row['value']) if row else [], version=row['version'] if row else 0)
 
 
+def write(db, uid, value, version):
+    db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',
+               (uid, 'timetable', json.dumps(value, ensure_ascii=False), version))
+
+
 def occurrences(tables, start=None, end=None):
     events = []
     for table in tables:
@@ -234,7 +239,6 @@ def route(handler, db, uid, path, body, Error):
     if type(body.get('version')) is not int or body['version'] != current['version']:
         raise Error(409, '课表已在其他窗口修改，请重新打开后操作')
     version = current['version'] + 1
-    db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',
-               (uid, 'timetable', json.dumps(value, ensure_ascii=False), version))
+    write(db, uid, value, version)
     handler.reply(200, dict(value=value, version=version))
     return True

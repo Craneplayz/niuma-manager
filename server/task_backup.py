@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import json
+import secrets
 from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone
 
@@ -142,8 +143,52 @@ def _snapshot(db, uid, tasks):
     return tables, guard
 
 
+def _restore_tasks(rows, incoming, items, Error):
+    # Allocate every ID before resolving references, including forward references.
+    local = {i['id']: i['localId'] for i in items if i['kind'] == 'task' and i['status'] == 'duplicate'}
+    used = {row['id'] for row in rows} | {row.get('backupId') for row in rows} | {t['id'] for t in incoming}
+    for item in items:
+        if item['kind'] == 'task' and item['status'] == 'new':
+            identifier = secrets.token_hex(16)
+            if identifier in used:
+                raise Error(409, '任务编号分配冲突，请重新预览')
+            used.add(identifier)
+            local[item['id']] = item['localId'] = identifier
+    for task, item in zip(incoming, items):
+        if item['status'] != 'new':
+            continue
+        restored = dict(task, id=item['localId'], backupId=task['id'], source='备份恢复')
+        if task.get('dependsOn'):
+            restored['dependsOn'] = local[task['dependsOn']]
+        for plan in restored['plans']:
+            if 'retiredStepId' in plan:
+                plan['stepId'] = plan.pop('retiredStepId')
+        rows.append(restored)
+
+
+def _apply(handler, db, uid, session, body, data, order, Error):
+    # File validation is complete before acquiring the shared task write lock.
+    with task_operations.task_write(handler, db, uid, Error) as tasks:
+        tables, guard = _snapshot(db, uid, tasks)
+        result = _summary(guard, tasks['value'], tables['value'], data, order, Error)
+        if not hmac.compare_digest(body['previewToken'], _token(session, body['file'], result)):
+            raise Error(409, '文件、账号或工作区已变化，请重新预览后确认')
+        items = result['items']
+        before = len(tasks['value'])
+        _restore_tasks(tasks['value'], data['tasks'], items, Error)
+        added = [t for t, item in zip(data['timetables'], items[len(data['tasks']):]) if item['status'] == 'new']
+        if added:
+            result['timetableVersion'] += 1
+            timetable.write(db, uid, tables['value'] + added, result['timetableVersion'])
+        result['imported'] = dict(tasks=len(tasks['value']) - before, timetables=len(added))
+    # Historical completions were not performed today. Do not emit live completion metrics.
+    handler.usage_tasks = None
+    result['version'] = tasks['version']
+    return result
+
+
 def route(handler, db, uid, session, path, body, Error):
-    if path not in REQUESTS or path == '/api/backup/apply':
+    if path not in REQUESTS:
         return False
     if handler.command != 'POST':
         raise Error(405, '备份操作请使用 POST')
@@ -153,6 +198,10 @@ def route(handler, db, uid, session, path, body, Error):
         raise Error(400, '备份请求字段不正确，请重新选择文件')
     if body['owner'] != uid:
         raise Error(409, '账号已切换，请重新打开备份面板')
+    if path == '/api/backup/apply':
+        data, order = backup_format.parse_file(body['file'], Error)
+        handler.reply(200, _apply(handler, db, uid, session, body, data, order, Error))
+        return True
     db.execute('BEGIN')
     tasks = task_operations.workspace(db, uid)
     tables, guard = _snapshot(db, uid, tasks)
