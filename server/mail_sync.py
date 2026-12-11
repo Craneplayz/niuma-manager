@@ -3,6 +3,7 @@ import json
 import threading
 import time
 from datetime import datetime
+from functools import partial
 
 import recognition
 import push_reminders
@@ -21,6 +22,40 @@ from server.model_queue import CONCURRENCY, QUEUE_LIMIT
 
 class Detached(Exception):
     """A binding was removed or its credentials were replaced during a network operation."""
+
+
+MODEL_BACKOFF = (.5, 1)
+MODEL_BUDGET = 90
+MODEL_ATTEMPT_SECONDS = 60
+TRANSIENT_MODEL_CODES = {"agent_unavailable", "agent_timeout"}
+
+
+def recognize_with_retry(request, ApiError, *, on_admitted, backoff=MODEL_BACKOFF, before_retry=None):
+    deadline = time.monotonic() + MODEL_BUDGET
+    delays = iter(backoff)
+
+    def retry():
+        delay = next(delays, None)
+        if delay is None or time.monotonic() + delay >= deadline:
+            return False
+        time.sleep(delay)  # The model slot and database writer have both been released.
+        return time.monotonic() < deadline and (before_retry is None or before_retry())
+
+    while True:
+        try:
+            result = recognition.recognize(request, ApiError, on_admitted=on_admitted,
+                deadline=min(deadline, time.monotonic() + MODEL_ATTEMPT_SECONDS))
+        except (ApiError, TimeoutError) as error:
+            diagnostic = getattr(error, "diagnostic", None)
+            retryable = getattr(error, "retryable", diagnostic in (None, "model_busy", "model_unavailable", "model_timeout"))
+            transient = isinstance(error, TimeoutError) or (getattr(error, "code", None) in TRANSIENT_MODEL_CODES and retryable)
+            if transient and retry():
+                continue
+            raise
+        errors = result.get("errors")
+        transient = errors and all(e.get("retryable") is True and e.get("code") in TRANSIENT_MODEL_CODES for e in errors)
+        if result.get("status") != "failed" or not transient or not retry():
+            return result
 
 
 def guard(db, acc):
@@ -93,10 +128,10 @@ def reserve(db, acc, mid, now):
             DO UPDATE SET calls=calls+1""", (acc["user_id"], aid, mid, day, int(standard)))
         db.execute("""UPDATE mail_messages SET state='pending',admitted=coalesce(admitted,?),attempts=attempts+1
             WHERE mail_id=?""", (now, mid))
-        return True
+        return msg["attempts"] + 1
 
 
-def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, header_type):
+def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, header_type, attempt):
     text, quality = model_text(body)
     request = request_for(mid, mail, text, quality, received, profile, header_type)
     with connection(path) as db:
@@ -122,8 +157,12 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
             db.execute("UPDATE mail_messages SET tasks=?,notices=?,duplicates=?,expired=? WHERE mail_id=?",
                        (plan.tasks, plan.notices, plan.duplicates, plan.expired, mid))
         try:
+            # A fresh scheduled message can retry now; keep its third attempt for the next check.
+            recognize = partial(recognize_with_retry, backoff=MODEL_BACKOFF[:1] if attempt == 1 else (),
+                                before_retry=lambda: reserve(db, acc, mid, clock()))
             recognition.process_batch(db, acc["user_id"], request, ApiError, retry=True,
                                       before_save=lambda conn: guard(conn, acc), on_admitted=admitted,
+                                      mail_recognize=recognize,
                                       mail_publish=publish, mail_original=body, mail_wait=previous.join if previous else None)
             db.commit()
         except Detached:
@@ -188,12 +227,12 @@ def scan(path, acc, inbox, clock, ApiError, jobs):
             if reason:
                 with db:
                     finish(db, acc, mid, reason, category, attachments)
-            elif reserve(db, acc, mid, clock()):
+            elif attempt := reserve(db, acc, mid, clock()):
                 if len(jobs) >= CONCURRENCY + QUEUE_LIMIT:
                     jobs.pop(0).join()
                 previous = jobs[-1] if jobs else None
                 job = threading.Thread(target=recognize_one, daemon=True,
-                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, category))
+                    args=(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, category, attempt))
                 job.start()
                 jobs.append(job)
 

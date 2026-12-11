@@ -14,6 +14,7 @@ import re
 from datetime import datetime, timezone, timedelta, date
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -26,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR
+from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR, cancel_if
 from server import operations
 from server import recognition_diagnostics as diagnostics
 from ddl_text.codex_client import live_options
@@ -43,10 +44,12 @@ _POLICY_COMPONENTS = {name:hashlib.sha256((POLICY_ROOT/name).read_text(encoding=
                       for name in COMPONENTS}
 
 
-def recognize(request, ApiError, *, on_admitted=None):
+def recognize(request, ApiError, *, on_admitted=None, deadline=None):
     """Queue model admission across accounts, features and transports."""
     _EXECUTION.policy = None
-    if not _ACTIVE.acquire(durable=on_admitted is not None):
+    with cancel_if(lambda: time.monotonic() >= deadline) if deadline is not None else nullcontext():
+        acquired = _ACTIVE.acquire(durable=on_admitted is not None)
+    if not acquired:
         error=ApiError(503, WAIT_ERROR)
         error.code, error.diagnostic='agent_unavailable','model_busy'
         raise error
@@ -107,7 +110,8 @@ def recognize(request, ApiError, *, on_admitted=None):
         diagnostics.event('configuration',model=settings.model,provider=options['provider'],
                           timeout_seconds=settings.timeout_seconds,policy_version=policy['version'])
         try:
-            return process_request(request, adapter, settings, budget_seconds=90, diagnostic_event=diagnostics.event)
+            budget = 90 if deadline is None else max(0, deadline - time.monotonic())
+            return process_request(request, adapter, settings, budget_seconds=budget, diagnostic_event=diagnostics.event)
         except Exception as cause:
             from ddl_text import diagnostics as trace
             trace.failure(cause, stage='text_server')
@@ -230,7 +234,7 @@ def require_unarchived_import(db, uid, request_id, ApiError):
 
 
 def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before_save=None, on_admitted=None,
-                  mail_publish=None, mail_original=None, mail_wait=None):
+                  mail_publish=None, mail_original=None, mail_wait=None, mail_recognize=None):
     """Share validation, idempotency and candidate persistence with durable text jobs."""
     previous=None
     if demo:
@@ -267,7 +271,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             else:
                 _EXECUTION.policy = None
                 if mail_publish is not None:
-                    result = recognize(extraction_request, ApiError, on_admitted=on_admitted)
+                    result = (mail_recognize or recognize)(extraction_request, ApiError, on_admitted=on_admitted)
                 else:
                     result, exposure = model_experiment.run(db,uid,'text',recognize,extraction_request,ApiError,**(dict(on_admitted=on_admitted) if on_admitted is not None else {}))
                 result=diagnostics.stamp(result)

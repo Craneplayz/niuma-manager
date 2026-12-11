@@ -9,7 +9,17 @@
 | `rerun_limited` | 429 | 当天重跑次数已用完（`retryable: false`） |
 | `imap_disabled` | 401 | 能连上服务器，但邮箱未开启 IMAP 或客户端登录（第三轮 R91）。服务器无法与授权码错误区分时，统一返回 `auth_failed` |
 
-试跑已提交决定后再请求重跑，返回 0.1 的 `decision_conflict`（409）；试跑正在运行时请求重跑，返回 `trial_not_ready`（409）。
+### 重跑错误（R99）
+
+| HTTP | code | 场景 |
+| --- | --- | --- |
+| 400 | `invalid_request` | 请求体含有 `{}` 以外的参数 |
+| 404 | `not_found` | 邮箱不存在或不属于当前用户 |
+| 409 | `trial_not_ready` | 试跑正在运行 |
+| 409 | `decision_conflict` | 已经提交试跑决定 |
+| 429 | `rerun_limited` | 本邮箱在北京时间当天的 3 次重跑已用完 |
+
+这些响应均返回 `error.retryable: false`。只有受理的请求扣一次重跑次数。
 
 ## 对象
 
@@ -74,6 +84,8 @@
 - `run`：这是第几次识别结果，首次为 1，每次重跑加 1。
 - `unextracted[].reason` 中 `category_ignored` 的含义改为“该邮件的全部识别项都属于已关闭的类型”，名称不变。
 - `unextracted[].type`（第三轮 R98）：`reason` 为 `category_ignored` 时，给出导致不提取的类型 id。程序过滤的邮件给出过滤所判定的类型（例如 `blocked`）；一封邮件涉及多个已关闭类型时，取事项最多的那个。其他 `reason` 省略此字段。前端用它显示“讲座，你在识别偏好里关闭了”。
+- R99 增加 `unextracted[].reason = "failed"`。已完成隐私筛查的失败邮件照常返回主题、发件人和收件时间。如果原文读取中断、尚未完成隐私筛查，仅返回邮件 id、原因、空的主题和发件人字段，以及 `received_at: null`。已判定敏感的邮件仍只计数。
+- R99 按本批邮件封数判断 `state`。分母为 `progress.total`，含本地过滤和敏感邮件，剔除读取时已消失的邮件。失败比例达到 80%（含）时为 `failed`，低于 80% 时为 `ready`，可提交成功事项。成功读取空收件箱为 `ready`。尚未取得本批邮件清单就中断为 `failed`。
 
 ### 邮件任务的变化（第三轮 R92）
 
@@ -90,11 +102,13 @@
 | GET | `/api/mail/types` | — | `{"contract_version", "types": MailType[]}`，替换 0.1 的 `/api/mail/categories`（旧接口删除） |
 | GET | `/api/mail/profile` | — | MailProfile |
 | PUT | `/api/mail/profile` | `{"identity"?, "types"?, "notes"?, "consent_version"}`，只需传要修改的部分；`types` 中只需传要修改的类型 | 200 MailProfile。`consent_version` 必须是当前版本，否则 `consent_required`。不认识的类型 id、不可设置的类型、超长的 `notes` 或 `department`、超出范围的 `entry_year` 返回 `invalid_request` |
-| POST | `/api/mail/accounts/{account_id}/trial/rerun` | `{}` | **202** TrialResult（`state: "running"`）。按当前偏好重做 L3（R71） |
+| POST | `/api/mail/accounts/{account_id}/trial/rerun` | `{}` | **202** TrialResult（`state: "running"`）。接受尚未提交决定的 `ready` 和 `failed` 试跑，`run` 加一，当天的 `reruns_left` 减一（R71、R99） |
 | POST | `/api/mail/accounts` | `{"address", "password", "consent_version"}` | 同 0.1，去掉 `categories`；`consent_version` 为 `mail-2026-12b` |
 | PUT | `/api/mail/accounts/{account_id}/categories` | — | **删除** |
 
 - `GET /api/mail/providers` 返回的 `consent_version` 改为 `mail-2026-12b`。
+- R100 的 `providers[].help_url` 为字符串。QQ 邮箱和北大学生邮箱返回空字符串，页面显示对应的授权码步骤。Gmail 保留 Google 官方的应用专用密码帮助页。
+- R99 重跑按当前偏好重新识别已保存的原文。仅在首次读取中断时，才按绑定时的 UIDVALIDITY 和 UID 范围补读缺失原文，沿用同一批邮件。后台识别的自动重试不扣手动重跑次数。
 - 偏好是按应用账号的，不需要先绑定邮箱就可以读取和保存。
 
 ## 示例：保存偏好

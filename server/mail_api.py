@@ -55,8 +55,8 @@ def bind(db, uid, body, path, ApiError):
          validity, next_uid, validity, next_uid, bound - 600, bound + 3600 + random.uniform(0, 600)))
     if mail_profile.get(db, uid)["consent_version"] != spec.CONSENT:
         mail_profile.save(db, uid, {"consent_version": spec.CONSENT})
-    db.execute("INSERT OR IGNORE INTO mail_trials(user_id,address,trial_id,started_at) VALUES(?,?,?,?)",
-               (uid, address, store.new_id("mt"), bound))
+    db.execute("""INSERT OR IGNORE INTO mail_trials(user_id,address,trial_id,started_at,snapshot_validity,snapshot_uid)
+        VALUES(?,?,?,?,?,?)""", (uid, address, store.new_id("mt"), bound, validity, next_uid))
     result = store.view(db, store.account(db, uid, aid))
     db.commit()
     return result

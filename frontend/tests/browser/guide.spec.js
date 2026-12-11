@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 const teachingTask = { id: "synced-1", title: "教学网同步来的作业", due: "2026-11-02", dueTime: "23:59", course: "高等数学", category: "课程作业", priority: "medium", status: "not_started", source: "教学网", subtasks: [], plans: [], createdAt: "2026-10-28T00:00:00Z" };
 
-async function workspace(page, { connected = true, devices = [], mailAccounts = [] } = {}) {
+async function workspace(page, { connected = true, devices = [], mailAccounts = [], beforeReply } = {}) {
   await page.clock.setFixedTime(new Date("2026-10-29T04:00:00Z"));
   const unknown = [], errors = [], submitted = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -37,6 +37,7 @@ async function workspace(page, { connected = true, devices = [], mailAccounts = 
     else if (path === "/api/materials/imports") value = { jobs: [] };
     else if (path === "/api/mail/accounts") value = { accounts: mailAccounts, limit: 5 };
     else { unknown.push(path); return route.fulfill({ status: 404, json: { error: "Unknown synthetic API" } }); }
+    if (beforeReply) await beforeReply(path);
     await route.fulfill({ json: value });
   });
   await page.goto("/");
@@ -45,6 +46,40 @@ async function workspace(page, { connected = true, devices = [], mailAccounts = 
 }
 
 const taskStep = page => page.locator(".guide-step").filter({ hasText: "试着添加一个任务" });
+
+test("first paint and other steps stay available while mailbox and teaching status load", async ({ page }) => {
+  const release = {}, reads = { "/api/mail/accounts": 0, "/api/sources/credentials": 0 };
+  const state = await workspace(page, {
+    connected: false, mailAccounts: [{ account_id: "ma_guide", trial: { state: "ready", decided: true } }],
+    beforeReply(path) {
+      if (path in reads) {
+        reads[path]++;
+        return new Promise(resolve => { release[path] = resolve; });
+      }
+    },
+  });
+  await page.locator('[data-action="guide-toggle"]').click();
+  const step = title => page.locator(".guide-step").filter({ hasText: title });
+  const mail = step("绑定邮箱"), teaching = step("连接教学网");
+  await expect(mail.getByRole("button", { name: "绑定邮箱 查看" })).toBeVisible();
+  await expect(teaching.getByRole("button", { name: "连接教学网 查看" })).toBeVisible();
+  await expect(taskStep(page)).toContainText("试一试");
+  await expect(page.locator(".guide-count")).toHaveCount(0);
+  const taskTop = () => taskStep(page).evaluate(element => element.getBoundingClientRect().top);
+  const before = await taskTop();
+  await expect.poll(() => Object.keys(release).length).toBe(2);
+  release["/api/mail/accounts"]();
+  await expect(mail).toContainText("管理邮箱");
+  await expect(teaching).toHaveAttribute("aria-busy", "true");
+  await expect(page.locator(".guide-count")).toHaveCount(0);
+  release["/api/sources/credentials"]();
+  await expect(teaching).toContainText("去连接");
+  await expect(page.locator(".guide-count")).toHaveText("1/4");
+  expect(Math.abs(await taskTop() - before)).toBeLessThan(2);
+  await expect(page.locator(".coach")).toHaveCount(0);
+  expect(reads).toEqual({ "/api/mail/accounts": 1, "/api/sources/credentials": 1 });
+  expect(state.errors).toEqual([]);
+});
 
 test("synced tasks do not tick the task step; the step opens a ready-to-add example", async ({ page }) => {
   const state = await workspace(page);
