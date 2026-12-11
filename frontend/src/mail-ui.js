@@ -529,5 +529,7 @@ export function createMailUI(host) {
     </section>`;
   }
 
-  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone, pauseAlert, typeChoice, disableType };
+  // Other pages (import history) list bound mailboxes even before they have records; null until read.
+  const boundAccounts = () => loaded || summaryLoaded ? accounts.map(account => ({ accountId: account.account_id, address: account.address })) : null;
+  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone, pauseAlert, typeChoice, disableType, boundAccounts };
 }
