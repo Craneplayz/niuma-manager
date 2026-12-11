@@ -11,6 +11,7 @@
 ```text
 contracts/
 ├── docs/same-event-v0.1.md         行动判定、离线评测口径与重复项操作
+├── schemas/same-event-api-v0.1.schema.json  重复项查询、决定与撤销协议
 ├── schemas/same-event-v0.1.schema.json  外部评测集格式
 ├── examples/same-event-v01.json     跨来源合成开发集
 ├── docs/system-push.md             作业系统通知、设备绑定和接收回执约定

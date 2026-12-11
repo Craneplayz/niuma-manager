@@ -23,6 +23,7 @@ server/
 ├── run_course_context_smoke.py 真实合成DOCX、真实模型、HTTP入库及重复同步验收。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。
 ├── test_timetable.py        合成二进制XLS、真实HTTP/SQLite及课程排程冲突回归。
+├── event_api.py              当前账号可能重复项、合并、标记不同与撤销。
 ├── event_store.py            入库时归集来源、保留人工决定和撤销依据。
 ├── test_event_publication.py 合成来源、并发入库和人工操作的 HTTP 与 SQLite 回归。
 ├── same_event.py             跨来源行动归一、冲突保护和三档判定。

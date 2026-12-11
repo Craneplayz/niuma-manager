@@ -39,7 +39,7 @@ import email_verification
 import ipaddress
 from server import model_queue
 from server import operations
-from server import recognition_diagnostics, event_store
+from server import recognition_diagnostics, event_store, event_api
 
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
@@ -453,6 +453,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?',(uid,token))
                 email_verification.invalidate_account_codes(db, uid)
                 return self.reply(200,{})
+            if event_api.route(self,db,uid,path,body,ApiError): return
             if path=='/api/tasks/reconcile' and self.command=='POST':
                 return task_operations.reconcile(self,db,uid,body,ApiError)
             if path=='/api/tasks/delta' and self.command=='PUT':
