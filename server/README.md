@@ -29,6 +29,7 @@ server/
 ├── README.md                 本目录的文件说明与启动命令。
 ├── .gitignore               排除本地凭据加密密钥。
 ├── app.py                    账号、工作区与业务路由注册。
+├── completion_minutes.py    完成提示偏好与单任务实际用时的读取、并发校验和写入。
 ├── account_avatar.py         当前账号头像的 PNG 校验、去除元数据与 SQLite 保存。
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
 ├── email_verification.py     邮箱验证码、密码版本绑定、一次性消费、持久限流及验证状态。

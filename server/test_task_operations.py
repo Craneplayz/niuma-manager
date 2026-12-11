@@ -69,6 +69,59 @@ class TaskOperationTests(unittest.TestCase):
             task_operations.invalidate_pending(db, 'alice')
         self.assertEqual(self.call(path)[1]['tasks']['value'], [self.task])
 
+    def test_minutes_contract_reads_one_task_and_cas_preserves_other_feedback(self):
+        from jsonschema import Draft202012Validator
+        base = Path(__file__).resolve().parents[1] / 'contracts/personal-review'
+        schema = json.loads((base / 'minutes-schema.json').read_text())
+        samples = json.loads((base / 'minutes-examples.json').read_text())
+        Draft202012Validator.check_schema(schema)
+
+        def check(name, value):
+            Draft202012Validator(dict(schema, **{'$ref': '#/$defs/'+name})).validate(value)
+        for name, sample in samples.items():
+            check(name, sample)
+        tasks = [dict(self.task, status='completed', id=i) for i in ('a', 'b')]
+        self.assertEqual(self.write(tasks=tasks)[0], 200)
+        path = '/workspace?panel=preferences'
+        self.assertEqual(self.call(path), (200, samples['preferences']))
+        self.assertEqual(self.call('/data/preferences', samples['savePreferences'], method='PUT')[0], 200)
+        check('preferences', self.call(path)[1])
+        url = '/completion-minutes'
+        self.assertEqual(self.call(url+'?taskId=a'), (200, samples['minutes']))
+        self.assertEqual(self.call(url+'?taskId=a', user='bob')[0], 404)
+        self.assertEqual(self.call(url+'?taskId=a&taskId=b')[0], 400)
+        self.assertEqual(self.call(url, samples['minutes'], method='PUT')[0], 400)
+        self.assertEqual(self.call(url, samples['saveMinutes'], 'bob', 'PUT')[0], 409)
+        status, saved = self.call(url, samples['saveMinutes'], method='PUT')
+        self.assertEqual((status, saved), (200, dict(samples['saveMinutes'], feedbackVersion=1)))
+        check('minutes', saved)
+        self.assertEqual(self.call(url, samples['saveMinutes'], method='PUT')[0], 409)
+        self.assertEqual(self.call(url, dict(saved, taskId='b', actualMinutes=5), method='PUT')[0], 200)
+        self.assertEqual(self.call(url, dict(saved, actualMinutes=7), method='PUT')[0], 409)
+        current = self.call(url+'?taskId=a')[1]
+        self.assertEqual(current, dict(saved, feedbackVersion=2))
+        self.assertEqual(self.call(url, dict(current, actualMinutes=7), method='PUT')[0], 200)
+        self.assertEqual(self.call(url+'?taskId=b')[1]['actualMinutes'], 5)
+        self.assertEqual(len(self.call('/workspace')[1]['feedback']['value']), 2)
+        self.assertEqual(set(self.call(path)[1]), {'taskWriteOwner','preferences'})
+
+    def test_minutes_reject_notice_trash_stale_task_and_reopen(self):
+        tasks = [dict(self.task, status='completed'), dict(self.task, status='completed', id='n', content_type='notice'),
+                 dict(self.task, status='completed', id='t', recycleBin={'at':'yesterday'})]
+        self.assertEqual(self.write(tasks=tasks)[0], 200)
+        for key, code in [('n',409), ('t',404)]:
+            self.assertEqual(self.call('/completion-minutes?taskId='+key)[0], code)
+            feedback = dict(value=[dict(taskId=key, actualMinutes=5)], version=0)
+            self.assertEqual(self.call('/data/feedback',feedback,method='PUT')[0], 400)
+        write = dict(self.call('/completion-minutes?taskId=a')[1], actualMinutes=10)
+        for field, value, code in [('generation',1,409), ('version',0,409), ('feedbackVersion',False,400),
+                                   ('actualMinutes',True,400), ('actualMinutes',0,400), ('actualMinutes',100001,400)]:
+            self.assertEqual(self.call('/completion-minutes', {**write,field:value},method='PUT')[0], code)
+        self.assertEqual(self.call('/data/tasks',dict(value=[self.task],version=1),method='PUT')[0], 200)
+        self.assertEqual(self.call('/completion-minutes',write,method='PUT')[0], 409)
+        self.assertEqual(self.call('/completion-minutes?taskId=a')[0], 409)
+        self.assertNotIn('feedback', self.call('/workspace')[1])
+
     def test_lost_ack_replays_once_even_after_other_writes(self):
         self.assertEqual(self.write()[1], dict(version=1, operationId=self.operation['id']))
         other = dict(self.operation, id='1111111111111111', intent=dict(kind='status', next='completed'))

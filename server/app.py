@@ -29,6 +29,7 @@ import manual_materials
 import task_decomposition
 import task_operations
 import task_bulk
+import completion_minutes
 import reprocessing
 import runtime_environment
 import usage
@@ -427,6 +428,7 @@ class Handler(BaseHTTPRequestHandler):
             if reprocessing.route(self,db,uid,path,body,ApiError): return
             if text_jobs.route(self,db,uid,path,body,ApiError,DB): return
             if recognition.route(self,db,uid,path,body,ApiError): return
+            if completion_minutes.route(self,db,uid,path,body,ApiError): return
             if task_decomposition.route(self,db,uid,path,body,ApiError): return
             if path=='/api/auth/me' and self.command=='GET': return self.reply(200,dict(user=user))
             if path=='/api/auth/profile' and self.command=='POST':
@@ -484,6 +486,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/workspace' and self.command=='GET':
                 query = parse_qs(urlsplit(self.path).query)
                 panel = query.get('panel', [None])[0]
+                if panel == 'preferences':
+                    return self.reply(200, completion_minutes.preferences(db, uid))
                 if panel in ('focus', 'availability'):
                     db.execute('BEGIN')
                     names = ('focus', 'feedback') if panel == 'focus' else ('availability',)
@@ -530,7 +534,10 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/data/') and self.command=='PUT':
                 name=path.rsplit('/',1)[1]
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
-                if name in ('availability','focus','feedback') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
+                if name=='preferences' and (not isinstance(body.get('owner'),str) or not body['owner']
+                                             or type(body.get('version')) is not int or body['version']<0):
+                    raise ApiError(400,'缺少设置账号或版本')
+                if name in ('availability','focus','feedback','preferences') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')
@@ -600,7 +607,7 @@ class Handler(BaseHTTPRequestHandler):
                             raise ApiError(400,'累计用时的任务不存在或不属于当前账号')
                 if name=='feedback':
                     taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                    completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if task.get('status')=='completed'}
+                    completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if completion_minutes.can_record(task)}
                     history=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
                     by_task={}
                     for saved in json.loads(history['value'] if history else '[]'):
@@ -610,7 +617,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not isinstance(task_id,str):
                             raise ApiError(400,'只能记录已完成任务的有效用时')
                         minutes=entry.get('actualMinutes')
-                        if task_id in completed and type(minutes) in (int,float) and 0<minutes<=100000:
+                        if task_id in completed and completion_minutes.valid_minutes(minutes):
                             continue
                         # Reopening a task preserves past feedback. Each stored row can be carried forward once.
                         saved=by_task.get(task_id, [])
