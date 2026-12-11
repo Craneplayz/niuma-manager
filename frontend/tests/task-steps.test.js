@@ -58,3 +58,12 @@ test("replanning lists every step that will be replaced", () => {
   assert.match(html, /修改报告/);
   assert.match(html, /替换并保存/);
 });
+
+test("edit form offers a task-level estimate only without steps", async () => {
+  const { renderTaskDrawer } = await import("../src/task-drawer.js");
+  const base = { id: "a", title: "x", status: "todo", estimatedMinutes: 45 };
+  const render = task => renderTaskDrawer({ task, editing: true, escapeHtml: esc, icon: () => "", deadlineLabel: () => "" });
+  assert.match(render(base), /name="estimatedMinutesInput"[^>]*value="45"/);
+  assert.doesNotMatch(render({ ...base, subtasks: [{ id: "s" }] }), /estimatedMinutesInput/);
+  assert.doesNotMatch(render({ ...base, content_type: "notice" }), /estimatedMinutesInput/);
+});

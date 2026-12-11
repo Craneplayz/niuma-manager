@@ -1905,6 +1905,11 @@ document.addEventListener("submit", async (e) => {
       error.textContent = "请先填写截止日期";
       return;
     }
+    if (values.estimatedMinutesInput && !/^\d+$/.test(values.estimatedMinutesInput.trim()) ||
+        values.estimatedMinutesInput && !(Number(values.estimatedMinutesInput) >= 1 && Number(values.estimatedMinutesInput) <= 100000)) {
+      error.textContent = "预计用时请填写 1 到 100000 之间的整数分钟";
+      return;
+    }
     const existing = editableTask(form.dataset.id);
     if (form.dataset.id) {
       try {
