@@ -61,6 +61,7 @@ import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { createStepsController } from "./task-steps.js";
+import { createStudyPlanner, studyBlocks, studyDayMarkup } from "./study-plan.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
@@ -638,7 +639,7 @@ function monthLabel() {
   return `${d.getFullYear()}年 ${d.getMonth() + 1}月`;
 }
 function calendarTools() {
-  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options"><button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog" aria-label="导入课表" title="导入课表">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
+  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options">${demo ? "" : `<button type="button" class="btn quiet planner-entry" data-action="planner-open" aria-haspopup="dialog" title="把剩余工作排进学习时间">${icon("clock")}<span>安排学习</span></button>`}<button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog" aria-label="导入课表" title="导入课表">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
 }
 const hasFilters = () => Boolean(ui.query || ui.course || ui.kind || ui.source || ui.dateFrom || ui.dateTo);
 const isFirstRun = () => !demo && !state.tasks.length && !state.trash.length;
@@ -748,7 +749,7 @@ function taskResults(tasks) {
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
   scheduleDeadlineRefresh(activityTasks, now);
-  return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
+  return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), studies: studyBlocks(state.tasks), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) + studyDayMarkup(studyBlocks(state.tasks), ui.selectedDate, esc, icon) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
 }
 function bulkControls(trash = false, rows = trash ? state.trash : filtered()) {
   const visible = rows.filter(isBulkSelectable);
@@ -1097,6 +1098,19 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
     if (example && !recovered) input.select();
   }
 }
+const studyPlanner = createStudyPlanner({
+  api,
+  esc,
+  icon,
+  flush: flushStore,
+  guard: taskWriteGuard,
+  tasks: () => state.tasks,
+  refresh: async () => {
+    state = await refreshStore();
+    render();
+    if (drawer.open && editableTask(drawerId)) { renderedDrawer = null; updateDrawer(); }
+  },
+});
 const taskSteps = createStepsController({
   api,
   esc,
@@ -1526,6 +1540,7 @@ const actions = {
     } else closeDrawer();
   },
   "drawer-trash": trashTask,
+  "planner-open": () => { if (requireAccount()) studyPlanner.open(); },
   "filter-toggle": () => {
     ui.filterOpen = !ui.filterOpen;
     render();
@@ -1714,6 +1729,15 @@ document.addEventListener("click", async (e) => {
     }
     if (button.dataset.action && actions[button.dataset.action]) {
       await actions[button.dataset.action]();
+      return;
+    }
+    if (button.dataset.studyLock) {
+      await studyPlanner.toggleLock(button.dataset.studyLock, button.dataset.studyBlock);
+      return;
+    }
+    if ("plannerTask" in button.dataset) {
+      const task = editableTask(drawerId);
+      if (task) studyPlanner.open(task);
       return;
     }
     if (Object.keys(button.dataset).some(key => key.startsWith("steps"))) {
