@@ -23,6 +23,7 @@ server/
 ├── run_course_context_smoke.py 真实合成DOCX、真实模型、HTTP入库及重复同步验收。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。
 ├── test_timetable.py        合成二进制XLS、真实HTTP/SQLite及课程排程冲突回归。
+├── same_event.py             跨来源行动归一、冲突保护和三档判定。
 ├── eval_same_event.py        本地校验与评分外部同一事件 JSON 样本。
 ├── test_same_event.py        判定、反例和评测分母回归。
 ├── task_operations.py        当前账号任务写入回执、幂等恢复与测试清空代次。
