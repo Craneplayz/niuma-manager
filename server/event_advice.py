@@ -3,6 +3,7 @@ from collections import deque
 import http.client
 import json
 import os
+import socket
 import threading
 import time
 
@@ -76,18 +77,37 @@ def local_prediction(payload, model, port, timeout):
                    response_format=dict(type='json_object'),
                    messages=[dict(role='system', content=PROMPT),
                              dict(role='user', content=json.dumps(payload, ensure_ascii=False))])
+    deadline = time.monotonic() + timeout
     client = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
+    timer = None
     try:
+        client.connect()
+        sock = client.sock
+
+        def expire():
+            # An inactivity timeout alone does not bound a streaming peer.
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        timer = threading.Timer(max(0, deadline-time.monotonic()), expire)
+        timer.start()
         client.request('POST', '/v1/chat/completions', json.dumps(request).encode(),
                        {'Content-Type': 'application/json'})
         response = client.getresponse()
-        if response.status != 200:
-            return None
-        raw = response.read(16385)
+        try:
+            if response.status != 200:
+                return None
+            raw = response.read(16385)
+        finally:
+            response.close()
         if len(raw) > 16384:
             return None
         return json.loads(json.loads(raw)['choices'][0]['message']['content'])
     finally:
+        if timer:
+            timer.cancel()
         client.close()
 
 
