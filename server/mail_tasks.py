@@ -1,11 +1,13 @@
 """Mail publication decisions applied by the shared recognition transaction."""
 import json
 import os
+import re
 import unicodedata
 from collections import Counter
 from datetime import datetime, time, timedelta, timezone
 
 from contracts import mail_import as spec
+from server import same_event
 import mail_profile
 import mail_feedback
 import usage
@@ -50,37 +52,122 @@ def publication_source(acc, mail, mid, received):
 
 
 def same_date(left, right):
-    return (left.get("due") or {}).get("date") == (right.get("due") or {}).get("date")
+    return same_event.when(left.get("due"))[0] == same_event.when(right.get("due"))[0]
 
 
 def threshold():
     return float(os.environ.get("NIUMA_MAIL_DICE_THRESHOLD", "0.6"))
 
 
-def match(db, user, draft, hashes, change=False, extra=(), thread=(), exclude=(), request_id=None):
+def thread_binding(account_id, message_hash):
+    return digest(json.dumps([account_id, message_hash]))
+
+
+def match(db, user, draft, hashes, change=False, extra=(), thread=(), exclude=(), request_id=None, account_id=None):
     thread = set(thread)
+    legacy = set()
     for key in hashes:
-        thread.update(r[0] for r in db.execute("SELECT task_id FROM mail_threads WHERE user_id=? AND message_hash=?", (user, key)))
+        scoped = thread_binding(account_id, key)
+        for row in db.execute("SELECT task_id,message_hash FROM mail_threads WHERE user_id=? AND message_hash IN (?,?)",
+                              (user, scoped, key)):
+            (thread if row[1] == scoped else legacy).add(row[0])
     row = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (user,)).fetchone()
     tasks = [*(json.loads(row[0]) if row else []), *extra]
+    # Old indexes lacked a mailbox scope. Only use legacy rows with a known matching origin.
+    thread.update(t["id"] for t in tasks if t["id"] in legacy and account_id and
+                  isinstance(t.get("mailOrigin"), dict) and t["mailOrigin"].get("accountId") == account_id)
     eligible = (t for t in tasks if t["id"] not in exclude and not (request_id and any(
         h.get("requestId") == request_id for h in (t.get("recognitionHistory") or []) if isinstance(h, dict))))
     return best_match(eligible, draft, change, thread)
 
 
+# The new deadline is never a tie breaker. Only an explicitly labelled
+# original date in the target reference can select an occurrence.
+ORIGINAL_DATE = re.compile(
+    r"(?:原定于?|原截止(?:日期|时间)?[为是]?|原本于|originally due)\s*[:：]?\s*"
+    r"(\d{4})[-年/](\d{1,2})[-月/](\d{1,2})(?!\d)日?(?:截止)?的?", re.I)
+
+
+def change_reference(draft):
+    text = draft.get("target_reference") or ""
+    dates = ORIGINAL_DATE.findall(text)
+    if not dates:
+        return draft, None
+    if len(dates) != 1:
+        return None, None
+    try:
+        day = datetime(*map(int, dates[0])).date().isoformat()
+    except ValueError:
+        return None, None
+    return dict(draft, target_reference=ORIGINAL_DATE.sub("", text).strip() or None), day
+
+
+def unique_best(candidates):
+    if not candidates:
+        return None
+    highest = max(rank for rank, _ in candidates)
+    winners = {task_id for rank, task_id in candidates if rank == highest}
+    return next(iter(winners)) if len(winners) == 1 else None
+
+
+def previous_change(task):
+    return task.get("relatedTaskId") or any(
+        isinstance(row, dict) and row.get("noticeType") in CHANGES for row in task.get("recognitionHistory") or [])
+
+
+def change_target(tasks, draft, thread):
+    reference, original_day = change_reference(draft)
+    if reference is None:
+        return None
+    # Thread membership has already been resolved inside this user's mail index.
+    incoming = dict(reference, source="email", thread_id="linked",
+                    notice_type=reference.get("notice_type") or "update")
+    action = same_event.features(incoming)
+    strong, thread_only = [], []
+    for task in tasks:
+        if previous_change(task):
+            continue
+        linked = task["id"] in thread
+        existing = dict(title=task.get("title"), course=task.get("course"), due=task.get("due"),
+                        content_type=task.get("content_type", "task"), source="email",
+                        thread_id="linked" if linked else None)
+        prior = same_event.features(existing)
+        if original_day and prior.day != original_day:
+            continue
+        decision, reason = same_event.compare_actions(prior, action, existing, incoming)
+        if decision == "same":
+            if not (linked or original_day) and same_event.RECURRING.search(prior.text):
+                continue
+            same_course = bool(prior.course.name and prior.course.name == action.course.name)
+            strong.append(((linked, same_course), task["id"]))
+        elif linked and reason == "shared_source" and not incoming.get("target_reference") and not action.numbers:
+            # A short reply may omit the original subject. Do not use this
+            # fallback with a conflicting fact or a competing explicit match.
+            thread_only.append((True, task["id"]))
+    if strong:
+        if thread_only and not any(rank[0] for rank, _ in strong):
+            return None
+        return unique_best(strong)
+    return unique_best(thread_only)
+
+
 def best_match(tasks, draft, change, thread):
+    active = (task for task in tasks if not task.get("recycleBin") and task.get("status") != "cancelled")
+    if change:
+        return change_target(active, draft, thread)
+    # Keep the R29 create threshold. Never hide an explicit course, ordinal
+    # or deliverable conflict, or let an arbitrary task ID break ties.
     minimum = threshold()
     candidates = []
-    for task in tasks:
-        if task.get("recycleBin") or task.get("status") == "cancelled":
-            continue
-        if not change and not same_date(task, draft):
+    for task in active:
+        if not same_date(task, draft) or previous_change(task):
             continue
         same_thread = task["id"] in thread
         score = title_score(draft["title"], task.get("title", ""))
-        if same_thread or score >= minimum:
-            candidates.append((same_thread, score, task["id"]))
-    return max(candidates)[2] if candidates else None
+        decision, reason = same_event.compare(task, draft)
+        if reason not in same_event.CONFLICTS and (decision == "same" or same_thread or score >= minimum):
+            candidates.append(((decision == "same", same_thread, score), task["id"]))
+    return unique_best(candidates)
 
 
 def request_for(mail_id, mail, body, quality, received, profile=None, header_type=None):
@@ -140,7 +227,10 @@ class PublishPlan:
             self.expired += 1
             return None
         change = candidate["notice_type"] in CHANGES
-        target = match(self.db, self.user, draft, self.threads, change, exclude=self.matched, request_id=row["request_id"])
+        action = dict(draft, notice_type=candidate["notice_type"], target_reference=candidate.get("target_reference"),
+                      role=candidate["deadline"].get("role"))
+        target = match(self.db, self.user, action, self.threads, change,
+                       exclude=self.matched, request_id=row["request_id"], account_id=self.origin["accountId"])
         category = candidate.get("type") or legacy_type(self.legacy_category, candidate["content_type"])
         fields = dict(mailOrigin=dict(self.origin, type=category))
         draft["content_type"] = spec.TYPES[category][3]
@@ -161,7 +251,8 @@ class PublishPlan:
     def link(self, task_id, merge_id, draft, fields):
         self.matched.add(task_id)  # Independent items in this mail cannot consume the same target.
         for key in self.threads:
-            self.db.execute("INSERT OR IGNORE INTO mail_threads VALUES(?,?,?)", (self.user, key, task_id))
+            self.db.execute("INSERT OR IGNORE INTO mail_threads VALUES(?,?,?)",
+                            (self.user, thread_binding(self.origin["accountId"], key), task_id))
         if merge_id:
             usage.record(self.db, self.user, "mail_duplicate_skipped", metadata=dict(account_id=self.origin["accountId"]))
             self.duplicates += 1

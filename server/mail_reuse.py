@@ -110,8 +110,13 @@ def detach_shared(db, user, task, remaining, removed, sources, primary_removed):
                                        replacement["senderAddress"], replacement["type"])
         elif task.get("source") == "邮箱":
             task["source"] = next((s["label"] for s in kept if s.get("label")), "导入记录")
-    removed_keys = {key for cid in removed for key in sources.get(cid, {}).get("threads", [])}
-    kept_keys = {key for source in kept for key in source.get("threads", [])}
+    def keys(source):
+        for key in source.get("threads", []):
+            yield key  # legacy index
+            yield mail_tasks.thread_binding(source["origin"]["accountId"], key)
+
+    removed_keys = {key for cid in removed for key in keys(sources.get(cid, {}))}
+    kept_keys = {key for source in kept for key in keys(source)}
     if not task.get("mailOrigin") and not any("origin" in source for source in kept):
         db.execute("DELETE FROM mail_threads WHERE user_id=? AND task_id=?", (user, task["id"]))
     else:
