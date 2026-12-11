@@ -219,6 +219,7 @@ const host = {
   },
   openDialog,
   closeDialog,
+  confirm: confirmAction,
   toastError,
   showSettings: () => navigatePage("settings"),
   afterSignIn() {
@@ -394,7 +395,25 @@ function toastError(error, action = "general") {
   el.innerHTML = `${userErrorMarkup(error, action)}<button type="button" class="btn quiet" data-action="error-dismiss">关闭提示</button>`;
   el.classList.add("visible");
 }
+// The app's own confirmation in place of the browser's confirm(), which looks foreign and
+// is answered "cancel" automatically by some embedded browsers. Resolves true only on confirm.
+let confirmResolve = null;
+function confirmAction({ title, message = "", confirmLabel = "确定", cancelLabel = "取消", danger = false }) {
+  confirmResolve?.(false);
+  return new Promise(resolve => {
+    confirmResolve = resolve;
+    const lines = String(message).split(/\n+/).filter(Boolean).map(line => `<p>${esc(line)}</p>`).join("");
+    openDialog(`<div class="confirm-dialog" role="alertdialog" aria-labelledby="dialog-heading"><h2 id="dialog-heading">${esc(title)}</h2>${lines ? `<div class="confirm-message">${lines}</div>` : ""}<div class="dialog-actions"><button type="button" class="btn" data-confirm-answer="no">${esc(cancelLabel)}</button><button type="button" class="btn primary${danger ? " danger" : ""}" data-confirm-answer="yes">${esc(confirmLabel)}</button></div></div>`);
+    dialog.querySelector('[data-confirm-answer="yes"]')?.focus();
+  });
+}
+function settleConfirm(answer) {
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  resolve?.(answer);
+}
 function openDialog(html) {
+  if (confirmResolve && !html.includes("confirm-dialog")) settleConfirm(false);
   hideSidebarTooltip();
   dialog.innerHTML = html;
   if (!dialog.querySelector("#dialog-heading")) {
@@ -471,7 +490,14 @@ function closeDialog() {
   trashBulkMode = false;
   trashBulkSelection.clear();
 }
+dialog.addEventListener("click", event => {
+  const answer = event.target.closest?.("[data-confirm-answer]")?.dataset.confirmAnswer;
+  if (!answer) return;
+  settleConfirm(answer === "yes");
+  closeDialog();
+});
 dialog.addEventListener("close", () => {
+  settleConfirm(false);
   if (!dialog.open && dialog.querySelector("#focus-timer")) dockFocusPanel();
   if (!dialog.open) {
     trashBulkMode = false;

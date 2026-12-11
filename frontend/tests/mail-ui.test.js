@@ -58,14 +58,15 @@ function fixture(t, overrides = {}) {
     if (!value) throw new Error("Unexpected request: " + path);
     return { ok: true, status: 200, json: async () => structuredClone(value) };
   });
-  const toasts = [], dialogs = [];
+  const toasts = [], dialogs = [], confirms = [];
+  let answer = false;
   const ui = createMailUI({
     escapeHtml: esc, icon: () => "", isVisible: () => true, isDemo: () => false,
     render: () => { html = ui.render(); }, refresh: async () => { refreshes++; }, toast: message => toasts.push(message),
-    openDialog: html => dialogs.push(html), closeDialog() {},
+    openDialog: html => dialogs.push(html), closeDialog() {}, confirm: async options => { confirms.push(options); return answer; },
   });
   t.after(() => { ui.reset(); session.user = null; });
-  return { ui, calls, toasts, dialogs, get html() { return html; }, get refreshes() { return refreshes; } };
+  return { ui, calls, toasts, dialogs, confirms, answer: value => { answer = value; }, get html() { return html; }, get refreshes() { return refreshes; } };
 }
 const button = (data) => ({ dataset: data });
 // A detached form whose FormData, like the browser's, skips disabled controls.
@@ -394,4 +395,18 @@ test("without a mailbox the add button stays the main action under the empty sta
   await f.ui.load();
   assert.ok(f.html.indexOf("还没有绑定邮箱") < f.html.indexOf('class="mail-toolbar"'));
   assert.match(f.html, /class="btn primary" data-mail-action="add"/);
+});
+
+test("unbinding asks in the app's own dialog and only removes after confirming", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": {} });
+  await f.ui.load();
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.confirms.length, 1);
+  assert.match(f.confirms[0].title, /解绑/);
+  assert.equal(f.confirms[0].danger, true);
+  assert.ok(!f.calls.some(call => call.path.endsWith("/remove")), "cancel keeps the mailbox");
+  f.answer(true);
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.ok(f.calls.some(call => call.path === "/api/mail/accounts/ma_1/remove"));
+  assert.match(f.toasts.at(-1), /已解绑/);
 });

@@ -120,7 +120,7 @@ function fixture(scenario={}){
   if(path==='/api/auth/password')return respond({});
   throw new Error('unexpected request '+path);
  };
- const host={escapeHtml,icon:()=>'',toast:message=>messages.push(message),render(){},openDialog(html){dialog=html;},closeDialog(){dialog='';},getState:()=>state,setState:value=>state=value,onReviewStore:()=>state=store.readProjectedStore(),refresh:async()=>state=await store.refreshStore(),isDemo:()=>false,importSource:'teaching',getImportSource(){return this.importSource;}};
+ const host={escapeHtml,icon:()=>'',toast:message=>messages.push(message),render(){},openDialog(html){dialog=html;},closeDialog(){dialog='';},getState:()=>state,setState:value=>state=value,onReviewStore:()=>state=store.readProjectedStore(),refresh:async()=>state=await store.refreshStore(),isDemo:()=>false,importSource:'teaching',getImportSource(){return this.importSource;},confirm:async()=>scenario.confirm?.()??true};
  return {host,batch,batches,calls,messages,get dialog(){return dialog;},get state(){return state;},async login(who='A'){state=await store.authenticate('login',{email:who+'@test.local',password:'test-password'});},seedTask(task,who='A'){workspaces[who].push(structuredClone(task));},setVersion(value){taskVersion=value;},defer(){let resolve,ready;const wait=new Promise(r=>resolve=r),entered=new Promise(r=>ready=r);deferred={wait,ready};return {entered,release:resolve};}};
 }
 
@@ -394,8 +394,7 @@ test('submission directory is available without background reads before it opens
 test('terminal text history without a batch archives durably while active input stays protected',async t=>{
  let jobs=[{request_id:'active-input',state:'queued'},{request_id:'stopped-input',state:'stopped'}];
  let archives=0,confirmArchive=false;
- const prior=globalThis.confirm;globalThis.confirm=()=>confirmArchive;t.after(()=>globalThis.confirm=prior);
- const f=fixture({intercept(path,body,method){
+ const f=fixture({confirm:()=>confirmArchive,intercept(path,body,method){
   if(path==='/api/recognition/text-jobs'&&method==='GET')return {jobs};
   if(path==='/api/recognition/imports/archive'){
    assert.deepEqual(body,{request_ids:['stopped-input']});archives++;

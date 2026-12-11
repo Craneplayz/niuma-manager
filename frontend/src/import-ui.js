@@ -543,7 +543,8 @@ export function createImportUI(host) {
       if (!group || ["queued", "recognizing"].includes(group.job?.state)) return true;
       const ids = group.batches.map(batch => batch.request.request_id);
       if (group.job && !ids.includes(group.job.request_id)) ids.push(group.job.request_id);
-      if (!ids.length || !confirm("归档本次导入？待核对的结果将标记为已忽略，已保存的任务仍然保留。")) return true;
+      if (!ids.length || !await host.confirm?.({ title: "归档本次导入？", message: "待核对的结果将标记为已忽略，已保存的任务仍然保留。", confirmLabel: "归档" })) return true;
+      if (historyBusy() || !allowed()) return true;
       const stamp = current();
       busy = true;
       error = "";

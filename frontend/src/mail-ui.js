@@ -424,7 +424,11 @@ export function createMailUI(host) {
     if (action === "profile") { openProfile(); return true; }
     if (!account) return true;
     if (action === "credentials") { openCredentials(account); return true; }
-    if (action === "remove" && !confirm(`解绑 ${account.address}？\n\n解绑后会停止检查并立即删除授权码，已加入的任务和通知会保留。`)) return true;
+    if (action === "remove") {
+      const generation = revision;
+      if (!await host.confirm?.({ title: `解绑 ${account.address}？`, message: "解绑后会停止检查并立即删除授权码，已加入的任务和通知会保留。", confirmLabel: "解绑", danger: true })) return true;
+      if (busy || revision !== generation || !accountById(id) || !current(accountVersion(), revision)) return true;
+    }
     const epoch = accountVersion(), generation = revision;
     busy = action;
     host.render();

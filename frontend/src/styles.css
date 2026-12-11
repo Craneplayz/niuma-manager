@@ -2564,3 +2564,9 @@ dialog p {
   .task-row.has-review .task-deadline { grid-column: 2 / -1; justify-self: start; margin-top: 0; }
   .drawer-review { flex-direction: column; align-items: stretch; }
 }
+.confirm-dialog h2 { font-size: 20px; line-height: 1.5; font-weight: 650; padding-right: 8px; overflow-wrap: anywhere; }
+.confirm-message { margin-top: 10px; color: var(--muted); font-size: 14px; line-height: 1.75; }
+.confirm-message p + p { margin-top: 6px; }
+.confirm-dialog .dialog-actions { margin-top: 22px; }
+.btn.primary.danger { background: var(--danger); border-color: var(--danger); color: #fff; box-shadow: none; }
+.btn.primary.danger:not(:disabled):hover, .btn.primary.danger:not(:disabled):active { background: #964546; border-color: #964546; }
