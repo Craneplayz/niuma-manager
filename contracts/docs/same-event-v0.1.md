@@ -8,6 +8,9 @@
 python -m server.eval_same_event /path/to/cases.json --validate-only
 python -m server.eval_same_event /path/to/cases.json --details
 python -m server.eval_same_event
+python -m server.eval_same_event --id-prefix s2-
+python -m server.eval_same_event --model stub --details
+python -m server.eval_same_event /path/to/cases.json --model /path/to/recorded.json --details
 ```
 
 省略路径跑开发集，路径 `-` 从标准输入读 UTF-8 JSON。成功退出 0，输出单个 JSON 对象；非法文件或格式退出 2，错误写 stderr，拒绝未知字段、重复键和重复用例 ID。每对样本独立，不在评测时学习别的样本。
@@ -48,20 +51,49 @@ python -m server.eval_same_event
 | missed | missed_rate | same 判 different / 全部 same |
 | false_merges | false_merge_rate | different 判 same / 全部 different |
 | review | review_rate | 判 review / 总数 |
+| auto_matched | auto_matched_rate | same 判 same / 全部 same |
 | not_auto_matched | not_auto_matched_rate | same 判 different 或 review / 全部 same |
 
 评测只衡量单对判定。多目标歧义、已编辑任务、决定回放、提醒和并发由服务端集成测试覆盖。
 
+### 分组与录制回放
+
+`--id-prefix s2-` 在整份输入校验成功后只统计第二阶段新增样本。外部集可使用自己的前缀。没有匹配项时退出 2。
+
+默认只跑规则。`--model stub` 使用恒答 same 的桩，专门检查保护规则。`--model FILE` 从 UTF-8 JSON 对象读取录制结果，键为原样本 ID，值为只含 decision 和 reason 的对象。示例可配合默认开发集使用。
+
+```json
+{
+  "paraphrase": {"decision":"same","reason":"同一门课的系统设计文档，提交日相同"},
+  "lost-course": {"decision":"review","reason":"缺少课程信息"},
+  "generic": {"decision":"different","reason":"仅知通用标题，缺乏关联依据"}
+}
+```
+
+decision 限 same、different、review。reason 为 1–160 个可打印字符，不能全为空白。未知 ID、重复键、非法预测或额外字段会报错，可用 `--validate-only` 同时校验输入和录制。没有录制的样本沿用规则。恒定桩和回放都不启动服务、不读取模型配置、不联网。只给允许辅助的 review 配对应用预测，规则 same、different 及时间冲突等受保护的 review 不可翻转。即使预测 same 仍要通过课程、时间、编号和主题核验，依据不足降回 review。在线和离线使用同一保护函数。
+
+组合模式把保护后的建议作为模拟最终判定计算 confusion。assisted 统计进入建议处理且有有效返回的数量，包含被降回 review 的结果。`--details` 另保留 rule_decision、rule_reason 和 assisted，使用建议时 reason 为建议解释。离线对每个样本独立回放，不受在线查询次数限制。恒定桩的得分只反映程序行为，不能当作真实模型的效果。
+
 ## 登录用户接口
 
-沿用会话 Cookie、同源写入保护和工作区任务格式。[请求和响应 Schema](../schemas/same-event-api-v0.1.schema.json) 的 list、request、receipt、error 对应下表。路径中的 id 用 encodeURIComponent 处理。没有新的模型接口。
+沿用会话 Cookie、同源写入保护和工作区任务格式。[请求和响应 Schema](../schemas/same-event-api-v0.1.schema.json) 的 list、summary、request、receipt、error 对应下表。路径中的 id 用 encodeURIComponent 处理。没有新的模型接口。
 
 | 方法与路径 | 请求 | 成功响应（均 HTTP 200） |
 | --- | --- | --- |
+| GET /api/tasks/duplicates/summary | 无 body | summary，含 owner、generation、tasks_version、contract_version 和 items，只有存在候选的任务 |
 | GET /api/tasks/{id}/duplicates | 无 body | list，含 owner、generation、tasks_version、task_id、items、sources、decisions、contract_version |
 | POST /api/tasks/{id}/duplicates/merge | 公共写字段 + other_id | receipt，保留路径所指任务，另一项移出任务数组，来源历史并入保留项 |
 | POST /api/tasks/{id}/duplicates/different | 公共写字段 + other_id | receipt，两项均保留，不再互相提示 |
 | POST /api/tasks/{id}/duplicates/undo | 公共写字段 + decision_id | receipt，撤销一个现行决定，包括自动合并 |
+
+清单按工作区版本拉一次摘要，不需要逐条展开详情。同一对在两侧各计一次。只在 owner、generation 和 tasks_version 都与本地已保存的工作区一致时显示角标。未出现在摘要里的任务计为零。摘要和写接口不触发推理。
+
+```json
+{
+  "contract_version":"same-event/0.1","owner":"alice","generation":0,"tasks_version":7,
+  "items":[{"task_id":"a","possible_duplicate":1,"change":0},{"task_id":"b","possible_duplicate":1,"change":0}]
+}
+```
 
 列表样例（合成任务）。每个 item 都是一个仍然存在的独立条目。relation 为 possible_duplicate 时标记“可能重复”，即使 decision 为 same 也需用户确认（例如有多个同分目标，或用户明确新建）。relation 为 change 时只提供查看原任务、编辑和排除错误关联，不提供合并按钮。唯一确定的变更目标在新通知上另有 relatedTaskId，实时列表优先。reason 为稳定的机器码，可按 [设计里的规则](../../docs/dedup/design.md) 翻译，未知值显示“请核对来源”。
 
@@ -75,7 +107,11 @@ python -m server.eval_same_event
 }
 ```
 
-sources 为各原始任务的入库事实，storage_id 可选，对应 recognitionHistory 中的 storageId。识别的原文、引用和链接仍由 `POST /api/recognition/task-evidence` 传 `{"task_id":"a"}` 读取；公开活动用 sources 内的 url 和原始 start_time（due 中的字符串），不把开始时间写成作业截止。decisions 中的 `{decision_id,action,other_id}` 供撤销使用，action 为 auto、merge 或 different；多层合并先在当前保留项撤销外层，再到恢复出的任务处理内层。
+item.due 允许工作区对象、旧版日期字符串或 null。部分 review 项可选返回 `"suggestion":{"decision":"same","reason":"同课且编号一致"}`。建议的 decision 也可为 different 或 review。保持原 item.decision 与 reason，保留两项及用户操作。建议只按普通文本展示，不作为自动合并、排除或隐藏的指令。关闭、超额、超时或回读版本变化时可没有此字段。
+
+sources 为各原始任务的入库事实，storage_id 可选，对应 recognitionHistory 中的 storageId。识别的原文、引用和链接仍由 `POST /api/recognition/task-evidence` 传 `{"task_id":"a"}` 读取。公开活动用 sources 内的 url 和原始 start_time（due 中的字符串），不把开始时间写成作业截止。
+
+decisions 中的 `{decision_id,action,other_id}` 供撤销使用，action 为 auto、merge 或 different。另有可空的 other_title、other_source，合并时来自被收起项的快照，标记不同时来自另一项当前值。多层合并先在当前保留项撤销外层，再到恢复出的任务处理内层。
 
 提交前等任务保存队列清空，检查账号与列表版本。owner、generation、tasks_version 原样取列表，operation_id 使用新的随机 UUID（1–128 个字母、数字、冒号、下划线或短横线）。同一账号同一操作重试须保留路径和完整 body，原操作只执行一次，重放返回**最新**工作区。不同操作不得复用编号。
 

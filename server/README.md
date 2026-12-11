@@ -27,6 +27,8 @@ server/
 ├── event_store.py            入库时归集来源、保留人工决定和撤销依据。
 ├── test_event_publication.py 合成来源、并发入库和人工操作的 HTTP 与 SQLite 回归。
 ├── same_event.py             跨来源行动归一、冲突保护和三档判定。
+├── event_advice.py           可选的本机模型建议、推理预算与回放保护。
+├── test_event_advice.py      模型桩、回放、超时、冲突保护与限额回归。
 ├── eval_same_event.py        本地校验与评分外部同一事件 JSON 样本。
 ├── test_same_event.py        判定、反例和评测分母回归。
 ├── task_operations.py        当前账号任务写入回执、幂等恢复与测试清空代次。
@@ -423,4 +425,6 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 
 从仓库根目录运行 `python -m server.eval_same_event`，追加外部 JSON 路径和 `--details` 查看逐对结果，`--validate-only` 只校验输入。按 [输入与 HTTP 契约](../contracts/docs/same-event-v0.1.md) 接入重复项列表、保留指定任务、标记不同和撤销。
 
-回归可用 `PYTHONPATH=.:server python -m unittest server.test_same_event server.test_event_publication server.test_push_reminders -q`，使用临时数据库和合成识别、推送替身。入库前的各层键见[现状](../docs/dedup/current-state.md)，三张新增表和保护条件见[设计](../docs/dedup/design.md)。
+清单可按任务版本读取 `GET /api/tasks/duplicates/summary`。详情中的模型建议默认关闭。仅当本机有受信任的兼容服务时设置 `NIUMA_DEDUP_MODEL` 为本地模型名，可配 `NIUMA_DEDUP_MODEL_PORT`（默认 11434）和 `NIUMA_DEDUP_MODEL_BUDGET`（每次详情默认 3 对，上限 5）。服务仅连接回环地址，失败时返回规则结果。离线评测与此配置独立，可加 `--id-prefix s2-` 只看新增集，加 `--model stub` 或 `--model /path/to/recorded.json` 查看组合判定。
+
+回归可用 `PYTHONPATH=.:server python -m unittest server.test_same_event server.test_event_advice server.test_event_publication server.test_push_reminders -q`，使用临时数据库和合成识别、推送替身。入库前的各层键见[现状](../docs/dedup/current-state.md)，三张新增表、评测数字和保护条件见[设计](../docs/dedup/design.md)。
