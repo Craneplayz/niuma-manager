@@ -122,3 +122,114 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(status, 409)
         self.assertNotIn('tasks', result)
         self.assertEqual(self.call('/workspace')[1]['tasks']['value'], self.data['tasks'])
+
+    def request(self, data=None, token=None):
+        body = dict(owner=self.owner, file=json.dumps(self.data if data is None else data, ensure_ascii=False))
+        if token is not None:
+            body['previewToken'] = token
+        return body
+
+    def preview(self, data=None):
+        body = self.request(data)
+        backup_format.validator('previewRequest').validate(body)
+        status, result = self.call('/backup/preview', body)
+        self.assertEqual(status, 200, result)
+        backup_format.validator('previewResponse').validate(result)
+        return result
+
+    def test_preview_details_and_dependency_conflicts_do_not_write(self):
+        report, reading, notice = self.data['tasks']
+        self.save([dict(reading, title='本地已改'), dict(notice, source='教学网', sourceUrl='private')])
+        before = self.call('/workspace')[1]
+        result = self.preview()
+        self.assertEqual(self.call('/workspace')[1], before)
+        self.assertEqual(result['counts'], dict(new=1, duplicate=1, conflict=2))
+        self.assertEqual([i['status'] for i in result['items']], ['conflict', 'conflict', 'duplicate', 'new'])
+        self.assertIn('前置', result['items'][0]['reason'])
+        self.assertEqual(result['items'][2]['localId'], notice['id'])
+        self.assertEqual(result['items'][3]['kind'], 'timetable')
+        self.assertIn('来源证据', result['warnings'][0])
+        self.assertNotIn('private', json.dumps(result))
+        self.assertEqual(self.call('/backup/preview', dict(self.request(), owner='other'))[0], 409)
+        self.assertEqual(self.call('/backup/preview', self.request(), client=build_opener())[0], 401)
+
+    def test_invalid_files_rejected_as_a_whole(self):
+        self.save([self.data['tasks'][1]])
+        before = self.call('/workspace')[1]
+        invalid = [
+            lambda d: d.update(contract_version='task-backup/9'),
+            lambda d: d.update(owner=self.owner),
+            lambda d: d.update(warnings=['private']),
+            lambda d: d['tasks'].append(deepcopy(d['tasks'][0])),
+            lambda d: d['tasks'][-1].update(credential='private'),
+            lambda d: d['tasks'][0].update(recognitionHistory=[dict(storageId='private')]),
+            lambda d: d['tasks'][0].update(source='教学网'),
+            lambda d: d['tasks'][0].update(title=' '),
+            lambda d: d['tasks'][0].update(status='unknown'),
+            lambda d: d['tasks'][0].update(dependsOn='unknown'),
+            lambda d: d['tasks'][1].update(dependsOn='report'),
+            lambda d: d['tasks'][1]['due'].update(time='12:00'),
+            lambda d: d['tasks'][0]['due'].update(date='2026-02-29'),
+            lambda d: d['tasks'][0]['due'].update(time='25:00'),
+            lambda d: d['tasks'][0]['subtasks'][1].update(estimatedMinutes=True),
+            lambda d: d['tasks'][0]['subtasks'][1].update(estimatedMinutes=5.0),
+            lambda d: d['tasks'][0]['subtasks'][1].update(estimatedMinutes=-5),
+            lambda d: d['tasks'][0]['subtasks'][1].update(sourceBasis=['private']),
+            lambda d: d['tasks'][0]['subtasks'][1].update(dependsOn=['missing']),
+            lambda d: d['tasks'][0]['subtasks'][1].update(id='chart'),
+            lambda d: d['tasks'][0]['subtasks'][0].update(dependsOn=['write']),
+            lambda d: d['tasks'][0]['subtasks'][1].update(dependsOn=['write']),
+            lambda d: d['tasks'][0]['plans'][0].update(stepId='missing'),
+            lambda d: d['tasks'][0]['plans'][0].update(proposalId='private'),
+            lambda d: d['tasks'][0]['plans'][0].update(isLocked=1),
+            lambda d: d['tasks'][0]['plans'][0].update(startAt='2026-12-15T19:15:00'),
+            lambda d: d['tasks'][0]['plans'][0].update(endAt='2026-12-15T19:00:00+08:00'),
+            lambda d: d['tasks'][0]['plans'].append(deepcopy(d['tasks'][0]['plans'][0])),
+            lambda d: d['timetables'][0].update(firstMonday='2026-09-08'),
+            lambda d: d['timetables'][0].update(id='a' * 24),
+            lambda d: d['timetables'][0]['meetings'][0].update(endTime='05:00'),
+            lambda d: d['timetables'][0]['meetings'][0].update(password='private'),
+        ]
+        for index, mutate in enumerate(invalid):
+            with self.subTest(index=index):
+                data = deepcopy(self.data)
+                mutate(data)
+                code, result = self.call('/backup/preview', self.request(data))
+                self.assertEqual(code, 400, result)
+                self.assertNotIn('private', json.dumps(result))
+        for text in ('', '[]', '{', '{"a":1,"a":2}', '{"a":NaN}', '{"a":"\\ud800"}', '[' * 2000 + ']' * 2000):
+            with self.subTest(prefix=text[:20]):
+                self.assertEqual(self.call('/backup/preview', dict(owner=self.owner, file=text))[0], 400)
+        self.assertEqual(self.call('/backup/preview', dict(owner=self.owner, file='界' * 666667))[0], 413)
+        self.assertEqual(self.call('/workspace')[1], before)
+
+    def test_running_and_future_bookings_protect_existing_calendar(self):
+        self.data['timetables'] = []
+        report, reading, notice = self.data['tasks']
+        plan = report['plans'][0]
+        plan.update(startAt='2098-01-02T08:00:00+08:00', endAt='2098-01-02T09:00:00+08:00')
+        existing = dict(id='existing', title='其他课程', status='not_started', plans=[dict(plan, stepId=None)], subtasks=[])
+        self.save([existing])
+        self.assertEqual(self.preview()['items'][0]['status'], 'conflict')
+        existing['status'] = 'completed'
+        self.save([existing], 1)
+        self.assertEqual(self.preview()['counts'], dict(new=3, duplicate=0, conflict=0))
+        self.data['tasks'].append(dict(existing, status='not_started', id='another'))
+        self.assertEqual(self.preview()['counts']['conflict'], 2)
+        self.data['tasks'][-1]['plans'][0].update(startAt=plan['endAt'], endAt=None)
+        self.assertEqual(self.preview()['counts']['new'], 4)
+
+    def test_new_timetable_conflicts_with_active_study_and_exam_days_block_imports(self):
+        table = self.data['timetables'][0]
+        table.update(firstMonday='2098-01-06', lastDate='2098-01-24')
+        table['meetings'][0].update(exam=dict(date='2098-01-30', period='上午'))
+        table['id'] = timetable.table_id(table)
+        slot = dict(id='lock', startAt='2098-01-06T08:00:00+08:00', isLocked=True)
+        self.save([dict(id='other', title='合成任务', status='not_started', plans=[slot], subtasks=[])])
+        self.assertEqual(self.preview()['items'][-1]['status'], 'conflict')
+        self.save([], 1)
+        plan = self.data['tasks'][0]['plans'][0]
+        plan.update(startAt='2098-01-30T20:00:00+08:00', endAt=None)
+        self.assertEqual(self.preview()['items'][0]['status'], 'conflict')
+        plan.update(startAt='2098-01-31T00:00:00+08:00')
+        self.assertEqual(self.preview()['items'][0]['status'], 'new')

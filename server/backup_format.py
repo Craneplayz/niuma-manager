@@ -141,3 +141,38 @@ def export(tasks, tables, Error):
     if size > MAX_BYTES:
         raise Error(413, '备份超过 2 MB，未导出不完整的文件')
     return data
+
+
+def _unique_object(pairs):
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError('重复字段')
+    return record
+
+
+def _invalid_number(_):
+    # No floating point fields in the portable format. In particular, 1.0
+    # must not enter a scheduler which requires type(minutes) is int.
+    raise ValueError('无效数字')
+
+
+def parse_json(raw, Error):
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_number,
+                          parse_float=_invalid_number)
+        # Reject lone escaped surrogates before a response or SQLite write.
+        json.dumps(data, ensure_ascii=False).encode()
+    except (ValueError, RecursionError):
+        raise Error(400, '请提供有效的 UTF-8 JSON，避免重复字段、无效数字或嵌套过深') from None
+    if not isinstance(data, dict):
+        raise Error(400, '请提供 JSON 对象')
+    return data
+
+
+def parse_file(text, Error):
+    data = parse_json(text, Error)
+    try:
+        order = validate(data)
+    except ValueError as error:
+        raise Error(400, str(error)) from None
+    return data, order
