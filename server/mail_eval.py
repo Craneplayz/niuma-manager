@@ -11,7 +11,7 @@ from pathlib import Path
 import recognition
 import mail_profile
 from mail_admin import REASONS
-from mail_filters import header_filter, model_text, sensitive_body, sender_key
+from mail_filters import header_filter, model_text, sensitive_mail, sender_key
 from mail_store import timestamp
 from mail_tasks import due_at, item_timing, request_for, result_reason, title_score
 
@@ -47,7 +47,7 @@ def predict(mail, profile, now, admitted):
                   sender_domain=sender.rpartition("@")[2], date=mail["received_at"], bulk=h["precedence"],
                   unsubscribe=h["list_unsubscribe"], auto=h["auto_submitted"], to_count=h["to_count"])
     reason, kind = header_filter(header, profile["types"], set())
-    if reason or sensitive_body(mail["body"]):
+    if reason or sensitive_mail(header, mail["body"]):
         return reason or "sensitive", []
     body, quality = model_text(mail["body"])
     req = request_for(mail["id"], header, body, quality, instant(mail["received_at"]), profile, kind)

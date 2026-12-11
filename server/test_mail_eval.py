@@ -28,6 +28,16 @@ def dataset(mails, source="synthetic"):
 
 
 class DatasetTests(unittest.TestCase):
+    def test_R96_every_labelled_sensitive_development_mail_stops_before_model_admission(self):
+        data = json.loads((Path(__file__).parent / "mail_eval_data/dev-v1.json").read_text())
+        data["mails"] = [m for m in data["mails"] if m["expected"]["reason"] == "sensitive"]
+        self.assertGreaterEqual(len(data["mails"]), 20)
+        with patch.object(mail_eval.recognition, "recognize") as model:
+            result = mail_eval.evaluate(data)
+        model.assert_not_called()
+        self.assertEqual(result["by_reason"]["sensitive"], len(data["mails"]))
+        self.assertEqual((result["model_calls"], result["sensitive_to_ai"], result["by_reason"]["failed"]), (0, 0, 0))
+
     def test_R81_one_pair_and_greedy_threshold_with_both_indexes_used_once(self):
         left = [item("无关")]
         self.assertEqual(mail_eval.pairs(left, [item("different")]), [(0, 0)])

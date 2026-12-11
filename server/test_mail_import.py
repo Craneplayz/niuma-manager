@@ -383,7 +383,7 @@ class MailProcessingTests(MailCase):
             ("自动回复", "x@dept.edu.cn", {}, "auto_reply"),
             ("课程通知", "blocked@external.test", {}, "ignored_sender"),
             ("提交讨论", "x@notify.github.com", {}, "category_ignored"),
-            ("登录提醒", "no-reply@provider.test", {}, "category_ignored"),
+            ("登入通知", "no-reply@provider.test", {}, "sensitive"),
         ]
         for word in ("验证码","校验码","动态码","一次性密码","verification code","one-time","OTP","重置密码","reset password"):
             header_cases.append((word,"x@example.test",{},"sensitive"))
@@ -409,6 +409,47 @@ class MailProcessingTests(MailCase):
         self.assertEqual(len(requests),4)
         self.assertEqual(self.model.call_count,4)
         self.assertFalse(any("98AB01" in r or "aBcDe" in r for r in requests))
+
+    def test_R96_security_events_in_subject_body_and_across_both_stop_before_admission(self):
+        aid, now = self.bind(), time.time()
+        rows = [
+            ("个人访问令牌已签发", "私有资料", True),
+            ("App access was granted", "私有资料", True),
+            ("API key.", "It expires tomorrow.", True),
+            ("核对记录", "两步身份验证已经停用。", True),
+            ("Console activity", "You logged in from a different browser.", True),
+            ("Session audit", "You granted the integration access to your account.", True),
+            ("练习课安排", "请整理一页关于如何生成访问令牌的讲义。", False),
+            ("Workshop notes", "Please edit the instructions on how to enable two-factor authentication.", False),
+        ]
+        for uid, (subject, body, _) in enumerate(rows, 100):
+            self.box.put(uid, now, body, subject=subject, sender="desk@ordinary.invalid")
+        self.check(aid, now)
+        with app.connection() as db:
+            reasons = [r[0] for r in db.execute("SELECT reason FROM mail_messages ORDER BY uid")]
+        self.assertEqual(reasons, ["sensitive" if blocked else "has_items" for _, _, blocked in rows])
+        self.assertEqual(self.box.body_reads, list(range(102, 108)))
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual({c.args[0]["records"][0]["text"] for c in self.model.call_args_list},
+                         {body for _, body, blocked in rows if not blocked})
+
+    def test_R96_distinguishes_an_account_event_from_a_teaching_topic(self):
+        cases = [
+            ("API 密钥原理", "报名期已经过期。请把讲义交给助教。", False),
+            ("讲义", "请准备如何开启两步身份验证的教案。", False),
+            ("Activity receipt", "Check your personal access token. It has just expired.", True),
+            ("工作台回执", "有一项应用已经获得授权，请核查连接列表。", True),
+            ("工作台回执", "你的 API 密钥在凭据页可见。该密钥明晚到期。", True),
+            ("【安全提醒】请检查账户动态", "", True),
+            ("服务变动记录", "两步验证发生了更改。", True),
+            ("服务变动记录", "你的2FA已关闭。", True),
+            ("Profile update", "Your password change was successful.", True),
+            ("New OAuth authorization", "", True),
+            ("账户详情", "一个应用已连接到你的账户。", True),
+        ]
+        for subject, body, expected in cases:
+            with self.subTest(subject=subject, expected=expected):
+                self.assertEqual(mail_filters.sensitive_mail({"subject":subject}, body), expected)
 
     def test_R3_R20_mime_fetches_only_chosen_text_section(self):
         tree = (b'1 (UID 5 BODYSTRUCTURE ((("TEXT" "HTML" ("CHARSET" "utf-8") NIL NIL "8BIT" 8 1)'

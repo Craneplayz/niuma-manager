@@ -92,7 +92,7 @@ class MailRuleTests(unittest.TestCase):
         self.assertEqual(req["records"][0]["upstream_hints"]["headers"],
                          dict(auto=None, bulk=None, unsubscribe=True, to_count=3))
         security = dict(header, subject="安全提醒", sender_address="no-reply@github.com", sender_domain="github.com")
-        self.assertEqual(mail_filters.header_filter(security, {"code_platform":True}, set()), ("category_ignored","blocked"))
+        self.assertEqual(mail_filters.header_filter(security, {"code_platform":True}, set()), ("sensitive",None))
         ideas = [dict(self.draft, type="course_work"), dict(self.draft, type="result"), dict(self.draft, type="digest")]
         kept = self.compile(*ideas, excluded=["digest"])
         self.assertEqual([c["type"] for c in kept], ["course_work","result"])

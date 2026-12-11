@@ -11,7 +11,7 @@ import recognition
 import source_sync
 import usage
 from contracts import mail_import as spec
-from mail_filters import header_filter, headers, model_text, sensitive_body
+from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_imap import MessageVanished
 from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, request_for, result_reason, thread_keys
 from source_jobs import connection
@@ -89,8 +89,11 @@ def rerun(db, acc, body, path, ApiError):
     for row in messages:
         # Preserve original L1 exclusions, except for the configurable header type.
         l1 = row["l1"]
+        if l1 == "blocked":  # Older trials retained headers for fixed security exclusions.
+            db.execute("DELETE FROM mail_trial_messages WHERE mail_id=?", (row["mail_id"],))
+            continue
         reason = l1 if l1 in ("auto_reply", "ignored_sender") else None
-        if l1 == "blocked" or l1 == "code_platform" and not profile["types"]["code_platform"]:
+        if l1 == "code_platform" and not profile["types"]["code_platform"]:
             reason = "category_ignored"
         db.execute("UPDATE mail_trial_messages SET reason=?,model=?,items='[]' WHERE mail_id=?",
                    (reason, int(reason is None), row["mail_id"]))
@@ -246,7 +249,7 @@ def read_mail(db, acc, trial, inbox):
                 if reason != "sensitive":
                     sync.guard(db, acc)
                     body, _ = inbox.text(row["uid"])
-                    if sensitive_body(body):
+                    if sensitive_mail(mail, body):
                         reason = "sensitive"
             except MessageVanished:
                 reason = "vanished"
@@ -285,6 +288,8 @@ def run(path, aid, ApiError):
                     pending = db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=?
                         AND reason IS NULL ORDER BY uid DESC""", (trial["trial_id"],)).fetchall()
                 for row in pending:
+                    if discard_sensitive(db, acc, row):
+                        continue
                     worker = threading.Thread(target=recognize, daemon=True,
                                 args=(path, acc, row, ApiError, False, jobs[-1] if jobs else None))
                     worker.start()
@@ -363,6 +368,18 @@ def decide(db, acc, body, path, ApiError):
     return receipt
 
 
+def discard_sensitive(db, acc, row):
+    # A prior version may have cached this original. Apply today's privacy
+    # rules before admitting a replay, including recovery after a restart.
+    if row["l1"] != "blocked" and not sensitive_mail(json.loads(row["header"]), row["body"]):
+        return False
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        sync.guard(db, acc)
+        db.execute("DELETE FROM mail_trial_messages WHERE mail_id=? AND trial_id=?", (row["mail_id"], row["trial_id"]))
+    return True
+
+
 def force_missed(path, aid, ApiError):
     with connection(path) as db:
         acc = db.execute("SELECT * FROM mail_accounts WHERE account_id=?", (aid,)).fetchone()
@@ -371,13 +388,12 @@ def force_missed(path, aid, ApiError):
         pending = db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=?
             AND missed='pending' ORDER BY uid DESC""", (store.trial(db, acc)["trial_id"],)).fetchall()
         for row in pending:
-            if row["retry_at"] > time.time():
+            if row["retry_at"] > time.time() or discard_sensitive(db, acc, row):
                 continue
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 sync.guard(db, acc)
-                reason, _ = header_filter(json.loads(row["header"]), {}, set())
-                if reason == "sensitive" or sensitive_body(row["body"]) or row["missed_attempts"] >= 3:
+                if row["missed_attempts"] >= 3:
                     db.execute("UPDATE mail_trial_messages SET missed='failed' WHERE mail_id=?", (row["mail_id"],))
                     continue
                 db.execute("UPDATE mail_trial_messages SET missed_attempts=missed_attempts+1 WHERE mail_id=?", (row["mail_id"],))
