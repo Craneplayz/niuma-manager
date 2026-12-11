@@ -1,6 +1,6 @@
 # 牛马管理器
 
-[手机日历接口](contracts/docs/phone-calendar.md)提供独立的 CalDAV 账号、私有只读订阅和一次性 ICS 导出。设备可新增、改名、改期，删除回收需单独开启。网页沿用任务增量刷新，部署配置见[HTTPS 入口](server/deploy/OPERATIONS.md#手机日历的-https-入口)。
+[手机日历接口](contracts/docs/phone-calendar.md)提供独立的 CalDAV 账号、私有只读订阅和一次性 ICS 导出。默认只同步截止日期，已采纳的学习时段可按连接开启只读同步。设备可新增、改名、改期，删除回收需单独开启。网页沿用任务增量刷新，部署配置见[HTTPS 入口](server/deploy/OPERATIONS.md#手机日历的-https-入口)。
 
 「设置 → 作业提醒」（手机在「我的」页）可开启本机通知、选择多个默认提醒时间，并预览每次提醒的日期和时刻，例如截止前 3 天和 5 小时各提醒一次。只有日期的作业可以单独选择提前天数和北京时间。已授权的浏览器关闭页面后仍可接收，点通知可回到相关作业。服务启用方式见 [Web Push 部署](server/deploy/PUSH.md)。
 

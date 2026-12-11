@@ -11,6 +11,7 @@ import re
 import secrets
 import time
 import uuid
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
@@ -29,6 +30,7 @@ PAIR_WINDOW = 600
 NAME = '牛马作业'
 BEIJING = ZoneInfo('Asia/Shanghai')
 UNSCHEDULED = '未排期 · '
+SCOPE_FIELDS = {'includeStudyPlans', 'includeActivities'}
 
 
 def initialize(db):
@@ -48,6 +50,8 @@ def initialize(db):
     # Account provisioning also initializes the schema, so serialize this one-time upgrade.
     db.execute('BEGIN IMMEDIATE')
     state_columns = {c[1] for c in db.execute('PRAGMA table_info(phone_calendar_state)')}
+    if 'skipped_study_plans' not in state_columns:
+        db.execute('ALTER TABLE phone_calendar_state ADD COLUMN skipped_study_plans INTEGER NOT NULL DEFAULT 0')
     if 'last_write_version' not in state_columns:
         db.execute('ALTER TABLE phone_calendar_state ADD COLUMN last_write_version INTEGER NOT NULL DEFAULT 0')
     if 'workspace_version' not in state_columns:
@@ -55,6 +59,14 @@ def initialize(db):
         # old sync token stays valid and receives removals without a workspace edit.
         db.execute('ALTER TABLE phone_calendar_state ADD COLUMN workspace_version INTEGER')
     columns = {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_keys)')}
+    if 'scope_version' not in columns:
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN scope_version INTEGER NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN include_study_plans INTEGER NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN include_activities INTEGER NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN study_revision INTEGER NOT NULL DEFAULT 0')
+        db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN activities_revision INTEGER NOT NULL DEFAULT 0')
+        # Retain existing subscriptions' activities. Never expand a legacy secret's access to plans.
+        db.execute('UPDATE phone_calendar_keys SET include_activities=1')
     if 'sync_deletions' not in columns:
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN sync_deletions INTEGER NOT NULL DEFAULT 0')
     if 'deletion_policy_version' not in columns:
@@ -103,6 +115,11 @@ def initialize(db):
         db.execute('UPDATE phone_calendar_events SET dated_revision=revision')
         # Force existing calendars to discover newly visible items, retaining each original UID and href.
         db.execute('UPDATE phone_calendar_state SET workspace_version=NULL, epoch=lower(hex(randomblob(12)))')
+    if 'visibility' not in event_columns:
+        db.execute("ALTER TABLE phone_calendar_events ADD COLUMN visibility TEXT NOT NULL DEFAULT 'all'")
+        db.execute('ALTER TABLE phone_calendar_events ADD COLUMN visibility_revision INTEGER NOT NULL DEFAULT 0')
+        db.execute("UPDATE phone_calendar_events SET visibility='activities' WHERE role='activity' OR undated=1")
+        db.execute('UPDATE phone_calendar_state SET workspace_version=NULL')
     db.execute("""CREATE TABLE IF NOT EXISTS phone_calendar_seen(
         key_id TEXT NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL, policy INTEGER NOT NULL,
         PRIMARY KEY(key_id,name))""")
@@ -153,6 +170,8 @@ def credential(db, headers, feed=None):
 
 def visible_key(row):
     value = dict(id=row['id'], kind=row['kind'], created=row['created'], lastContact=row['last_read'], lastRead=row['last_data_read'])
+    value.update(includeStudyPlans=bool(row['include_study_plans']), includeActivities=bool(row['include_activities']),
+                 scopeVersion=row['scope_version'])
     if row['kind'] == 'dav':
         value['lastWrite'] = row['last_write']
         value['usesTodos'] = bool(row['uses_todos'])
@@ -193,9 +212,52 @@ def require_capacity(db, uid, error):
         raise error(409, '已达到 16 个连接，请先撤销不用的连接')
 
 
+def scope_options(body, error):
+    if any(type(body[field]) is not bool for field in SCOPE_FIELDS.intersection(body)):
+        raise error(400, '同步范围须为开关值')
+    return body.get('includeStudyPlans', False), body.get('includeActivities', False)
+
+
+def scope_filter(study, activities):
+    # Only these server-defined predicates are used in listing, lookup and export.
+    extra = 'activities' if activities else 'basic'
+    plans = ",'study'" if study else ''
+    return f"visibility IN ('all','{extra}'{plans})"
+
+
+def update_scope(db, uid, origin, body, error):
+    if not origin:
+        raise error(403, '请从本站 HTTPS 地址更改日历连接')
+    if (set(body) != SCOPE_FIELDS | {'id', 'expectedScopeVersion'} or not isinstance(body['id'], str)
+            or not re.fullmatch(r'nm-[0-9a-f]{16}', body['id'])
+            or type(body['expectedScopeVersion']) is not int or body['expectedScopeVersion'] < 0):
+        raise error(400, '请提交此连接的同步范围和版本')
+    study, activities = scope_options(body, error)
+    query = "SELECT * FROM phone_calendar_keys WHERE user_id=? AND id=? AND kind IN ('dav','feed')"
+    params = (uid, body['id'])
+    row = db.execute(query, params).fetchone()
+    if not row:
+        raise error(404, '此日历连接已失效，请刷新连接列表')
+    if row['scope_version'] != body['expectedScopeVersion']:
+        raise error(409, '此连接的同步范围已变化，请刷新状态后再选择')
+    if (study, activities) != (row['include_study_plans'], row['include_activities']):
+        # Switch only this credential's view. Existing DAV tokens can receive
+        # additions and removals even when the task workspace did not change.
+        revision = refresh_locked(db, uid)['version'] + 1
+        db.execute('UPDATE phone_calendar_state SET version=? WHERE user_id=?', (revision, uid))
+        db.execute('''UPDATE phone_calendar_keys SET scope_version=scope_version+1,
+            study_revision=CASE WHEN include_study_plans!=? THEN ? ELSE study_revision END,
+            activities_revision=CASE WHEN include_activities!=? THEN ? ELSE activities_revision END,
+            include_study_plans=?, include_activities=? WHERE user_id=? AND id=?''',
+                   (study, revision, activities, revision, study, activities, *params))
+        row = db.execute(query, params).fetchone()
+    return visible_key(row)
+
+
 def issue_pair(handler, db, uid, origin, body, error):
-    if body:
-        raise error(400, '二维码无需其他设置')
+    if set(body) - SCOPE_FIELDS:
+        raise error(400, '请仅指定订阅范围')
+    study, activities = scope_options(body, error)
     if not origin or not origin.startswith('https://'):
         raise error(403, '请从本站 HTTPS 地址创建订阅二维码')
     require_capacity(db, uid, error)
@@ -203,8 +265,8 @@ def issue_pair(handler, db, uid, origin, body, error):
     now = int(time.time())
     db.execute("DELETE FROM phone_calendar_keys WHERE kind='pair' AND (user_id=? OR created<=?)",
                (uid,now-PAIR_WINDOW))
-    db.execute('INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created) VALUES(?,?,?,?,?)',
-               (key,uid,'pair',sha(secret),now))
+    db.execute('''INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created,include_study_plans,include_activities)
+                  VALUES(?,?,?,?,?,?,?)''', (key,uid,'pair',sha(secret),now,study,activities))
     handler.reply(201,dict(id=key,url=origin+'/calendar-subscribe.html#'+secret,expires=now+PAIR_WINDOW))
 
 
@@ -234,7 +296,8 @@ def claim_pair(handler, db, body, origins, error):
 def route(handler, db, uid, path, body, origins, error):
     if path != BASE and not path.startswith(BASE + '/'):
         return False
-    expected = parse_qs(urlsplit(handler.path).query).get('owner', [])
+    query = parse_qs(urlsplit(handler.path).query, keep_blank_values=True)
+    expected = query.get('owner', [])
     if expected != [uid]:
         raise error(409, '账号已切换，请刷新页面后重新打开手机日历')
     if path == BASE + '/restore-activity' and handler.command == 'POST':
@@ -247,20 +310,28 @@ def route(handler, db, uid, path, body, origins, error):
             raise error(409, '账号已切换，请刷新页面')
     origin = public_origin(handler, origins)
     if path == BASE and handler.command == 'GET':
+        # Only inspect plans for accounts that actually enabled their publication.
+        skipped = 0
+        if db.execute("""SELECT 1 FROM phone_calendar_keys WHERE user_id=?
+                         AND kind!='pair' AND include_study_plans=1 LIMIT 1""", (uid,)).fetchone():
+            skipped = project(db, uid)['skipped_study_plans']
         rows = db.execute("SELECT * FROM phone_calendar_keys WHERE user_id=? AND kind!='pair' ORDER BY created DESC, id", (uid,))
-        handler.reply(200, dict(connections=[visible_key(row) for row in rows], secure=bool(origin)))
+        handler.reply(200, dict(connections=[visible_key(row) for row in rows], secure=bool(origin), skippedStudyPlans=skipped))
     elif path == BASE + '/changes' and handler.command == 'GET':
         db.execute('BEGIN')
         row = db.execute('SELECT last_write_version FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
         handler.reply(200, dict(owner=uid, generation=task_operations.generation(db, uid), version=row[0] if row else 0))
     elif path == PAIR and handler.command == 'POST':
         issue_pair(handler, db, uid, origin, body, error)
+    elif path == BASE + '/scope' and handler.command == 'POST':
+        handler.reply(200, update_scope(db, uid, origin, body, error))
     elif path == BASE and handler.command == 'POST':
         kind = body.get('kind')
         sync_deletions = body.get('syncDeletions', False)
         fields = {'kind', 'syncDeletions', 'timeZone'} if kind == 'dav' else {'kind'}
-        if kind not in ('dav', 'feed') or set(body) - fields or type(sync_deletions) is not bool:
+        if kind not in ('dav', 'feed') or set(body) - fields - SCOPE_FIELDS or type(sync_deletions) is not bool:
             raise error(400, '请选择双向连接或只读订阅')
+        study, activities = scope_options(body, error)
         if not origin:
             raise error(403, '请从本站 HTTPS 地址打开手机日历设置')
         zone = body.get('timeZone', BEIJING.key)
@@ -269,9 +340,10 @@ def route(handler, db, uid, path, body, origins, error):
         require_capacity(db, uid, error)
         key, secret = 'nm-' + secrets.token_hex(8), secrets.token_urlsafe(32)
         now = int(time.time())
-        db.execute('''INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created,sync_deletions,time_zone)
-                      VALUES(?,?,?,?,?,?,?)''', (key, uid, kind, sha(secret), now, sync_deletions, zone))
-        result = dict(id=key, kind=kind, created=now, lastContact=None, lastRead=None)
+        db.execute('''INSERT INTO phone_calendar_keys(id,user_id,kind,digest,created,sync_deletions,time_zone,
+                      include_study_plans,include_activities) VALUES(?,?,?,?,?,?,?,?,?)''',
+                   (key, uid, kind, sha(secret), now, sync_deletions, zone, study, activities))
+        result = visible_key(db.execute('SELECT * FROM phone_calendar_keys WHERE id=?', (key,)).fetchone())
         if kind == 'dav':
             result.update(lastWrite=None, server=origin + DAV + '/', username=key, password=secret,
                           profile=BASE + '/profile/' + key + '.mobileconfig?' + urlencode({'owner':uid}),
@@ -308,10 +380,16 @@ def route(handler, db, uid, path, body, origins, error):
             current.update(syncDeletions=choice, deletionPolicyVersion=expected + 1)
         handler.reply(200, current)
     elif path == BASE + '/export.ics' and handler.command == 'GET':
-        project(db, uid)
-        data = export(db, uid)
+        if set(query) - SCOPE_FIELDS - {'owner'} or any(query[k] not in (['0'], ['1']) for k in SCOPE_FIELDS & query.keys()):
+            raise error(400, '导出范围请使用 0 或 1')
+        state = project(db, uid)
+        study = query.get('includeStudyPlans') == ['1']
+        data = export(db, uid, scope_filter(study, query.get('includeActivities') == ['1']))
+        headers = {'Content-Disposition': 'attachment; filename="assignments.ics"'}
+        if study:
+            headers['X-Niuma-Skipped-Study-Plans'] = str(state['skipped_study_plans'])
         db.commit()
-        raw(handler, 200, data, 'text/calendar; charset=utf-8', {'Content-Disposition': 'attachment; filename="assignments.ics"'})
+        raw(handler, 200, data, 'text/calendar; charset=utf-8', headers)
     elif path.startswith(BASE + '/profile/') and handler.command == 'GET':
         key = path.rsplit('/', 1)[1].removesuffix('.mobileconfig')
         if not origin or not db.execute("SELECT 1 FROM phone_calendar_keys WHERE user_id=? AND id=? AND kind='dav'", (uid,key)).fetchone():
@@ -491,6 +569,31 @@ def assignment_name(uid, tid):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([uid, tid])))
 
 
+def study_entries(uid, task):
+    """Only persisted plan blocks are eligible, never proposals or step estimates."""
+    plans = task.get('plans') or []
+    ids = Counter(p['id'] for p in plans if isinstance(p, dict) and isinstance(p.get('id'), str))
+    for plan in plans:
+        if not isinstance(plan, dict):
+            continue
+        block_id = plan.get('id')
+        if not isinstance(block_id, str) or not block_id.strip() or ids[block_id] != 1:
+            continue
+        try:
+            start = datetime.fromisoformat(plan['startAt'])
+            end = datetime.fromisoformat(plan['endAt']) if plan.get('endAt') else start + timedelta(hours=1)
+            if start.utcoffset() is None or end.utcoffset() is None or end <= start:
+                continue
+            start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        title = plan.get('title')
+        label = title.strip() if isinstance(title, str) and title.strip() else task['title']
+        name = assignment_name(uid, [task['id'], 'study', block_id])
+        timing = (start.date().isoformat(), start.time().isoformat(), end.isoformat(), False)
+        yield 'study', name, timing, 'study', '学习 · ' + label, 'UTC'
+
+
 def refresh_locked(db, uid):
     workspace_version = version(db, uid)
     state = db.execute('''SELECT *, coalesce(workspace_version,version) AS previous_workspace_version
@@ -503,7 +606,7 @@ def refresh_locked(db, uid):
     # Expire old versions when the intermediate workspace state was not observed.
     skipped_versions = state and workspace_version > state['previous_workspace_version'] + 1
     data = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
-    active = {(row['task_id'],row['role']): row for row in db.execute(
+    active = {row['name']: row for row in db.execute(
         'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL', (uid,))}
     if skipped_versions:
         # Invalidate stale device edits even for a task completed and restored between reads.
@@ -513,18 +616,19 @@ def refresh_locked(db, uid):
             todo_revision=CASE WHEN in_todos=1 THEN :v ELSE todo_revision END
             WHERE user_id=:uid AND day IS NOT NULL''', {'v':current,'uid':uid})
     now = int(time.time())
+    skipped = 0
     for task in json.loads(data[0]) if data else ():
         if not visible_task(task):
             continue
         date_value = task.get(task_bulk.date_field(task))
         notice = task.get('content_type') == 'notice'
         has_activity = not task.get('calendarActivityHidden') and (task.get('calendarActivityTime') or task.get('publicEvent'))
-        if not (date_value or notice or has_activity):
+        if not (date_value or notice or has_activity or task.get('plans')):
             continue
         tid = task['id']
-        old = active.get((tid, 'primary'))
-        name = old['name'] if old else assignment_name(uid, tid)
-        saved = old or active.get((tid, 'activity')) or db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND name=?',
+        name = assignment_name(uid, tid)
+        activity_name = assignment_name(uid, [tid, 'activity'])
+        saved = active.get(name) or active.get(activity_name) or db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND name=?',
                                    (uid, name)).fetchone()
         zone = task_zone(db, uid, task, saved)
         fallback = saved['first_day'] if saved and saved['first_day'] else datetime.fromtimestamp(now, zone).date().isoformat()
@@ -534,35 +638,43 @@ def refresh_locked(db, uid):
         if notice and not date_value and not activity:
             timing = (anchor, '', None, True)
         entries = []
-        if timing and (not activity or timing[:2] != activity[:2]):
-            entries.append(('primary', name, timing))
+        if timing:
+            # When an activity starts exactly at the deadline, the expanded view
+            # shows its interval once. The default view still has the deadline.
+            visibility = 'activities' if timing[3] else 'basic' if activity and timing[:2] == activity[:2] else 'all'
+            entries.append(('primary', name, timing, visibility, task['title'], zone.key))
         if activity:
-            entries.append(('activity', assignment_name(uid, [tid, 'activity']), (*activity, False)))
+            entries.append(('activity', activity_name, (*activity, False), 'activities', task['title'], zone.key))
+        if not notice and task.get('plans'):
+            study = list(study_entries(uid, task))
+            skipped += len(task['plans']) - len(study)
+            entries.extend(study)
         # Bind both resources to the same actionable task, including P2/P3 changes
         # that a date-only calendar cannot display. Notes stay out of this projection.
         guarded = ('status', 'content_type', 'due', 'eventAt', 'plans', 'subtasks', 'sourceTimeRange',
                    'calendarTimeRange', 'calendarActivityHidden', 'calendarActivityTime', 'publicEvent')
         fingerprint = sha(json.dumps([task.get(k) for k in guarded], sort_keys=True, separators=(',', ':')))
-        for role, name, timing in entries:
-            old = active.get((tid, role))
+        for role, name, timing, visibility, title, zone_name in entries:
+            old = active.pop(name, None)
             day, clock, ends_at, undated = timing
             notice_read = notice and task.get('status') in ('completed','done')
             in_todos = undated or (role == 'primary' and task.get('calendarTodo') is True)
-            values = (task['title'], day, clock, ends_at, zone.key, undated, in_todos, notice_read)
-            active.pop((tid, role), None)
-            if old and tuple(old[k] for k in ('title','day','clock','ends_at','zone','undated','in_todos','notice_read')) == values:
+            values = (title, day, clock, ends_at, zone_name, undated, in_todos, notice_read, visibility)
+            if old and tuple(old[k] for k in ('title','day','clock','ends_at','zone','undated','in_todos','notice_read','visibility')) == values:
                 # A completed step, locked plan or other private change still makes a
                 # device's old edit/delete stale. Keep the read-only feed byte-identical.
-                if old['task_fingerprint'] != fingerprint:
+                if role != 'study' and old['task_fingerprint'] != fingerprint:
                     db.execute('''UPDATE phone_calendar_events SET task_fingerprint=?, revision=?,
                         dated_revision=CASE WHEN in_todos=0 THEN ? ELSE dated_revision END,
                         todo_revision=CASE WHEN in_todos=1 THEN ? ELSE todo_revision END
                         WHERE user_id=? AND name=?''', (fingerprint, current, current, current, uid, name))
                 continue
             db.execute('''INSERT INTO phone_calendar_events(user_id,name,role,task_id,title,day,clock,ends_at,zone,
-                undated,in_todos,notice_read,first_day,revision,modified,content_revision,dated_revision,todo_revision,task_fingerprint)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                undated,in_todos,notice_read,visibility,first_day,revision,modified,content_revision,dated_revision,todo_revision,task_fingerprint)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(user_id,name) DO UPDATE SET task_id=excluded.task_id,title=excluded.title,
+                visibility_revision=CASE WHEN visibility!=excluded.visibility THEN excluded.revision ELSE visibility_revision END,
+                visibility=excluded.visibility,
                 day=excluded.day,clock=excluded.clock,revision=excluded.revision,modified=excluded.modified,
                 ends_at=excluded.ends_at,zone=excluded.zone,undated=excluded.undated,in_todos=excluded.in_todos,notice_read=excluded.notice_read,
                 first_day=excluded.first_day,content_revision=excluded.content_revision,task_fingerprint=excluded.task_fingerprint,
@@ -575,9 +687,10 @@ def refresh_locked(db, uid):
                       todo_revision=CASE WHEN in_todos=1 THEN ? ELSE todo_revision END,
                       revision=?,content_revision=?,modified=?,task_fingerprint=NULL WHERE user_id=? AND name=?''',
                    ((current,current,current,current,now,uid,row['name']) for row in active.values()))
-    db.execute('''INSERT INTO phone_calendar_state(user_id,version,epoch,workspace_version) VALUES(?,?,?,?)
-                  ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,workspace_version=excluded.workspace_version''',
-               (uid, current, secrets.token_hex(12), workspace_version))
+    db.execute('''INSERT INTO phone_calendar_state(user_id,version,epoch,workspace_version,skipped_study_plans) VALUES(?,?,?,?,?)
+                  ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,workspace_version=excluded.workspace_version,
+                  skipped_study_plans=excluded.skipped_study_plans''',
+               (uid, current, secrets.token_hex(12), workspace_version, skipped))
     return db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
 
 
@@ -625,11 +738,20 @@ def calendar(rows, named=False, todo=False):
     return cal.to_ical()
 
 
-def export(db, uid):
+def feed_tag(db, uid, visibility, prefix):
+    # A change outside this subscription must not invalidate its cached bytes.
+    digest = hashlib.sha256()
+    for name, revision in db.execute(f'''SELECT name,content_revision FROM phone_calendar_events
+            WHERE user_id=? AND day IS NOT NULL AND {visibility} ORDER BY name''', (uid,)):
+        digest.update(f'{name}:{revision}\n'.encode())
+    return f'"{prefix}{digest.hexdigest()}"'
+
+
+def export(db, uid, visibility):
     # Serialize one event at a time so a whole term's component trees never coexist.
     closing = b'END:VCALENDAR\r\n'
     data = bytearray(calendar((), named=True).removesuffix(closing))
-    for row in db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL ORDER BY name', (uid,)):
+    for row in db.execute(f'SELECT * FROM phone_calendar_events WHERE user_id=? AND day IS NOT NULL AND {visibility} ORDER BY name', (uid,)):
         data.extend(event(row).to_ical())
     data.extend(closing)
     return data

@@ -1,13 +1,22 @@
 {
-  "state": {"secure": true, "connections": [{"id": "nm-0123456789abcdef", "kind": "dav", "created": 1800000000, "lastRead": null, "syncDeletions": true, "deletionPolicyVersion": 0}]},
+  "state": {"secure": true, "skippedStudyPlans":0, "connections": [{"id": "nm-0123456789abcdef", "kind": "dav", "created": 1800000000, "lastRead": null, "includeStudyPlans":false, "includeActivities":false, "scopeVersion":0, "syncDeletions": true, "deletionPolicyVersion": 0}]},
   "issue": {"kind": "dav", "syncDeletions": true, "timeZone": "Asia/Shanghai"},
   "deletionPolicy": {"id": "nm-0123456789abcdef", "syncDeletions": false, "expectedPolicyVersion": 0},
-  "issued": {"id": "nm-0123456789abcdef", "kind": "dav", "created": 1800000000, "lastRead": null, "syncDeletions": true, "deletionPolicyVersion": 0, "server": "https://calendar.example.test/api/caldav/", "username": "nm-0123456789abcdef", "password": "example-only", "profile": "/api/phone-calendar/profile/nm-0123456789abcdef.mobileconfig?owner=example"},
+  "issued": {"id": "nm-0123456789abcdef", "kind": "dav", "created": 1800000000, "lastRead": null, "includeStudyPlans":false, "includeActivities":false, "scopeVersion":0, "syncDeletions": true, "deletionPolicyVersion": 0, "server": "https://calendar.example.test/api/caldav/", "username": "nm-0123456789abcdef", "password": "example-only", "profile": "/api/phone-calendar/profile/nm-0123456789abcdef.mobileconfig?owner=example"},
   "restoreActivity": {"taskId":"notice","expectedHidden":4,"version":5,"generation":0},
   "restored": {"owner":"example","restored":true,"version":6,"generation":0},
   "changes": {"owner":"example","version":4,"generation":0},
   "revoke": {"id":"nm-0123456789abcdef"},
   "revoked": {"revoked":true},
+  "pairing": {"id":"nm-0123456789abcdef","url":"https://calendar.example.test/calendar-subscribe.html#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","expires":1800000600},
+  "pairingClaim": {"code":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+  "pairingReceipt": {"url":"https://calendar.example.test/api/phone-calendar/feed/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB.ics"},
+  "pairRequest": {"includeStudyPlans":true},
+  "scopeUpdate": {"id":"nm-0123456789abcdef","includeStudyPlans":true,"includeActivities":false,"expectedScopeVersion":0},
+  "studyPlans": [
+    {"id":"draft","title":"实验初稿","startAt":"2027-01-08T23:45:00+08:00","endAt":"2027-01-09T00:15:00+08:00","origin":"ai","stepId":"step-private","proposalId":"proposal-private","isLocked":true},
+    {"id":"review","title":"实验复核","startAt":"2027-01-10T08:00:00+08:00","endAt":"2027-01-10T08:30:00+08:00","origin":"manual","isLocked":false}
+  ],
   "tasks": [
     {"id":"lab","title":"实验报告，第一章","status":"not_started","due":{"date":"2027-01-12","time":"00:15","precision":"datetime"},"plans":[],"subtasks":[],"description":"仅在本站保留"},
     {"id":"essay","status":"not_started","title":"交论文","due":{"date":"2027-01-18","precision":"date"},"plans":[],"subtasks":[]},

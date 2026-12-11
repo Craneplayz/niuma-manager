@@ -1,16 +1,27 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "scope": {
+      "type":"object",
+      "properties":{"includeStudyPlans":{"type":"boolean","default":false},"includeActivities":{"type":"boolean","default":false}}
+    },
+    "pairRequest":{"$ref":"#/$defs/scope","unevaluatedProperties":false},
+    "scopeUpdate":{
+      "$ref":"#/$defs/scope","unevaluatedProperties":false,
+      "required":["id","includeStudyPlans","includeActivities","expectedScopeVersion"],
+      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"expectedScopeVersion":{"type":"integer","minimum":0}}
+    },
     "connection": {
-      "type":"object", "required":["id","kind","created","lastRead"],
-      "properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"kind":{"enum":["dav","feed"]},"created":{"type":"integer"},"lastRead":{"type":["integer","null"]},"lastContact":{"type":["integer","null"]}},
+      "$ref":"#/$defs/scope",
+      "type":"object", "required":["id","kind","created","lastRead","includeStudyPlans","includeActivities","scopeVersion"],
+      "properties":{"scopeVersion":{"type":"integer","minimum":0},"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"},"kind":{"enum":["dav","feed"]},"created":{"type":"integer"},"lastRead":{"type":["integer","null"]},"lastContact":{"type":["integer","null"]}},
       "if":{"properties":{"kind":{"const":"dav"}}},
       "then":{"properties":{"lastWrite":{"type":["integer","null"]},"usesTodos":{"type":"boolean"},"timeZone":{"type":"string"},
-        "writeProblem":{"type":"object","additionalProperties":false,"required":["reason","at"],"properties":{"at":{"type":"integer"},"reason":{"enum":["deleteDisabled","versionRequired","changed","dateRequired","unsupported"]}}},"syncDeletions":{"type":"boolean"},"deletionPolicyVersion":{"type":"integer","minimum":0}},"required":["syncDeletions","deletionPolicyVersion"]}
+        "writeProblem":{"type":"object","additionalProperties":false,"required":["reason","at"],"properties":{"at":{"type":"integer"},"reason":{"enum":["deleteDisabled","versionRequired","changed","dateRequired","unsupported","readOnlyStudy"]}}},"syncDeletions":{"type":"boolean"},"deletionPolicyVersion":{"type":"integer","minimum":0}},"required":["syncDeletions","deletionPolicyVersion"]}
     },
     "state": {
-      "type":"object", "required":["connections","secure"], "additionalProperties":false,
-      "properties":{"connections":{"type":"array","items":{"$ref":"#/$defs/publicConnection"}},"secure":{"type":"boolean"}}
+      "type":"object", "required":["connections","secure","skippedStudyPlans"], "additionalProperties":false,
+      "properties":{"skippedStudyPlans":{"type":"integer","minimum":0},"connections":{"type":"array","items":{"$ref":"#/$defs/publicConnection"}},"secure":{"type":"boolean"}}
     },
     "publicConnection":{"$ref":"#/$defs/connection","unevaluatedProperties":false},
     "changes": {
@@ -25,6 +36,7 @@
     "revoke":{"type":"object","properties":{"id":{"type":"string","pattern":"^nm-[0-9a-f]{16}$"}},"required":["id"],"additionalProperties":false},
     "revoked":{"type":"object","properties":{"revoked":{"const":true}},"required":["revoked"],"additionalProperties":false},
     "issue": {
+      "$ref":"#/$defs/scope",
       "type":"object","properties":{"kind":{"enum":["dav","feed"]}},"required":["kind"],
       "if":{"properties":{"kind":{"const":"dav"}}},
       "then":{"properties":{"syncDeletions":{"type":"boolean"},"timeZone":{"type":"string"}}},"unevaluatedProperties":false

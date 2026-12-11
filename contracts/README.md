@@ -12,6 +12,7 @@
 
 ```text
 contracts/
+├── tests/test_phone_calendar_contract.py # 日历连接范围、凭据隔离和版本字段校验
 ├── docs/phone-calendar.md           # 设备连接、作业字段映射和 CalDAV 改期约定
 ├── schemas/phone-calendar-v0.1.schema.json # 账号连接状态、申请和凭证响应格式
 ├── examples/phone-calendar-v01.json  # 全天、带时刻及应从日历排除的合成样例

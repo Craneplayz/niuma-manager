@@ -26,6 +26,9 @@ _dav_log.addHandler(logging.NullHandler())
 _dav_log.propagate = False
 
 ALLOW = 'OPTIONS, PROPFIND, REPORT, GET, HEAD, PUT'
+READ_ONLY = 'OPTIONS, PROPFIND, REPORT, GET, HEAD'
+
+
 @lru_cache(maxsize=32)
 def collection_timezone(zone):
     calendar = Calendar()
@@ -157,7 +160,11 @@ class Assignments(caldav.Calendar):
         self.href_column = 'todo_href' if todo else 'href'
         self.dated_only = not todo and bool(key['uses_todos'])
         self.component = 'VTODO' if todo else 'VEVENT'
-        self.member_filter = 'in_todos=1' if todo else 'in_todos=0' if self.dated_only else '1'
+        self.visibility = pc.scope_filter(key['include_study_plans'], key['include_activities'])
+        self.study_revision = key['study_revision']
+        self.activities_revision = key['activities_revision']
+        collection = 'in_todos=1' if todo else 'in_todos=0' if self.dated_only else '1'
+        self.member_filter = f'{collection} AND {self.visibility}'
         self.revision_column = 'todo_revision' if todo else 'dated_revision' if self.dated_only else 'revision'
         self.prefix = 'urn:niuma:' + state['epoch'] + ':'
         if todo:
@@ -224,21 +231,27 @@ class Assignments(caldav.Calendar):
                 yield name, obj
 
     def changed_rows(self, token):
-        params = [self.uid]
-        where = 'day IS NOT NULL AND ' + self.member_filter
+        # A scope switch is a per-key change, independent of the shared task revision.
+        # A resource becoming hidden is delivered as a tombstone exactly once per cursor.
+        selected = f'''SELECT *, ({self.member_filter}) AS visible,
+            max(CASE WHEN {self.visibility} THEN {self.revision_column} ELSE visibility_revision END,
+                CASE visibility WHEN 'study' THEN ? WHEN 'activities' THEN ?
+                     WHEN 'basic' THEN ? ELSE 0 END) AS change_revision
+            FROM phone_calendar_events WHERE user_id=? AND {self.revision_column}>0'''
+        params = [self.study_revision, self.activities_revision, self.activities_revision, self.uid]
+        where = 'day IS NOT NULL AND visible'
         if token:
             suffix = token.removeprefix(self.prefix)
             cursor = re.fullmatch(r'(\d{1,19})(?:/([a-f0-9-]{36}))?', suffix)
             if suffix == token or not cursor or int(cursor[1]) > self.version:
                 raise webdav.PreconditionFailure('{DAV:}valid-sync-token', 'Invalid calendar sync token')
             if cursor[2]:
-                where = f'revision>=? AND ({self.revision_column},name)>(?,?)'
-                params.extend([int(cursor[1]),int(cursor[1]),cursor[2]])
+                where = '(change_revision,name)>(?,?)'
+                params.extend([int(cursor[1]),cursor[2]])
             else:
-                where = 'revision>? AND ' + self.revision_column + '>?'
-                params.extend([int(cursor[1]),int(cursor[1])])
-        return self.db.execute('SELECT * FROM phone_calendar_events WHERE user_id=? AND ' + where +
-                               f' ORDER BY {self.revision_column},name', params)
+                where = 'change_revision>?'
+                params.append(int(cursor[1]))
+        return self.db.execute(f'SELECT * FROM ({selected}) WHERE {where} ORDER BY change_revision,name', params)
 
 
 class Privileges(webdav.Property):
@@ -247,7 +260,7 @@ class Privileges(webdav.Property):
 
     async def get_value(self, href, resource, el, environ):
         names = ['read']
-        if isinstance(resource, (Assignment, Assignments)):
+        if isinstance(resource, Assignments) or isinstance(resource, Assignment) and resource.row['role'] != 'study':
             names.append('write-content')
         if isinstance(resource, Assignments):
             names.append('bind')
@@ -281,11 +294,11 @@ class ChangeReport(sync.SyncCollectionReporter):
         for index, row in enumerate(rows):
             if index == max_rows:
                 yield webdav.Status(href, '507 Insufficient Storage', error=ET.Element('{DAV:}number-of-matches-within-limits'))
-                token = book.prefix + str(previous[book.revision_column]) + '/' + previous['name']
+                token = book.prefix + str(previous['change_revision']) + '/' + previous['name']
                 break
             previous = row
             subhref = href.rstrip('/') + '/' + (row[book.href_column] or row['name'] + '.ics')
-            if row['day'] is None or (book.todo and not row['in_todos']) or (book.dated_only and row['in_todos']):
+            if row['day'] is None or not row['visible']:
                 yield webdav.Status(subhref, '404 Not Found')
             else:
                 item = Assignment(row, book)
@@ -493,6 +506,9 @@ def write_request(handler, db, key, guard, path, origin, content, error):
         decoded_path = unquote(path)
         resource = backend.get_resource(decoded_path)
         book = backend.calendar_for(decoded_path)
+        if isinstance(resource, Assignment) and resource.row['role'] == 'study':
+            write_problem(db, key, 'readOnlyStudy')
+            return 405, {'Allow': READ_ONLY}
         if method == 'PUT':
             filename = backend.assignment_filename(decoded_path)
             if not filename:
@@ -552,8 +568,13 @@ def route_request(handler, path, connection, origins, error):
         if path.endswith('.ics') and handler.headers.get('Authorization'):
             with connection() as db:
                 key = pc.credential(db, handler.headers)
-                if key and key['sync_deletions'] and path.startswith(pc.principal_path(key['user_id'])):
-                    allow += ', DELETE'
+                if key and path.startswith(pc.principal_path(key['user_id'])):
+                    uid = key['user_id']
+                    resource = Backend(db, uid, pc.project(db, uid), key).get_resource(unquote(path))
+                    if isinstance(resource, Assignment) and resource.row['role'] == 'study':
+                        allow = READ_ONLY
+                    elif key['sync_deletions']:
+                        allow += ', DELETE'
         pc.raw(handler, 200, headers={'Allow': allow, 'DAV': '1, calendar-access, sync-collection'})
         return True
     feed = path[len(pc.FEED):].removesuffix('.ics') if is_feed else None
@@ -620,15 +641,14 @@ def route_request(handler, path, connection, origins, error):
                 root.remove(zone)
                 content = ET.tostring(root, encoding='utf-8')
         if is_feed:
-            latest = db.execute('SELECT max(content_revision) FROM phone_calendar_events WHERE user_id=?', (uid,)).fetchone()[0]
-            tag = f'"{backend.book.prefix}{latest or 0}"'
+            tag = pc.feed_tag(db, uid, book.visibility, backend.book.prefix)
             headers['ETag'] = tag
             if downloading:
                 headers['Content-Disposition'] = 'attachment; filename="assignments.ics"'
             cached = cache_matches(handler.headers.get('If-None-Match', ''), tag)
             status, mime = (304, None) if cached else (200, 'text/calendar; charset=utf-8')
             read = method == 'GET' and not downloading and (not cached or key['last_data_read'] is not None)
-            data = pc.export(db, uid) if method == 'GET' and not cached else None
+            data = pc.export(db, uid, book.visibility) if method == 'GET' and not cached else None
         elif resource is None:
             status, data, mime = 404, b'', None
         elif method in ('GET','HEAD'):
