@@ -697,6 +697,12 @@ function requestTeachingState() {
   teachingStateRequested = owner;
   queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureCredentials(); });
 }
+function requestMailState() {
+  const owner = session.user?.id;
+  if (!owner || session.changing || demo || mailStateRequested === owner || imports.mailGuideDone() !== null) return;
+  mailStateRequested = owner;
+  queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureMail(); });
+}
 function guideStatus(saved) {
   if (!guideReminderRead && guideReminder === null && !session.changing) {
     const read = readDeviceReminder(session.user.id);
@@ -705,11 +711,7 @@ function guideStatus(saved) {
       if (guideReminderRead === read) host.onDeviceReminderChange(enabled);
     });
   }
-  const owner = session.user.id;
-  if (!demo && mailStateRequested !== owner && imports.mailGuideDone() === null) {
-    mailStateRequested = owner;
-    queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureMail(); });
-  }
+  requestMailState();
   const tried = saved.taskTried || state.tasks.some(manualTask) || state.trash.some(manualTask);
   return { teaching: imports.teachingConnected(), mail: imports.mailGuideDone(), task: tried, reminder: guideReminder };
 }
@@ -865,14 +867,10 @@ function teachingAlert() {
 }
 const MAIL_ALERT_KEY = "niuma.mail-alert-dismissed";
 const mailAlertDismissed = () => { try { return new Set(JSON.parse(localStorage.getItem(MAIL_ALERT_KEY) || "[]")); } catch { return new Set(); } };
-let mailAlertRequested = "";
 function mailAlert() {
   if (demo || !session.user || ui.page !== "tasks") return "";
   const alert = imports.mailPauseAlert(mailAlertDismissed());
-  if (alert === null && mailAlertRequested !== session.user.id) {
-    const owner = mailAlertRequested = session.user.id;
-    queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureMail(); });
-  }
+  if (alert === null) requestMailState();
   return alert ? `<div class="connection-alert mail-pause-alert" role="alert"><div class="sync-error-message"><strong>邮箱暂停检查</strong><p>${esc(alert.message)}</p></div><div class="alert-actions"><button type="button" class="btn" data-nav="mail">去处理</button><button type="button" class="btn quiet" data-action="mail-alert-dismiss" data-mail-alert-keys="${esc(alert.keys.join(" "))}">忽略</button></div></div>` : "";
 }
 // After a flagged mail task is deleted: ignore its sender, or stop extracting its type.
@@ -2125,7 +2123,7 @@ window.addEventListener("niuma:account-reset", () => {
   busyTasks.clear();
   syncHealth.reset();
   teachingSummary = null;
-  teachingStateRequested = "";
+  teachingStateRequested = mailStateRequested = "";
   guideReminderRead = guideReminder = null;
   ui.guideOpen = ui.feedbackOpen = false;
   timetable.reset();

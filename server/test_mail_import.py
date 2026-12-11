@@ -95,6 +95,14 @@ def model_result(request, ApiError, **kw):
                                      warnings=["category_ignored", spec.IGNORED_TYPE_PREFIX + ignored_kind] if ignored else [])])
 
 
+def model_failure(request, code, *, on_admitted, retryable=True, **kwargs):
+    on_admitted()
+    input_id = request["records"][0]["input_id"]
+    return dict(contract_version="0.2", request_id=request["request_id"], status="failed", tasks=[],
+                record_results=[dict(input_id=input_id, status="failed", task_ids=[], warnings=[])],
+                errors=[dict(input_id=input_id, code=code, message="模拟识别失败", retryable=retryable)])
+
+
 class MailCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -166,6 +174,7 @@ class MailAccountTests(MailCase):
             os.environ.pop("NIUMA_MAIL_IMPORT_PROVIDERS", None)
             providers = self.api("/mail/providers")[1]["providers"]
             self.assertEqual([p["id"] for p in providers], ["pku", "pku_stu", "qq", "163", "126", "gmail"])
+            self.assertEqual([p["id"] for p in providers if p["help_url"] == ""], ["pku_stu", "qq"])
             for provider in providers[2:]:
                 domain = provider["domains"][0]
                 peers = [ImapPeer(count=1), ImapPeer(count=1)]
@@ -499,6 +508,53 @@ class MailProcessingTests(MailCase):
         self.assertEqual((acc["counts"]["failed"],acc["counts"]["added_tasks"]),(1,1))
         with app.connection() as db:
             self.assertEqual(tuple(db.execute("SELECT state,attempts FROM mail_messages WHERE uid=100").fetchone()),("failed",3))
+
+    def test_R99_scheduled_timeout_recovers_once_and_persistent_outage_spends_three_attempts(self):
+        aid = self.bind()
+        for uid, body in [(100, "校对清样"), (101, "收集问卷")]:
+            self.box.put(uid, time.time(), body)
+        calls = {}
+        def model(request, error, **options):
+            text = request["records"][0]["text"]
+            calls[text] = calls.get(text, 0) + 1
+            if text == "收集问卷" or calls[text] == 1:
+                return model_failure(request, "agent_timeout", **options)
+            return model_result(request, error, **options)
+        self.model.side_effect = model
+        self.check(aid)
+        self.assertEqual(calls, {"校对清样":2, "收集问卷":2})
+        self.assertEqual([t["title"] for t in self.tasks()], ["校对清样"])
+        with app.connection() as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT state,attempts FROM mail_messages ORDER BY uid")],
+                             [("done", 2), ("pending", 2)])
+        app.initialize(recover=False)
+        self.check(aid)
+        self.check(aid)
+        self.assertEqual(calls, {"校对清样":2, "收集问卷":3})
+        with app.connection() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,attempts FROM mail_messages WHERE uid=101").fetchone()), ("failed", 3))
+            self.assertEqual(tuple(db.execute("SELECT count(*),sum(calls) FROM mail_admissions WHERE standard=1").fetchone()), (2, 5))
+        self.assertEqual(len(self.tasks()), 1)
+
+    def test_R99_queue_and_model_share_a_deadline_across_backoff(self):
+        elapsed = 0
+        deadlines, delays = [], []
+        def timeout(request, error, *, on_admitted, deadline):
+            nonlocal elapsed
+            deadlines.append(deadline)
+            elapsed = deadline
+            raise TimeoutError()
+        def sleep(delay):
+            nonlocal elapsed
+            delays.append(delay)
+            elapsed += delay
+        self.model.side_effect = timeout
+        with patch.object(mail_sync, "time") as clock:
+            clock.monotonic.side_effect = lambda: elapsed
+            clock.sleep.side_effect = sleep
+            with self.assertRaises(TimeoutError):
+                mail_sync.recognize_with_retry({}, app.ApiError, on_admitted=lambda: None)
+        self.assertEqual((deadlines, delays, elapsed), ([60, 90], [.5], 90))
 
     def test_R24_daily_cap_applies_only_to_L3_and_resume_releases_held_rows(self):
         from datetime import datetime

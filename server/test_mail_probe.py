@@ -234,7 +234,11 @@ class MailProbeTests(unittest.TestCase):
         })
         for p in mail_providers.PROVIDERS:
             self.assertEqual(p.port, 993)
-            self.assertTrue(p.help_url.startswith("https://") and p.password_label and p.label and p.id)
+            self.assertTrue(p.password_label and p.label and p.id)
+            if p.id in ("qq", "pku_stu"):
+                self.assertEqual(p.help_url, "")
+            else:
+                self.assertTrue(p.help_url.startswith("https://"))
         pku = mail_providers.resolve_address("student@pku.edu.cn")[1]
         self.assertEqual((pku.id, pku.label, pku.password_label), ("pku", "北大邮箱", "客户端授权密码"))
 

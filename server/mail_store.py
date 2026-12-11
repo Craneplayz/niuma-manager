@@ -88,6 +88,24 @@ def initialize(db):
         db.execute("ALTER TABLE mail_trials ADD COLUMN run INTEGER NOT NULL DEFAULT 1")
     if "started_at" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trials)")}:
         db.execute("ALTER TABLE mail_trials ADD COLUMN started_at REAL")
+    if "snapshot_validity" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trials)")}:
+        db.execute("ALTER TABLE mail_trials ADD COLUMN snapshot_validity INTEGER")
+        db.execute("ALTER TABLE mail_trials ADD COLUMN snapshot_uid INTEGER")
+        db.execute("""UPDATE mail_trials AS t SET (snapshot_validity,snapshot_uid)=(
+            SELECT a.bound_validity,a.bound_uid FROM mail_accounts a
+            WHERE a.user_id=t.user_id AND a.address=t.address AND a.bound_at=t.started_at)""")
+        # Restore existing previews in place, preserving the saved items, run and quota.
+        for tid, in db.execute("SELECT trial_id FROM mail_trials WHERE state='failed' AND total IS NOT NULL").fetchall():
+            settle_trial(db, tid)
+
+
+def settle_trial(db, tid):
+    db.execute("UPDATE mail_trial_messages SET reason='failed' WHERE trial_id=? AND reason IS NULL", (tid,))
+    total, failed = db.execute("""SELECT total,(SELECT count(*) FROM mail_trial_messages
+        WHERE trial_id=t.trial_id AND reason='failed') FROM mail_trials t WHERE trial_id=?""", (tid,)).fetchone()
+    # All scanned messages count, including those filtered privately. An empty inbox is a successful read.
+    state = "failed" if total is None or (total > 0 and failed * 100 >= total * 80) else "ready"
+    db.execute("UPDATE mail_trials SET state=? WHERE trial_id=?", (state, tid))
 
 
 def timestamp(value):

@@ -9,16 +9,20 @@ from unittest.mock import patch
 
 import app
 import mail_store
+import mail_imap
 import mail_sync
 import mail_tasks
 import mail_trial
-from test_mail_import import MailCase, model_result
+import recognition
+from server.model_queue import ModelQueue
+from test_mail_import import MailCase, model_failure, model_result
 from ddl_text.config import Settings
 from ddl_text.extraction import ExtractionAdapter, OfflineDraftClient
 from ddl_text.pipeline import process_request
 
 
 REAL_LAUNCH = mail_sync.launch
+REAL_RECOGNIZE = recognition.recognize
 
 
 class TrialTests(MailCase):
@@ -27,6 +31,153 @@ class TrialTests(MailCase):
         code, result = self.api(f"/mail/accounts/{aid}/trial")
         self.assertEqual((code, result["state"]), (200, "ready"), result)
         return result
+
+    def test_R99_one_failed_mail_keeps_twenty_items_visible_and_selectable(self):
+        now = time.time()
+        for uid in range(70, 100):
+            body = chr(0x4e00 + uid) * 5 if uid < 90 else "无事项" if uid < 99 else "临时故障"
+            self.box.put(uid, now, body, subject=f"来信 {uid}")
+        def sometimes(request, error, **options):
+            if request["records"][0]["text"] == "临时故障":
+                return model_failure(request, "agent_unavailable", **options)
+            return model_result(request, error, **options)
+        self.model.side_effect = sometimes
+        aid = self.bind(address="synthetic@stu.pku.edu.cn")
+        url = f"/mail/accounts/{aid}/trial"
+        result = self.run_trial(aid)
+        self.assertEqual(result["progress"], {"done":30, "total":30})
+        self.assertEqual((len(result["items"]), self.model.call_count), (20, 32))
+        self.assertEqual(Counter(m["reason"] for m in result["unextracted"]), {"no_items":9, "failed":1})
+        failed, = [m for m in result["unextracted"] if m["reason"] == "failed"]
+        self.assertEqual(failed["subject"], "来信 99")
+        self.assertNotIn("type", failed)
+        with app.connection() as db:
+            db.execute("UPDATE mail_trials SET state='failed'")  # Receipt saved by the preceding backend.
+            db.execute("ALTER TABLE mail_trials DROP COLUMN snapshot_validity")
+            db.execute("ALTER TABLE mail_trials DROP COLUMN snapshot_uid")
+        app.initialize(recover=False)
+        self.assertEqual(self.api(url)[1], result)
+        choice = dict(add_item_ids=[i["item_id"] for i in result["items"]], missed_mail_ids=[])
+        self.assertEqual(self.api(url + "/decision", choice)[0], 200)
+        self.assertEqual(len(self.tasks()), 20)
+
+    def test_R99_failed_threshold_counts_filtered_mail_and_reruns_share_the_daily_limit(self):
+        for uid in range(95, 100):
+            self.box.put(uid, time.time(), str(uid), subject="Verification code" if uid == 99 else "来信")
+        aid = self.bind()
+        url = f"/mail/accounts/{aid}/trial"
+        failures = {"95", "96", "97", "98"}
+        def model(request, error, **options):
+            if request["records"][0]["text"] in failures:
+                return model_failure(request, "agent_unavailable", retryable=False, **options)
+            return model_result(request, error, **options)
+        self.model.side_effect = model
+        for run in range(1, 5):
+            mail_trial.run(self.path, aid, app.ApiError)
+            result = self.api(url)[1]
+            self.assertEqual(self.model.call_count, 4 * run)  # Permanent failures are not retried immediately.
+            self.assertEqual((result["summary"]["sensitive"], result["progress"]["done"]), (1, 5))
+            self.assertEqual((result["state"], result["reruns_left"]), ("failed" if len(failures) == 4 else "ready", 4-run))
+            self.assertEqual(len([m for m in result["unextracted"] if m["reason"] == "failed"]), len(failures))
+            if run < 4:
+                code, running = self.api(url + "/rerun", {})
+                self.assertEqual((code, running["state"], running["run"], running["reruns_left"]), (202, "running", run+1, 3-run))
+                self.assertEqual(self.api(url + "/rerun", {})[1]["error"]["code"], "trial_not_ready")
+            failures = {"95", "96", "97"} if run == 1 else {"95", "96", "97", "98"}
+        code, error = self.api(url + "/rerun", {})
+        self.assertEqual((code, error["error"]["code"]), (429, "rerun_limited"))
+        self.assertEqual(self.box.body_reads, [98,97,96,95])
+
+    def test_R99_another_mail_uses_the_model_slot_during_backoff(self):
+        self.box.put(99, time.time(), "校对图表")
+        self.box.put(98, time.time(), "确认场地")
+        waiting, other_done = threading.Event(), threading.Event()
+        read = self.box.text
+        def read_body(uid):
+            if uid == 98:
+                self.assertTrue(waiting.wait(3))
+            return read(uid)
+        calls = []
+        def infer(request, adapter, settings, *, budget_seconds, diagnostic_event):
+            text = request["records"][0]["text"]
+            calls.append(text)
+            self.assertTrue(0 < budget_seconds <= 60)
+            if calls == ["校对图表"]:
+                return model_failure(request, "agent_timeout", on_admitted=lambda: None)
+            if text == "确认场地":
+                other_done.set()
+            return model_result(request, app.ApiError)
+        queue = ModelQueue(limit=1)
+        def backoff(delay):
+            self.assertEqual((delay, queue.snapshot()["running"]), (.5, 0))
+            waiting.set()
+            self.assertTrue(other_done.wait(3))
+        self.model.side_effect = REAL_RECOGNIZE
+        options = dict(provider="qiniu", model="synthetic", endpoint="https://example.invalid", key="synthetic")
+        with (patch.object(self.box, "text", side_effect=read_body),
+              patch.object(recognition, "_ACTIVE", queue), patch.object(recognition, "live_options", return_value=options),
+              patch.object(recognition, "process_request", side_effect=infer), patch.object(mail_sync, "time", wraps=time) as clock):
+            clock.sleep.side_effect = backoff
+            result = self.run_trial(self.bind())
+        self.assertEqual(calls, ["校对图表", "确认场地", "校对图表"])
+        self.assertEqual((result["summary"]["recognized"], len(result["items"]), result["unextracted"]), (2, 2, []))
+        self.assertEqual(queue.snapshot()["running"], 0)
+
+    def test_R99_failed_initial_read_recovers_only_the_original_uid_range(self):
+        self.box.put(99, time.time(), "交排班表")
+        aid = self.bind()
+        url = f"/mail/accounts/{aid}/trial"
+        with patch.object(mail_sync, "session", side_effect=mail_store.MailError("imap_unreachable")):
+            mail_trial.run(self.path, aid, app.ApiError)
+        self.assertEqual(self.api(url)[1]["state"], "failed")
+        self.box.put(100, time.time(), "后来才收到的邮件")
+        self.assertEqual(self.api(url + "/rerun", {})[0], 202)
+        ready = self.run_trial(aid)
+        self.assertEqual((ready["summary"]["scanned"], ready["reruns_left"], self.box.body_reads), (1, 2, [99]))
+        self.assertEqual(ready["items"][0]["title"], "交排班表")
+
+    def test_R99_interrupted_read_reuses_cached_mail_without_reading_a_reassigned_uid(self):
+        for uid, body in [(97, "登记书单"), (98, "回复会议时间"), (99, "提交成果")]:
+            self.box.put(uid, time.time(), body)
+        aid = self.bind()
+        url = f"/mail/accounts/{aid}/trial"
+        read = self.box.text
+        def interrupt(uid):
+            if uid == 98:
+                raise mail_store.MailError("imap_unreachable")
+            return read(uid)
+        with patch.object(self.box, "text", side_effect=interrupt):
+            first = self.run_trial(aid)
+        self.assertEqual(([i["title"] for i in first["items"]], len(first["unextracted"])), (["提交成果"], 2))
+        self.assertEqual(self.api(url + "/rerun", {})[0], 202)
+        self.box.validity += 1
+        replay = self.run_trial(aid)
+        self.assertEqual([i["title"] for i in replay["items"]], ["提交成果"])
+        self.assertEqual(self.box.body_reads, [99])
+        self.box.validity -= 1
+        self.assertEqual(self.api(url + "/rerun", {})[0], 202)
+        recovered = self.run_trial(aid)
+        self.assertEqual((len(recovered["items"]), recovered["unextracted"], self.box.body_reads), (3, [], [99,98,97]))
+
+    def test_R99_unreadable_original_stays_private_and_later_missed_can_recover(self):
+        for uid, text in [(97, "填写轮值表"), (98, "Your access token has expired."), (99, "保存练习记录")]:
+            self.box.put(uid, time.time(), text, subject=f"标题 {uid}")
+        read = self.box.text
+        def unreadable(uid):
+            if uid != 97:
+                raise mail_imap.InvalidMime()
+            return read(uid)
+        aid = self.bind()
+        url = f"/mail/accounts/{aid}/trial"
+        with patch.object(self.box, "text", side_effect=unreadable):
+            result = self.run_trial(aid)
+        rows = result["unextracted"]
+        self.assertEqual([(m["reason"],m["subject"],m["sender_address"]) for m in rows], [("failed","","")] * 2)
+        self.assertEqual((result["summary"]["filtered"], self.model.call_count), (0, 1))
+        self.assertEqual(self.api(url + "/decision", dict(add_item_ids=[], missed_mail_ids=[m["mail_id"] for m in rows]))[0], 200)
+        mail_trial.force_missed(self.path, aid, app.ApiError)
+        self.assertEqual((self.api(url)[1]["summary"]["sensitive"], self.model.call_count), (1, 2))
+        self.assertEqual([t["title"] for t in self.tasks()], ["保存练习记录"])
 
     def test_R98_trial_reports_the_actual_filter_and_refreshes_it_on_rerun(self):
         self.enable(patch.dict(os.environ, NIUMA_MAIL_IMPORT_PROVIDERS="qq"))
@@ -38,7 +189,7 @@ class TrialTests(MailCase):
         for uid in range(91, 100):
             self.box.put(uid, now, "有两份独立的签收回执和一份意见调查。")
 
-        def recognize(request, error, *, on_admitted):
+        def recognize(request, error, *, on_admitted, deadline):
             on_admitted()
             # Replay a model proposal through the normal compiler and result validation.
             response = dict(tasks=[], excluded_types=["survey", "receipt", "receipt"])

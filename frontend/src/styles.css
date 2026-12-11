@@ -2240,8 +2240,10 @@ dialog p {
 .guide-icon .icon { width: 20px; height: 20px; }
 .guide-copy { display: grid; gap: 4px; }
 .guide-copy strong { font-size: 15px; }
-.guide-copy span { color: var(--muted); font-size: 12px; line-height: 1.6; }
+.guide-copy span { grid-area: 2 / 1; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .guide-cta { color: var(--action-text); font-size: 13px; font-weight: 600; }
+.guide-step:is([aria-busy="true"], .is-done) .guide-instruction { visibility: hidden; }
+.guide-step[aria-busy="true"] .guide-icon { background: var(--rail); color: var(--muted); }
 .guide-step.is-done .guide-card { background: transparent; box-shadow: none; border-color: var(--line); }
 .guide-step.is-done .guide-icon { background: #e6f3ea; color: #3f7d54; }
 .guide-step.is-done .guide-cta { color: var(--muted); font-weight: 500; }
@@ -2313,8 +2315,9 @@ dialog p {
 @media (max-width: 900px) {
   .guide-steps { grid-template-columns: minmax(0, 1fr); }
   .guide-card { grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-rows: auto; align-items: center; min-height: 0; gap: 12px; padding: 14px; }
-  .guide-step.is-done .guide-card { padding-bottom: 34px; }
-  .guide-where { bottom: 8px; }
+  .guide-step .guide-card { min-height: 84px; }
+  .guide-cta { min-width: 4em; text-align: right; }
+  .guide-step .guide-where { bottom: 6px; }
 }
 @media (max-width: 700px) {
   .focus-launcher {

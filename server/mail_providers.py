@@ -32,10 +32,8 @@ NETEASE_AUTH_HELP = ("https://help.mail.163.com/faqDetail.do?code="
 PROVIDERS = (
     Provider("pku", "北大邮箱", ("pku.edu.cn",), "imap.pku.edu.cn", True,
              "https://its.pku.edu.cn/faq_mail_clientPass.jsp"),
-    Provider("pku_stu", "北大学生邮箱", ("stu.pku.edu.cn",), "imaphz.qiye.163.com", True,
-             "https://office.163.com/helpCenter/mail/search.html?query=%E5%AE%A2%E6%88%B7%E7%AB%AF%E9%85%8D%E7%BD%AE&pageNo=0"),
-    Provider("qq", "QQ邮箱", ("qq.com",), "imap.qq.com", False,
-             "https://service.mail.qq.com/detail/0/75", "授权码"),
+    Provider("pku_stu", "北大学生邮箱", ("stu.pku.edu.cn",), "imaphz.qiye.163.com", True, ""),
+    Provider("qq", "QQ邮箱", ("qq.com",), "imap.qq.com", False, "", "授权码"),
     Provider("163", "网易163邮箱", ("163.com",), "imap.163.com", False,
              NETEASE_AUTH_HELP, "授权码"),
     Provider("126", "网易126邮箱", ("126.com",), "imap.126.com", False,

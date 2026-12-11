@@ -2,7 +2,9 @@
 import json
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
+from email.errors import MessageError
 
 import mail_profile
 import mail_store as store
@@ -25,9 +27,9 @@ def result_rows(db, tid):
 
 
 def origin(row):
-    header = json.loads(row["header"])
-    return dict(mail_id=row["mail_id"], subject=header["subject"], sender_name=header["sender_name"],
-                sender_address=header["sender_address"], received_at=store.timestamp(row["received"]))
+    header = json.loads(row["header"]) if row["header"] else {}
+    return dict(mail_id=row["mail_id"], subject=header.get("subject", ""), sender_name=header.get("sender_name", ""),
+                sender_address=header.get("sender_address", ""), received_at=store.timestamp(row["received"]))
 
 
 def view(db, acc):
@@ -39,7 +41,7 @@ def view(db, acc):
     sensitive = total - len(messages)
     items, unextracted = [], []
     for row in messages:
-        if row["reason"] in (None, "failed"):
+        if row["reason"] is None:
             continue
         mail = origin(row)
         for item in json.loads(row["items"]):
@@ -59,7 +61,7 @@ def view(db, acc):
                 run=trial["run"], reruns_left=remaining(db, trial, time.time()),
                 progress=dict(total=total, done=sensitive + sum(r["reason"] is not None for r in messages)),
                 summary=dict(scanned=sensitive + sum(r["header"] is not None for r in messages),
-                             filtered=sum(bool(r["reason"]) and not r["model"] for r in messages),
+                             filtered=sum(r["reason"] not in (None, "failed") and not r["model"] for r in messages),
                              sensitive=sensitive, recognized=sum(r["model"] for r in messages),
                              items=len(items), expired_items=sum(i["expired"] for i in items)),
                 items=items, unextracted=unextracted,
@@ -83,10 +85,10 @@ def rerun(db, acc, body, path, ApiError):
     trial = store.trial(db, acc)
     if trial["decision"]:
         raise store.MailError("decision_conflict")
+    if trial["state"] == "running":
+        raise store.MailError("trial_not_ready")
     messages = db.execute("""SELECT mail_id,header IS NULL AS unread,l1 FROM mail_trial_messages
         WHERE trial_id=?""", (trial["trial_id"],)).fetchall()
-    if trial["state"] == "running" or trial["total"] is None or any(r["unread"] for r in messages):
-        raise store.MailError("trial_not_ready")
     now = time.time()
     if not remaining(db, trial, now):
         raise store.MailError("rerun_limited")
@@ -101,7 +103,7 @@ def rerun(db, acc, body, path, ApiError):
         if l1 == "code_platform" and not profile["types"]["code_platform"]:
             reason = "category_ignored"
         db.execute("UPDATE mail_trial_messages SET reason=?,model=?,model_ignored_type=NULL,items='[]' WHERE mail_id=?",
-                   (reason, int(reason is None), row["mail_id"]))
+                   (reason, int(reason is None and not row["unread"]), row["mail_id"]))
     db.execute("INSERT INTO mail_reruns VALUES(?,?,?,?)", (acc["user_id"], trial["trial_id"], trial["run"] + 1, now))
     db.execute("UPDATE mail_trials SET run=run+1,state='running' WHERE trial_id=?", (trial["trial_id"],))
     result = view(db, acc)
@@ -158,6 +160,11 @@ def add_counts(db, row, acc, plan):
         (acc["account_id"], plan.tasks, plan.notices, plan.duplicates, row["mail_id"]))
 
 
+def fail_missed(db, mid):
+    db.execute("""UPDATE mail_trial_messages SET missed=CASE WHEN missed_attempts>=3 THEN 'failed'
+        ELSE 'pending' END,retry_at=? WHERE mail_id=?""", (time.time()+3600, mid))
+
+
 def recognize(path, acc, row, ApiError, missed=False, previous=None):
     with connection(path) as db:
         mid, user, aid = row["mail_id"], acc["user_id"], acc["account_id"]
@@ -177,8 +184,7 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
         def fail():
             sync.guard(db, acc)
             if missed:
-                db.execute("""UPDATE mail_trial_messages SET missed=CASE WHEN missed_attempts>=3 THEN 'failed'
-                    ELSE 'pending' END,retry_at=? WHERE mail_id=?""", (time.time()+3600, mid))
+                fail_missed(db, mid)
             else:
                 db.execute("UPDATE mail_trial_messages SET reason='failed' WHERE mail_id=?", (mid,))
         def publish(db, request_data, result):
@@ -207,7 +213,8 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
             db.execute("""UPDATE recognition_candidates SET state='ignored',version=version+1
                 WHERE user_id=? AND request_id=? AND state='pending'""", (user, req["request_id"]))
         try:
-            recognition.process_batch(db, user, req, ApiError, retry=missed, before_save=lambda conn: sync.guard(conn, acc),
+            recognition.process_batch(db, user, req, ApiError, retry=True, before_save=lambda conn: sync.guard(conn, acc),
+                                      mail_recognize=None if missed else sync.recognize_with_retry,
                                       on_admitted=admitted, mail_publish=publish, mail_original=row["body"],
                                       mail_wait=previous.join if previous else None)
             db.commit()
@@ -235,13 +242,60 @@ def run_time(db, trial):
                       (trial["trial_id"], trial["run"])).fetchone()[0]
 
 
+@contextmanager
+def snapshot_inbox(db, acc, trial, path, ApiError):
+    password = source_sync.cipher(path.parent / "credential.key", ApiError).decrypt(acc["secret"]).decode()
+    with sync.session(acc["address"], password, wait=True, check_binding=lambda: sync.guard(db, acc)) as inbox:
+        if inbox.watermark()[0] != trial["snapshot_validity"]:
+            raise store.MailError("imap_unreachable")
+        yield inbox
+
+
+def cache_original(db, acc, row, entry, inbox, types, ignored):
+    mid = row["mail_id"]
+    try:
+        if entry is None:
+            raise MessageVanished()
+        received, raw = entry
+        mail = headers(raw)
+        reason, category = header_filter(mail, types, ignored)
+        body = None
+        if reason != "sensitive":
+            sync.guard(db, acc)
+            body, _ = inbox.text(row["uid"])
+            if sensitive_mail(mail, body):
+                reason = "sensitive"
+    except MessageVanished:
+        reason = "vanished"
+    except (MessageError, ValueError, IndexError):
+        # Malformed headers or MIME on this UID must not interrupt the rest of the snapshot.
+        reason = "failed"
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        sync.guard(db, acc)
+        if reason == "failed":
+            db.execute("UPDATE mail_trial_messages SET reason='failed' WHERE mail_id=?", (mid,))
+            if row["missed"] == "pending":
+                fail_missed(db, mid)
+            return None
+        if reason in ("sensitive", "vanished"):
+            db.execute("DELETE FROM mail_trial_messages WHERE mail_id=?", (mid,))
+            if reason == "vanished":
+                db.execute("UPDATE mail_trials SET total=total-1 WHERE trial_id=?", (row["trial_id"],))
+            return None
+        # Recovering an original after a missed-mail decision preserves the preview's reason.
+        preview_reason = row["reason"] or reason
+        db.execute("""UPDATE mail_trial_messages SET header=?,body=?,received=?,reason=?,category=?,model=?,l1=?
+            WHERE mail_id=?""", (json.dumps(mail), body, received, preview_reason, category,
+                                  int(preview_reason is None), category or reason, mid))
+        return db.execute("SELECT * FROM mail_trial_messages WHERE mail_id=?", (mid,)).fetchone()
+
+
 def read_mail(db, acc, trial, inbox):
     tid = trial["trial_id"]
     types = mail_profile.get(db, acc["user_id"], run_time(db, trial))["types"]
-    if inbox.watermark()[0] != acc["bound_validity"]:
-        raise store.MailError("imap_unreachable")
     if trial["total"] is None:
-        uids = sorted(inbox.uids(last=acc["bound_uid"]-1), reverse=True)[:30]
+        uids = sorted(inbox.uids(last=trial["snapshot_uid"]-1), reverse=True)[:30]
         with db:
             db.execute("BEGIN IMMEDIATE")
             sync.guard(db, acc)
@@ -250,39 +304,40 @@ def read_mail(db, acc, trial, inbox):
             db.execute("UPDATE mail_trials SET total=? WHERE trial_id=?", (len(uids), tid))
     ignored = {r[0] for r in db.execute("SELECT sender_address FROM mail_ignored WHERE account_id=?", (acc["account_id"],))}
     messages = db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=?
-        AND (header IS NULL OR reason IS NULL) ORDER BY uid DESC""", (tid,)).fetchall()
+        AND reason IS NULL ORDER BY uid DESC""", (tid,)).fetchall()
     unread = [row["uid"] for row in messages if row["header"] is None]
     fetched = inbox.read_headers(unread, lambda: sync.guard(db, acc))
     for row in messages:
         sync.guard(db, acc)
         if row["header"] is None:
-            try:
-                _, entry = next(fetched)
-                if entry is None:
-                    raise MessageVanished()
-                received, raw = entry
-                mail = headers(raw)
-                reason, category = header_filter(mail, types, ignored)
-                body = None
-                if reason != "sensitive":
+            _, entry = next(fetched)
+            row = cache_original(db, acc, row, entry, inbox, types, ignored)
+        if row is not None and row["reason"] is None:
+            yield row
+
+
+def pending_messages(db, acc, trial, path, ApiError):
+    tid = trial["trial_id"]
+    scheduled = set()
+    unread = db.execute("""SELECT 1 FROM mail_trial_messages WHERE trial_id=? AND reason IS NULL
+        AND header IS NULL LIMIT 1""", (tid,)).fetchone()
+    if (trial["total"] is None or unread) and trial["snapshot_validity"] is not None:
+        try:
+            with snapshot_inbox(db, acc, trial, path, ApiError) as inbox:
+                for row in read_mail(db, acc, trial, inbox):
+                    scheduled.add(row["mail_id"])
+                    yield row
+            return
+        except store.MailError as error:
+            if error.payload["code"] in ("auth_failed", "imap_disabled"):
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
                     sync.guard(db, acc)
-                    body, _ = inbox.text(row["uid"])
-                    if sensitive_mail(mail, body):
-                        reason = "sensitive"
-            except MessageVanished:
-                reason = "vanished"
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                sync.guard(db, acc)
-                if reason in ("sensitive", "vanished"):
-                    db.execute("DELETE FROM mail_trial_messages WHERE mail_id=?", (row["mail_id"],))
-                    if reason == "vanished":
-                        db.execute("UPDATE mail_trials SET total=total-1 WHERE trial_id=?", (tid,))
-                    continue
-                db.execute("""UPDATE mail_trial_messages SET header=?,body=?,received=?,reason=?,category=?,model=?,l1=?
-                    WHERE mail_id=?""", (json.dumps(mail), body, received, reason, category, int(not reason), category or reason, row["mail_id"]))
-                row = db.execute("SELECT * FROM mail_trial_messages WHERE mail_id=?", (row["mail_id"],)).fetchone()
-        if row["reason"] is None:
+                    db.execute("UPDATE mail_accounts SET state='paused_auth' WHERE account_id=?", (acc["account_id"],))
+    # A failed IMAP read can coexist with safe originals from an earlier attempt.
+    for row in db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=? AND reason IS NULL
+            AND header IS NOT NULL ORDER BY uid DESC""", (tid,)).fetchall():
+        if row["mail_id"] not in scheduled:
             yield row
 
 
@@ -294,42 +349,25 @@ def run(path, aid, ApiError):
         trial = store.trial(db, acc)
         if trial["state"] != "running":
             return
-        from contextlib import ExitStack
-        jobs, state = [], "ready"
+        jobs = []
         try:
-            with ExitStack() as stack:
-                if trial["run"] == 1:
-                    password = source_sync.cipher(path.parent / "credential.key", ApiError).decrypt(acc["secret"]).decode()
-                    inbox = stack.enter_context(sync.session(acc["address"], password, wait=True, check_binding=lambda: sync.guard(db, acc)))
-                    pending = read_mail(db, acc, trial, inbox)
-                else:
-                    pending = db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=?
-                        AND reason IS NULL ORDER BY uid DESC""", (trial["trial_id"],)).fetchall()
-                for row in pending:
-                    if discard_sensitive(db, acc, row):
-                        continue
-                    worker = threading.Thread(target=recognize, daemon=True,
-                                args=(path, acc, row, ApiError, False, jobs[-1] if jobs else None))
-                    worker.start()
-                    jobs.append(worker)
+            for row in pending_messages(db, acc, trial, path, ApiError):
+                if discard_sensitive(db, acc, row):
+                    continue
+                worker = threading.Thread(target=recognize, daemon=True,
+                            args=(path, acc, row, ApiError, False, jobs[-1] if jobs else None))
+                worker.start()
+                jobs.append(worker)
         except sync.Detached:
             return
-        except Exception as error:
-            state = "failed"
-            if isinstance(error, store.MailError) and error.payload["code"] in ("auth_failed", "imap_disabled"):
-                with db:
-                    db.execute("BEGIN IMMEDIATE")
-                    sync.guard(db, acc)
-                    db.execute("UPDATE mail_accounts SET state='paused_auth' WHERE account_id=?", (aid,))
+        except Exception:
+            db.rollback()
         finally:
             for worker in jobs:
                 worker.join()
         db.execute("BEGIN IMMEDIATE")
         sync.guard(db, acc)
-        if db.execute("""SELECT 1 FROM mail_trial_messages WHERE trial_id=?
-            AND (reason IS NULL OR reason='failed') LIMIT 1""", (trial["trial_id"],)).fetchone():
-            state = "failed"
-        db.execute("UPDATE mail_trials SET state=? WHERE trial_id=?", (state, trial["trial_id"]))
+        store.settle_trial(db, trial["trial_id"])
 
 
 def decide(db, acc, body, path, ApiError):
@@ -405,16 +443,31 @@ def force_missed(path, aid, ApiError):
         acc = db.execute("SELECT * FROM mail_accounts WHERE account_id=?", (aid,)).fetchone()
         if not acc:
             return
+        trial = store.trial(db, acc)
         pending = db.execute("""SELECT * FROM mail_trial_messages WHERE trial_id=?
-            AND missed='pending' ORDER BY uid DESC""", (store.trial(db, acc)["trial_id"],)).fetchall()
+            AND missed='pending' ORDER BY uid DESC""", (trial["trial_id"],)).fetchall()
         for row in pending:
-            if row["retry_at"] > time.time() or discard_sensitive(db, acc, row):
+            if row["retry_at"] > time.time():
                 continue
+            mid = row["mail_id"]
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 sync.guard(db, acc)
                 if row["missed_attempts"] >= 3:
-                    db.execute("UPDATE mail_trial_messages SET missed='failed' WHERE mail_id=?", (row["mail_id"],))
+                    db.execute("UPDATE mail_trial_messages SET missed='failed' WHERE mail_id=?", (mid,))
                     continue
-                db.execute("UPDATE mail_trial_messages SET missed_attempts=missed_attempts+1 WHERE mail_id=?", (row["mail_id"],))
-            recognize(path, acc, row, ApiError, missed=True)
+                db.execute("UPDATE mail_trial_messages SET missed_attempts=missed_attempts+1 WHERE mail_id=?", (mid,))
+            if row["header"] is None:
+                # The original could not be screened. Only the same mailbox UID may be recovered.
+                try:
+                    with snapshot_inbox(db, acc, trial, path, ApiError) as inbox:
+                        _, entry = next(inbox.read_headers([row["uid"]], lambda: sync.guard(db, acc)))
+                        row = cache_original(db, acc, row, entry, inbox, spec.DEFAULTS, set())
+                except store.MailError:
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        sync.guard(db, acc)
+                        fail_missed(db, mid)
+                    continue
+            if row is not None and not discard_sensitive(db, acc, row):
+                recognize(path, acc, row, ApiError, missed=True)
