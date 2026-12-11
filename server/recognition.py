@@ -337,23 +337,13 @@ def route(handler,db,uid,path,body,ApiError):
             raise ApiError(400,'请提供本次导入的 request_id')
         handler.reply(200,dict(attempts=diagnostics.attempts(db,uid,body['request_id'])));return True
     if path=='/api/recognition/task-evidence' and handler.command=='POST':
+        if set(body) != {'task_id'} or not isinstance(body['task_id'], str) or not body['task_id'].strip():
+            raise ApiError(400,'请提供任务的 task_id')
+        if not db.in_transaction: db.execute('BEGIN')
         workspace=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-        task=next((t for t in json.loads(workspace['value'] if workspace else '[]') if t.get('id')==body.get('task_id')),None)
+        task=next((t for t in json.loads(workspace['value'] if workspace else '[]') if t.get('id')==body['task_id']),None)
         if task is None: raise ApiError(404,'任务不存在')
-        evidence=[]
-        for history in task.get('recognitionHistory',[]):
-            candidate=db.execute('SELECT candidate,request_id FROM recognition_candidates WHERE id=? AND user_id=?',(history.get('storageId'),uid)).fetchone()
-            if not candidate: continue
-            batch=db.execute('SELECT request FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,candidate['request_id'])).fetchone()
-            if not batch: continue
-            item=json.loads(candidate['candidate'])
-            request=json.loads(batch['request'])
-            if request.get('contract_version')=='0.4':
-                import teaching
-                request=teaching.request_view(request)
-            record=next((r for r in request.get('records',[]) if r.get('input_id')==item.get('input_id')),{})
-            evidence.append(dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=record.get('text',''),sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform')))
-        handler.reply(200,dict(evidence=evidence));return True
+        handler.reply(200,dict(evidence=recognition_evidence.task_entries(db,uid,task)));return True
     if path=='/api/recognition/imports' and handler.command=='POST':
         ids=body.get('request_ids')
         if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')

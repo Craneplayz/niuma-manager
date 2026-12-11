@@ -7,6 +7,9 @@ Does not measure live-model semantic accuracy.
 import hashlib
 import json
 import unittest
+from pathlib import Path
+from urllib.request import Request
+from jsonschema import Draft202012Validator
 from copy import deepcopy
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -311,6 +314,38 @@ class CourseContextHTTPTests(unittest.TestCase):
         saved=self.call('/workspace')[1]['tasks']['value']
         self.assertEqual(len(saved),1)
         self.assertEqual(saved[0]['due'],dict(date='2026-12-20',precision='date'))
+        lookup = dict(task_id=saved[0]['id'])
+        with patch.object(teaching, 'recognize') as model, patch.object(teaching, 'attachment_context') as reader:
+            status, detail = self.call('/recognition/task-evidence', lookup)
+            self.assertEqual(status, 200)
+            self.assertEqual(self.call('/recognition/course-context', dict(request_id=rid))[1], context)
+            self.assertEqual(self.call('/recognition/task-evidence', {})[0], 400)
+            model.assert_not_called()
+            reader.assert_not_called()
+        entry = detail['evidence'][0]
+        self.assertEqual(entry['input_id'], 'homework')
+        self.assertEqual(entry['original'], primary['records'][0]['record']['text'])
+        self.assertEqual({q['input_id'] for q in entry['quotes']}, {'homework', 'syllabus'})
+        evidence = entry['sourceEvidence']
+        self.assertEqual(evidence['course_context'], context['records'][0]['context'])
+        self.assertEqual(evidence['references'], batch['request']['records'][0]['upstream_hints']['references'])
+        passage = context['records'][0]['passages'][0]
+        self.assertEqual(evidence['references'][0]['text'], passage['text'])
+        contracts = Path(__file__).parents[1] / 'contracts'
+        schema = Draft202012Validator(json.loads((contracts / 'schemas/teaching-evidence-v0.1.schema.json').read_text()))
+        sample = json.loads((contracts / 'examples/teaching-evidence-v01.json').read_text())
+        schema.validate(sample['sourceEvidence'])
+        schema.validate(evidence)
+        workspace = self.call('/workspace')[1]['tasks']
+        completed = dict(workspace['value'][0], status='completed', completedAt='2026-12-19')
+        operation = dict(id='complete-evidence', owner=self.uid,
+                         intent=dict(kind='status', id=completed['id'], next='completed'))
+        update = dict(version=workspace['version'], operation=operation, changes=[completed])
+        with self.client.open(Request(self.base+'/tasks/delta', json.dumps(update).encode(),
+                {'Content-Type': 'application/json'}, method='PUT'), timeout=10) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'][0]['status'], 'completed')
+        self.assertEqual(self.call('/recognition/task-evidence', lookup)[1], detail)
         # A correction becomes a reviewable update; it cannot silently duplicate
         # or rewrite a task that the user has already saved.
         changed=deepcopy(material);changed['records'][0]['record']['text']=changed['records'][0]['record']['text'].replace('20日','21日')
@@ -323,9 +358,12 @@ class CourseContextHTTPTests(unittest.TestCase):
         saved=self.call('/workspace')[1]['tasks']['value']
         self.assertEqual([t['content_type'] for t in saved],['task','notice'])
         self.assertEqual(saved[0]['due'],dict(date='2026-12-20',precision='date'))
+        self.assertEqual(self.call('/recognition/task-evidence', lookup)[1], detail)
         # A different authenticated user cannot query the first user's context.
         self.assertEqual(self.call('/auth/register',dict(name='Other',email='other-context@example.test',password='Synthetic-password!'))[0],200)
         self.assertEqual(self.call('/recognition/course-context',dict(request_id=rid))[0],404)
+        self.assertEqual(self.call('/recognition/task-evidence', lookup)[0],404)
+        self.assertEqual(self.call('/recognition/batches')[1], [])
 
     def test_context_cache_refresh_reuses_equal_result_and_preserves_handling(self):
         for handling in ('pending', 'applied', 'ignored'):

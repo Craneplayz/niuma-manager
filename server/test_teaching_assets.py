@@ -223,6 +223,15 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
         self.assertFalse(batch['items'][0]['candidate']['needs_review'])
         self.assertEqual(batch['items'][0]['candidate']['evidence'][0]['field'],'file:1')
         self.assertEqual([r['ref_id'] for r in batch['omittedAttachments'][record['input_id']]], ['broken'])
+        task = self.call('/workspace')[1]['tasks']['value'][0]
+        status, reply = self.call('/recognition/task-evidence', dict(task_id=task['id']))
+        self.assertEqual(status, 200)
+        detail = reply['evidence'][0]['sourceEvidence']
+        self.assertEqual(detail['references'], [dict(ref_id='file:1', kind='attachment', label='file:1',
+            read_state='complete'), *batch['omittedAttachments'][record['input_id']]])
+        schema = json.loads((Path(__file__).parents[1] / 'contracts/schemas/teaching-evidence-v0.1.schema.json').read_text())
+        Draft202012Validator(schema).validate(detail)
+        self.assertNotIn(TEXT, json.dumps(detail, ensure_ascii=False))
 
     def test_upgrade_reuses_legacy_request_and_stable_file_even_if_read_status_varies(self):
         from contracts.teaching_io import canonical

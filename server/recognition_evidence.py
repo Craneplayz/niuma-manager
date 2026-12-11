@@ -60,3 +60,54 @@ def save(db, uid, captured, executed, attachments):
                    (uid, rid, json.dumps(missing)))
     else:
         db.execute('DELETE FROM recognition_attachment_omissions WHERE user_id=? AND request_id=?', (uid, rid))
+
+
+def source_evidence(record, omitted):
+    """Only context passages include text. Own-file quotes already live on the card."""
+    hints = record['upstream_hints']
+    context = hints.get('course_context')
+    refs = []
+    for ref in hints['references']:
+        if ref['kind'] == 'course_context':
+            refs.append(ref)
+        elif ref['kind'] in ('attachment', 'content_image'):
+            refs.append({key: ref[key] for key in ('ref_id', 'kind', 'label', 'read_state')})
+    refs.extend(omitted.get(record['input_id'], []))
+    if refs or (context and context['omitted_documents']):
+        return dict(course_context=context, references=refs)
+    return None
+
+
+def task_entries(db, uid, task):
+    history = [item for item in task.get('recognitionHistory') or []
+               if isinstance(item, dict) and isinstance(item.get('storageId'), str)]
+    if not history:
+        return []
+    # The workspace controls order, never ownership. Keep archived evidence
+    # accessible. One query regardless of the number of task updates.
+    ids = list(dict.fromkeys(item['storageId'] for item in history))
+    rows = db.execute('''SELECT c.id,c.candidate,b.request,o.omitted
+        FROM recognition_candidates c JOIN recognition_batches b USING(user_id,request_id)
+        LEFT JOIN recognition_attachment_omissions o USING(user_id,request_id)
+        WHERE c.user_id=? AND c.id IN (SELECT value FROM json_each(?))''', (uid, json.dumps(ids)))
+    entries = {}
+    for row in rows:
+        item = json.loads(row['candidate'])
+        request = json.loads(row['request'])
+        native = request.get('contract_version') == '0.4'
+        if native:
+            import teaching
+            request = teaching.request_view(request)
+        record = next((r for r in request.get('records', []) if r.get('input_id') == item.get('input_id')), {})
+        entry = dict(quotes=item.get('evidence', []), basis=(item.get('deadline') or {}).get('basis'),
+                     sources=item.get('sources', []), original=record.get('text', ''),
+                     sourceUrl=record.get('source_url'), sourceLabel=record.get('source_label'),
+                     platform=record.get('platform'))
+        if native and record:
+            entry['input_id'] = record['input_id']
+            source = source_evidence(record, json.loads(row['omitted'] or '{}'))
+            if source:
+                entry['sourceEvidence'] = source
+        entries[row['id']] = entry
+    return [dict(entries[item['storageId']], action=item.get('action'))
+            for item in history if item['storageId'] in entries]

@@ -46,7 +46,16 @@
 
 上下文支持的日期在卡片中标为 inferred，保留出处；无疑义且模型允许收录的原生教学网候选仍可自动入库。周次规则及有疑点的候选不会自动入库。
 
-## 前端预留接口
+## 任务和批次证据
+
+登录后 `POST /api/recognition/task-evidence` 只传 `{"task_id":"任务 ID"}`，成功返回 `{evidence:[...]}`。沿用 action、quotes、basis、sources、original、sourceUrl、sourceLabel、platform。教学网条目补充本条 `input_id`，有旁证、遗漏课程资料或附件时补充 `sourceEvidence={course_context,references}`，见 [Schema](../schemas/teaching-evidence-v0.1.schema.json) 和 [合成样例](../examples/teaching-evidence-v01.json)。
+
+- 按任务识别历史排序，导入已归档仍可查。无历史返回空数组，缺少补充材料时不产生空分组。参数错误 400，未登录 401，任务不存在或属于他人 404，错误体含 `error`。
+- `original` 是当前来源的正文。`quotes[].input_id` 区分本条和其他来源，按 `sources[].input_id` 找链接，`field` 对应原材料的 part_id。只有 quotes 是这项行动或时间实际引用的摘录，不能把所有相关材料都标为截止依据。
+- `course_context` 沿用 v0.4 保存的对象或 null。按 `documents[].ref_id` 关联 `kind=course_context` 的 references，带 text、read_state；`omitted_documents` 表示未覆盖的资料数。链接仅展示安全的 HTTP(S) 地址。
+- 自身附件和正文图片仅提供 ref_id、kind、label、read_state 及可选 excluded，历史排除项可能缺少 read_state。任务视图已合入排除项，无需重复追加。识别结果入口直接用批次的 `upstream_hints` 加 [omittedAttachments](teaching-workspace-v0.1.md#附件读取状态)，无需按任务或批次再请求。查询不读原件、不调模型、不改变任务。保留展开状态可沿用账号、任务 ID 和 recognitionHistory 作为复用条件。
+
+### 单个教学网批次
 
 登录后 `POST /api/recognition/course-context`，请求：
 
@@ -54,7 +63,7 @@
 {"request_id":"teaching:服务器返回的批次ID"}
 ```
 
-响应 `{contract_version:"course-context/0.1",request_id,records:[{input_id,context,passages}]}`；passages 为 documents 加 text、read_state。context=null 表示该批没有课程上下文。只查询当前用户的已保存批次；他人/不存在批次返回404，非教学网批次或非法参数返回400。没有模型调用或数据修改。卡片 evidence/sources 同时指向原始材料；本次不新增前端页面。
+响应 `{contract_version:"course-context/0.1",request_id,records:[{input_id,context,passages}]}`；passages 为 documents 加 text、read_state。context=null 表示该批没有课程上下文。只查询当前用户的已保存批次；他人/不存在批次返回404，非教学网批次或非法参数返回400。没有模型调用或数据修改。卡片 evidence/sources 同时指向原始材料。
 
 ## 验证
 

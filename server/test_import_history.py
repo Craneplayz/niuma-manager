@@ -80,6 +80,21 @@ class ImportHistoryTests(unittest.TestCase):
 
 
 class TaskEvidenceTests(ImportHistoryTests):
+    def test_no_history_returns_no_evidence_and_history_order_needs_one_join(self):
+        self.call('/api/recognition/task-evidence', {'task_id': 'existing-task'})
+        self.assertEqual(self.result, {'evidence': []})
+        history = [dict(storageId=rid, action=action) for rid, action in (
+            ('second', 'create'), ('foreign', 'ignore'), ('first', 'postpone'))]
+        task = dict(id='task', recognitionHistory=history)
+        self.db.execute('UPDATE workspace SET value=? WHERE user_id="owner"', (json.dumps([task]),))
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        self.call('/api/recognition/task-evidence', {'task_id': 'task'})
+        self.assertEqual([e['action'] for e in self.result['evidence']], ['create', 'postpone'])
+        self.assertTrue(all('sourceEvidence' not in e for e in self.result['evidence']))
+        self.assertEqual(sum('recognition_candidates' in sql for sql in statements), 1)
+        self.assertEqual(sum('recognition_batches' in sql for sql in statements), 1)
+
     def test_archived_evidence_remains_available_and_owned(self):
         task={'id':'task','recognitionHistory':[{'storageId':'first','action':'create'},{'storageId':'foreign','action':'create'}]}
         candidate={'input_id':'notice','evidence':[{'quote':'周五提交报告'}],'deadline':{'basis':'通知明确日期'},'sources':[]}
