@@ -17,6 +17,7 @@ import {
   saveStoredTask,
   setStoredTaskStatus,
   flushStore,
+  taskWriteGuard,
   retrySave,
   trashStoredTasks,
   restoreStoredTasks,
@@ -59,6 +60,7 @@ import { createCoach } from "./coach.js";
 import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
+import { createStepsController } from "./task-steps.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
@@ -1095,6 +1097,18 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
     if (example && !recovered) input.select();
   }
 }
+const taskSteps = createStepsController({
+  api,
+  esc,
+  flush: flushStore,
+  guard: taskWriteGuard,
+  refresh: async () => {
+    state = await refreshStore();
+    render();
+    if (drawer.open && editableTask(drawerId)) taskSteps.repaint();
+  },
+  currentTask: () => editableTask(drawerId),
+});
 function updateDrawer() {
   syncCourseIdentity();
   const task = editableTask(drawerId) || {
@@ -1116,6 +1130,11 @@ function updateDrawer() {
     deadlineLabel,
   }).replace('id="task-evidence"', `id="task-evidence"${reuse ? ' data-preserve-content' : ''}`), { reset: !reuse });
   renderedDrawer = identity;
+  const steps = drawer.querySelector("#task-steps");
+  if (steps) {
+    if (!reuse) taskSteps.reset();
+    taskSteps.mount(steps);
+  }
   const actionError = drawer.querySelector("#task-action-error");
   if (actionError) actionError.innerHTML = drawerError ? userErrorMarkup(drawerError.error, drawerError.action) : "";
   if (!reuse && !drawerEditing && task.id && !task.originalText && !task.quickRecognition?.text) {
@@ -1130,6 +1149,7 @@ function updateDrawer() {
     });
 }
 function closeDrawer() {
+  taskSteps.reset();
   if (readQuickDraft?.isImporting()) return;
   drawerVisit++;
   drawer.close();
@@ -1696,6 +1716,10 @@ document.addEventListener("click", async (e) => {
       await actions[button.dataset.action]();
       return;
     }
+    if (Object.keys(button.dataset).some(key => key.startsWith("steps"))) {
+      await taskSteps.handle(button);
+      return;
+    }
     if (button.dataset.taskEvidence) {
       updateDrawer();
       return;
@@ -1974,6 +1998,9 @@ for (const modal of [dialog, drawer]) {
     if (dismiss) modal === drawer ? closeDrawer() : closeDialog();
   });
 }
+drawer.addEventListener("change", e => {
+  if (e.target.matches?.("[data-step-toggle]")) void taskSteps.handle(e.target);
+});
 drawer.addEventListener("cancel", (e) => {
   e.preventDefault();
   closeDrawer();

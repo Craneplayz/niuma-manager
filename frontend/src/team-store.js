@@ -1030,6 +1030,10 @@ export async function logout() {
     session.changing = false;
   }
 }
+// Server-side task writes (decomposition, step status) pin the list they were based on.
+export function taskWriteGuard() {
+  return { owner: session.user?.id, version: taskVersion, generation: taskGeneration };
+}
 export function getTaskVersion() {
   return taskVersion;
 }
