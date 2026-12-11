@@ -508,7 +508,7 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         with patch.object(app.planning,'plan',return_value=dict(estimates={'a':60},blocks=[dict(taskId='a',title='新安排',startAt=day+'T20:00:00+08:00',endAt=day+'T21:00:00+08:00')],warnings=[])):
             status,proposal=self.call(client,'/planning/proposals','POST',dict(taskIds=['a'],replan=True))
         self.assertEqual(status,200)
-        with patch.object(app,'datetime',wraps=app.datetime) as clock:
+        with patch.object(app.planning_api,'datetime',wraps=app.datetime) as clock:
             clock.now.return_value=app.datetime.fromisoformat(day+'T19:30:00+08:00')
             self.assertEqual(self.call(client,'/planning/apply','POST',dict(requestId=proposal['requestId']))[0],409)
         self.assertEqual(self.call(client,'/workspace')[1]['tasks']['value'],[task])
@@ -726,30 +726,30 @@ class ProposalTests(unittest.TestCase):
         self.request=dict(requestedAt='2026-09-23T10:00:00+08:00',tasks=[dict(id='a',title='报告',due=dict(date='2026-09-24',precision='date'))],existingPlans=[],availability=dict(startTime='19:00',endTime='22:00',weekdays=[0,1,2,3,4,5,6]))
         self.result=dict(estimates={'a':60},blocks=[dict(taskId='a',title='写报告',startAt='2026-09-23T19:00:00+08:00',endAt='2026-09-23T20:00:00+08:00')],warnings=[])
     def test_valid_and_ddl_unchanged(self):
-        before=copy.deepcopy(self.request);app.validate_proposal(self.request,self.result);self.assertEqual(before,self.request)
+        before=copy.deepcopy(self.request);app.planning_api.validate_proposal(self.request,self.result,app.ApiError);self.assertEqual(before,self.request)
     def test_conflict_rejected(self):
         self.request['existingPlans']=[self.result['blocks'][0]]
-        with self.assertRaises(app.ApiError): app.validate_proposal(self.request,self.result)
+        with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
     def test_unknown_task_rejected(self):
         self.result['blocks'][0]['taskId']='foreign'
-        with self.assertRaises(app.ApiError): app.validate_proposal(self.request,self.result)
+        with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
     def test_deadline_rejected(self):
         self.request['tasks'][0]['due']=dict(date='2026-09-23',time='19:30',precision='datetime')
-        with self.assertRaises(app.ApiError): app.validate_proposal(self.request,self.result)
+        with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
     def test_estimate_required(self):
         self.result['estimates']={}
-        with self.assertRaises(app.ApiError): app.validate_proposal(self.request,self.result)
+        with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
     def test_unscheduled_warning(self):
-        self.result['estimates']['a']=120;app.validate_proposal(self.request,self.result);self.assertTrue(self.result['warnings'])
+        self.result['estimates']['a']=120;app.planning_api.validate_proposal(self.request,self.result,app.ApiError);self.assertTrue(self.result['warnings'])
     def test_unscheduled_warning_does_not_repeat_specific_reason(self):
         self.result['estimates']['a']=120
         self.result['warnings']=['报告：P0，DDL 前尚缺 60 分钟']
-        app.validate_proposal(self.request,self.result)
+        app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
         self.assertEqual(self.result['warnings'],['报告：P0，DDL 前尚缺 60 分钟'])
     def test_undated_task_has_no_generic_unscheduled_warning(self):
         self.request['tasks'][0]['due']=None
         self.result['blocks']=[]
-        app.validate_proposal(self.request,self.result)
+        app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
         self.assertEqual(self.result['warnings'],[])
 
 if __name__=='__main__': unittest.main()

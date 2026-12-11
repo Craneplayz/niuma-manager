@@ -145,7 +145,7 @@ contracts/
 - 教学网采集的 v0.2 开放 hints 扩展见 [来源快照约定](docs/teaching-source-snapshot-v0.2.md)，仅记录读取事实，不改变审核、学期授信或 v0.3.1 文件强制审核规则。
 - #112 [定向重识别业务契约](docs/reprocessing-v0.1.md) 提供选择旧记录、运行/停止、持久进度和用户决定关联的共享校验；供 server/UI 显式实现，不表示路由已开放，也不改变 v0.2 模型信封。
 
-- 业务排程与重新规划以 [规划接口约定](task-planning/README.md) 和 [请求 / 提案样例](task-planning/api-examples.json) 为准；确认后仅替换选中任务尚未开始的安排。
+- 学习规划、时段查询和锁定见[规划接口约定](task-planning/README.md)、[Schema](task-planning/api-schema.json) 和[合成样例](task-planning/api-examples.json)。采纳后只替换选中任务未锁定且尚未开始的安排。
 - AI 拆解接口以 [拆解契约](task-decomposition/README.md)、[Schema](task-decomposition/schema-v0.2.json) 和 [样例](task-decomposition/examples-v0.2.json) 为准；内部模型草稿由后端包装成带任务编号的公开回应，确认须再核对任务编号。
 - 教学网 #108/#109 的 [v0.4 批次契约](docs/teaching-v0.4.md) 复用已审查的 [覆盖/学期政策组件](docs/teaching-review-v0.4-draft.md)；新结果显式标记 model-v1，由模型分类，消费端仅校验格式/证据/身份和一致性；旧结果可读，不改变以下 v0.2 或微信 v0.3.1 规则。
 

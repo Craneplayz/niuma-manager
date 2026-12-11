@@ -13,11 +13,21 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
+from jsonschema import Draft202012Validator, FormatChecker
+
 import app
 from auth_test_support import registration_payload
 import planning
 from server.model_queue import ModelQueue
 from ddl_text.codex_client import ENV_KEYS
+
+
+CONTRACT = Path(__file__).resolve().parents[1] / 'contracts' / 'task-planning'
+SCHEMA = json.loads((CONTRACT / 'api-schema.json').read_text(encoding='utf-8'))
+
+
+def validate(name, item):
+    Draft202012Validator({**SCHEMA, '$ref': '#/$defs/' + name}, format_checker=FormatChecker()).validate(item)
 
 
 class PlanningRuntimeTests(unittest.TestCase):
@@ -80,6 +90,234 @@ class PlanningRuntimeTests(unittest.TestCase):
 
     def propose(self, client=None):
         return self.call(client or self.client, '/planning/proposals', {})
+
+    def guard(self, client=None):
+        ws = self.call(client or self.client, '/workspace')[1]
+        return dict(owner=ws['taskWriteOwner'], version=ws['tasks']['version'], generation=ws['taskWriteGeneration'])
+
+    def replace_tasks(self, *tasks):
+        self.assertEqual(self.call(self.client, '/data/tasks', dict(value=list(tasks), version=1), 'PUT')[0], 200)
+
+    def test_shared_examples(self):
+        Draft202012Validator.check_schema(SCHEMA)
+        examples = json.loads((CONTRACT / 'api-examples.json').read_text(encoding='utf-8'))
+        for key, value in examples.items():
+            name = {'replanResponse': 'proposalResponse', 'guardedApplyRequest': 'applyRequest',
+                    'applyRequest': 'applyRequest', 'blocksQuery': 'blocksQuery', 'blocksResponse': 'blocksResponse',
+                    'lockRequest': 'lockRequest', 'conflictResponse': 'errorResponse'}.get(key, 'proposalRequest')
+            validate(name, value)
+
+    def test_clock_buffer_blackout_active_steps_calendar_read_and_lock(self):
+        day = self.task['due']['date']
+        now = app.datetime.fromisoformat(day + 'T19:12:03+08:00')
+        tomorrow = (now + app.timedelta(days=1)).date().isoformat()
+        task = dict(self.task, estimatedMinutes=999, due=dict(date=day, time='20:40', precision='datetime'),
+                    subtasks=[dict(id='done', title='收集数据', status='completed', estimatedMinutes=50),
+                              dict(id='write', title='写报告', status='pending', estimatedMinutes=30, dependsOn=['chart']),
+                              dict(id='chart', title='制图', status='pending', estimatedMinutes=20, dependsOn=['done'])])
+        self.replace_tasks(task)
+        path = f'/planning/blocks?from={day}&to={tomorrow}'
+        other = self.new_client(self.id() + 'other')
+        guard = self.guard()
+        request = dict(guard, taskIds=[task['id']], availability=dict(startTime='18:00', endTime='21:30',
+            weekdays=list(range(7))), unavailable=[dict(startAt=day+'T19:30:00+08:00', endAt=day+'T19:40:00+08:00')])
+        with patch.object(app.planning_api, 'datetime', wraps=app.datetime) as clock, \
+                patch.object(planning, 'datetime', wraps=app.datetime) as dispatch, \
+                patch.object(planning, 'live_options', side_effect=AssertionError('unexpected configuration read')), \
+                patch.object(planning, 'urlopen', side_effect=AssertionError('unexpected HTTP model')):
+            clock.now.return_value = dispatch.now.return_value = now
+            status, proposal = self.call(self.client, '/planning/proposals', request)
+            self.assertEqual(status, 200, proposal)
+            validate('proposalRequest', request)
+            validate('proposalResponse', proposal)
+            self.assertEqual(proposal['estimates'], {task['id']: 50})
+            self.assertEqual([(b['stepId'], b['startAt'][11:16], b['endAt'][11:16]) for b in proposal['blocks']],
+                             [('chart', '19:15', '19:30'), ('chart', '19:40', '19:45'), ('write', '19:45', '20:15')])
+            self.assertEqual(self.call(self.client, path)[1]['blocks'], [])
+            clock.now.return_value += app.timedelta(seconds=5)
+            apply = dict(guard, requestId=proposal['requestId'])
+            self.assertEqual(self.call(other, '/planning/apply', apply)[0], 409)
+            status, applied = self.call(self.client, '/planning/apply', apply)
+            self.assertEqual(status, 200, applied)
+            self.assertEqual(applied['value'][0]['due'], task['due'])
+            status, calendar = self.call(self.client, path)
+            self.assertEqual(status, 200, calendar)
+            validate('applyRequest', apply)
+            validate('writeResponse', applied)
+            validate('blocksResponse', calendar)
+            self.assertEqual(calendar['version'], applied['version'])
+            self.assertEqual([b['stepId'] for b in calendar['blocks']], ['chart', 'chart', 'write'])
+            self.assertTrue(all(b['proposalId'] == proposal['requestId'] and b['origin'] == 'ai'
+                                and not b['isLocked'] and b['taskId'] == task['id'] for b in calendar['blocks']))
+            self.assertEqual(self.call(other, path)[1]['blocks'], [])
+            current = self.call(self.client, '/workspace')[1]
+            self.assertEqual(current['tasks'], applied)
+            self.assertEqual(current['availability']['value']['startTime'], '19:00')
+            current_guard = self.guard()
+            replan = dict(current_guard, taskIds=[task['id']], replan=True)
+            status, before_lock = self.call(self.client, '/planning/proposals', replan)
+            self.assertEqual(status, 200)
+            lock = dict(current_guard, taskId=task['id'], blockId=calendar['blocks'][0]['id'], isLocked=True)
+            self.assertEqual(self.call(other, '/planning/blocks/lock', lock)[0], 409)
+            status, locked = self.call(self.client, '/planning/blocks/lock', lock)
+            self.assertEqual(status, 200, locked)
+            validate('lockRequest', lock)
+            validate('writeResponse', locked)
+            self.assertEqual(self.call(self.client, '/planning/apply', dict(requestId=before_lock['requestId']))[0], 409)
+            self.assertEqual(self.call(self.client, '/planning/blocks/lock', lock)[0], 409)
+            self.assertEqual(self.call(self.client, '/planning/blocks/lock', dict(lock, version=locked['version'])),
+                             (200, locked))
+            self.assertTrue(self.call(self.client, path)[1]['blocks'][0]['isLocked'])
+            status, fresh = self.call(self.client, '/planning/proposals', dict(replan, version=locked['version']))
+            self.assertEqual(status, 200, fresh)
+            self.assertEqual(fresh['priorityOrder'][0]['estimatedMinutes'], 35)
+            self.assertEqual(fresh['blocks'][0]['startAt'][11:16], '19:30')
+            self.assertEqual([b['stepId'] for b in fresh['blocks']], ['chart', 'write'])
+            self.assertEqual(fresh['blocks'][0]['endAt'][11:16], '19:35')
+            status, changed = self.call(self.client, '/planning/apply', dict(requestId=fresh['requestId']))
+            self.assertEqual(status, 200, changed)
+            self.assertEqual(changed['value'][0]['plans'][0], locked['value'][0]['plans'][0])
+            unlock = dict(lock, isLocked=False, version=changed['version'])
+            self.assertEqual(self.call(self.client, '/planning/blocks/lock', unlock)[0], 200)
+            self.assertFalse(self.call(self.client, path)[1]['blocks'][0]['isLocked'])
+
+    def test_calendar_intersection_exclusive_end_legacy_records_and_account_scope(self):
+        def block(key, start, end):
+            return dict(id=key, startAt=start, endAt=end, title='学习', origin='manual')
+        plans = [block('before', '2026-11-30T15:00:00Z', '2026-11-30T16:00:00Z'),
+                 block('cross', '2026-11-30T15:50:00Z', '2026-11-30T16:30:00Z'),
+                 block('inside', '2026-12-31T23:00:00+08:00', '2027-01-01T00:10:00+08:00'),
+                 block('after', '2027-01-01T00:00:00+08:00', '2027-01-01T01:00:00+08:00')]
+        task = dict(self.task, plans=plans, due=dict(date='2026-12-03', precision='date'))
+        self.replace_tasks(task, dict(task, id='trash', recycleBin={'status': 'not_started'}),
+                           dict(task, id='cancel', status='cancelled'))
+        path = '/planning/blocks?from=2026-12-01&to=2027-01-01'
+        status, response = self.call(self.client, path)
+        self.assertEqual(status, 200, response)
+        self.assertEqual([b['id'] for b in response['blocks']], ['cross', 'inside'])
+        self.assertEqual(response['blocks'][0]['startAt'], '2026-11-30T23:50:00+08:00')
+        self.assertTrue(all(b['stepId'] is None and b['proposalId'] is None for b in response['blocks']))
+        self.assertEqual(self.call(build_opener(), path)[0], 401)
+        for suffix in ('', 'from=2026-12-01', 'from=2026-02-30&to=2026-10-01',
+                       'from=2027-01-01&to=2026-12-01', 'from=2026-12-01&to=2026-12-01',
+                       'from=2026-12-01&from=2026-12-02&to=2027-01-01'):
+            self.assertEqual(self.call(self.client, '/planning/blocks?' + suffix)[0], 400)
+
+    def test_mixed_http_harness_only_receives_unknown_tasks_and_cannot_overwrite_minutes(self):
+        known = dict(self.task, id='known', estimatedMinutes=25)
+        self.replace_tasks(known, self.task)
+        with patch.dict(planning.os.environ, HARNESS_URL='http://synthetic.invalid/planning'), \
+                patch.object(planning, 'urlopen') as transport:
+            transport.return_value = io.BytesIO(json.dumps(self.proposal).encode())
+            code, preview = self.propose()
+            self.assertEqual(code, 200, preview)
+            self.assertEqual(preview['estimates'], {'known': 25, 'synthetic': 60})
+            self.assertEqual(json.loads(transport.call_args.args[0].data)['tasks'], [self.task])
+            extra = dict(self.proposal, estimates={'known': 999, 'synthetic': 60})
+            transport.return_value = io.BytesIO(json.dumps(extra).encode())
+            self.assertEqual(self.propose()[0], 502)
+            transport.reset_mock()
+            code, preview = self.call(self.client, '/planning/proposals', dict(taskIds=['known']))
+            self.assertEqual(code, 200, preview)
+            transport.assert_not_called()
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [known, self.task])
+
+    def test_inflight_edits_and_bad_overrides(self):
+        with patch.object(planning, 'plan') as model:
+            for body in [dict(unavailable=[{}]), dict(unavailable=[dict(startAt='bad', endAt='bad')]),
+                         dict(unavailable=[dict(startAt='2026-12-05T18:00', endAt='2026-12-05T19:00')]),
+                         dict(availability=dict(startTime='20:00', endTime='21:00', weekdays=[0, 0])),
+                         dict(availability=dict(startTime='20:00', endTime='18:00', weekdays=[0]))]:
+                self.assertEqual(self.call(self.client, '/planning/proposals', body)[0], 400)
+            model.assert_not_called()
+        def change_availability(payload, Error):
+            availability = dict(startTime='12:00', endTime='15:00', weekdays=[3])
+            self.assertEqual(self.call(self.client, '/data/availability', dict(value=availability, version=1), 'PUT')[0], 200)
+            return copy.deepcopy(self.proposal)
+        with patch.object(planning, 'plan', side_effect=change_availability):
+            self.assertEqual(self.propose()[0], 409)
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [self.task])
+
+    def test_tight_deadline_never_spills_and_expired_confirmation_does_not_change_tasks(self):
+        day = self.task['due']['date']
+        task = dict(self.task, estimatedMinutes=90, due=dict(date=day, precision='datetime', time='20:05'))
+        self.replace_tasks(task)
+        now = app.datetime.fromisoformat(day+'T19:12:03+08:00')
+        with patch.object(app.planning_api, 'datetime', wraps=app.datetime) as clock, \
+                patch.object(planning, 'datetime', wraps=app.datetime) as dispatch:
+            clock.now.return_value = dispatch.now.return_value = now
+            code, proposal = self.propose()
+            self.assertEqual(code, 200, proposal)
+            self.assertEqual(proposal['shortfalls'], [dict(taskId=task['id'], missingMinutes=40, reason='insufficient_time')])
+            self.assertEqual(proposal['blocks'][-1]['endAt'], day+'T20:05:00+08:00')
+            clock.now.return_value += app.timedelta(minutes=4)
+            self.assertEqual(self.call(self.client, '/planning/apply', dict(requestId=proposal['requestId']))[0], 409)
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks'], dict(value=[task], version=2))
+
+    def test_replan_keeps_locked_bookings_and_only_places_unbooked_work(self):
+        day = self.task['due']['date']
+        def booking(pid, start, end, origin, locked=True):
+            return dict(id=pid, title=pid, startAt=f'{day}T{start}:00+08:00',
+                        endAt=f'{day}T{end}:00+08:00', origin=origin, isLocked=locked)
+        locked = [booking('student', '19:00', '19:15', 'manual'),
+                  booking('accepted', '19:10', '19:20', 'ai')]
+        older = booking('movable', '20:30', '21:00', 'ai', False)
+        task = dict(self.task, plans=locked + [older],
+                    subtasks=[dict(id='step', status='pending', estimatedMinutes=60)])
+        other = dict(self.task, id='other', plans=[booking('meeting', '19:20', '19:30', 'manual')])
+        self.assertEqual(self.call(self.client, '/data/tasks', dict(value=[task, other], version=1), 'PUT')[0], 200)
+        with patch.object(planning, 'live_options', side_effect=AssertionError('confirmed step sent to model')):
+            status, result = self.call(self.client, '/planning/proposals', dict(taskIds=[task['id']], replan=True))
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result['estimates'], {task['id']: 60})
+        self.assertEqual(result['priorityOrder'][0]['estimatedMinutes'], 40)
+        self.assertEqual(result['warnings'], [])
+        self.assertEqual([(b['startAt'], b['endAt']) for b in result['blocks']],
+                         [(f'{day}T19:30:00+08:00', f'{day}T20:10:00+08:00')])
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [task, other])
+        status, applied = self.call(self.client, '/planning/apply', dict(requestId=result['requestId']))
+        self.assertEqual(status, 200, applied)
+        self.assertEqual(applied['value'][0]['plans'][:-1], locked)
+        self.assertEqual(applied['value'][1], other)
+
+    def test_all_steps_checked_filters_task_before_estimation(self):
+        finished = dict(self.task, subtasks=[dict(id='done', status='completed', estimatedMinutes=40)])
+        pending = dict(self.task, id='active', subtasks=[dict(id='work', status='pending', estimatedMinutes=15)])
+        self.assertEqual(self.call(self.client, '/data/tasks', dict(value=[finished, pending], version=1), 'PUT')[0], 200)
+        with patch.object(planning, 'live_options', side_effect=AssertionError('no estimation required')):
+            status, result = self.propose()
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result['estimates'], {'active': 15})
+            self.assertEqual(self.call(self.client, '/planning/proposals',
+                                      dict(taskIds=[finished['id']], replan=True))[0], 400)
+
+    def test_delayed_model_preview_preserves_started_booking_and_is_confirmable(self):
+        day = self.task['due']['date']
+        started = app.datetime.fromisoformat(f'{day}T18:59:00+08:00')
+        ready = started + app.timedelta(minutes=6)
+        old = dict(id='previous', title='已经开始的安排', startAt=f'{day}T19:00:00+08:00',
+                   endAt=f'{day}T19:20:00+08:00', origin='manual')
+        task = dict(self.task, plans=[old])
+        self.assertEqual(self.call(self.client, '/data/tasks', dict(value=[task], version=1), 'PUT')[0], 200)
+        with patch.object(app.planning_api, 'datetime', wraps=app.datetime) as clock, \
+                patch.object(planning, 'datetime', wraps=planning.datetime) as dispatch_clock, \
+                patch.dict(planning.os.environ, {'HARNESS_URL': 'http://synthetic.invalid/planning'}):
+            clock.now.return_value = dispatch_clock.now.return_value = started
+            def slow_model(req, timeout):
+                payload = json.loads(req.data)
+                preview = planning.build_proposal(payload, {task['id']: 30})
+                self.assertEqual(preview['blocks'][0]['startAt'], old['startAt'])
+                clock.now.return_value = ready
+                return io.BytesIO(json.dumps(preview).encode())
+            with patch.object(planning, 'urlopen', side_effect=slow_model) as model:
+                status, result = self.call(self.client, '/planning/proposals', dict(taskIds=[task['id']], replan=True))
+                model.assert_called_once()
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result['replannedTaskIds'], [])
+            self.assertEqual(result['blocks'][0]['startAt'], old['endAt'])
+            status, applied = self.call(self.client, '/planning/apply', dict(requestId=result['requestId']))
+            self.assertEqual(status, 200, applied)
+            self.assertEqual(applied['value'][0]['plans'][0], old)
 
     def test_direct_generate_uses_root_env_and_preserves_preview_apply_isolation(self):
         for key in ENV_KEYS:

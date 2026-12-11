@@ -28,7 +28,7 @@ server/
 ├── test_task_operations.py   真实 HTTP/SQLite 的回执丢失、原子性、账号及契约回归。
 ├── README.md                 本目录的文件说明与启动命令。
 ├── .gitignore               排除本地凭据加密密钥。
-├── app.py                    账号、工作区与规划的本地 HTTP API。
+├── app.py                    账号、工作区与业务路由注册。
 ├── account_avatar.py         当前账号头像的 PNG 校验、去除元数据与 SQLite 保存。
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
 ├── email_verification.py     邮箱验证码、密码版本绑定、一次性消费、持久限流及验证状态。
@@ -73,6 +73,7 @@ server/
 ├── reprocessing.py           已保存教学网通知的定向运行、停止与持久进度。
 ├── test_reprocessing.py      来源分页、幂等、账号隔离、停止与旧结果保留测试。
 ├── test_teaching_reprocessing.py  原生快照重识别、自动入库、停止及既有决定保护测试。
+├── planning_api.py           规划快照、提案与版本校验、采纳、日历查询和锁定。
 ├── planning.py               规划直调/HTTP 切换、配置读取及并发保护。
 ├── model_queue.py            所有模型入口共用的 20 并发与有界 FIFO 排队。
 ├── test_model_queue.py       验证并发上限、先来先服务、超时与断连取消。
@@ -257,15 +258,16 @@ PDF 证据只采用通过可见性校验的本地文字或视觉转录；超过�
 在启动业务 API 的终端设置 `TEXT_HARNESS_URL`（及可选 `TEXT_HARNESS_TOKEN`）时，识别改走原 HTTP 服务；连接失败不会自动切换模型或重复调用。
 同一后端进程的文本、教学网、附件识别、重识别、规划及 AI 拆解合计最多 20 个模型请求执行，共享模型队列另有 100 个等待位。普通请求最多等待 180 秒，队满或等待超时返回 503。已持久化的文本通知在后台等候空位，可随时停止。
 同步请求排队时客户端断连会撤销等待；已经开始的模型调用不因浏览器取消而保证中止，生成预览仍不写入任务或日程；该限制为单进程共享，多进程部署须另行提供跨进程控制。
-规划默认调用 `task_planning.planning_harness.generate`，同样读取当前环境的模型配置，沿用独立规划服务的七牛配置要求；未配置密钥返回 503，不用本地假排程代替模型。
+规划优先使用已确认的剩余工时，全部已知时跳过模型队列和配置。仅未知工时默认交给 `task_planning.planning_harness.generate` 估算，需要有效的七牛配置，缺失时返回 503。
 显式导出 `HARNESS_URL` 时走原 HTTP 通道，仍支持 `HARNESS_TOKEN`；HTTP 失败不会转而再调用本地模型。恢复直调需清除此环境变量并重启，`.env` 中的路由变量不生效。
 规划使用同一模型队列，异常后释放名额；排队不占模型执行预算，模型网络超时保持 20 秒、HTTP 等待保持 25 秒，无自动重试。
 任务拆解同样读取当前环境的模型配置并进入共享队列。普通和实验模型共用材料编号和步骤校验，在 20 秒预算内最多纠正一次无效草稿，网络与配置失败不重试。`POST /api/decomposition/proposals` 只生成追问或预览，复杂任务的方案须通过 `POST /api/decomposition/apply` 确认后才替换任务步骤；任务版本变化时旧方案拒绝写入；回应携带任务 ID，确认时必须提交同一任务 ID，公开格式见 [拆解契约](../contracts/task-decomposition/README.md)。
 拆解 v0.2 预览列出待替换步骤，确认只替换未完成步骤。通过 `POST /api/decomposition/steps/status` 完成或重开步骤，和确认共用账号、清空代次及任务版本校验，不改父任务状态或日历。
 两种规划通道仍使用规划 2.0 和同一结果校验，预览只保存提案，用户确认后按账号与任务版本写日历；DDL、任务状态和已有计划不因生成预览而改变。
 `POST /api/planning/proposals` 可带 `taskIds` 限定本账号有 DDL、未完成且未安排的新增任务；无匹配任务返回 400，提案仍须通过 `/api/planning/apply` 确认。
-同一接口可带 `replan: true` 纳入已有安排的任务，格式见 [规划接口约定](../contracts/task-planning/README.md)；使用 `taskIds` 时只重新规划选中任务。共享规划 2.0 输入输出不变，服务端记录待替换的时段 ID，确认时原子替换有新时段的任务尚未开始的安排；无新时段、模型失败、取消预览或版本冲突保留原安排，等待期间原时段已经开始时拒绝应用。
-在 `frontend/` 运行 `npm test` 执行前端测试；业务 API 在仓库根运行 `python -m unittest discover -s server -p 'test_*.py' -q`；规划模块另运行 `python -m unittest discover -s task_planning/tests -t . -q`。旧规划 API 保留，当前新版界面不提供规划入口。
+同一接口可带 `replan: true` 纳入已有安排的任务，格式见 [规划接口约定](../contracts/task-planning/README.md)；使用 `taskIds` 时只重新规划选中任务。支持仅本次使用的 availability 和 unavailable。避开课表及已有占用，保留确认时间，仅替换选中且有新时段的任务未锁定的未来安排。任务、课表或学习时间变更返回 409。
+`GET /api/planning/blocks?from=2026-12-01&to=2027-01-01` 按北京时间左闭右开区间回读已采纳时段和来源，`POST /api/planning/blocks/lock` 在同一任务写入事务内锁定或解锁。
+在 `frontend/` 运行 `npm test` 执行前端测试；业务 API 在仓库根运行 `python -m unittest discover -s server -p 'test_*.py' -q`；规划模块另运行 `python -m unittest discover -s task_planning/tests -t . -q`。本分支提供规划 API，页面入口需前端接入。
 完整业务测试需 Python 3.10+，先安装 `python -m pip install -r server/requirements-test.txt`。前端的 `npm test` 不安装这些依赖。当前 GitHub Actions 仅手动触发，仓库工作流执行 Linux 检查。
 已完成任务的未来安排不占用新规划的可用时间，原计划保留在任务历史中；任务完成更新版本后拒绝应用此前生成的旧提案。
 直调识别保留 90 秒整批预算，HTTP 传输保持 95 秒；前端识别、规划和拆解最多等待 280 秒，包含最长 180 秒排队，代理 330 秒等待保持不变；独立 Harness 和模型供应商的并发/额度限制仍由对应服务决定。

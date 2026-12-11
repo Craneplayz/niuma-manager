@@ -76,9 +76,9 @@ HTTP POST，Content-Type: application/json；HARNESS_TOKEN 若配置则通过 Au
 }
 ```
 
-tasks 自动选择所有未完成、未取消、没有现有执行计划且 planningExcluded 不为 true 的任务。不允许客户端额外传其他用户任务。没有规划日期范围，没有手填预计工时；主任务旧 estimatedMinutes 不作为输入。weekdays 使用 JavaScript 0=周日。时区只在接口内部保留，不反复展示。
+tasks 自动选择所有未完成、未取消、没有现有执行计划且 planningExcluded 不为 true 的任务。不允许客户端额外传其他用户任务。规划时优先读取剩余步骤的工时，只有没有步骤时才复用有效的主任务 estimatedMinutes。旧 HTTP 通道只接收未知工时任务，业务后端合并已知估时并确定性排程。weekdays 使用 JavaScript 0=周日。时区只在接口内部保留，不反复展示。
 
-Harness 必须自行评估工时、规划跨度、合理分块和休息；所有无 DDL 任务也要评估，不得静默丢弃。安排不下时提供明确 warnings，不延后真实 DDL。未取消任务的已有安排视为不可重叠占用；无 endAt 的旧计划暂按 1 小时占用（正式数据应要求 endAt）。部分已安排任务的“剩余工作量再规划”尚不在本版范围。
+Harness 必须自行评估工时、规划跨度、合理分块和休息；所有无 DDL 任务也要评估，不得静默丢弃。安排不下时提供明确 warnings，不延后真实 DDL。未取消任务的已有安排视为不可重叠占用；无 endAt 的旧计划暂按 1 小时占用（正式数据应要求 endAt）。临时可用时间、锁定时段、重排和日历查询按[当前规划接口](../contracts/task-planning/README.md)执行。
 
 ## Harness 返回
 
