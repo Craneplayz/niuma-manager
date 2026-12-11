@@ -30,6 +30,7 @@ import task_decomposition
 import task_operations
 import task_bulk
 import completion_minutes
+import focus_history
 import reprocessing
 import runtime_environment
 import usage
@@ -119,6 +120,7 @@ def initialize(recover=True):
             wechat_media.initialize(db,recover=recover and wechat_enabled())
         if manual_materials.enabled():
             manual_materials.initialize(db,recover=recover and not wechat_enabled())
+        focus_history.initialize(db)
         task_decomposition.initialize(db)
         recognition.publish_legacy_pending(db, ApiError)
     if text_waiting:
@@ -522,6 +524,7 @@ class Handler(BaseHTTPRequestHandler):
                     if task.get('dependsOn') in selected: task['dependsOn']=''
                 next_version=version+1
                 db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),next_version))
+                focus_history.detach(db, uid, selected)
                 feedback_row=db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
                 feedback_version=None;feedback=None
                 if feedback_row:
@@ -562,7 +565,7 @@ class Handler(BaseHTTPRequestHandler):
                             or type(running) is not bool or type(ends_at) not in (int,float)
                             or not 0<=ends_at<=sys.float_info.max or not isinstance(value.get('taskId'),str)):
                         raise ApiError(400,'专注计时格式不正确')
-                    if running and not 0<ends_at<=time.time()*1000+duration*1000+60000:
+                    if running and not 0<ends_at<=focus_history.now_ms()+duration*1000+60000:
                         raise ApiError(400,'计时结束时间无效')
                     if 'elapsedSeconds' in value:
                         elapsed=value['elapsedSeconds']
@@ -598,13 +601,15 @@ class Handler(BaseHTTPRequestHandler):
                     linked=value['taskId']
                     changed_totals={task_id for task_id,seconds in value.get('settledSecondsByTask',{}).items()
                                     if stored_totals.get(task_id)!=seconds}
+                    owned={}
                     if linked or changed_totals:
                         taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                        owned={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]')}
+                        owned={task['id']:task for task in json.loads(taskrow['value'] if taskrow else '[]')}
                         if linked and linked not in owned:
                             raise ApiError(400,'关联任务不存在或不属于当前账号')
                         if not changed_totals.issubset(owned):
                             raise ApiError(400,'累计用时的任务不存在或不属于当前账号')
+                    focus_history.record(db,uid,version+1,stored_focus,value,owned.get(linked) if linked else None)
                 if name=='feedback':
                     taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if completion_minutes.can_record(task)}
@@ -627,6 +632,8 @@ class Handler(BaseHTTPRequestHandler):
                 if name=='tasks':
                     old=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     self.usage_tasks=json.loads(old['value']) if old else []
+                    removed={task['id'] for task in self.usage_tasks}-{task['id'] for task in value}
+                    if removed: focus_history.detach(db,uid,removed)
                     submission_runtime.manual_task_write(db,uid,value,previous=self.usage_tasks)
                     task_operations.write_tasks(db,uid,value,version+1)
                 else:

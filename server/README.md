@@ -29,6 +29,8 @@ server/
 ├── README.md                 本目录的文件说明与启动命令。
 ├── .gitignore               排除本地凭据加密密钥。
 ├── app.py                    账号、工作区与业务路由注册。
+├── focus_history.py         与计时保存同事务的轮次分段、按周切分及删除解绑。
+├── test_focus_history.py    跨周、重复保存、提前结束、重启和账号隔离回归。
 ├── completion_minutes.py    完成提示偏好与单任务实际用时的读取、并发校验和写入。
 ├── account_avatar.py         当前账号头像的 PNG 校验、去除元数据与 SQLite 保存。
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
