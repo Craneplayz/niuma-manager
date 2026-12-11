@@ -53,6 +53,7 @@ def score(cases, *, details=False):
         ('missed', positive['different'], p),
         ('false_merge', negative['same'], n),
         ('review', positive['review'] + negative['review'], p+n),
+        ('auto_matched', positive['same'], p),
         ('not_auto_matched', p - positive['same'], p),
     ):
         report['false_merges' if name == 'false_merge' else name] = count
@@ -67,9 +68,14 @@ def main():
     parser.add_argument('path', nargs='?', default=str(DEFAULT))
     parser.add_argument('--validate-only', action='store_true')
     parser.add_argument('--details', action='store_true')
+    parser.add_argument('--id-prefix', help='Score a subset after validating the whole file')
     args = parser.parse_args()
     try:
         cases = parse(sys.stdin.read() if args.path == '-' else Path(args.path).read_text(encoding='utf-8'))
+        if args.id_prefix:
+            cases = [case for case in cases if case['id'].startswith(args.id_prefix)]
+            if not cases:
+                raise ValueError('no cases match --id-prefix')
         result = dict(valid=True, total=len(cases)) if args.validate_only else score(cases, details=args.details)
     except (ValueError, OSError, OverflowError, RecursionError) as exc:
         parser.error(str(exc))
