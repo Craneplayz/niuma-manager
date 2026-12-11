@@ -203,3 +203,93 @@ class PublicationTests(unittest.TestCase):
         self.offer('bridge', title='提交期末个人总结', course='数算')
         self.offer('last', title='提交期末个人总结', course='数算（2班）')
         self.assertEqual(len(self.state()['value']), 2)
+
+    def test_public_start_matches_existing_notice_but_not_registration(self):
+        import time
+        import public_sources
+        from contracts import public_import
+        capture = json.loads((CONTRACTS/'examples/public-import-v01.json').read_text())['capture']
+        event, = capture['events']
+        base = dict(self.task, title=event['title'], content_type='notice',
+                    due=dict(date='2099-10-20', time='09:00', precision='datetime'))
+        self.put([base, dict(base, title='报名'+base['title'], id='registration', content_type='task')])
+        with patch.object(public_sources, 'collect', return_value=capture):
+            status, run = self.call('/sources/public/runs', dict(contract_version=public_import.VERSION,
+                                    source_id='cs', operation_id='public-merge'))
+            self.assertEqual(status, 202, run)
+            for _ in range(100):
+                if self.call('/sources/public/runs')[1]['runs'][0]['state'] == 'succeeded':
+                    break
+                time.sleep(.01)
+        path = '/sources/public/runs/'+run['run_id']+'/import'
+        body = dict(contract_version=public_import.VERSION, event_ids=[event['id']], tasks_version=1)
+        self.assertEqual(self.call(path, body), (200, dict(added=[], already_imported=1)))
+        self.assertEqual(self.call(path, dict(body, tasks_version=2))[0], 200)
+        self.assertEqual(self.state()['version'], 2)
+        self.assertEqual(len(self.state()['value']), 2)
+        self.assertEqual(self.view('a')['sources'][1]['url'], event['url'])
+        self.assertFalse(self.view('registration')['items'])
+
+
+class TeachingJoinTests(unittest.TestCase):
+    import test_teaching as fixtures
+    setUp = fixtures.TeachingIntegrationTests.setUp
+    tearDown = fixtures.TeachingIntegrationTests.tearDown
+    call = fixtures.TeachingIntegrationTests.call
+    native_capture = fixtures.TeachingIntegrationTests.native_capture
+    sync_native = fixtures.TeachingIntegrationTests.sync_native
+    model = fixtures.TeachingIntegrationTests.model
+    run_request = fixtures.TeachingIntegrationTests.run_request
+
+    def test_native_homework_matches_manual_without_inheriting_auto_completion(self):
+        from urllib.request import Request
+        manual = dict(id='my-task', title='作业2', course='测试课程', status='not_started', plans=[], subtasks=[],
+                      due=dict(date='2026-10-23', precision='date'))
+        request = Request(self.base+'/data/tasks', json.dumps(dict(version=0, value=[manual])).encode(),
+                          {'Content-Type':'application/json'}, method='PUT')
+        with self.client.open(request) as response:
+            self.assertEqual(response.status, 200)
+        view, = self.sync_native(self.native_capture('active'))['requests']
+        self.run_request(view)
+        saved, = self.call('/workspace')[1]['tasks']['value']
+        self.assertEqual(saved['id'], 'my-task')
+        self.assertEqual(len(saved['recognitionHistory']), 1)
+        self.assertEqual([f['source'] for f in self.call('/tasks/my-task/duplicates')[1]['sources']],
+                         ['manual','teaching_web'])
+        self.sync_native(self.native_capture('submitted', '2026-10-10T12:00:00+08:00'))
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [saved])
+
+
+class MaterialJoinTests(unittest.TestCase):
+    import test_manual_materials as fixtures
+    setUp = fixtures.ManualMaterialTests.setUp
+    tearDown = fixtures.ManualMaterialTests.tearDown
+    call = fixtures.ManualMaterialTests.call
+    upload = fixtures.ManualMaterialTests.upload
+    send = fixtures.ManualMaterialTests.send
+
+    def test_forwarded_file_preserves_byte_evidence_even_on_cache_miss(self):
+        import wechat_media
+        _, receipt = self.upload(b'\x89PNG\r\n\x1a\nsynthetic', 'lab.png')
+        for i in range(2):
+            request = json.loads((CONTRACTS/'source-to-text/text-attachments-v031-request.json').read_text())
+            request['request_id'] = str(i)
+            record = request['records'][0]
+            record['text_quality'] = 'complete'
+            record['text'] += f'（第{i+1}封）'
+            record['attachments'][0].update({k: receipt[k] for k in (
+                'file_name','mime_type','size_bytes','sha256','file_ref')})
+            result = json.loads((CONTRACTS/'text-to-app/text-attachments-v031-output.json').read_text())
+            result['request_id'] = request['request_id']
+            with patch.object(wechat_media, 'recognize_v03', return_value=result) as model:
+                code, accepted = self.call('/materials/imports', request)
+                self.assertEqual(code, 202, accepted)
+                wechat_media.wait_for_jobs(app.DB)
+                self.assertEqual(model.call_count, 1)
+        task, = self.call('/workspace')[1]['tasks']['value']
+        self.assertEqual(len(task['recognitionHistory']), 2)
+        self.assertEqual([s['source'] for s in self.call('/tasks/'+task['id']+'/duplicates')[1]['sources']],
+                         ['manual_file','manual_file'])
+        with app.connection() as db:
+            facts = [json.loads(row[0]) for row in db.execute('SELECT fact FROM event_sources')]
+        self.assertEqual([f['attachment_sha256'] for f in facts], [receipt['sha256']]*2)
