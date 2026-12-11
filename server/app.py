@@ -320,7 +320,8 @@ class Handler(BaseHTTPRequestHandler):
                     uid = ''
                 else:
                     raise email_verification.VerificationError(400, 'email_code_invalid', '验证码用途不正确')
-                result = email_verification.request_code(db, email, purpose, uid, self.email_client_ip(), DB.parent / 'email-verification.key')
+                result = email_verification.request_code(db, email, purpose, uid, self.email_client_ip(),
+                    DB.parent / 'email-verification.key', inbox=getattr(self.server, 'verification_inbox', None))
                 return self.reply(200, result)
             if path=='/api/auth/reset-password' and self.command=='POST':
                 email = body.get('email')
@@ -716,18 +717,24 @@ class Handler(BaseHTTPRequestHandler):
                 print(json.dumps(dict(event='http',request_id=context['request_id'],operation=operation,
                     status=self.ops_status,code=self.ops_code,duration_ms=round(elapsed,2),environment=runtime_environment.environment(),revision=runtime_environment.revision())),flush=True)
 
+
+def serve(*, verification_inbox=None):
+    host=os.environ.get('NIUMA_HOST','127.0.0.1')
+    port=runtime_environment.port()
+    with ThreadingHTTPServer((host,port),Handler) as server:
+        server.verification_inbox = verification_inbox
+        initialize()
+        scheduler_stop=source_schedule.start_worker(DB,ApiError)
+        push_stop=push_reminders.start_worker(DB)
+        print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)
+        try: server.serve_forever()
+        finally:
+            scheduler_stop.set()
+            push_stop.set()
+
+
 if __name__=='__main__':
-    import sys
+    if '--dev-inbox' in sys.argv:
+        raise SystemExit('Use manage_environment.py api development --dev-inbox to start the private inbox.')
     if '--seed' in sys.argv: seed()
-    else:
-        host=os.environ.get('NIUMA_HOST','127.0.0.1')
-        port=runtime_environment.port()
-        with ThreadingHTTPServer((host,port),Handler) as server:
-            initialize()
-            scheduler_stop=source_schedule.start_worker(DB,ApiError)
-            push_stop=push_reminders.start_worker(DB)
-            print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)
-            try: server.serve_forever()
-            finally:
-                scheduler_stop.set()
-                push_stop.set()
+    else: serve()

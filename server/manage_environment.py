@@ -58,7 +58,7 @@ def initialize(name, root=PROFILES):
     return folder
 
 
-def read_config(name, root=PROFILES):
+def read_config(name, root=PROFILES, *, dev_inbox=False):
     folder = (root / name).resolve()
     config = json.loads((folder / 'config.json').read_text(encoding='utf-8'))
     if isinstance(config,dict): config.setdefault('scheduled_sync',False)
@@ -111,7 +111,8 @@ def read_config(name, root=PROFILES):
         if not isinstance(value, str) or (value and not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_./:@-]{0,250}', value)):
             raise ValueError('Invalid image reference')
     read_model_config(folder / '.env.model')
-    read_mail_config(folder / '.env.mail')
+    if not dev_inbox:
+        read_mail_config(folder / '.env.mail')
     read_private_config(folder / '.env.push', PUSH_KEYS, 'Push')
     # A configuration typo must not point two profiles at the same persistent volume.
     for other in ENVIRONMENTS:
@@ -229,13 +230,17 @@ def compose_command(name, folder, config, docker='docker'):
     return command
 
 
-def local_environment(name, folder, config):
+def local_environment(name, folder, config, *, dev_inbox=False):
     if name == 'production' or config['transport'] != 'http' or config['listen'] != '127.0.0.1':
         raise ValueError('Native development servers are restricted to local development/test; deploy production with Compose')
     if urlsplit(config['origin']).hostname not in ('127.0.0.1', 'localhost'):
         raise ValueError('Native origin must use localhost or 127.0.0.1')
     values = clean_environment()
-    values.update(read_mail_config(folder / '.env.mail'))
+    if dev_inbox:
+        if name != 'development':
+            raise ValueError('The private inbox is available only for local development')
+    else:
+        values.update(read_mail_config(folder / '.env.mail'))
     values.update(read_private_config(folder / '.env.push', PUSH_KEYS, 'Push'))
     revision, dirty = source_identity()
     data = ROOT / 'server' / 'data' / name
@@ -253,8 +258,14 @@ def local_environment(name, folder, config):
     return values
 
 
-def local_servers(name, folder, config):
-    env = local_environment(name, folder, config)
+def local_api_command(dev_inbox):
+    # A missing source-only launcher fails closed, never reverting to SMTP.
+    entry = 'dev_inbox.py' if dev_inbox else 'app.py'
+    return [sys.executable, '-u', str(ROOT / 'server' / entry)]
+
+
+def local_servers(name, folder, config, *, dev_inbox=False):
+    env = local_environment(name, folder, config, dev_inbox=dev_inbox)
     node, vite = shutil.which('node'), ROOT / 'frontend' / 'node_modules' / 'vite' / 'bin' / 'vite.js'
     if not node or not vite.is_file():
         raise ValueError('Install Node and run npm ci in frontend first')
@@ -263,7 +274,7 @@ def local_servers(name, folder, config):
             probe.bind(('127.0.0.1', value))
     children = []
     try:
-        children.append(subprocess.Popen([sys.executable, '-u', str(ROOT / 'server' / 'app.py')], cwd=ROOT, env=env))
+        children.append(subprocess.Popen(local_api_command(dev_inbox), cwd=ROOT, env=env))
         children.append(subprocess.Popen([node, str(vite), '--host', '127.0.0.1'], cwd=ROOT / 'frontend', env=env))
         print(f'{name}: {config["origin"]} (Ctrl+C stops both local services)', flush=True)
         while all(child.poll() is None for child in children):
@@ -344,6 +355,7 @@ def main(argv=None):
     parser.add_argument('environment', choices=(*ENVIRONMENTS, 'all'))
     parser.add_argument('--evidence', help='Acceptance result/link; required for accept test')
     parser.add_argument('--acceptance', type=Path, help='Saved acceptance record for up production (including rollback)')
+    parser.add_argument('--dev-inbox', action='store_true', help='Use a private .test inbox with local/api development')
     parser.add_argument('--email', help='Reserved .test address for test-account; random when omitted')
     parser.add_argument('--name', help='Display name for test-account')
     parser.add_argument('--container', action='store_true', help='Create test-account in the running environment API container')
@@ -352,6 +364,10 @@ def main(argv=None):
     passwords.add_argument('--password-stdin', action='store_true', help='Read the test-account password from one stdin line')
     args = parser.parse_args(argv)
     name = args.environment
+    if args.dev_inbox and (name != 'development' or args.command not in ('local', 'api')):
+        parser.error('--dev-inbox requires local development or api development')
+    if args.dev_inbox and (os.name != 'posix' or not hasattr(socket, 'AF_UNIX')):
+        parser.error('--dev-inbox requires a private Unix socket on macOS or Linux')
     if args.command != 'test-account' and (args.email is not None or args.name is not None
             or args.container or args.generate_password or args.password_stdin):
         parser.error('Account options are only valid with test-account')
@@ -373,13 +389,13 @@ def main(argv=None):
         raise ValueError('Build in development/test, then promote the same verified images to production')
     if args.command in ('stop', 'status'):
         return existing_project(args.command, name)
-    folder, config = read_config(name)
+    folder, config = read_config(name, dev_inbox=args.dev_inbox)
     if args.command == 'test-account':
         return create_test_account(name, folder, config, email=args.email, display_name=args.name,
                                    container=args.container, generate_password=args.generate_password,
                                    password_stdin=args.password_stdin)
     if args.command == 'local':
-        return local_servers(name, folder, config)
+        return local_servers(name, folder, config, dev_inbox=args.dev_inbox)
     if args.command == 'check':
         print(json.dumps({'environment': name, 'project': f'niuma-{name}', 'origin': config['origin'],
                           'data_volume': config['data_volume'], 'background_recovery': config['background_recovery'],
@@ -387,8 +403,8 @@ def main(argv=None):
                           'scheduled_sync_available': config.get('scheduled_sync',False)}, ensure_ascii=False))
         return 0
     if args.command in ('api', 'web'):
-        child_env = local_environment(name, folder, config)
-        command = [sys.executable, '-u', str(ROOT / 'server' / 'app.py')]
+        child_env = local_environment(name, folder, config, dev_inbox=args.dev_inbox)
+        command = local_api_command(args.dev_inbox)
         cwd = ROOT
         if args.command == 'web':
             node = shutil.which('node')

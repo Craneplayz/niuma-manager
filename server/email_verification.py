@@ -178,12 +178,15 @@ def _event(db, kind, subjects, now, include_email=True):
                     if include_email or scope != 'email'])
 
 
-def request_code(db, email, purpose, user_id, remote_ip, key_path):
+def request_code(db, email, purpose, user_id, remote_ip, key_path, *, inbox=None):
     original_email = email
     email = normalize_email(email)
     if purpose not in ('register', 'verify_email', 'reset_password'):
         raise VerificationError(400, 'email_code_invalid', '验证码用途不正确')
-    if not mail_delivery.configured():
+    if inbox is not None:
+        # Only the local source launcher can inject this process-local delivery.
+        inbox.check_recipient(email)
+    elif not mail_delivery.configured():
         raise VerificationError(503, 'email_not_configured', '邮件服务尚未配置，请联系管理员')
     now = time.time()
     challenge_id, code = secrets.token_urlsafe(32), f'{secrets.randbelow(1000000):06d}'
@@ -222,7 +225,10 @@ def request_code(db, email, purpose, user_id, remote_ip, key_path):
     if not eligible:
         return result
     try:
-        mail_delivery.send_verification(email, code, purpose)
+        if inbox is None:
+            mail_delivery.send_verification(email, code, purpose)
+        else:
+            inbox.deliver(challenge_id, code, now + CODE_TTL)
     except mail_delivery.DeliveryError as error:
         db.execute("UPDATE email_challenges SET status='failed' WHERE id=?", (challenge_id,))
         db.commit()

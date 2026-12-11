@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Private development inbox over a Unix socket",
+  "type": "object",
+  "required": ["messages"],
+  "additionalProperties": false,
+  "properties": {
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["email", "purpose", "code", "expiresAt"],
+        "additionalProperties": false,
+        "properties": {
+          "email": {"type": "string", "maxLength": 254, "pattern": "^[^@\\s]+@[^@\\s]+\\.test$"},
+          "purpose": {"enum": ["register", "verify_email", "reset_password"]},
+          "code": {"type": "string", "pattern": "^[0-9]{6}$"},
+          "expiresAt": {"type": "number", "minimum": 0}
+        }
+      }
+    }
+  }
+}
