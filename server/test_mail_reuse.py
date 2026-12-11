@@ -13,7 +13,7 @@ import task_operations
 from test_mail_import import MailCase, model_result
 
 
-class MailHistoryTests(MailCase):
+class MailReuseTests(MailCase):
     def test_R103_unbind_trashes_only_exclusive_items_and_can_restore_completed_items(self):
         now = time.time()
         a = self.bind()

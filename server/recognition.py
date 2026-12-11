@@ -597,8 +597,8 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         request = json.loads(batch['request'])
         db.execute('UPDATE recognition_candidates SET state="pending",version=version+1,resolution=NULL WHERE id=?',(cid,))
         if any(is_mail_import(r) for r in request.get('records', [])):
-            import mail_history
-            mail_history.reopen(db, uid, request, cid, ApiError)
+            import mail_reuse
+            mail_reuse.reopen(db, uid, request, cid, ApiError)
             return
         # Persist the manual pause before the candidate can become a task. Its
         # version also lets older reopened rows recover the pause after restart.
