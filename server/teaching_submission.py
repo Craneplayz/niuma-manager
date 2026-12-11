@@ -89,6 +89,22 @@ def for_request(db, uid, request_id):
     return source_state(db,uid,row['account'],row['input_id']) if row else None
 
 
+def history_states(db, uid):
+    """Read live status for visible receipts only under the current campus account."""
+    acct = controls.current_account(db, uid)
+    if not acct:
+        return {}
+    rows = db.execute("""SELECT r.request_id,s.state,s.review_pending,
+            coalesce(json_extract(c.detail,'$.observation.scope'),'unknown') AS scope
+        FROM teaching_submission_requests r
+        JOIN teaching_submission_sources s USING(user_id,account,input_id)
+        LEFT JOIN submission_controls c USING(user_id,account,input_id)
+        JOIN recognition_batches b ON b.user_id=r.user_id AND b.request_id=r.request_id
+        LEFT JOIN recognition_import_records m ON m.user_id=r.user_id AND m.request_id=r.request_id
+        WHERE r.user_id=? AND r.account=? AND coalesce(m.archived,0)=0""", (uid, acct))
+    return {row['request_id']: dict(row) for row in rows}
+
+
 def skip_model(state):
     # submission-policy/0.1: unknown scope is not enough to skip a model call;
     # review_pending, however, pauses all later calls until explicit resolution.
@@ -116,7 +132,10 @@ def guard_auto_apply(db, uid, request_id, ApiError):
 
 
 def decorate(db, uid, request_id, card):
-    state=for_request(db,uid,request_id)
+    return decorate_card(for_request(db, uid, request_id), card)
+
+
+def decorate_card(state, card):
     reason=review_reason(state)
     if reason:
         card['needs_review']=True
@@ -125,14 +144,16 @@ def decorate(db, uid, request_id, card):
 
 
 def project_result(db, uid, request_id, result):
+    return project_cards(for_request(db, uid, request_id), result)
+
+
+def project_cards(state, result):
     """Keep unknown/independent actions and failures visible; never erase a run."""
-    state=for_request(db,uid,request_id)
     reason=review_reason(state)
     if reason:
         code='submission_status_changed' if skip_model(state) else 'submission_scope_unknown'
         for card in result['tasks']:
-            card['needs_review']=True
-            card['review_reasons']=list(dict.fromkeys(card['review_reasons']+[reason]))
+            decorate_card(state, card)
         for row in result['record_results']:
             row['warnings']=list(dict.fromkeys(row['warnings']+[code+':'+reason]))
     return result

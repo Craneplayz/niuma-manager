@@ -8,7 +8,7 @@ import secrets
 import re
 import sqlite3
 import threading
-from server import operations
+from server import operations, recognition_evidence
 from urllib.parse import parse_qs, urlsplit
 from jsonschema.exceptions import ValidationError
 
@@ -316,6 +316,7 @@ def process(path, uid, run_id, ApiError):
                         db.execute('INSERT OR IGNORE INTO reprocessing_request_sources VALUES(?,?,?,?,?)',
                             (uid,item.get('kind','text'),item['account'],record['input_id'],rid))
                     if native:
+                        recognition_evidence.save(db,uid,item['request'],request,attachments)
                         db.execute('INSERT OR IGNORE INTO teaching_submission_requests VALUES(?,?,?,?)',
                             (uid,item['account'],request['request_id'],record['input_id']))
                     for candidate,identity in zip(cards,candidate_ids):

@@ -39,3 +39,17 @@ test('identical attachment quotes retain distinct locations even when present in
  assert.match(html,/第 1 页 · 第 2 段 · 区域 \[0, 0, 1, 1\]/);assert.match(html,/第 2 页/);
  assert.match(html,/附件 &lt;asset&gt;/);assert.doesNotMatch(html,/<asset>/);
 });
+
+test('course context and attachment read states are shown apart from the notice', async () => {
+  const { supportMarkup } = await import('../src/task-evidence.js');
+  const { readFileSync } = await import('node:fs');
+  const example = JSON.parse(readFileSync(new URL('../../contracts/examples/teaching-evidence-v01.json', import.meta.url)));
+  const html = supportMarkup({ sourceEvidence: example.sourceEvidence });
+  assert.match(html, /课程资料旁证/);
+  assert.match(html, /第四章书面作业于2026年12月20日截止/);
+  assert.match(html, /打开资料/);
+  assert.match(html, /部分读取/);
+  assert.match(html, /未读取/);
+  assert.match(html, /未纳入本次识别/);
+  assert.equal(supportMarkup({}), '');
+});

@@ -252,22 +252,52 @@ def compact(error):
     return error
 
 
-def hydrate(db, uid, error):
-    """Present the bound attempt only while it remains in the owner's history."""
+def _present(error, lookup):
     if not error: return error
     error = dict(compact(error))
-    ref = error.pop('_diagnostic_attempt',None)
-    identity = error.get('diagnostic_id')
-    if isinstance(identity,str) and re.fullmatch(r'[0-9a-f]{24}',identity):
-        if not detailed() or db is None or uid is None: return error
-        row = db.execute('SELECT detail FROM recognition_attempt_diagnostics WHERE user_id=? AND id=?',(uid,identity)).fetchone()
-        if row: error['diagnostics'] = json.dumps(json.loads(row[0]),ensure_ascii=False,indent=2)
+    ref = error.pop('_diagnostic_attempt', None)
+    if not detailed() or lookup is None:
         return error
-    if (not detailed() or db is None or uid is None or not isinstance(ref,dict)
-            or not isinstance(ref.get('request_id'),str) or not isinstance(ref.get('id'),str)): return error
-    row = db.execute('''SELECT detail FROM recognition_attempt_diagnostics
-        WHERE user_id=? AND request_id=? AND id=?''',(uid,ref.get('request_id'),ref.get('id'))).fetchone()
-    if row:
-        error['diagnostic_id'] = ref['id']
-        error['diagnostics'] = json.dumps(json.loads(row[0]),ensure_ascii=False,indent=2)
+    identity = error.get('diagnostic_id')
+    if isinstance(identity, str) and re.fullmatch(r'[0-9a-f]{24}', identity):
+        detail = lookup(identity, None)
+    elif isinstance(ref, dict) and isinstance(ref.get('request_id'), str) and isinstance(ref.get('id'), str):
+        identity = ref['id']
+        detail = lookup(identity, ref['request_id'])
+    else:
+        return error
+    if detail is not None:
+        error['diagnostic_id'] = identity
+        error['diagnostics'] = json.dumps(json.loads(detail), ensure_ascii=False, indent=2)
     return error
+
+
+def hydrate(db, uid, error):
+    """Present the bound attempt only while it remains in the owner's history."""
+    def lookup(identity, request_id):
+        row = db.execute('SELECT request_id,detail FROM recognition_attempt_diagnostics WHERE user_id=? AND id=?',
+                         (uid, identity)).fetchone()
+        if row and (request_id is None or row[0] == request_id):
+            return row[1]
+    return _present(error, lookup if db is not None and uid is not None else None)
+
+
+def history_binder(db, uid):
+    """Lazy, request-local index of the owner's retained attempts (at most 200)."""
+    attempts = None
+
+    def lookup(identity, request_id):
+        nonlocal attempts
+        if attempts is None:
+            attempts = {key: (rid, detail) for key, rid, detail in db.execute(
+                'SELECT id,request_id,detail FROM recognition_attempt_diagnostics WHERE user_id=?', (uid,))}
+        found = attempts.get(identity)
+        if found and (request_id is None or request_id == found[0]):
+            return found[1]
+
+    def attach(request_id, error, attempt_id):
+        if error and attempt_id and not error.get('diagnostic_id'):
+            error = dict(error, _diagnostic_attempt=dict(request_id=request_id, id=attempt_id))
+        return _present(error, lookup)
+
+    return attach

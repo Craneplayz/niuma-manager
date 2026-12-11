@@ -300,3 +300,6 @@ def enrich(request, assets, client, settings, save_cache, *, guard=None, read_de
         if ref['kind'] not in ('attachment','content_image')
         or ref['read_state']=='complete' and ref.get('text') and ref['text'].strip()]
     check_request(request)
+    # Native batches contain one record. Keep the final states outside the
+    # verified model request, including partial transcripts removed above.
+    return {rid: ref['read_state'] for rid, ref in by_ref.items()}

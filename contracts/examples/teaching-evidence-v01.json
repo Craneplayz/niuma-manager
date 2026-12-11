@@ -1,0 +1,73 @@
+{
+  "omittedAttachments": {
+    "homework": [
+      {
+        "ref_id": "file:1",
+        "kind": "attachment",
+        "label": "作业说明.pdf",
+        "read_state": "partial",
+        "excluded": true
+      },
+      {
+        "ref_id": "file:2",
+        "kind": "content_image",
+        "label": "示意图.png",
+        "read_state": "unread",
+        "excluded": true
+      }
+    ],
+    "legacy": [
+      {
+        "ref_id": "file:1",
+        "kind": "attachment",
+        "label": "历史附件.pdf",
+        "excluded": true
+      }
+    ]
+  },
+  "sourceEvidence": {
+    "course_context": {
+      "contract_version": "course-context/0.1",
+      "documents": [
+        {
+          "ref_id": "context:db24abc9dac379ee2f42157a15bf182d",
+          "input_id": "syllabus",
+          "snapshot_id": "snapshot:syllabus",
+          "course_id": "synthetic-course",
+          "term_id": "2026-autumn",
+          "part_id": "body",
+          "source_url": "https://example.test/syllabus",
+          "source_label": "合成教学大纲",
+          "published_at": null,
+          "offset": 0,
+          "length": 27
+        }
+      ],
+      "omitted_documents": 1,
+      "revision": "bf3e6641ac36783b21a188344f1d5016030399fc70df0a5b497a5174dc667b13"
+    },
+    "references": [
+      {
+        "ref_id": "context:db24abc9dac379ee2f42157a15bf182d",
+        "kind": "course_context",
+        "label": "合成教学大纲",
+        "read_state": "complete",
+        "text": "教学大纲：第四章书面作业于2026年12月20日截止。"
+      },
+      {
+        "ref_id": "file:1",
+        "kind": "attachment",
+        "label": "作业说明.pdf",
+        "read_state": "partial",
+        "excluded": true
+      },
+      {
+        "ref_id": "file:2",
+        "kind": "content_image",
+        "label": "示意图.png",
+        "read_state": "unread",
+        "excluded": true
+      }
+    ]
+  }
+}

@@ -21,6 +21,8 @@ contracts/
 ├── tests/test_task_bulk.py         # 批量契约、恢复 Schema 对齐和非法选择回归
 ├── course_context.py                # 课程上下文版本、证据预算与出处校验
 ├── course_facts.py                  # 标题事实、课程周次及固定行动旁证补充的共享 Schema
+├── schemas/teaching-evidence-v0.1.schema.json # 教学网识别证据与附件读取状态
+├── examples/teaching-evidence-v01.json # 部分读取、未读、排除与历史状态缺失样例
 ├── examples/course-context-v01.json # 跨文件、无日期、三交付、冲突及教学周的合成输入与独立预期
 ├── docs/course-context-v0.1.md      # 跨文件取证、增量、日期边界及查询接口
 ├── timetable/                      # XLS课表接口、共享Schema与合成样例

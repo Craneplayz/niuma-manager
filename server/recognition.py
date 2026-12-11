@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR
-from server import operations
+from server import operations, recognition_evidence
 from server import recognition_diagnostics as diagnostics
 from ddl_text.codex_client import live_options
 from server import model_experiment
@@ -123,6 +123,7 @@ def initialize(db):
     ''')
     if not db.execute("SELECT 1 FROM pragma_table_info('recognition_batches') WHERE name='attempt_id'").fetchone():
         db.execute('ALTER TABLE recognition_batches ADD COLUMN attempt_id TEXT')
+    recognition_evidence.initialize(db)
 
 def was_automatically_withdrawn(candidate):
     """A first system withdrawal or history-only migration is replaceable on reprocessing."""
@@ -160,17 +161,23 @@ def batches(db,uid):
         by_request.setdefault(candidate['request_id'], []).append(dict(
             id=candidate['id'], candidate=json.loads(candidate['candidate']), state=candidate['state'],
             version=candidate['version'], autoApplied=was_auto_applied(candidate['resolution'])))
+    submission_states = None
+    bind_error = diagnostics.history_binder(db, uid)
     for row in db.execute('''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
-            m.import_id,m.created_at,m.source AS import_source
+            m.import_id,m.created_at,m.source AS import_source,o.omitted
         FROM recognition_batches b LEFT JOIN recognition_import_records m USING(user_id,request_id)
+        LEFT JOIN recognition_attachment_omissions o USING(user_id,request_id)
         WHERE b.user_id=? AND coalesce(m.archived,0)=0 ORDER BY b.rowid DESC''',(uid,)):
         items = by_request.pop(row['request_id'], [])
         request, output = json.loads(row['request']), json.loads(row['result'])
-        if request.get('contract_version')=='0.4':
+        version = request.get('contract_version')
+        if version == '0.4':
             import teaching
             model_classified = output.get('classification_mode') == teaching.CLASSIFICATION_MODE
-            output = teaching.submission.project_result(db,uid,row['request_id'],teaching.result_view(request,output))
-            output['errors'] = [teaching.diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
+            if submission_states is None:
+                submission_states = teaching.submission.history_states(db, uid)
+            state = submission_states.get(row['request_id'])
+            output = teaching.submission.project_cards(state, teaching.result_view(request, output))
             cards = {c['candidate_id']: c for c in output['tasks']}
             # History-filtered pending proposals leave the active review view;
             # saved model runs and already applied/ignored user decisions remain.
@@ -183,11 +190,13 @@ def batches(db,uid):
                 if model_classified:
                     for field in ('notice_type','needs_review','review_reasons'):
                         card[field]=item['candidate'][field]
-                item['candidate'] = teaching.submission.decorate(db,uid,row['request_id'],card)
+                item['candidate'] = teaching.submission.decorate_card(state, card)
             request = teaching.request_view(request)
-        elif request.get('contract_version') == '0.2':
-            output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
+        if version in ('0.4', '0.2'):
+            output['errors'] = [bind_error(row['request_id'], e, row['attempt_id']) for e in output['errors']]
         result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=row['import_id'] if row['import_id'] is not None else row['request_id'],importedAt=row['created_at'],importSource=row['import_source'],sourceSyncManaged=row['request_id'] in sync_requests))
+        if row['omitted']:
+            result[-1]['omittedAttachments'] = json.loads(row['omitted'])
     return result
 
 def due(value):
@@ -333,23 +342,13 @@ def route(handler,db,uid,path,body,ApiError):
             raise ApiError(400,'请提供本次导入的 request_id')
         handler.reply(200,dict(attempts=diagnostics.attempts(db,uid,body['request_id'])));return True
     if path=='/api/recognition/task-evidence' and handler.command=='POST':
+        if set(body) != {'task_id'} or not isinstance(body['task_id'], str) or not body['task_id'].strip():
+            raise ApiError(400,'请提供任务的 task_id')
+        if not db.in_transaction: db.execute('BEGIN')
         workspace=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-        task=next((t for t in json.loads(workspace['value'] if workspace else '[]') if t.get('id')==body.get('task_id')),None)
+        task=next((t for t in json.loads(workspace['value'] if workspace else '[]') if t.get('id')==body['task_id']),None)
         if task is None: raise ApiError(404,'任务不存在')
-        evidence=[]
-        for history in task.get('recognitionHistory',[]):
-            candidate=db.execute('SELECT candidate,request_id FROM recognition_candidates WHERE id=? AND user_id=?',(history.get('storageId'),uid)).fetchone()
-            if not candidate: continue
-            batch=db.execute('SELECT request FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,candidate['request_id'])).fetchone()
-            if not batch: continue
-            item=json.loads(candidate['candidate'])
-            request=json.loads(batch['request'])
-            if request.get('contract_version')=='0.4':
-                import teaching
-                request=teaching.request_view(request)
-            record=next((r for r in request.get('records',[]) if r.get('input_id')==item.get('input_id')),{})
-            evidence.append(dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=record.get('text',''),sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform')))
-        handler.reply(200,dict(evidence=evidence));return True
+        handler.reply(200,dict(evidence=recognition_evidence.task_entries(db,uid,task)));return True
     if path=='/api/recognition/imports' and handler.command=='POST':
         ids=body.get('request_ids')
         if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')

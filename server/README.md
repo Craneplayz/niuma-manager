@@ -70,6 +70,7 @@ server/
 ├── text_jobs.py              文本后台识别作业、停止保护与中断恢复。
 ├── test_text_jobs.py         文本作业真实 HTTP、幂等、账号隔离和迟到结果回归。
 ├── recognition.py            文本识别批次与候选确认接口。
+├── recognition_evidence.py   按账号和批次保留未纳入识别的附件状态，提供教学网证据视图。
 ├── reprocessing.py           已保存教学网通知的定向运行、停止与持久进度。
 ├── test_reprocessing.py      来源分页、幂等、账号隔离、停止与旧结果保留测试。
 ├── test_teaching_reprocessing.py  原生快照重识别、自动入库、停止及既有决定保护测试。
@@ -234,7 +235,7 @@ Docker 公网部署使用 [部署说明](deploy/README.md)，`NIUMA_HOST` 设置
 Windows 整合测试在仓库根运行 `powershell -ExecutionPolicy Bypass -File server/start-local-test.ps1`；默认 test 环境为网页 1531、API 1532，数据库在 `server/data/test/`，旧测试数据库不迁移、不删除。
 同步的逐条状态记录在 `source_sync_record_progress`，HTTP 视图按同一 SQLite 快照合并。轮次换槽、停止或终结时持久化完整回执，重启保留已提交结果并中断未完成项。需要回退到旧后端时，先等待或停止当前轮次以生成完整回执。
 
-教学网同步使用原生 v0.4：按课程作业、课程通知、教学内容顺序识别，来源账号和快照由后端核验；明确任务自动加入，引用所需材料缺失时保留审核，详见 [运行视图](../contracts/docs/teaching-workspace-v0.1.md)。
+教学网同步使用原生 v0.4：按课程作业、课程通知、教学内容顺序识别，来源账号和快照由后端核验；明确任务自动加入，引用所需材料缺失时保留审核，详见 [运行视图](../contracts/docs/teaching-workspace-v0.1.md)。任务证据和批次旁证只读已保存的识别结果，见 [证据接口](../contracts/docs/course-context-v0.1.md#任务和批次证据)。
 正文不完整且已读部分无任务时标记“来源待补全”，相同快照不重复调用模型；补全正文后重新同步，最终任务模型失败仍可重试；不可用附件直接略过，不单独触发来源待补全。
 真实 API 合成验收在仓库根运行 `.venv/Scripts/python.exe server/run_teaching_smoke.py --output local-data/teaching-smoke.json`；只发送合成内容，独立临时数据库，不访问校园网账号。
 追加 `--env-file <测试模型配置文件> --reprocess` 验证旧批次显式重识别及自动入库；输出路径必须不存在，包含两次真实模型输出和最终任务结果，不启动生产服务。

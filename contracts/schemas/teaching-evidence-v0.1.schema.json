@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Teaching evidence in recognition responses",
+  "oneOf": [
+    {"$ref": "#/$defs/omittedAttachments"},
+    {"$ref": "#/$defs/sourceEvidence"}
+  ],
+  "$defs": {
+    "omittedAttachments": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"type": "string", "minLength": 1, "maxLength": 256},
+      "additionalProperties": {
+        "type": "array", "minItems": 1, "maxItems": 50,
+        "items": {"$ref": "#/$defs/excluded"}
+      }
+    },
+    "sourceEvidence": {
+      "type": "object", "additionalProperties": false,
+      "required": ["course_context", "references"],
+      "properties": {
+        "course_context": {
+          "type": ["object", "null"],
+          "description": "Original teaching-request-v0.4 course_context or null",
+          "required": ["contract_version", "revision", "documents", "omitted_documents"],
+          "properties": {
+            "contract_version": {"const": "course-context/0.1"},
+            "revision": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "documents": {"type": "array", "maxItems": 12, "items": {
+              "type": "object", "required": ["ref_id", "input_id", "snapshot_id", "course_id", "term_id",
+                "part_id", "source_url", "source_label", "published_at", "offset", "length"]
+            }},
+            "omitted_documents": {"type": "integer", "minimum": 0}
+          }
+        },
+        "references": {
+          "type": "array", "maxItems": 62,
+          "items": {"oneOf": [
+            {"$ref": "#/$defs/attachment"}, {"$ref": "#/$defs/excluded"}, {"$ref": "#/$defs/passage"}
+          ]}
+        }
+      }
+    },
+    "passage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ref_id", "kind", "label", "read_state", "text"],
+      "properties": {
+        "ref_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "kind": {"const": "course_context"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 512},
+        "read_state": {"enum": ["complete", "partial"]},
+        "text": {"type": "string", "minLength": 1, "maxLength": 24000}
+      }
+    },
+    "attachment": {
+      "type": "object", "additionalProperties": false,
+      "required": ["ref_id", "kind", "label", "read_state"],
+      "properties": {
+        "ref_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "kind": {"enum": ["attachment", "content_image"]},
+        "label": {"type": "string", "minLength": 1, "maxLength": 512},
+        "read_state": {"$ref": "#/$defs/state"}
+      }
+    },
+    "excluded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref_id", "kind", "label", "excluded"],
+      "properties": {
+        "ref_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "kind": {"enum": ["attachment", "content_image"]},
+        "label": {"type": "string", "minLength": 1, "maxLength": 512},
+        "excluded": {"const": true},
+        "read_state": {"$ref": "#/$defs/state"}
+      }
+    },
+    "state": {"enum": ["complete", "partial", "unread", "failed", "unsupported"]}
+  }
+}
