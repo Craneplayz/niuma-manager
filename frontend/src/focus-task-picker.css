@@ -1,0 +1,94 @@
+.focus-task-picker {
+  min-width: 0;
+}
+
+.focus-task-picker > label {
+  display: inline-block;
+  margin-bottom: 6px;
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 550;
+}
+
+.focus-task-picker > span {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+#focus-task-search {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 7px 9px;
+  border: 1px solid #8d949b;
+  border-radius: var(--radius-small);
+  background: #fff;
+  color: var(--ink);
+  font-size: 16px;
+  text-overflow: ellipsis;
+}
+
+#focus-task-search::placeholder { color: var(--muted); opacity: 1; }
+#focus-task-search:disabled { background: var(--rail); color: var(--muted); }
+
+.focus-task-menu {
+  position: fixed;
+  z-index: 2;
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  max-block-size: min(14rem, 33dvh, var(--focus-menu-room, 224px));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  border: 1px solid #8d949b;
+  border-radius: var(--radius-small);
+  background: #fff;
+}
+
+#focus-task-options {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 3px;
+  list-style: none;
+}
+
+#focus-task-options:empty { padding: 0; }
+
+#focus-task-options > li {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 9px;
+  border-radius: calc(var(--radius-small) - 2px);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+#focus-task-options > li[aria-selected="true"] {
+  color: var(--brand-ink);
+  font-weight: 650;
+}
+
+#focus-task-options > li[data-active="true"] {
+  background: var(--action-soft);
+  color: var(--brand-ink);
+}
+
+@media (hover: hover) {
+  #focus-task-options > li:hover { background: var(--action-soft); color: var(--brand-ink); }
+}
+
+#focus-task-search-status {
+  padding: 8px 9px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+#focus-task-search-status:empty { padding: 0; }

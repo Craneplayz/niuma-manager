@@ -32,7 +32,7 @@ test("approved logo and white theme stay consistent across the workspace and adm
   await page.getByRole("button", { name: "导入内容", exact: true }).click();
   await expect(page.getByRole("heading", { name: "导入", exact: true })).toBeVisible();
   await fits();
-  for (const selector of [".import-source-tabs", "#import-text", ".import-results"]) {
+  for (const selector of [".import-source-tabs", ".teaching-source"]) {
     const bounds = await page.locator(selector).boundingBox();
     expect(bounds.x).toBeCloseTo(listBounds.x, 1);
     expect(bounds.width).toBeCloseTo(listBounds.width, 1);

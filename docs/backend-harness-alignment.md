@@ -1,10 +1,12 @@
 # 牛马管理器：前端 / 后端 / 模型 Harness 对齐说明
 
+> 这是协作协议及早期实现记录。下文的 v0.2 模型格式、规划 2.0 和专注计时数据约定仍供对应模块引用；早期确认入口、启动依赖等实现描述不是当前网页行为。现行入口和业务 API 见[前端说明](../frontend/README.md)、[后端说明](../server/README.md)、[文本后台作业](../contracts/docs/text-import-jobs-v0.1.md)及[任务保存与恢复](../contracts/docs/task-writes-v0.1.md)。
+
 文档版本 2.2 · 2026-09-25。本文件保留文本识别 v0.2、业务确认 API 和规划 2.0 的对齐说明；模块数据交接以 [contracts](../contracts/README.md) 为准。新增微信图片/文件交接见 [v0.3.1 规约](../contracts/docs/text-attachments-v0.3.1.md)，当前仅定义契约，应用接入另由 #94–#97 实现，不改变下文的 v0.2 字段。v0.3.1 收紧输入边界并强制文件模型引用待审核，消费方需显式迁移，不能沿用 v0.3 自动入库规则。
 
 顺序固定为：授权来源 → 文本识别候选 → 用户核对/事务确认 → 正式任务 → 用户点击开始规划 → 模型估时与安排 → 预览确认。识别和规划的版本号、请求 ID、服务地址分别管理。
 
-## 已实现边界
+## 早期实现边界（历史）
 
 - 前端：注册/登录/退出、任务与候选结果、可用时段、持久化“无需规划”选择、个性化用时反馈、规划预览与确认。
 - 本地后端：Python 3.9+ 标准库 HTTP API + SQLite，所有读取/写入由 Cookie 会话确认用户。前端不提交 userId，不持久化业务数据。
@@ -17,9 +19,13 @@
 
 前端工程现位于 `frontend/`，npm 命令在该目录执行。潘勇圳的实现作为前端主版本，独有服务端功能经适配层接入；来源与改写见 [前端贡献说明](../frontend/CONTRIBUTIONS.md)。本次不改动文本识别 v0.2 或规划 2.0 的模型协议。
 
-新增账号工作区数据：`courses` 为 `{id,name,teacher,notes,url,color?}[]`（名称/编号唯一，HTTP(S) 无凭据链接）；`materials` 为参考版课程资料列表；`focus` 为 `{duration,remaining,running,endsAt,taskId}`（秒单位 duration/remaining，duration 为 1500 或 3000，endsAt 为 Unix 毫秒，taskId 可空）。沿用 `PUT /api/data/:name` 的版本校验，关联任务必须属于当前账号；无数据的旧账号使用空课程及默认暂停计时，无须迁移已有任务。
+账号工作区的 `courses` 为 `{id,name,teacher,notes,url,color?}[]`，名称和编号唯一，链接为不带凭据的 HTTP(S) 地址。`materials` 为参考版课程资料列表。
 
-计时只在开始、暂停、重置、选择任务或时长时保存，不每秒写数据库；界面按 endsAt 计算剩余秒数。多窗口不实时推送，冲突后可读取服务器最新计时。到时不自动生成完成反馈，避免将经过时间当成真实投入。课程名称与 Task.course 精确匹配，课程改名不批量改写任务。
+专注计时 `focus` 的字段和示例见 [Schema](../contracts/schemas/focus-timer-v0.1.schema.json) 和 [样例](../contracts/examples/focus-timer-v01.json)。时长为 1–5999 秒，`endsAt` 为 Unix 毫秒。提前结束时记录实际走过的秒数 `elapsedSeconds`，此时 `running` 为 `false`、`remaining` 为 `0`，`endsAt` 为结束时间。自然结束保留原数据格式。已有计时无需迁移，无计时记录时显示默认 25 分钟。
+
+`PUT /api/data/focus` 沿用工作区版本校验，关联任务须属于当前账号，传入 `owner` 时须与当前账号一致。计时在开始、暂停、继续或提前结束时保存，运行中按 `endsAt` 计算剩余秒数。多窗口发生冲突时重新读取最新状态。完成关联任务后，用时表单以本轮和之前各轮的总秒数预填，经用户确认后写入 `feedback`。
+
+可选字段 `settledSecondsByTask` 记录此前各轮的累计秒数，按任务 ID 保存，最多为 JavaScript 最大安全整数 `9007199254740991`。旧客户端省略该字段时保留已有累计值，显式传入空对象会清空累计。新增或修改的累计值须对应当前账号的任务。已永久删除任务的原累计值仍可随现有记录原样保存。课程名称与 `Task.course` 精确匹配，课程改名不批量改写任务。
 
 设置页 JSON 导出 workspace 与当前用户识别批次，不包含密码/会话；ICS 导出任务 DDL 和计划，不包含已取消任务，不改变数据库。仅本地下载，无外部日历授权/同步或 JSON 恢复导入。
 
@@ -32,7 +38,7 @@ workspace 数据名：tasks、candidates、availability、feedback、courses、m
 
 这是本地开发后端而非生产部署：仅监听 127.0.0.1:1332，前端同源代理端口 1331。上线必须配置 HTTPS + Secure Cookie、生产服务进程、登录限流、完整字段校验、数据备份及迁移机制；不要公开测试账号或开发服务。
 
-## 已实现 API
+## 早期业务 API（历史）
 
 | 方法 / 路径 | 输入及行为 |
 | --- | --- |

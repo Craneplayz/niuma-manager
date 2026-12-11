@@ -1089,6 +1089,26 @@ dialog::backdrop {
 [data-completion-minutes] .status-note:empty {
   display: none;
 }
+.reprocess-choices,
+.reprocess-records {
+  display: grid;
+  gap: 8px;
+  overflow: auto;
+  max-height: 28dvh;
+  margin: 10px 0;
+}
+.reprocess-choices {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+}
+.reprocess-choices label,
+.reprocess-records li {
+  overflow-wrap: anywhere;
+}
+[data-reprocess-history] .dialog-actions {
+  flex-wrap: wrap;
+}
 dialog h2 {
   font-size: 22px;
   margin-bottom: 20px;
