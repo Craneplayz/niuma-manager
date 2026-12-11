@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Teaching evidence in recognition responses",
+  "$ref": "#/$defs/omittedAttachments",
+  "$defs": {
+    "omittedAttachments": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"type": "string", "minLength": 1, "maxLength": 256},
+      "additionalProperties": {
+        "type": "array", "minItems": 1, "maxItems": 50,
+        "items": {"$ref": "#/$defs/excluded"}
+      }
+    },
+    "excluded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref_id", "kind", "label", "excluded"],
+      "properties": {
+        "ref_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "kind": {"enum": ["attachment", "content_image"]},
+        "label": {"type": "string", "minLength": 1, "maxLength": 512},
+        "excluded": {"const": true},
+        "read_state": {"$ref": "#/$defs/state"}
+      }
+    },
+    "state": {"enum": ["complete", "partial", "unread", "failed", "unsupported"]}
+  }
+}

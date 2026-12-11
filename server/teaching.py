@@ -15,7 +15,7 @@ from server.model_queue import WAIT_ERROR, disconnected
 from server import operations
 import time
 from server import recognition_diagnostics as diagnostics
-from server import course_context
+from server import course_context, recognition_evidence
 
 from contracts.teaching_io import canonical, check_request, snapshot_digest
 from contracts.teaching_capture import check_capture
@@ -232,7 +232,7 @@ def resolve_snapshot(db, uid, request_id, ApiError):
     return json.loads(row['request'])
 
 
-def recognize(request, ApiError, *, files=(), save_cache=None, prepare_context=None):
+def recognize(request, ApiError, *, files=(), save_cache=None, prepare_context=None, read_states=None):
     try:
         options = model_experiment.options(live_options(model_env_path(ROOT)))
         if not options['key'].strip() or options['provider']!='qiniu': raise ValueError()
@@ -249,7 +249,9 @@ def recognize(request, ApiError, *, files=(), save_cache=None, prepare_context=N
     diagnostics.event('configuration',model=settings.model,timeout_seconds=settings.timeout_seconds)
     def check_active():
         if disconnected(): raise ApiError(409,'识别已停止或来源已变化，已读附件进度保留。')
-    teaching_assets.enrich(request,files,client,settings,save_cache,guard=check_active)
+    states = teaching_assets.enrich(request,files,client,settings,save_cache,guard=check_active)
+    if read_states is not None:
+        read_states.update(states)
     if prepare_context: prepare_context(request,client,settings,check_active)
     check_active()
     with operations.span('recognition') as observation:
@@ -278,7 +280,8 @@ def attachment_context(db, uid, request_id):
     acct=account(cred['username'])
     row=db.execute('SELECT request FROM teaching_sources WHERE user_id=? AND account=? AND request_id=?',
                    (uid,acct,request_id)).fetchone()
-    if not row: return dict(files=files,save_cache=save_cache) if files else {}
+    options = dict(files=files, save_cache=save_cache, read_states={}) if files else {}
+    if not row: return options
     captured=json.loads(row[0]); selected=course_context.select(db,uid,acct,captured['records'][0])
     def load_files(item):
         if not path: return teaching_assets.load(db,uid,acct,item['request']['request_id'])
@@ -300,9 +303,9 @@ def attachment_context(db, uid, request_id):
         course_context.prepare(request,selected,load_files,client,settings,save_cache,guard,read_token=read_token,load_cached=load_cached)
     prepare_context.selected=selected
     # Preserve compatibility for callers without a captured course/semester.
-    if not selected:
-        return dict(files=files,save_cache=save_cache) if files else {}
-    return dict(files=files,save_cache=save_cache,prepare_context=prepare_context)
+    if selected:
+        options.update(files=files, save_cache=save_cache, prepare_context=prepare_context)
+    return options
 
 
 def validate_current_result(request, result, policy, ApiError):
@@ -380,6 +383,7 @@ def run(db, uid, body, retry, ApiError, *, guard=None, diagnostic_attempt=None):
             else:
                 db.execute('INSERT INTO recognition_batches VALUES(?,?,?,?,?,0,?)',(uid,request['request_id'],hashlib.sha256(canonical(request)).hexdigest(),json.dumps(request),json.dumps(result),attempt_id))
             cred=db.execute('SELECT username FROM source_credentials WHERE user_id=?',(uid,)).fetchone()
+            recognition_evidence.save(db,uid,captured,request,attachments)
             teaching_assets.remember_inputs(db,uid,account(cred['username']),request['request_id'],attachments.get('files',[]))
             course_context.remember(db,uid,acct,captured['records'][0],context_selection,
                 references=request['records'][0]['record']['references'],files=attachments.get('files',[]))

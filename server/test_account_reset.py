@@ -75,6 +75,7 @@ class AccountResetTests(unittest.TestCase):
                 db.execute('INSERT INTO workspace VALUES(?,?,?,7)', (uid,'tasks',json.dumps([dict(id=uid,title=uid,status='not_started',plans=[],subtasks=[],due=None)])))
                 db.execute('INSERT INTO source_versions VALUES(?,?,?,?,?)', (uid,'account','same-input','digest','{}'))
                 db.execute('INSERT INTO recognition_batches VALUES(?,?,?,?,?,?,?)', (uid,'same-request','fingerprint','{}','{}',0,None))
+                db.execute('INSERT INTO recognition_attachment_omissions VALUES(?,?,?)', (uid,'same-request','{}'))
                 db.execute('INSERT INTO public_source_imports VALUES(?,?,?)', (uid,'same-event','old-task'))
                 app.usage.record(db,uid,'task_create')
         self.server = app.ThreadingHTTPServer(('127.0.0.1',0), app.Handler)
@@ -115,7 +116,7 @@ class AccountResetTests(unittest.TestCase):
             self.assertEqual(json.loads(db.execute('SELECT value FROM workspace WHERE user_id="alice" AND name="tasks"').fetchone()[0]),[])
             for table in tools.OWNER_TABLES:
                 self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {table} WHERE user_id="alice"').fetchone()[0],0,table)
-            for table in ('source_versions','recognition_batches','public_source_imports'):
+            for table in ('source_versions','recognition_batches','recognition_attachment_omissions','public_source_imports'):
                 self.assertEqual(db.execute(f'SELECT COUNT(*) FROM {table} WHERE user_id="bob"').fetchone()[0],1)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM usage_events WHERE actor=?',(app.usage.actor('alice'),)).fetchone()[0],0)
             # The exact same identities can be imported again after clearing dedup.

@@ -1,0 +1,11 @@
+{
+  "omittedAttachments": {
+    "homework": [
+      {"ref_id": "file:1", "kind": "attachment", "label": "作业说明.pdf", "read_state": "partial", "excluded": true},
+      {"ref_id": "file:2", "kind": "content_image", "label": "示意图.png", "read_state": "unread", "excluded": true}
+    ],
+    "legacy": [
+      {"ref_id": "file:1", "kind": "attachment", "label": "历史附件.pdf", "excluded": true}
+    ]
+  }
+}

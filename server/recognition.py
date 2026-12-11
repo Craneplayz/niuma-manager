@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR
-from server import operations
+from server import operations, recognition_evidence
 from server import recognition_diagnostics as diagnostics
 from ddl_text.codex_client import live_options
 from server import model_experiment
@@ -123,6 +123,7 @@ def initialize(db):
     ''')
     if not db.execute("SELECT 1 FROM pragma_table_info('recognition_batches') WHERE name='attempt_id'").fetchone():
         db.execute('ALTER TABLE recognition_batches ADD COLUMN attempt_id TEXT')
+    recognition_evidence.initialize(db)
 
 def was_automatically_withdrawn(candidate):
     """A first system withdrawal or history-only migration is replaceable on reprocessing."""
@@ -161,8 +162,9 @@ def batches(db,uid):
             id=candidate['id'], candidate=json.loads(candidate['candidate']), state=candidate['state'],
             version=candidate['version'], autoApplied=was_auto_applied(candidate['resolution'])))
     for row in db.execute('''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
-            m.import_id,m.created_at,m.source AS import_source
+            m.import_id,m.created_at,m.source AS import_source,o.omitted
         FROM recognition_batches b LEFT JOIN recognition_import_records m USING(user_id,request_id)
+        LEFT JOIN recognition_attachment_omissions o USING(user_id,request_id)
         WHERE b.user_id=? AND coalesce(m.archived,0)=0 ORDER BY b.rowid DESC''',(uid,)):
         items = by_request.pop(row['request_id'], [])
         request, output = json.loads(row['request']), json.loads(row['result'])
@@ -188,6 +190,8 @@ def batches(db,uid):
         elif request.get('contract_version') == '0.2':
             output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
         result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=row['import_id'] if row['import_id'] is not None else row['request_id'],importedAt=row['created_at'],importSource=row['import_source'],sourceSyncManaged=row['request_id'] in sync_requests))
+        if row['omitted']:
+            result[-1]['omittedAttachments'] = json.loads(row['omitted'])
     return result
 
 def due(value):

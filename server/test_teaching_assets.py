@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from jsonschema import Draft202012Validator
 
 import app
 import recognition
@@ -163,6 +164,46 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
                         event=db.execute("SELECT result,code FROM events WHERE stage='attachment_read' ORDER BY id DESC LIMIT 1").fetchone()
                     self.assertEqual(tuple(event),('failed','attachment_metadata_mismatch'))
 
+    def test_omissions_follow_their_batch_across_upgrade_source_changes_and_reprocessing(self):
+        rid = self.sync(b'broken', body=TEXT)['requests'][0]['request_id']
+        batch, _ = self.run_record(rid)
+        iid = batch['request']['records'][0]['input_id']
+        missing = dict(ref_id='file:1', kind='attachment', label='合成作业.docx', excluded=True)
+        self.assertEqual(batch['omittedAttachments'], {iid: [dict(missing, read_state='failed')]})
+        with app.connection() as db:
+            # Previous versions stored only the capture and execution copies.
+            db.execute('DROP TABLE recognition_attachment_omissions')
+        app.initialize()
+        app.initialize()
+        legacy = self.call('/recognition/batches')[1][0]
+        self.assertEqual(legacy['omittedAttachments'], {iid: [missing]})
+        saved, _ = self.reprocess('reprocess-broken')
+        self.assertEqual(saved['state'], 'succeeded', saved)
+        self.sync(body=TEXT + ' 内容已更新。')
+        history = self.call('/recognition/batches')[1]
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]['omittedAttachments'], batch['omittedAttachments'])
+        self.assertEqual(history[1]['omittedAttachments'], legacy['omittedAttachments'])
+
+    def test_unread_and_partial_omissions_never_include_transcripts(self):
+        with patch.object(teaching_assets, 'MAX_ACCOUNT', 0):
+            rid = self.sync(body=TEXT)['requests'][0]['request_id']
+            unread, _ = self.run_record(rid)
+        rid = self.sync(body=TEXT)['requests'][0]['request_id']
+        with patch.object(teaching_assets, 'read_attachment', return_value=dict(read_state='partial', text='ignored')):
+            partial, _ = self.run_record(rid)
+        contracts = Path(__file__).parents[1] / 'contracts'
+        schema = Draft202012Validator(json.loads((contracts / 'schemas/teaching-evidence-v0.1.schema.json').read_text()))
+        sample = json.loads((contracts / 'examples/teaching-evidence-v01.json').read_text())
+        schema.validate(sample['omittedAttachments'])
+        for batch, state in [(unread, 'unread'), (partial, 'partial')]:
+            schema.validate(batch['omittedAttachments'])
+            iid = batch['request']['records'][0]['input_id']
+            self.assertEqual(batch['request']['records'][0]['upstream_hints']['references'], [])
+            self.assertEqual(batch['omittedAttachments'], {iid: [dict(ref_id='file:1', kind='attachment',
+                label='合成作业.docx', excluded=True, read_state=state)]})
+        self.assertEqual(self.call('/recognition/batches')[1][-1]['omittedAttachments'], unread['omittedAttachments'])
+
     def test_bad_attachment_does_not_hide_another_readable_attachment(self):
         request,_=example();record=request['records'][0]['record']
         record.update(text='请完成附件中的作业。',references=[dict(ref_id=rid,kind='attachment',label=rid,read_state='unread',text=None)
@@ -181,6 +222,7 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
         calls.assert_not_called();self.assertEqual(batch['result']['errors'],[])
         self.assertFalse(batch['items'][0]['candidate']['needs_review'])
         self.assertEqual(batch['items'][0]['candidate']['evidence'][0]['field'],'file:1')
+        self.assertEqual([r['ref_id'] for r in batch['omittedAttachments'][record['input_id']]], ['broken'])
 
     def test_upgrade_reuses_legacy_request_and_stable_file_even_if_read_status_varies(self):
         from contracts.teaching_io import canonical
