@@ -5,7 +5,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from urllib.parse import urljoin
 
-from jsonschema import Draft202012Validator, FormatChecker, ValidationError
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError, validators
 from referencing import Registry, Resource
 
 import planning_api
@@ -16,15 +16,22 @@ CONTRACTS = Path(__file__).resolve().parents[1] / 'contracts'
 SCHEMA = json.loads((CONTRACTS / 'task-backup/schema-v0.1.json').read_text(encoding='utf-8'))
 DEFS = SCHEMA['$defs']
 VERSION = DEFS['backup']['properties']['contract_version']['const']
-MAX_BYTES = 2_000_000
+MAX_BYTES = DEFS['fileRequest']['properties']['file']['maxLength']
+MAX_TASKS = DEFS['backup']['properties']['tasks']['maxItems']
+# JSON Schema normally accepts 30.0 as an integer. The scheduler requires int
+# minutes, so enforce the same rule on stored data, incoming files and responses.
+StrictValidator = validators.extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine('integer', lambda _, value: type(value) is int),
+)
 # Resolve the existing timetable contract locally, including its internal references.
 REGISTRY = Registry().with_resource(urljoin(SCHEMA['$id'], '../timetable/schema.json'),
     Resource.from_contents(json.loads((CONTRACTS / 'timetable/schema.json').read_text(encoding='utf-8'))))
 
 
 def validator(name):
-    return Draft202012Validator({**SCHEMA, '$ref': '#/$defs/' + name},
-                                registry=REGISTRY, format_checker=FormatChecker())
+    return StrictValidator({**SCHEMA, '$ref': '#/$defs/' + name},
+                           registry=REGISTRY, format_checker=FormatChecker())
 
 
 BACKUP = validator('backup')
@@ -78,6 +85,8 @@ def _check_tasks(tasks):
         steps = task_steps.index_steps(task, lambda _, message: ValueError(f'第 {index} 项任务的{message}'))
         if any(step.get('completedAt') and step['status'] != 'completed' for step in steps.values()):
             raise ValueError(f'第 {index} 项任务的步骤完成状态与时间不符')
+        if task.get('completedAt') and task['status'] in ('not_started', 'in_progress'):
+            raise ValueError(f'第 {index} 项任务的完成状态与日期不符')
         if task.get('recycleBin'):
             expected = 'completed' if task['recycleBin']['status'] == 'completed' else 'cancelled'
             if task['status'] != expected:
@@ -130,16 +139,25 @@ def validate(data):
     return _check_tasks(data['tasks'])
 
 
+def _document(portable, tables):
+    return dict(contract_version=VERSION, exportedAt=datetime.now(timezone.utc).isoformat(timespec='microseconds'),
+                tasks=portable, timetables=tables, warnings=['source_evidence_excluded'])
+
+
+def exceeds_capacity(portable, tables):
+    return (len(portable) > MAX_TASKS or
+            len(json.dumps(_document(portable, tables), ensure_ascii=False, allow_nan=False).encode()) > MAX_BYTES)
+
+
 def export(tasks, tables, Error):
     try:
-        data = dict(contract_version=VERSION, exportedAt=datetime.now(timezone.utc).isoformat(),
-                    tasks=portable_tasks(tasks), timetables=tables, warnings=['source_evidence_excluded'])
+        portable = portable_tasks(tasks)
+        if exceeds_capacity(portable, tables):
+            raise Error(413, '备份超过 2 MB 或 5000 条任务，未导出不完整的文件')
+        data = _document(portable, tables)
         validate(data)
-        size = len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode())
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
         raise Error(409, '现有任务或课表数据异常，无法完整导出，请先核对。原数据未修改') from None
-    if size > MAX_BYTES:
-        raise Error(413, '备份超过 2 MB，未导出不完整的文件')
     return data
 
 
@@ -150,18 +168,11 @@ def _unique_object(pairs):
     return record
 
 
-def _invalid_number(_):
-    # No floating point fields in the portable format. In particular, 1.0
-    # must not enter a scheduler which requires type(minutes) is int.
-    raise ValueError('无效数字')
-
-
 def parse_json(raw, Error):
     try:
-        data = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_number,
-                          parse_float=_invalid_number)
+        data = json.loads(raw, object_pairs_hook=_unique_object)
         # Reject lone escaped surrogates before a response or SQLite write.
-        json.dumps(data, ensure_ascii=False).encode()
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
     except (ValueError, RecursionError):
         raise Error(400, '请提供有效的 UTF-8 JSON，避免重复字段、无效数字或嵌套过深') from None
     if not isinstance(data, dict):

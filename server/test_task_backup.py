@@ -19,7 +19,9 @@ import timetable
 from auth_test_support import registration_payload
 from test_timetable import xls
 
-EXAMPLE = json.loads((backup_format.CONTRACTS / 'task-backup/example-v0.1.json').read_text(encoding='utf-8'))
+DIRECTORY = backup_format.CONTRACTS / 'task-backup'
+EXAMPLE = json.loads((DIRECTORY / 'example-v0.1.json').read_text(encoding='utf-8'))
+API = json.loads((DIRECTORY / 'api-examples-v0.1.json').read_text(encoding='utf-8'))
 
 
 class BackupTests(unittest.TestCase):
@@ -89,6 +91,8 @@ class BackupTests(unittest.TestCase):
     def test_export_uses_shared_example_and_allowlists_every_level(self):
         backup_format.Draft202012Validator.check_schema(backup_format.SCHEMA)
         backup_format.validate(self.data)
+        for name, example in API.items():
+            backup_format.validator(name).validate(example)
         other, _ = self.register('other')
         self.save([dict(id='other', title='别人的记录', status='not_started', subtasks=[], plans=[])], client=other)
         self.save_table(other)
@@ -298,9 +302,11 @@ class BackupTests(unittest.TestCase):
         original = [dict(reading, secret='kept'), dict(notice, description='本地编辑')]
         self.save(original)
         preview = self.preview()
-        self.assertEqual(preview['counts'], dict(new=2, duplicate=1, conflict=1))
+        self.assertEqual(preview, dict(API['previewResponse'], owner=self.owner, previewToken=preview['previewToken']))
         result = self.apply(preview)
-        self.assertEqual(result['imported'], dict(tasks=1, timetables=1))
+        expected = deepcopy(API['applyResponse'])
+        expected['items'][0]['localId'] = result['items'][0]['localId']
+        self.assertEqual(result, dict(expected, owner=self.owner))
         tasks = self.call('/workspace')[1]['tasks']['value']
         self.assertEqual(tasks[:2], original)
         self.assertEqual(tasks[-1]['dependsOn'], reading['id'])
@@ -333,6 +339,10 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.call(path, body, client=other)[0], 409)
         self.assertEqual(self.call(path, dict(body, owner=uid), client=other)[0], 409)
         self.assertNotIn('tasks', self.call('/workspace', client=other)[1])
+        second = build_opener(HTTPCookieProcessor(CookieJar()))
+        email = self.call('/auth/me')[1]['user']['email']
+        self.assertEqual(self.call('/auth/login', dict(email=email, password='Synthetic-only-2026!'), client=second)[0], 200)
+        self.assertEqual(self.call(path, body, client=second), (409, API['errorResponse']))
         self.assertEqual(self.call(path, self.request())[0], 400)
         self.assertEqual(self.call(path, dict(body, tasks=[]))[0], 400)
         self.assertEqual(self.call(path, dict(body, file=body['file'] + ' '))[0], 409)
@@ -379,3 +389,66 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(workspace['tasks']['version'], 1)
         self.assertEqual(len(workspace['tasks']['value']), 3)
         self.assertEqual(workspace['timetable'], dict(value=self.data['timetables'], version=1))
+
+    def test_stored_fractional_json_types_cannot_produce_an_unreadable_export(self):
+        task = self.data['tasks'][0]
+        task['estimatedMinutes'] = 30.0
+        self.save(self.data['tasks'])
+        self.assertEqual(self.call('/backup/export', dict(owner=self.owner))[0], 409)
+        task['estimatedMinutes'] = 30
+        self.save(self.data['tasks'], 1)
+        self.assertEqual(self.preview(self.export())['counts'], dict(new=0, duplicate=3, conflict=0))
+        task['estimatedMinutes'] = 0
+        self.assertEqual(self.preview()['counts']['conflict'], 1)
+        task['completedAt'] = '2026-11-01'
+        self.assertEqual(self.call('/backup/preview', self.request())[0], 400)
+        task.pop('completedAt')
+        task['id'] = 'invalid\n'
+        self.assertEqual(self.call('/backup/preview', self.request())[0], 400)
+
+    def test_empty_and_table_only_files_do_not_create_task_versions(self):
+        empty = self.export()
+        self.assertEqual(self.apply(self.preview(empty), empty)['imported'], dict(tasks=0, timetables=0))
+        original = self.data['timetables'][0]
+        tables = []
+        for i in range(8):
+            table = deepcopy(original)
+            table['meetings'][0]['title'] = '示例课程' + str(i)
+            table['id'] = timetable.table_id(table)
+            tables.append(table)
+        data = dict(empty, timetables=tables)
+        result = self.apply(self.preview(data), data)
+        self.assertEqual((result['version'], result['timetableVersion']), (0, 1))
+        self.assertNotIn('tasks', self.call('/workspace')[1])
+        self.assertEqual(self.preview(data)['counts']['duplicate'], 8)
+        overflow = dict(empty, timetables=[original])
+        self.assertEqual(self.preview(overflow)['items'][0]['status'], 'conflict')
+        self.assertEqual(self.apply(self.preview(overflow), overflow)['timetableVersion'], 1)
+        self.assertEqual(self.export()['timetables'], tables)
+
+    def test_large_utf8_file_accounts_for_json_escaping_and_merge_limit(self):
+        # The wire envelope can exceed 2 MB even when the actual file fits.
+        rows = [dict(id=str(i), title='合成', description='"' * 90000, status='not_started',
+                     subtasks=[], plans=[]) for i in range(6)]
+        self.save(rows)
+        data = self.export()
+        self.assertGreater(len(json.dumps(self.request(data)).encode()), 2_000_000)
+        self.assertEqual(self.preview(data)['counts']['duplicate'], 6)
+        for task in data['tasks']:
+            task['id'] += '-different'
+        preview = self.preview(data)
+        self.assertIn('超过', preview['warnings'][-1])
+        self.assertEqual(self.apply(preview, data)['imported']['tasks'], 6)
+        self.assertEqual(self.call('/backup/export', dict(owner=self.owner))[0], 413)
+        self.assertEqual(len(self.call('/workspace')[1]['tasks']['value']), 12)
+
+    def test_restore_after_permanent_deletion_does_not_reuse_old_id(self):
+        self.save(self.data['tasks'])
+        data = self.export()
+        code, _ = self.call('/data/tasks', dict(ids=['report'], version=1), method='DELETE')
+        self.assertEqual(code, 200)
+        preview = self.preview(data)
+        self.assertEqual(preview['counts'], dict(new=1, duplicate=2, conflict=0))
+        result = self.apply(preview, data)
+        self.assertNotEqual(result['items'][0]['localId'], 'report')
+        self.assertEqual(self.preview(data)['counts'], dict(new=0, duplicate=3, conflict=0))

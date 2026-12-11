@@ -1,0 +1,34 @@
+{
+  "exportRequest": {"owner": "synthetic-destination"},
+  "previewResponse": {
+    "owner": "synthetic-destination", "version": 1, "generation": 0, "timetableVersion": 0,
+    "counts": {"new": 2, "duplicate": 1, "conflict": 1},
+    "items": [
+      {"kind": "task", "id": "report", "title": "提交课程报告", "status": "new", "reason": "将新增"},
+      {"kind": "task", "id": "reading", "localId": "reading", "title": "阅读讲义", "status": "duplicate", "reason": "已有相同记录，跳过"},
+      {"kind": "task", "id": "notice", "title": "下周停课", "status": "conflict", "reason": "相同编号的内容已变化，保留现有记录"},
+      {"kind": "timetable", "id": "1058d7615e60500e5ea45cc0", "title": "课表 2026-09-07 至 2026-09-27", "status": "new", "reason": "将新增"}
+    ],
+    "warnings": [
+      "备份不含来源证据、附件和规划提案。恢复后来源显示为“备份恢复”，无法追溯或同步原来源。",
+      "不会恢复账号配置或推送订阅。新任务遵循当前账号的提醒设置。"
+    ],
+    "previewToken": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "applyResponse": {
+    "owner": "synthetic-destination", "version": 2, "generation": 0, "timetableVersion": 1,
+    "counts": {"new": 2, "duplicate": 1, "conflict": 1},
+    "items": [
+      {"kind": "task", "id": "report", "localId": "11111111111111111111111111111111", "title": "提交课程报告", "status": "new", "reason": "已新增"},
+      {"kind": "task", "id": "reading", "localId": "reading", "title": "阅读讲义", "status": "duplicate", "reason": "已有相同记录，跳过"},
+      {"kind": "task", "id": "notice", "title": "下周停课", "status": "conflict", "reason": "相同编号的内容已变化，保留现有记录"},
+      {"kind": "timetable", "id": "1058d7615e60500e5ea45cc0", "title": "课表 2026-09-07 至 2026-09-27", "status": "new", "reason": "已新增"}
+    ],
+    "warnings": [
+      "备份不含来源证据、附件和规划提案。恢复后来源显示为“备份恢复”，无法追溯或同步原来源。",
+      "不会恢复账号配置或推送订阅。新任务遵循当前账号的提醒设置。"
+    ],
+    "imported": {"tasks": 1, "timetables": 1}
+  },
+  "errorResponse": {"error": "文件、账号或工作区已变化，请重新预览后确认"}
+}

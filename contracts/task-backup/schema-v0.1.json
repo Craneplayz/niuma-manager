@@ -3,7 +3,7 @@
   "$id": "https://niuma.invalid/contracts/task-backup/schema-v0.1.json",
   "$ref": "#/$defs/backup",
   "$defs": {
-    "id": {"type": "string", "maxLength": 100, "pattern": "^[A-Za-z0-9_.:-]+$"},
+    "id": {"type": "string", "minLength": 1, "maxLength": 100, "not": {"pattern": "[^A-Za-z0-9_.:-]"}},
     "title": {"type": "string", "maxLength": 20000, "pattern": "\\S"},
     "time": {"type": "string", "format": "date-time", "maxLength": 40},
     "date": {"type": "string", "format": "date"},

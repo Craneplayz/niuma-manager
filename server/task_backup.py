@@ -32,7 +32,7 @@ def _busy(intervals):
 
 
 def _bookings(task, now):
-    if task.get('recycleBin') or task['status'] in ('completed', 'cancelled'):
+    if task.get('recycleBin') or task.get('status') in ('completed', 'cancelled'):
         return []
     slots = [planning_api.plan_interval(plan) for plan in task['plans']]
     return [(start, end) for start, end in slots if end > now]
@@ -73,9 +73,8 @@ def _compare_tables(current, incoming, booked):
     return items, accepted
 
 
-def _compare_tasks(current, incoming, order, busy, now):
+def _compare_tasks(current, portable, incoming, order, busy, now):
     saved = {row['id'] for row in current}
-    portable = backup_format.portable_tasks(current)
     by_id = {t['id']: t for t in portable}
     if len(by_id) != len(current):
         raise ValueError('ambiguous portable task IDs')
@@ -118,12 +117,18 @@ def _summary(guard, tasks, tables, data, order, Error):
         booked = [interval for task in tasks for interval in _bookings(task, now)]
         table_items, accepted = _compare_tables(tables, data['timetables'], _busy(booked))
         occupied = booked + [slot for table in accepted for slot in _classes(table)]
-        items = _compare_tasks(tasks, data['tasks'], order, _busy(occupied), now) + table_items
+        portable = backup_format.portable_tasks(tasks)
+        task_items = _compare_tasks(tasks, portable, data['tasks'], order, _busy(occupied), now)
+        items = task_items + table_items
+        merged = portable + [t for t, item in zip(data['tasks'], task_items) if item['status'] == 'new']
+        too_large = backup_format.exceeds_capacity(merged, accepted)
     except (KeyError, ValueError, OverflowError, TypeError):
         raise Error(409, '已有任务或课表异常，无法安全比较，请核对当前数据') from None
     counts = {status: sum(i['status'] == status for i in items) for status in ('new', 'duplicate', 'conflict')}
     warnings = ['备份不含来源证据、附件和规划提案。恢复后来源显示为“备份恢复”，无法追溯或同步原来源。',
                 '不会恢复账号配置或推送订阅。新任务遵循当前账号的提醒设置。']
+    if too_large:
+        warnings.append('合并后将超过单份备份的 2 MB 或 5000 条任务上限，暂时无法整份导出。请先保存现有数据的备份。')
     if any('retiredStepId' in p for t in data['tasks'] for p in t['plans']):
         warnings.append('部分安排对应的旧步骤已移除。保留时段，不抵扣新步骤工时。')
     return dict(guard, counts=counts, items=items, warnings=warnings)
@@ -133,7 +138,7 @@ def _token(session, file, summary):
     # Bind the exact bytes and all displayed decisions to the authenticated session.
     digest = hashlib.sha256(file.encode()).digest()
     payload = json.dumps(summary, sort_keys=True, ensure_ascii=False).encode()
-    return hmac.new(session.encode(), b'task-backup/0.1\0' + digest + payload, hashlib.sha256).hexdigest()
+    return hmac.new(session.encode(), backup_format.VERSION.encode() + b'\0' + digest + payload, hashlib.sha256).hexdigest()
 
 
 def _snapshot(db, uid, tasks):
@@ -184,6 +189,9 @@ def _apply(handler, db, uid, session, body, data, order, Error):
     # Historical completions were not performed today. Do not emit live completion metrics.
     handler.usage_tasks = None
     result['version'] = tasks['version']
+    for item in items:
+        if item['status'] == 'new':
+            item['reason'] = '已新增'
     return result
 
 
