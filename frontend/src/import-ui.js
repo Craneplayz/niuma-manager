@@ -61,6 +61,7 @@ export function createImportUI(host) {
     batchesRevision = 0;
   let batchesRead = null, historyError = '', historyJobs = [], publicImports = [];
   const historyOpen = new Map(), historyShown = new Map();
+  let historyAccountsAsked = '';
   let credentialsLoading = false, credentialsLoaded = false, credentialsError = null, credentialsRead = null, credentialsRevision = 0;
   const candidatesById = new Map();
   const historyCategories = new Map(), historyProblems = new Map();
@@ -387,7 +388,16 @@ export function createImportUI(host) {
       ...publicImports.map(record => ({ id: record.import_id, time: record.imported_at, kind: "public", label: record.source_label,
         render: () => publicImportMarkup(record) })),
     ];
-    const list = entries.length ? `<div class="import-history-sources"><div class="history-toolbar"><button type="button" class="btn quiet" data-import-action="refresh">刷新</button></div>${renderSections(buildSections(entries), { esc, open: historyOpen, shown: historyShown })}</div>` : "";
+    const mailAccounts = demo() ? [] : mail.boundAccounts();
+    // Ask once per account: a failed read leaves the section as it is rather than retrying on every render.
+    if (mailAccounts === null && session.user && !session.changing && historyAccountsAsked !== session.user.id) {
+      historyAccountsAsked = session.user.id;
+      queueMicrotask(() => mail.ensureAccounts());
+    }
+    if (session.user && !session.changing && !credentialsLoaded && !credentialsLoading && !credentialsError) queueMicrotask(() => loadCredentials());
+    const bound = { teaching: Boolean(credentials?.configured), mail: mailAccounts || [] };
+    // Empty sections only once the history was read, so a failed read never looks like "no records".
+    const list = session.user && !demo() && (loaded || entries.length) && !historyError ? `<div class="import-history-sources"><div class="history-toolbar"><button type="button" class="btn quiet" data-import-action="refresh">刷新</button></div>${renderSections(buildSections(entries, bound), { esc, open: historyOpen, shown: historyShown })}</div>` : "";
     const empty = !list && !historyError && !loading
       ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、绑定邮箱、粘贴文本或上传文件、导入公开活动后，每次的结果都会按来源记录在这里。</p></div>' : "";
     return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>

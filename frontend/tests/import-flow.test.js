@@ -439,7 +439,7 @@ test('a late failed history read cannot replace a newer bulk receipt', async t =
  events.dispatchEvent(new CustomEvent('niuma:bulk-saved', { detail: { batches: [] } }));
  gate.release();
  await new Promise(setImmediate);
- assert.match(ui.render(), /还没有导入记录/);
+ assert.match(ui.render(), /data-history-group="mail"/);
  assert.doesNotMatch(ui.render(), /重试读取导入历史/);
 });
 
@@ -482,4 +482,19 @@ test('file imports appear under text and files',async t=>{
  const html=ui.render();
  assert.match(html,/文本与文件<\/span><span class="history-meta">最近 [^<]+ · 共 1 次/);
  assert.match(html,/data-import-history-batch-entry="material:1"/);
+});
+
+test('history lists a bound mailbox and a connected teaching account before they have records', async t => {
+ const f=fixture({intercept(path,body,method){
+  if(path==='/api/mail/accounts'&&method==='GET')return {accounts:[{account_id:'ma_9',address:'me@qq.com',state:'active',trial:{state:'ready',decided:false},counts:{}}],limit:5};
+  if(path==='/api/sources/credentials'&&method==='GET')return {configured:true,username:'2500000000'};
+ }});f.host.importSource='history';
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ ui.render();for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));
+ const html=ui.render();
+ assert.match(html,/邮箱<\/span><span class="history-meta">已绑定 1 个邮箱 · 暂无记录/);
+ assert.match(html,/data-history-group="mail:ma_9"/);assert.match(html,/me@qq\.com/);
+ assert.match(html,/还没有导入记录。确认试跑结果/);
+ assert.doesNotMatch(html,/去绑定邮箱/);
+ assert.match(html,/已连接教学网，还没有同步记录。 <button type="button" class="mail-link" data-nav="teaching">去同步/);
 });

@@ -29,7 +29,8 @@ export function historyTime(value) {
 }
 
 // entries: { id, time, render, error?, pinned?, kind, mail?, label? }
-export function buildSections(entries) {
+// bound: what is connected even without records yet — { teaching: boolean, mail: [{ accountId, address }] }.
+export function buildSections(entries, bound = {}) {
   const sections = new Map(SECTIONS.map(section => [section.key, { ...section, entries: [], accounts: new Map() }]));
   for (const entry of entries) {
     const section = sections.get(KINDS.has(entry.kind) ? entry.kind : "text");
@@ -43,6 +44,14 @@ export function buildSections(entries) {
     account.unbound ||= Boolean(entry.mail?.unbound);
     account.address ||= entry.mail?.address || "";
   }
+  // A mailbox without records still gets its group, so "no records" never reads as "not bound".
+  const mail = sections.get("mail");
+  for (const account of bound.mail || []) {
+    const group = mail.accounts.get(account.accountId);
+    if (group) group.address ||= account.address;
+    else mail.accounts.set(account.accountId, { key: account.accountId, address: account.address, unbound: false, entries: [] });
+  }
+  if (bound.teaching) Object.assign(sections.get("teaching"), { empty: "已连接教学网，还没有同步记录。", navLabel: "去同步" });
   const summarize = group => {
     group.entries.sort((a, b) => stamp(b.time) - stamp(a.time));
     group.latest = group.entries[0]?.time || null;
@@ -57,7 +66,7 @@ export function buildSections(entries) {
 }
 
 function meta(group, esc) {
-  if (!group.entries.length) return "暂无记录";
+  if (!group.entries.length) return group.accounts?.length ? `已绑定 ${group.accounts.length} 个邮箱 · 暂无记录` : "暂无记录";
   const parts = [`最近 ${esc(historyTime(group.latest))}`, `共 ${group.entries.length} 次`];
   if (group.errors) parts.push(`<span class="history-error-count">${group.errors} 次有问题</span>`);
   return parts.join(" · ");
@@ -74,12 +83,12 @@ export function renderSections(sections, { esc, open, shown }) {
       + (rest > 0 ? `<button type="button" class="btn quiet history-more" data-history-more="${esc(key)}">显示更早的 ${rest} 次</button>` : "");
   };
   return sections.map(section => {
-    const body = !section.entries.length
+    const body = !section.entries.length && !section.accounts.length
       ? `<p class="status-note">${esc(section.empty)}${section.nav ? ` <button type="button" class="mail-link" data-nav="${section.nav}">${esc(section.navLabel)}</button>` : ""}</p>`
       : section.key === "mail"
         ? section.accounts.map(account => {
           const key = "mail:" + account.key;
-          return `<details class="history-account" data-history-group="${esc(key)}" ${isOpen(key, account) ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${list(key, account.entries)}</div></details>`;
+          return `<details class="history-account" data-history-group="${esc(key)}" ${isOpen(key, account) ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${account.entries.length ? list(key, account.entries) : '<p class="status-note">还没有导入记录。确认试跑结果，或者定时检查加入了任务后，会记录在这里。</p>'}</div></details>`;
         }).join("")
         : list(section.key, section.entries);
     return `<details class="history-section" data-history-group="${section.key}" ${isOpen(section.key, section) ? "open" : ""}><summary><span class="history-section-title">${esc(section.title)}</span><span class="history-meta">${meta(section, esc)}</span></summary><div class="history-group-body">${body}</div></details>`;
