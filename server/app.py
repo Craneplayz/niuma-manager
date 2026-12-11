@@ -99,6 +99,7 @@ def initialize_accounts(db):
     task_bulk.initialize(db)
 
 def initialize(recover=True):
+    runtime_environment.stub_model()  # Reject unsafe or missing tools before opening storage.
     runtime_environment.validate_storage(DB)
     DB.parent.mkdir(parents=True, exist_ok=True)
     try:operations.initialize(DB)
@@ -278,6 +279,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/version' and self.command=='GET':
                 version = runtime_environment.public_version()
                 if tools: version['accountTools'] = tools.MODULE_URL
+                if runtime_environment.stub_model() is not None: version['stubModel'] = True
                 return self.reply(200,version)
             if path=='/api/usage/guest-visit' and self.command=='POST':
                 if body: raise ApiError(400,'访问统计不接受额外字段')
@@ -741,6 +743,8 @@ if __name__=='__main__':
         port=runtime_environment.port()
         with ThreadingHTTPServer((host,port),Handler) as server:
             initialize()
+            if runtime_environment.stub_model() is not None:
+                print('本地桩模型已开启，合成任务会写入当前测试账号。',flush=True)
             scheduler_stop=source_schedule.start_worker(DB,ApiError)
             push_stop=push_reminders.start_worker(DB)
             print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)

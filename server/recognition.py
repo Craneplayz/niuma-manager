@@ -5,10 +5,10 @@ import json
 import os
 if __package__:
     from . import usage
-    from .runtime_environment import model_env_path
+    from .runtime_environment import model_env_path, stub_model
 else:
     import usage
-    from runtime_environment import model_env_path
+    from runtime_environment import model_env_path, stub_model
 import secrets
 import re
 from datetime import datetime, timezone, timedelta, date
@@ -51,6 +51,11 @@ def recognize(request, ApiError, *, on_admitted=None):
         raise error
     try:
         if on_admitted is not None: on_admitted()
+        local = stub_model()
+        if local:
+            settings = Settings(mode='real', timeout_seconds=90, max_retries=0, **local.options)
+            return process_request(request, ExtractionAdapter(local), settings, budget_seconds=90,
+                                   diagnostic_event=diagnostics.event)
         endpoint = os.environ.get('TEXT_HARNESS_URL')
         if endpoint:
             headers = {'Content-Type': 'application/json'}

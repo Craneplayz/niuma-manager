@@ -32,7 +32,25 @@ def database_path():
     return ROOT / 'server' / 'data' / 'niuma.sqlite3'
 
 
+def stub_model():
+    """Fail closed on a bad opt-in, including release images without the source mount."""
+    flag = os.environ.get('NIUMA_STUB_MODEL', '0')
+    if flag == '0':
+        return None
+    if flag != '1' or not managed() or environment() not in ('development', 'test'):
+        raise ValueError('NIUMA_STUB_MODEL=1 requires explicit development or test')
+    try:
+        from environment_tools.stub_model import Client
+    except ImportError:
+        raise ValueError('Local model stub requires the development/test source tools') from None
+    return Client()
+
+
 def model_env_path(root=None):
+    if stub_model() is not None:
+        # Unsupported paths (e.g. image and teaching recognition) must never
+        # fall through to a configured live provider in a stub session.
+        raise ValueError('Live model disabled in local stub mode')
     root = root or ROOT
     if os.environ.get('NIUMA_MODEL_ENV'):
         return Path(os.environ['NIUMA_MODEL_ENV']).resolve()

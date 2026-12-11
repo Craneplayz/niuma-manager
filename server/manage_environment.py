@@ -253,7 +253,7 @@ def local_environment(name, folder, config):
     return values
 
 
-def local_servers(name, folder, config):
+def local_servers(name, folder, config, *, stub_model=False):
     env = local_environment(name, folder, config)
     node, vite = shutil.which('node'), ROOT / 'frontend' / 'node_modules' / 'vite' / 'bin' / 'vite.js'
     if not node or not vite.is_file():
@@ -263,7 +263,8 @@ def local_servers(name, folder, config):
             probe.bind(('127.0.0.1', value))
     children = []
     try:
-        children.append(subprocess.Popen([sys.executable, '-u', str(ROOT / 'server' / 'app.py')], cwd=ROOT, env=env))
+        api_env = dict(env, NIUMA_STUB_MODEL='1') if stub_model else env
+        children.append(subprocess.Popen([sys.executable, '-u', str(ROOT / 'server' / 'app.py')], cwd=ROOT, env=api_env))
         children.append(subprocess.Popen([node, str(vite), '--host', '127.0.0.1'], cwd=ROOT / 'frontend', env=env))
         print(f'{name}: {config["origin"]} (Ctrl+C stops both local services)', flush=True)
         while all(child.poll() is None for child in children):
@@ -344,6 +345,7 @@ def main(argv=None):
     parser.add_argument('environment', choices=(*ENVIRONMENTS, 'all'))
     parser.add_argument('--evidence', help='Acceptance result/link; required for accept test')
     parser.add_argument('--acceptance', type=Path, help='Saved acceptance record for up production (including rollback)')
+    parser.add_argument('--stub-model', action='store_true', help='Local synthetic drafts for development/test api or local')
     parser.add_argument('--email', help='Reserved .test address for test-account; random when omitted')
     parser.add_argument('--name', help='Display name for test-account')
     parser.add_argument('--container', action='store_true', help='Create test-account in the running environment API container')
@@ -352,6 +354,8 @@ def main(argv=None):
     passwords.add_argument('--password-stdin', action='store_true', help='Read the test-account password from one stdin line')
     args = parser.parse_args(argv)
     name = args.environment
+    if args.stub_model and (args.command not in ('local','api') or name not in ('development','test')):
+        parser.error('--stub-model is only available for local/api development or test')
     if args.command != 'test-account' and (args.email is not None or args.name is not None
             or args.container or args.generate_password or args.password_stdin):
         parser.error('Account options are only valid with test-account')
@@ -379,7 +383,7 @@ def main(argv=None):
                                    container=args.container, generate_password=args.generate_password,
                                    password_stdin=args.password_stdin)
     if args.command == 'local':
-        return local_servers(name, folder, config)
+        return local_servers(name, folder, config, stub_model=args.stub_model)
     if args.command == 'check':
         print(json.dumps({'environment': name, 'project': f'niuma-{name}', 'origin': config['origin'],
                           'data_volume': config['data_volume'], 'background_recovery': config['background_recovery'],
@@ -388,6 +392,8 @@ def main(argv=None):
         return 0
     if args.command in ('api', 'web'):
         child_env = local_environment(name, folder, config)
+        if args.stub_model:
+            child_env['NIUMA_STUB_MODEL'] = '1'
         command = [sys.executable, '-u', str(ROOT / 'server' / 'app.py')]
         cwd = ROOT
         if args.command == 'web':

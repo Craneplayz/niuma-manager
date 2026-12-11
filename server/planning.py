@@ -2,9 +2,9 @@
 import json
 import os
 if __package__:
-    from .runtime_environment import model_env_path
+    from .runtime_environment import model_env_path, stub_model
 else:
-    from runtime_environment import model_env_path
+    from runtime_environment import model_env_path, stub_model
 import sys
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
@@ -61,6 +61,9 @@ def plan(request, ApiError):
         raise ApiError(503, WAIT_ERROR)
     try:
         request['requestedAt'] = datetime.now(timezone(timedelta(hours=8))).isoformat()
+        local = stub_model()
+        if local:
+            return planning_harness.generate(request, local.options, client=local)
         endpoint = os.environ.get('HARNESS_URL')
         if endpoint:
             headers = {'Content-Type': 'application/json'}
