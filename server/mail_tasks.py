@@ -39,7 +39,14 @@ def title_score(left, right):
 
 
 def thread_keys(mail):
-    return {ref for ref in [mail["message_id"], *mail["references"]] if ref}
+    return {digest(ref) for ref in [mail["message_id"], *mail["references"]] if ref}
+
+
+def publication_source(acc, mail, mid, received):
+    origin = dict(accountId=acc["account_id"], mailId=mid, address=acc["address"],
+                  senderName=mail["sender_name"], senderAddress=mail["sender_address"],
+                  subject=mail["subject"], receivedAt=timestamp(received))
+    return dict(origin=origin, threads=sorted(thread_keys(mail)))
 
 
 def same_date(left, right):
@@ -50,14 +57,15 @@ def threshold():
     return float(os.environ.get("NIUMA_MAIL_DICE_THRESHOLD", "0.6"))
 
 
-def match(db, user, draft, mail, change=False, extra=(), thread=(), exclude=()):
-    hashes = [digest(ref) for ref in thread_keys(mail)]
+def match(db, user, draft, hashes, change=False, extra=(), thread=(), exclude=(), request_id=None):
     thread = set(thread)
     for key in hashes:
         thread.update(r[0] for r in db.execute("SELECT task_id FROM mail_threads WHERE user_id=? AND message_hash=?", (user, key)))
     row = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (user,)).fetchone()
     tasks = [*(json.loads(row[0]) if row else []), *extra]
-    return best_match((t for t in tasks if t["id"] not in exclude), draft, change, thread)
+    eligible = (t for t in tasks if t["id"] not in exclude and not (request_id and any(
+        h.get("requestId") == request_id for h in (t.get("recognitionHistory") or []) if isinstance(h, dict))))
+    return best_match(eligible, draft, change, thread)
 
 
 def best_match(tasks, draft, change, thread):
@@ -119,12 +127,10 @@ def result_outcome(result, expired):
 
 
 class PublishPlan:
-    def __init__(self, db, acc, mail, mail_id, received, now, *, decision=None, legacy_category=None):
-        self.decision, self.legacy_category = decision, legacy_category
-        self.db, self.user, self.mail, self.now = db, acc["user_id"], mail, now
-        self.origin = dict(accountId=acc["account_id"], mailId=mail_id, address=acc["address"],
-                           senderName=mail["sender_name"], senderAddress=mail["sender_address"],
-                           subject=mail["subject"], receivedAt=timestamp(received))
+    def __init__(self, db, user, source, now, *, decision=None, legacy_category=None):
+        self.decision, self.legacy_category = decision, legacy_category or source.get("category")
+        self.db, self.user, self.now = db, user, now
+        self.origin, self.threads = source["origin"], source["threads"]
         self.expired = self.duplicates = self.tasks = self.notices = 0
         self.added_ids = []
         self.matched = set()
@@ -134,7 +140,7 @@ class PublishPlan:
             self.expired += 1
             return None
         change = candidate["notice_type"] in CHANGES
-        target = match(self.db, self.user, draft, self.mail, change, exclude=self.matched)
+        target = match(self.db, self.user, draft, self.threads, change, exclude=self.matched, request_id=row["request_id"])
         category = candidate.get("type") or legacy_type(self.legacy_category, candidate["content_type"])
         fields = dict(mailOrigin=dict(self.origin, type=category))
         draft["content_type"] = spec.TYPES[category][3]
@@ -147,10 +153,15 @@ class PublishPlan:
             fields["reviewPending"] = True
         return fields, None if change else target
 
+    def record_trial_counts(self):
+        self.db.execute("""UPDATE mail_trial_messages SET added_account=?,tasks=tasks+?,notices=notices+?,
+            duplicates=duplicates+? WHERE user_id=? AND mail_id=?""",
+            (self.origin["accountId"], self.tasks, self.notices, self.duplicates, self.user, self.origin["mailId"]))
+
     def link(self, task_id, merge_id, draft, fields):
         self.matched.add(task_id)  # Independent items in this mail cannot consume the same target.
-        for ref in thread_keys(self.mail):
-            self.db.execute("INSERT OR IGNORE INTO mail_threads VALUES(?,?,?)", (self.user, digest(ref), task_id))
+        for key in self.threads:
+            self.db.execute("INSERT OR IGNORE INTO mail_threads VALUES(?,?,?)", (self.user, key, task_id))
         if merge_id:
             usage.record(self.db, self.user, "mail_duplicate_skipped", metadata=dict(account_id=self.origin["accountId"]))
             self.duplicates += 1

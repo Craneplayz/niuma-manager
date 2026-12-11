@@ -15,7 +15,7 @@ from mail_connection import session
 from mail_imap import InvalidMime, MessageVanished
 from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_store import MailError, digest, new_id, timestamp
-from mail_tasks import BEIJING, PublishPlan, request_for, result_outcome
+from mail_tasks import BEIJING, PublishPlan, publication_source, request_for, result_outcome
 from source_jobs import connection
 from server.model_queue import CONCURRENCY, QUEUE_LIMIT
 
@@ -134,6 +134,7 @@ def reserve(db, acc, mid, now):
 def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiError, previous, profile, header_type, attempt):
     text, quality = model_text(body)
     request = request_for(mid, mail, text, quality, received, profile, header_type)
+    source = publication_source(acc, mail, mid, received)
     with connection(path) as db:
         def admitted():
             with db:
@@ -150,7 +151,7 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
             if result["status"] == "failed":
                 failure()
                 return
-            plan = PublishPlan(db, acc, mail, mid, received, clock())
+            plan = PublishPlan(db, acc["user_id"], source, clock())
             recognition.publish_results(db, acc["user_id"], req, ApiError, source="邮箱", mail_plan=plan)
             reason, _ = result_outcome(result, plan.expired)
             finish(db, acc, mid, reason, attachments=attachments)
@@ -163,7 +164,8 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
             recognition.process_batch(db, acc["user_id"], request, ApiError, retry=True,
                                       before_save=lambda conn: guard(conn, acc), on_admitted=admitted,
                                       mail_recognize=recognize,
-                                      mail_publish=publish, mail_original=body, mail_wait=previous.join if previous else None)
+                                      mail_publish=publish, mail_original=body, mail_source=source,
+                                      mail_wait=previous.join if previous else None)
             db.commit()
         except Detached:
             db.rollback()

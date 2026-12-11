@@ -352,7 +352,7 @@ class MailAccountTests(MailCase):
                 self.check(aid, now+20000+delta)
                 account=self.api("/mail/accounts")[1]["accounts"][0]
                 self.assertEqual((account["state"], account["last_error"]["persistent"]), ("active",persistent))
-        self.assertEqual(self.api(f"/mail/accounts/{aid}/remove",{}), (200, {"removed":True}))
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/remove",{}), (200, {"removed": True, "trashed": 0}))
         self.assertEqual(len(self.tasks()),3)
         with app.connection() as db:
             self.assertIsNone(db.execute("SELECT secret FROM mail_accounts WHERE account_id=?", (aid,)).fetchone())
@@ -843,7 +843,7 @@ class MailProcessingTests(MailCase):
         self.assertEqual(self.box.body_reads, [101])
         self.assertEqual(self.api("/mail/accounts")[1]["accounts"][0]["counts"]["filtered"], 2)
 
-    def test_R23_R28_ignored_or_expired_history_cannot_reopen_as_a_workspace_task(self):
+    def test_R106_expired_scheduled_history_can_be_added_after_unbinding(self):
         aid = self.bind()
         self.box.put(100, time.time(), "推广活动")
         self.box.put(101, time.time(), "过期事项")
@@ -851,12 +851,19 @@ class MailProcessingTests(MailCase):
         with app.connection() as db:
             candidates = db.execute("SELECT id,version,state FROM recognition_candidates").fetchall()
         self.assertEqual(len(candidates), 1)
+        self.assertFalse(self.tasks())
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {})[0], 200)
+        self.model.reset_mock()
         for row in candidates:
             self.assertEqual(row["state"], "ignored")
             status, _ = self.api(f"/recognition/candidates/{row['id']}/resolve",
                                  {"action":"reopen", "version":row["version"]})
-            self.assertEqual(status, 409)
-        self.assertFalse(self.tasks())
+            self.assertEqual(status, 200)
+        task, = self.tasks()
+        self.assertEqual(task["due"], dict(date="2020-01-02", precision="date"))
+        self.assertEqual((task["mailOrigin"]["accountId"], task["mailOrigin"]["type"]), (aid, "course_work"))
+        self.assertEqual(task["mailOrigin"]["address"], "Student@pku.edu.cn")
+        self.model.assert_not_called()
 
     def test_R14_R42_queued_connection_does_not_login_after_unbind(self):
         aid = self.bind()
@@ -874,7 +881,7 @@ class MailProcessingTests(MailCase):
             worker.start()
             try:
                 self.assertTrue(waiting.wait(2))
-                self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {}), (200, {"removed":True}))
+                self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {}), (200, {"removed": True, "trashed": 0}))
             finally:
                 release.set()
                 worker.join(3)

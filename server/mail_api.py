@@ -7,6 +7,7 @@ import time
 
 from contracts import mail_import as spec
 import mail_feedback
+import mail_history
 import mail_admin
 import mail_connection
 import mail_providers
@@ -72,8 +73,8 @@ def write_before(db, deadline):
 
 def update(db, uid, aid, action, body, path, ApiError):
     acc = store.account(db, uid, aid)
-    allowed = {"password"} if action == "credentials" else set()
-    if body.keys() - allowed:
+    allowed = {"credentials": {"password"}, "remove": {"delete_tasks"}}.get(action, set())
+    if body.keys() - allowed or ("delete_tasks" in body and type(body["delete_tasks"]) is not bool):
         raise store.MailError("invalid_request")
     if action == "credentials":
         deadline = time.monotonic() + 25
@@ -97,7 +98,9 @@ def update(db, uid, aid, action, body, path, ApiError):
                        (uid, acc["address"]))
             db.execute("DELETE FROM mail_ignored WHERE account_id=?", (aid,))
             db.execute("DELETE FROM mail_accounts WHERE account_id=?", (aid,))
-            return {"removed": True}
+            trashed = mail_history.trash_from_account(db, acc) if body.get("delete_tasks") else 0
+            db.commit()
+            return {"removed": True, "trashed": trashed}
     result = store.view(db, store.account(db, uid, aid))
     db.commit()
     if (action, acc["state"]) in (("credentials", "paused_auth"), ("resume", "paused_volume")):
