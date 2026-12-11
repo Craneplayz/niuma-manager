@@ -8,6 +8,7 @@ else:
 import sys
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -17,12 +18,14 @@ if str(ROOT) not in sys.path:
 
 from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR
 from server import operations
+from ddl_text.adapters import AgentError
 from ddl_text.codex_client import live_options
 from server import model_experiment
 from task_planning import planning_harness
 from task_planning.scheduling import build_proposal, rank_tasks
 
 MAX_BYTES = 2_000_000
+ESTIMATION_UNAVAILABLE = '自动估时暂不可用，请填写预计用时或稍后重试'
 
 
 def validate_availability(value, ApiError):
@@ -81,27 +84,35 @@ def plan(request, ApiError):
                     predicted = planning_harness.validate_estimates(result, unknown)
                     return build_proposal(request, {**confirmed, **predicted})
             except HTTPError as error:
-                busy = error.code == 503
                 error.close()
-                if busy:
-                    raise ApiError(503, '规划服务忙碌，请稍后重试') from None
-                raise ApiError(502, '规划服务不可用或超时，请稍后重试；任务未修改') from None
+                # Older bridges report provider outages (including timeouts) as 502.
+                if error.code in (401, 402, 403, 408, 429) or 500 <= error.code < 600:
+                    raise ApiError(503, ESTIMATION_UNAVAILABLE) from None
+                raise ApiError(502, '规划服务拒绝了请求，任务未修改') from None
+            except (OSError, HTTPException):
+                raise ApiError(503, ESTIMATION_UNAVAILABLE) from None
             except Exception:
-                raise ApiError(502, '规划服务不可用或超时，请稍后重试；任务未修改') from None
+                raise ApiError(502, '规划服务返回无效结果，任务未修改') from None
         try:
             options = model_experiment.options(live_options(model_env_path(ROOT)))
             # Keep the same provider requirement as the standalone planning service.
             if options['provider'] != 'qiniu' or not options['key'].strip():
                 raise ValueError('Qiniu credential required')
         except (OSError, ValueError, TypeError, KeyError):
-            raise ApiError(503, '规划配置不可用，请检查当前环境的模型配置文件或环境变量中的七牛模型配置与密钥') from None
+            raise ApiError(503, '自动估时尚未配置，请先填写预计用时或联系管理员') from None
         try:
             client = model_experiment.direct_client(options)
             if client is not None:
                 return planning_harness.generate(request, options, client=client)
             with operations.span('model_call','planning.harness'):
                 return planning_harness.generate(request, options)
+        except (OSError, HTTPException):
+            raise ApiError(503, ESTIMATION_UNAVAILABLE) from None
+        except AgentError as error:
+            if error.code in ('agent_unavailable', 'agent_timeout'):
+                raise ApiError(503, ESTIMATION_UNAVAILABLE) from None
+            raise ApiError(502, '规划模型返回无效结果，任务未修改') from None
         except Exception:
-            raise ApiError(502, '规划模型不可用、超时或返回无效结果，请稍后重试；任务未修改') from None
+            raise ApiError(502, '规划模型处理失败，任务未修改') from None
     finally:
         _ACTIVE.release()

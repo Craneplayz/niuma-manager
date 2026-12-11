@@ -42,6 +42,16 @@ class PlanningHarnessTest(unittest.TestCase):
             self.assertEqual(self.post(body), (200, proposal))
             model.assert_called_once_with(body, self.server.options)
 
+    def test_manual_minutes_require_a_supported_integer_and_no_steps(self):
+        for value in (1, 100000, 0, -1, 100001, True, 1.5, "30", None):
+            with self.subTest(value=value):
+                task = dict(id="manual", estimatedMinutes=value, subtasks=[])
+                expected = {"manual": value} if type(value) is int and value in (1, 100000) else {}
+                self.assertEqual(planning_harness.confirmed_estimates([task]), expected)
+        incomplete = dict(id="legacy", estimatedMinutes=75, subtasks=[
+            dict(status="pending", estimatedMinutes=5), dict(status="pending")])
+        self.assertEqual(planning_harness.confirmed_estimates([incomplete]), {})
+
     def test_uses_only_unfinished_confirmed_step_durations(self):
         request = {"requestedAt": "2026-10-01T18:00:00+08:00", "availability": {
             "startTime": "19:00", "endTime": "22:00", "weekdays": list(range(7))},

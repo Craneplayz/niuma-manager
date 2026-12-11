@@ -12,7 +12,7 @@ else:
     import task_operations
     import timetable
 
-from server import model_experiment
+from server import model_experiment, model_queue
 from task_planning import planning_harness, scheduling
 
 TZ = timezone(timedelta(hours=8))
@@ -232,11 +232,36 @@ def _finalize(request, result, candidates, Error):
                 replannedTaskIds=list(replacements)), replacements
 
 
+def _generate(db, uid, payload, candidates, Error):
+    skipped = []
+    try:
+        result, exposure = model_experiment.run(db, uid, 'estimation', planning.plan, payload, Error)
+    except Error as error:
+        # Never hide a bad model result, a conflict or a cancelled request.
+        if error.status != 503 or model_queue.disconnected():
+            raise
+        confirmed = planning_harness.confirmed_estimates(payload['tasks'])
+        if not confirmed:
+            raise
+        skipped = [t['id'] for t in payload['tasks'] if t['id'] not in confirmed]
+        payload['tasks'] = [t for t in payload['tasks'] if t['id'] in confirmed]
+        # An unestimated task keeps every booking, even when replan was requested.
+        payload['existingPlans'].extend(p for p in candidates if p['taskId'] not in confirmed)
+        candidates = [p for p in candidates if p['taskId'] in confirmed]
+        payload['requestedAt'] = datetime.now(TZ).isoformat()
+        result = scheduling.build_proposal(payload, confirmed)
+        exposure = None
+    response, replacements = _finalize(payload, result, candidates, Error)
+    if skipped:
+        response['shortfalls'].extend(dict(taskId=tid, reason='no_estimate', missingMinutes=None) for tid in skipped)
+        response['warnings'].append(f'自动估时暂不可用，已跳过 {len(skipped)} 项任务。请先拆解或填写预计用时。')
+    return response, replacements, exposure
+
+
 def _preview(db, uid, body, Error):
     payload, candidates, guard = _snapshot(db, uid, body, Error)
-    result, exposure = model_experiment.run(db, uid, 'estimation', planning.plan, payload, Error)
     try:
-        response, replacements = _finalize(payload, result, candidates, Error)
+        response, replacements, exposure = _generate(db, uid, payload, candidates, Error)
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
         raise Error(502, '规划结果无效，任务未修改') from None
     response.update(guard, requestId=payload['requestId'])

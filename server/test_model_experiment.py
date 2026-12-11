@@ -3,6 +3,7 @@ import io
 import json
 import os
 from http.cookiejar import CookieJar
+from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, build_opener
 from unittest import TestCase
 from unittest.mock import patch
@@ -154,7 +155,8 @@ class ModelExperimentTests(TestCase):
         with patch.dict(os.environ, DDL_PROVIDER='qiniu', QINIU_API_KEY='synthetic-base', HARNESS_URL=''), \
                 patch.object(chat_client, 'build_opener') as transport:
             transport.return_value.open.side_effect = [response({'unknown':30}),
-                                                       response({'unknown':30, 'known':999})]
+                                                       response({'unknown':30, 'known':999}),
+                                                       HTTPError('https://synthetic.invalid', 429, 'quota', {}, io.BytesIO())]
             status, preview = self.call('/planning/proposals', {'availability':{
                 'startTime':'19:00', 'endTime':'22:00', 'weekdays':list(range(7))}})
             self.assertEqual(status, 200)
@@ -163,6 +165,15 @@ class ModelExperimentTests(TestCase):
             payload = json.loads(sent['messages'][1]['content'])
             self.assertEqual([task['id'] for task in payload['tasks']], ['unknown'])
             self.assertEqual(self.call('/planning/proposals', {})[0], 502)
+            status, partial = self.call('/planning/proposals', {})
+            self.assertEqual(status, 200, partial)
+            self.assertEqual(partial['estimates'], {'known':45})
+            self.assertIn(dict(taskId='unknown', reason='no_estimate', missingMinutes=None), partial['shortfalls'])
+            self.assertEqual(transport.return_value.open.call_count, 3)
+        with operations.connection(app.DB) as db:
+            self.assertEqual([tuple(row) for row in db.execute(
+                'SELECT status,ordinal FROM model_exposures ORDER BY rowid')],
+                [('success', 1), ('failed', None), ('failed', None)])
         results = self.call('/usage/model-experiment')[1]['results']
         self.assertEqual([(item['module'], item['ordinal']) for item in results], [('estimation', 1)])
         self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [known, unknown])

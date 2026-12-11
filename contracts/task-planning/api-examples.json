@@ -75,6 +75,60 @@
       }
     ]
   },
+  "partialResponse": {
+    "requestId": "synthetic-partial",
+    "owner": "synthetic-user",
+    "generation": 0,
+    "version": 3,
+    "timetableVersion": 1,
+    "availabilityVersion": 0,
+    "estimates": {
+      "a": 35,
+      "d": 15
+    },
+    "blocks": [
+      {
+        "taskId": "a",
+        "stepId": null,
+        "title": "阅读教材",
+        "startAt": "2026-10-08T19:00:00+08:00",
+        "endAt": "2026-10-08T19:35:00+08:00"
+      }
+    ],
+    "priorityOrder": [
+      {
+        "taskId": "a",
+        "rank": 1,
+        "level": 3,
+        "availableMinutes": 180,
+        "estimatedMinutes": 35,
+        "slackMinutes": 145,
+        "reason": "截止前余量较充足，截止前剩余可用约 180 分钟，还需安排 35 分钟。"
+      }
+    ],
+    "replannedTaskIds": [],
+    "shortfalls": [
+      {
+        "taskId": "d",
+        "missingMinutes": 15,
+        "reason": "no_deadline"
+      },
+      {
+        "taskId": "b",
+        "missingMinutes": null,
+        "reason": "no_estimate"
+      },
+      {
+        "taskId": "c",
+        "missingMinutes": null,
+        "reason": "no_estimate"
+      }
+    ],
+    "warnings": [
+      "整理参考资料：没有 DDL，未自动排程",
+      "自动估时暂不可用，已跳过 2 项任务。请先拆解或填写预计用时。"
+    ]
+  },
   "applyRequest": {
     "requestId": "synthetic-replan"
   },
