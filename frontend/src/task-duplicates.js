@@ -1,0 +1,159 @@
+// Same-event review inside the task drawer: possible duplicates, linked
+// changes, the sources folded into this task and reversible decisions.
+import { userErrorMarkup } from "./user-errors.js";
+
+const SOURCE_LABELS = {
+  teaching_web: "教学网",
+  email: "邮箱",
+  manual: "手动添加",
+  wechat: "微信",
+  public: "公开活动",
+};
+const REASONS = [
+  [["native_action", "attachment_action", "repeated_evidence"], "原记录、附件或已确认的证据相同"],
+  [["action_date", "course_number", "similar_title"], "日期、课程编号或标题相近"],
+  [["shared_source", "same_record", "distinct_records"], "来自同一份材料，可能包含多项行动"],
+  [["change_target", "weak_reference"], "日期或要求有变化，请核对原任务"],
+  [["date_conflict", "time_conflict", "conflicting_evidence"], "两处日期、时间或内容不一致"],
+  [["content_type", "unknown_course_alias", "insufficient_context", "recurrence_without_date"], "信息不足，无法自动判断"],
+];
+const reasonText = code => REASONS.find(([codes]) => codes.includes(code))?.[1] || "请核对来源";
+export const sourceLabel = source => SOURCE_LABELS[source] || source || "未知来源";
+
+function dueText(due) {
+  if (!due) return "未注明时间";
+  if (typeof due === "string") {
+    const day = due.match(/^\d{4}-(\d{2})-(\d{2})$/);
+    if (day) return `${Number(day[1])}月${Number(day[2])}日`;
+    const date = new Date(due);
+    return Number.isNaN(date.getTime()) ? due
+      : date.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+  const [, month, day] = String(due.date || "").split("-").map(Number);
+  if (!month) return "未注明时间";
+  return `${month}月${day}日${due.precision === "datetime" && due.time ? ` ${due.time}` : ""}`;
+}
+const statusText = item => item.content_type === "notice"
+  ? (item.status === "done" ? "已阅读" : "未阅读")
+  : (item.status === "done" ? "已完成" : "未完成");
+
+function summary(item, esc) {
+  return `<strong>${esc(item.title || "未命名")}</strong><span>${esc([item.course, dueText(item.due), statusText(item)].filter(Boolean).join(" · "))}</span>`;
+}
+
+export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
+  if (!data) return "";
+  const titleOf = id => tasks.find(task => task.id === id)?.title;
+  const possible = data.items.filter(item => item.relation === "possible_duplicate");
+  const changes = data.items.filter(item => item.relation === "change");
+  const parts = [];
+  for (const item of possible) {
+    const id = esc(item.task_id);
+    parts.push(`<article class="duplicate-card" data-duplicate="${id}">
+      <p class="duplicate-lead">这可能和另一条是同一件事 <span class="duplicate-reason">${esc(reasonText(item.reason))}</span></p>
+      <div class="duplicate-compare">
+        <div><span class="duplicate-side">当前</span>${summary({ ...current, content_type: current.content_type || "task" }, esc)}</div>
+        <div><span class="duplicate-side">另一条</span>${summary(item, esc)}</div>
+      </div>
+      <div class="duplicate-actions">
+        <button type="button" class="btn primary" data-dup-merge="${id}">合并，保留当前</button>
+        <button type="button" class="btn quiet" data-dup-keep-other="${id}">合并，保留另一条</button>
+        <button type="button" class="btn quiet" data-dup-different="${id}">不是同一件事</button>
+        <button type="button" class="btn quiet" data-dup-open="${id}">查看另一条</button>
+      </div>
+      <p class="field-hint">合并后只保留一条，提醒只发一次，来源都会保留；之后可以撤销。</p>
+    </article>`);
+  }
+  for (const item of changes) {
+    const id = esc(item.task_id);
+    parts.push(`<article class="duplicate-card is-change" data-duplicate="${id}">
+      <p class="duplicate-lead">${current.content_type === "notice" ? "这条通知涉及的任务" : "与此任务有关的变更通知"} <span class="duplicate-reason">${esc(reasonText(item.reason))}</span></p>
+      <div class="duplicate-compare single"><div>${summary(item, esc)}</div></div>
+      <div class="duplicate-actions">
+        <button type="button" class="btn quiet" data-dup-open="${id}">打开</button>
+        <button type="button" class="btn quiet" data-dup-different="${id}">关联错了</button>
+      </div>
+    </article>`);
+  }
+  if (data.sources.length > 1)
+    parts.push(`<div class="duplicate-sources"><h4>来源（${data.sources.length}）</h4><ul>${data.sources.map(source =>
+      `<li><span class="source-tag">${esc(sourceLabel(source.source))}</span><span>${esc(source.title)}</span><span class="muted">${esc(dueText(source.due))}</span></li>`).join("")}</ul></div>`);
+  if (data.decisions.length)
+    parts.push(`<div class="duplicate-decisions"><h4>处理记录</h4><ul>${data.decisions.map(decision => {
+      const other = titleOf(decision.other_id);
+      const label = decision.action === "different"
+        ? `已标记与${other ? `「${esc(other)}」` : "另一条"}不是同一件事`
+        : `${decision.action === "auto" ? "已自动合并" : "已合并"}${other ? `「${esc(other)}」` : "另一条记录"}`;
+      return `<li><span>${label}</span><button type="button" class="btn quiet small" data-dup-undo="${esc(decision.decision_id)}">撤销</button></li>`;
+    }).join("")}</ul></div>`);
+  if (!parts.length) return "";
+  return `<h3>${possible.length ? "可能重复" : "关联与来源"}</h3>${parts.join("")}`;
+}
+
+const operationId = () => (globalThis.crypto?.randomUUID?.() || `op-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+
+export function createDuplicateReview({ api, esc, flush, refresh, openTask, currentTask, tasks }) {
+  let loaded = null;
+  let busy = false;
+  let visit = 0;
+  const path = (id, action = "") => `/api/tasks/${encodeURIComponent(id)}/duplicates${action ? `/${action}` : ""}`;
+
+  function paint(container, error) {
+    if (!container?.isConnected) return;
+    const task = currentTask();
+    const markup = error ? `<h3>可能重复</h3>${userErrorMarkup(error, "task_duplicates")}<button type="button" class="btn quiet" data-dup-retry>重试</button>`
+      : duplicatesMarkup(loaded, { current: task || {}, esc, tasks: tasks() });
+    container.hidden = !markup;
+    container.innerHTML = markup;
+    if (busy) container.querySelectorAll("button").forEach(button => { button.disabled = true; });
+  }
+
+  async function load(taskId, container) {
+    const mine = ++visit;
+    loaded = null;
+    container.hidden = true;
+    try {
+      const data = await api(path(taskId), undefined, "GET");
+      if (mine !== visit || data.task_id !== taskId) return;
+      loaded = data;
+      paint(container);
+    } catch (error) {
+      // A missing route on an older server is not worth surfacing.
+      if (mine === visit && error.status !== 404) paint(container, error);
+    }
+  }
+
+  async function decide(container, taskId, action, field, value, nextId = taskId) {
+    if (busy || !loaded) return;
+    busy = true;
+    paint(container);
+    try {
+      await flush();
+      const body = { owner: loaded.owner, generation: loaded.generation, tasks_version: loaded.tasks_version,
+        operation_id: operationId(), [field]: value };
+      await api(path(taskId, action), body, "POST");
+      busy = false;
+      await refresh(nextId);
+    } catch (error) {
+      busy = false;
+      paint(container, error);
+      if (error.status === 409) await refresh(nextId).catch(() => {});
+    }
+  }
+
+  async function handle(button, container) {
+    const task = currentTask();
+    if (!task?.id || !container) return false;
+    const data = button.dataset;
+    if ("dupRetry" in data) await load(task.id, container);
+    else if (data.dupOpen) openTask(data.dupOpen);
+    else if (data.dupMerge) await decide(container, task.id, "merge", "other_id", data.dupMerge);
+    else if (data.dupKeepOther) await decide(container, data.dupKeepOther, "merge", "other_id", task.id, data.dupKeepOther);
+    else if (data.dupDifferent) await decide(container, task.id, "different", "other_id", data.dupDifferent);
+    else if (data.dupUndo) await decide(container, task.id, "undo", "decision_id", data.dupUndo);
+    else return false;
+    return true;
+  }
+
+  return { load, handle, cancel: () => { visit++; loaded = null; } };
+}
