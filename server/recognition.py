@@ -468,7 +468,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
         draft = dict(title=candidate['title'], description=description, course=course, due=when,
                      content_type=candidate.get('content_type', 'task') if candidate['notice_type'] == 'create' else 'notice')
         created = resolve_candidate(db, uid, row['id'], dict(action='create', version=row['version'], draft=draft, auto_apply=True),
-                                    ApiError, direct_add=True, source_range=source_range, source=source, record=record)
+                                    ApiError, direct_add=True, source_range=source_range, source=source, record=record if request.get('contract_version')=='0.3.1' else None)
         if created:
             added.add(row['id'])
     return added
@@ -603,7 +603,10 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
             import task_operations
             if target.get('recycleBin') or target.get('status')=='cancelled' or task_operations.target_snapshot(target)!=intent['expectedTarget']:
                 raise ApiError(409,'目标任务已变化，请重新核对；本地操作仍保留')
-        if intent is not None and action=='create' and any(task['id']==intent['newTaskId'] for task in tasks):
+        if intent is not None and action=='create' and (
+                any(task['id']==intent['newTaskId'] for task in tasks) or
+                db.execute("SELECT 1 FROM event_decisions WHERE user_id=? AND other=? AND action IN ('merge','auto')",
+                           (uid, intent['newTaskId'])).fetchone()):
             raise ApiError(409,'新增任务编号已存在，请重新核对')
         draft=body.get('draft',{})
         if auto:

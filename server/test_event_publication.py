@@ -97,6 +97,15 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(notice['content_type'], 'notice')
         self.assertEqual(notice['relatedTaskId'], current['id'])
         self.assertEqual(self.view(current['id'])['items'][0]['relation'], 'change')
+        url = '/tasks/'+current['id']+'/duplicates/'
+        args = dict(owner='alice', tasks_version=2, generation=0, operation_id='unlink', other_id=notice['id'])
+        self.assertEqual(self.call(url+'merge', args)[0], 409)
+        code, saved = self.call(url+'different', args)
+        self.assertEqual(code, 200, saved)
+        self.assertNotIn('relatedTaskId', self.state()['value'][1])
+        self.assertEqual(self.call(url+'undo', dict(owner='alice', tasks_version=3, generation=0,
+                         operation_id='relink', decision_id=saved['decision_id']))[0], 200)
+        self.assertEqual(self.state()['value'][1]['relatedTaskId'], current['id'])
 
     def test_automatic_join_is_reversible_and_rollback_is_atomic(self):
         self.offer('original')

@@ -61,6 +61,11 @@ def undo(db, uid, tid, did, tasks, registry, ApiError):
     if decision['action'] == 'different':
         if tid not in (registry.root(decision['keeper']), registry.root(decision['other'])):
             raise ApiError(404, '决定不属于此任务')
+        if decision['backup']:
+            link = json.loads(decision['backup'])
+            source, target = registry.root(link['source']), registry.root(link['target'])
+            if registry.available(source) and registry.available(target):
+                registry.tasks[source].setdefault('relatedTaskId', target)
     else:
         if decision['keeper'] != tid:
             raise ApiError(404, '决定不属于此任务')
@@ -74,6 +79,10 @@ def undo(db, uid, tid, did, tasks, registry, ApiError):
             keeper['recognitionHistory'].remove(entry)
         if not backup['had_history'] and not keeper.get('recognitionHistory'):
             keeper.pop('recognitionHistory', None)
+        for linked in backup.get('redirected', []):
+            notice = registry.tasks.get(linked)
+            if notice and notice.get('relatedTaskId') == tid:
+                notice['relatedTaskId'] = decision['other']
         tasks.insert(backup['index'], backup['task'])
     db.execute('DELETE FROM event_decisions WHERE user_id=? AND id=?', (uid, did))
     return did
@@ -94,7 +103,12 @@ def decide(db, uid, tid, action, body, tasks, ApiError):
     if not pair:
         raise ApiError(409, '这两项已不在待确认列表，请刷新')
     if action == 'different':
-        return event_store.add_decision(db, uid, 'different', tid, other)
+        link = None
+        for source, target in ((tid, other), (other, tid)):
+            if registry.tasks[source].get('relatedTaskId') == target:
+                registry.tasks[source].pop('relatedTaskId')
+                link = dict(source=source, target=target)
+        return event_store.add_decision(db, uid, 'different', tid, other, link)
     if pair['relation'] == 'change':
         raise ApiError(409, '变更通知只关联原任务，请核对后单独编辑')
     focus = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='focus'", (uid,)).fetchone()

@@ -142,6 +142,8 @@ class Registry:
                             ((other in self.decided and (proposed.day or new.get('native_id') or new.get('attachment_sha256')))
                              or new.get('notice_type') in same_event.CHANGES)):
                         replay = True
+                    if existing.change and proposed.change and not replay:
+                        continue
                     relation = 'change' if existing.change or proposed.change else 'possible_duplicate'
                     if best is None or decision == 'same':
                         best = dict(task_id=other, decision=decision, reason=reason, relation=relation)
@@ -170,6 +172,11 @@ def merge(db, uid, tasks, keeper, other, *, automatic=False):
     extra = [entry for entry in history(other) if entry['storageId'] not in known]
     backup = dict(task=other, index=tasks.index(other), appended=extra,
                   had_history='recognitionHistory' in keeper)
+    if not automatic:
+        backup['redirected'] = [t['id'] for t in tasks if t.get('relatedTaskId') == other['id']]
+        for task in tasks:
+            if task.get('relatedTaskId') == other['id']:
+                task['relatedTaskId'] = keeper['id']
     if extra:
         keeper.setdefault('recognitionHistory', []).extend(extra)
     tasks.remove(other)
@@ -187,7 +194,7 @@ def publish(db, uid, tasks, incoming, fact, *, automatic=True):
     if fact.get('notice_type') in same_event.CHANGES + ('uncertain',):
         # A prior update must not compete with the actual target. New updates
         # remain separate, non-reminding notices unless the evidence repeats.
-        related = [item for item in strong if registry.tasks[item['task_id']].get('content_type', 'task') == 'task']
+        related = [item for item in strong if item['reason'] != 'repeated_evidence']
         if len(related) == 1:
             incoming['relatedTaskId'] = related[0]['task_id']
         targets = replay
@@ -220,6 +227,9 @@ def manual_write(db, uid, before, after, ApiError):
             db.execute('''DELETE FROM event_decisions WHERE user_id=? AND
                 (keeper IN (SELECT value FROM json_each(?)) OR other IN (SELECT value FROM json_each(?)))''',
                        (uid, ids, ids))
+        for task in after:
+            if task.get('relatedTaskId') in removed:
+                task.pop('relatedTaskId')
     for tid, task in current.items():
         old = previous.get(tid)
         if not old or any(old.get(key) != task.get(key) for key in ('title', 'course', 'due')):
