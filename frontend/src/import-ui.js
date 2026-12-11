@@ -397,7 +397,7 @@ export function createImportUI(host) {
     if (session.user && !session.changing && !credentialsLoaded && !credentialsLoading && !credentialsError) queueMicrotask(() => loadCredentials());
     const bound = { teaching: Boolean(credentials?.configured), mail: mailAccounts || [] };
     // Empty sections only once the history was read, so a failed read never looks like "no records".
-    const list = session.user && !demo() && (loaded || entries.length) && !historyError ? `<div class="import-history-sources"><div class="history-toolbar"><button type="button" class="btn quiet" data-import-action="refresh">刷新</button></div>${renderSections(buildSections(entries, bound), { esc, open: historyOpen, shown: historyShown })}</div>` : "";
+    const list = session.user && !demo() && (loaded || entries.length) && !historyError ? `<div class="import-history-sources">${renderSections(buildSections(entries, bound), { esc, open: historyOpen, shown: historyShown })}</div>` : "";
     const empty = !list && !historyError && !loading
       ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、绑定邮箱、粘贴文本或上传文件、导入公开活动后，每次的结果都会按来源记录在这里。</p></div>' : "";
     return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>
@@ -413,7 +413,7 @@ export function createImportUI(host) {
   function render() {
     const view = TITLES[source()] ? source() : "teaching";
     const actions = !session.user || demo() ? ""
-      : view === "history" ? '<button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
+      : view === "history" ? '<button type="button" class="btn quiet" data-import-action="refresh">刷新</button><button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
       : `<button type="button" class="btn quiet" data-nav="history:${view}">查看导入记录</button>`;
     // Import sources are settings: the page always offers the way back.
     const navigation = `<button type="button" class="btn quiet page-back" data-nav="settings">${host.icon("chevron", "flip")}设置</button>`;

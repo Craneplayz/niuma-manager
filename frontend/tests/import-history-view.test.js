@@ -21,7 +21,7 @@ test("four sections always render in order, empty ones point to their source", (
   assert.deepEqual(order, ["teaching", "mail", "text", "public"]);
   assert.match(html, /还没有邮件导入记录。 <button type="button" class="mail-link" data-nav="mail">去绑定邮箱<\/button>/);
   assert.doesNotMatch(html, /还没有粘贴识别/);
-  assert.match(html, /文本与文件<\/span><span class="history-meta">最近 12\/10 14:00 · 共 1 次<\/span>/);
+  assert.match(html, /文本与文件<\/span><span class="history-meta">最近 12月10日 14:00 · 共 1 次<\/span>/);
 });
 
 test("mail records group by mailbox, newest mailbox first, with run labels", () => {
@@ -36,8 +36,8 @@ test("mail records group by mailbox, newest mailbox first, with run labels", () 
   assert.match(html, /data-history-group="mail:ma_a" open/, "a mailbox with a problem opens by itself");
   assert.match(html, /data-history-group="mail:ma_b" >/);
   assert.ok(html.indexOf("<i>a2</i>") < html.indexOf("<i>a1</i>"), "newest record first");
-  assert.match(html, /· 定时检查<\/p><i>a2/);
-  assert.match(html, /· 试跑<\/p><i>a1/);
+  assert.match(html, /history-entry-label">定时检查<\/span><\/p><div class="history-entry-body"><i>a2/);
+  assert.match(html, /history-entry-label">试跑<\/span><\/p><div class="history-entry-body"><i>a1/);
   assert.match(html, /邮箱<\/span><span class="history-meta">最近 [^<]+ · 共 3 次 · <span class="history-error-count">1 次有问题/);
 });
 

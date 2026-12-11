@@ -20,12 +20,13 @@ export function batchKind(batch) {
 
 const stamp = value => Date.parse(value) || 0;
 const zone = { timeZone: "Asia/Shanghai" };
+// "12月11日 11:40", the way dates read elsewhere in the app.
 export function historyTime(value) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "";
-  const day = date.toLocaleDateString("zh-CN", { ...zone, month: "numeric", day: "numeric" });
-  const clock = date.toLocaleTimeString("zh-CN", { ...zone, hour: "2-digit", minute: "2-digit", hour12: false });
-  return `${day} ${clock}`;
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { ...zone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(date).map(part => [part.type, part.value]));
+  return `${parts.month}月${parts.day}日 ${parts.hour}:${parts.minute}`;
 }
 
 // entries: { id, time, render, error?, pinned?, kind, mail?, label? }
@@ -79,19 +80,19 @@ export function renderSections(sections, { esc, open, shown }) {
     const limit = Math.max(PAGE_SIZE, shown.get(key) || 0);
     const visible = entries.filter((entry, index) => index < limit || entry.pinned);
     const rest = entries.length - visible.length;
-    return visible.map(entry => `<div class="history-entry" data-history-entry="${esc(entry.id)}"><p class="history-entry-time"><time datetime="${esc(entry.time || "")}">${esc(historyTime(entry.time))}</time>${entry.label ? ` · ${esc(entry.label)}` : ""}</p>${entry.render()}</div>`).join("")
+    return visible.map(entry => `<div class="history-entry" data-history-entry="${esc(entry.id)}"><p class="history-entry-time"><time datetime="${esc(entry.time || "")}">${esc(historyTime(entry.time))}</time>${entry.label ? `<span class="history-entry-label">${esc(entry.label)}</span>` : ""}</p><div class="history-entry-body">${entry.render()}</div></div>`).join("")
       + (rest > 0 ? `<button type="button" class="btn quiet history-more" data-history-more="${esc(key)}">显示更早的 ${rest} 次</button>` : "");
   };
   return sections.map(section => {
     const body = !section.entries.length && !section.accounts.length
-      ? `<p class="status-note">${esc(section.empty)}${section.nav ? ` <button type="button" class="mail-link" data-nav="${section.nav}">${esc(section.navLabel)}</button>` : ""}</p>`
+      ? `<p class="history-empty">${esc(section.empty)}${section.nav ? ` <button type="button" class="mail-link" data-nav="${section.nav}">${esc(section.navLabel)}</button>` : ""}</p>`
       : section.key === "mail"
         ? section.accounts.map(account => {
           const key = "mail:" + account.key;
-          return `<details class="history-account" data-history-group="${esc(key)}" ${isOpen(key, account) ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${account.entries.length ? list(key, account.entries) : '<p class="status-note">还没有导入记录。确认试跑结果，或者定时检查加入了任务后，会记录在这里。</p>'}</div></details>`;
+          return `<details class="history-account" data-history-group="${esc(key)}" ${isOpen(key, account) ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${account.entries.length ? list(key, account.entries) : '<p class="history-empty">还没有导入记录。确认试跑结果，或者定时检查加入了任务后，会记录在这里。</p>'}</div></details>`;
         }).join("")
         : list(section.key, section.entries);
-    return `<details class="history-section" data-history-group="${section.key}" ${isOpen(section.key, section) ? "open" : ""}><summary><span class="history-section-title">${esc(section.title)}</span><span class="history-meta">${meta(section, esc)}</span></summary><div class="history-group-body">${body}</div></details>`;
+    return `<details class="history-section history-section-${section.key}" data-history-group="${section.key}" ${isOpen(section.key, section) ? "open" : ""}><summary><span class="history-section-title">${esc(section.title)}</span><span class="history-meta">${meta(section, esc)}</span></summary><div class="history-group-body">${body}</div></details>`;
   }).join("");
 }
 

@@ -2540,27 +2540,48 @@ dialog p {
 .mail-follow-up small { color: var(--muted); font-weight: 400; }
 .mail-pause-alert strong { color: var(--danger); }
 /* Import history grouped by source */
-.import-history-sources { display: grid; gap: 10px; }
-.history-toolbar { display: flex; justify-content: flex-end; }
-.history-section { border: 1px solid var(--line); border-radius: 10px; background: #fff; }
-.history-section > summary, .history-account > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.import-history-sources { display: grid; gap: 12px; }
+.history-section { border: 1px solid var(--line); border-radius: 12px; background: #fff; overflow: hidden; }
+/* Not the import page's small muted disclosures. */
+.import-page .history-section, .import-page .history-account { margin: 0; color: var(--ink); font-size: 14px; line-height: 1.6; }
+.history-section > summary, .history-account > summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; cursor: pointer; list-style: none;
+  position: relative; padding: 14px 18px 14px 42px; min-height: 52px;
+}
 .history-section > summary::-webkit-details-marker, .history-account > summary::-webkit-details-marker { display: none; }
-.history-section > summary::before, .history-account > summary::before { content: "▸"; color: var(--muted); font-size: 11px; transition: transform .15s; }
-.history-section[open] > summary::before, .history-account[open] > summary::before { transform: rotate(90deg); }
-.history-section-title { font-weight: 600; font-size: 15px; }
+.history-section > summary::before, .history-account > summary::before {
+  content: ""; position: absolute; left: 19px; top: 50%; width: 7px; height: 7px; margin-top: -5px;
+  border: solid var(--muted); border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); transition: transform .15s;
+}
+.history-section[open] > summary::before, .history-account[open] > summary::before { transform: rotate(45deg); margin-top: -6px; }
+.history-section > summary:hover, .history-account > summary:hover { background: var(--action-soft); }
+.history-section-title { font-weight: 650; font-size: 15px; }
 .history-account-name { font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
-.history-meta { color: var(--muted); font-size: 12px; }
+.history-meta { color: var(--muted); font-size: 12.5px; }
 .history-error-count { color: var(--danger); }
-.history-group-body { padding: 0 14px 12px; }
-.history-account { border-top: 1px solid var(--line); margin: 0 -14px; }
-.history-account:first-child { border-top: 0; }
-.history-account > .history-group-body { padding-left: 28px; }
-.history-entry + .history-entry { border-top: 1px dashed var(--line); }
-.history-entry-time { margin: 10px 0 0; color: var(--muted); font-size: 12px; }
-.history-entry .sync-run { margin-top: 4px; }
-.history-more { margin-top: 8px; }
-@media (max-width: 560px) {
-  .history-account > .history-group-body { padding-left: 14px; }
+.history-section > .history-group-body { border-top: 1px solid var(--line); padding: 4px 18px 8px 42px; }
+.history-empty { margin: 10px 0 6px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+/* Mailboxes are rows of the mail card, each with its own disclosure. */
+.history-section-mail > .history-group-body { padding: 0; }
+.history-account + .history-account { border-top: 1px solid var(--line); }
+.history-account > summary { padding-left: 42px; min-height: 48px; }
+.history-account > summary::before { left: 21px; width: 6px; height: 6px; }
+.history-account > .history-group-body { padding: 0 18px 8px 42px; }
+.history-account[open] { background: #fcfaf8; }
+.history-entry { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 4px 16px; padding: 12px 0; align-items: start; }
+.history-entry + .history-entry { border-top: 1px solid var(--line); }
+.history-entry-time { margin: 0; display: grid; gap: 2px; color: var(--muted); font-size: 12.5px; line-height: 1.6; padding-top: 6px; }
+.history-entry-label { font-size: 12px; }
+.history-entry-body { min-width: 0; }
+.history-entry-body .sync-run { padding: 0; }
+.history-more { margin: 4px 0 6px; }
+@media (max-width: 700px) {
+  .history-section > summary, .history-account > summary { padding-left: 36px; padding-right: 14px; }
+  .history-section > summary::before, .history-account > summary::before { left: 15px; }
+  .history-section > .history-group-body, .history-account > .history-group-body { padding-left: 36px; padding-right: 14px; }
+  .history-section-mail > .history-group-body { padding: 0; }
+  .history-entry { grid-template-columns: minmax(0, 1fr); }
+  .history-entry-time { display: flex; gap: 8px; padding-top: 0; }
 }
 @media (max-width: 560px) {
   .task-row.has-review { grid-template-columns: 44px minmax(0, 1fr) auto; }

@@ -459,8 +459,8 @@ test('history groups mail checks by mailbox, lists public imports and links each
  assert.equal((html.match(/data-import-history-batch-entry=/g)||[]).length,1,'one check is one record');
  assert.doesNotMatch(html,/data-import-history-retry="check:1"/,'mail failures are retried by the mailbox worker');
  assert.match(html,/data-history-group="mail" open/);assert.match(html,/data-history-group="mail:ma_1" open/);
- assert.match(html,/me@qq\.com/);assert.match(html,/· 定时检查/);
- assert.match(html,/· 讲座<\/p><article class="sync-run"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">加入 1 项活动/);
+ assert.match(html,/me@qq\.com/);assert.match(html,/history-entry-label">定时检查/);
+ assert.match(html,/history-entry-label">讲座<\/span><\/p><div class="history-entry-body"><article class="sync-run"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">加入 1 项活动/);
  assert.match(html,/已删的讲座<\/span><small class="sync-item-changes">已删除/);
  await ui.click({dataset:{importHistoryPublic:'gone'}});
  assert.equal(f.messages.at(-1),'这项活动已经删除');
