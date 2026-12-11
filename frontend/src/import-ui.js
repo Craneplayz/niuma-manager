@@ -123,6 +123,7 @@ export function createImportUI(host) {
       else host.toast(status.message);
     },
   });
+  let teachingStarts = 0;
   const syncOwnsBatch = batch => batch?.sourceSyncManaged === true || sourceSync.ownsRequest(batch?.request?.request_id);
   const schedule = createSyncScheduleUI({
     ...host, isDemo: demo, isConnected: () => Boolean(credentials?.configured),
@@ -131,7 +132,11 @@ export function createImportUI(host) {
     getProgressLabel: () => sourceSync.progressLabel(),
     canStop: () => sourceSync.canStop(),
     isStopping: () => stopping,
-    start: () => sourceSync.start(),
+    start: async () => {
+      const started = await sourceSync.start();
+      if (started) teachingStarts++;
+      return started;
+    },
   });
   // Background teaching runs own their start/stop controls, not the whole import page.
   const historyBusy = () => loading || busy;
@@ -674,6 +679,6 @@ export function createImportUI(host) {
     if (!credentials?.configured && !credentialsLoading && !stopping && allowed()) openCredentials();
   }
   return { render, click, submit, input, reset, load, credentialsBusy: () => credentialsLoading,
-    teachingConnected, ensureCredentials: () => loadCredentials(), connectTeaching,
+    teachingConnected, teachingStarts: () => teachingStarts, ensureCredentials: () => loadCredentials(), connectTeaching,
     setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
 }

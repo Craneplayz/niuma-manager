@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 const teachingTask = { id: "synced-1", title: "教学网同步来的作业", due: "2026-11-02", dueTime: "23:59", course: "高等数学", category: "课程作业", priority: "medium", status: "not_started", source: "教学网", subtasks: [], plans: [], createdAt: "2026-10-28T00:00:00Z" };
 
 async function workspace(page, { connected = true, devices = [] } = {}) {
+  const runs = [];
   await page.clock.setFixedTime(new Date("2026-10-29T04:00:00Z"));
   const unknown = [], errors = [], submitted = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -32,8 +33,14 @@ async function workspace(page, { connected = true, devices = [] } = {}) {
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/sources/credentials" && request.method() === "POST") { connected = true; value = { configured: true, username: request.postDataJSON().username }; }
     else if (path === "/api/sources/credentials") value = connected ? { configured: true, username: "2400000000" } : { configured: false };
-    else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs: [] };
-    else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: true, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
+    else if (path === "/api/sources/sync-runs" && request.method() === "POST") {
+      value = { contract_version: "source-sync/0.1", run_id: "guide-run", state: "queued", revision: 0, skipped: 0, records: [], counts: { queued: 0, running: 0, succeeded: 0, failed: 0, incomplete: 0, cancelled: 0, interrupted: 0, total: 0, skipped: 0, added: 0 } };
+      runs.push(value);
+    }
+    else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs };
+    else if (path.startsWith("/api/sources/sync-runs/")) value = runs[0];
+    // A freshly connected account has not switched the sync on yet.
+    else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: connected, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/materials/imports") value = { jobs: [] };
     else { unknown.push(path); return route.fulfill({ status: 404, json: { error: "Unknown synthetic API" } }); }
     await route.fulfill({ json: value });
@@ -128,7 +135,7 @@ test("Escape skips a tour and leaves the page usable", async ({ page }) => {
   expect(state.errors).toEqual([]);
 });
 
-test("connecting the teaching site is followed by a walk to where it lives", async ({ page }) => {
+test("connecting the teaching site first helps start the sync, then shows where it lives", async ({ page }) => {
   const state = await workspace(page, { connected: false });
   await page.locator('[data-action="guide-toggle"]').click();
   await page.locator(".guide-step").first().locator(".guide-card").click();
@@ -137,7 +144,17 @@ test("connecting the teaching site is followed by a walk to where it lives", asy
   await form.locator('input[name="password"]').fill("synthetic-password");
   await form.getByRole("button", { name: "保存连接" }).click();
   await expect(page.locator("#dialog")).not.toBeVisible();
-  await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网？");
+  // Saving the account does not finish the tour: the sync is still off.
+  const card = page.locator(".coach-card");
+  await expect(card).toContainText("最后一步：开启同步");
+  await expect(card).not.toContainText("以后去哪儿找教学网？");
+  // Choosing a frequency inside the lit controls keeps the step open.
+  await page.locator("#teaching-frequency").selectOption("once");
+  await expect(card).toContainText("最后一步：开启同步");
+  await page.locator('.teaching-controls [data-import-action="sync"]').click();
+  await expect(card).toContainText("同步已开启");
+  await card.getByRole("button", { name: "下一步" }).click();
+  await expect(card).toContainText("以后去哪儿找教学网？");
   await page.keyboard.press("Escape");
 
   // A tour runs once: reloading does not bring it back.

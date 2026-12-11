@@ -6,7 +6,9 @@
 // re-renders its DOM freely while a tour runs.
 //
 // step: { target: () => selector, kind: "click" | "next" | "done",
-//         title, body, hint? }
+//         title, body, hint?, until? }
+// A click step with `until` lets the user work freely inside the lit area
+// (pick an option, tick a box) and moves on only once until() turns true.
 
 const PAD = 6;
 const GAP = 14;
@@ -87,6 +89,7 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
   }
 
   function loop() {
+    if (permitted?.until?.()) { permitted = null; advance(); }
     place();
     frame = requestAnimationFrame(loop);
   }
@@ -122,6 +125,7 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
       return;
     }
     if (permitted && targetOf(permitted)?.contains(event.target)) {
+      if (permitted.until) return;
       permitted = null;
       const visit = root;
       setTimeout(() => { if (root === visit) advance(); }, 0);
@@ -139,7 +143,8 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     if (event.key !== "Tab") return;
     const allowed = [...root.querySelectorAll("[data-coach]")];
     const target = targetOf(permitted);
-    if (target?.tabIndex >= 0 && !target.disabled) allowed.push(target);
+    if (permitted?.until) allowed.push(...[...(target?.querySelectorAll("button,select,input,a[href]") || [])].filter(el => !el.disabled && el.getClientRects().length));
+    else if (target?.tabIndex >= 0 && !target.disabled) allowed.push(target);
     const position = allowed.indexOf(document.activeElement);
     const next = position < 0 ? (event.shiftKey ? allowed.length - 1 : 0) :
       (position + (event.shiftKey ? -1 : 1) + allowed.length) % allowed.length;

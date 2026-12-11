@@ -14,7 +14,17 @@ function openSettings(mobile, title, body) {
 
 export const GUIDE_TOURS = ["teaching", "task", "reminder"];
 
-export function guideTour(key, { mobile = false } = {}) {
+export function guideTour(key, { mobile = false, setup = null } = {}) {
+  // Right after the account is saved the service is not running yet: first
+  // help start it on the page the user is on, then show where it lives.
+  if (key === "teaching" && setup) return [
+    { target: () => ".teaching-controls", kind: "click", until: setup.started, title: "最后一步：开启同步",
+      body: "先选同步频率：「单次」只读取这一次；选「每天」等频率会在后台定时同步，需要勾选下面的同意。选好后点旁边的按钮开启。",
+      hint: "开启后自动进入下一步" },
+    { target: () => ".teaching-source", kind: "next", title: "同步已开启",
+      body: "正在读取教学网的课程作业和通知，识别出的任务会自动出现在清单里，不用守在这个页面。" },
+    ...guideTour("teaching", { mobile }),
+  ];
   if (key === "teaching") return [
     openSettings(mobile, "以后去哪儿找教学网？", "教学网的连接和同步都收在「设置」里。"),
     { target: () => settingsRow('[data-nav="teaching"]'), kind: "next", title: "教学网同步",
