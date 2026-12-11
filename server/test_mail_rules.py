@@ -30,6 +30,20 @@ class MailRuleTests(unittest.TestCase):
     def compile(self, *drafts, excluded=()):
         return compile_drafts(json.dumps(dict(tasks=drafts, excluded_types=excluded)), self.record)
 
+    def test_R104_R105_optional_contact_and_resources_are_not_closed_categories(self):
+        reading = dict(self.draft, type="course_work", optional_use="reference_only")
+        ticket = dict(self.draft, type="admin", optional_use="contact_only")
+        for draft in (reading, ticket):
+            items = self.compile(draft)
+            self.assertFalse(items)
+            self.assertEqual(mail_tasks.result_outcome(dict(tasks=items, record_results=[dict(warnings=items.warnings)]), 0),
+                             ("no_items", None))
+        # The same message may also contain a real assignment. Old drafts lack the advisory field.
+        for assigned in (dict(self.draft, type="course_work"), dict(self.draft, type="course_work", optional_use=None)):
+            task, = self.compile(reading, assigned, ticket)
+            self.assertEqual((task["type"], task["title"]), ("course_work", assigned["title"]))
+            self.assertNotIn("optional_use", task)
+
     def test_R54_R60_R61_R62_R63_R65_R94_R95_instructions_contain_profile_boundaries_and_principles(self):
         self.record["mail_profile"]["notes"] = "  请保留联系我的事项。\n不改写这个换行。  "
         client = Mock()
