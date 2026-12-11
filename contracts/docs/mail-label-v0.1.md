@@ -49,7 +49,14 @@
   - `valid_until`：按 R64 规则得到的有效期，没有时为 `null`；
   - `expired`：相对 `reference_time` 是否过期。
   - `event_time`：可选，活动结束时间（没有结束时间时为开始时间），供标注工具换算 `valid_until`，评测忽略。
+  - `time_evidence` 是可选字符串数组，逐字摘录能确定本事项截止或活动时间的主题或正文片段。活动起止可分别摘录。背景日期和其他事项的日期不作本项标注。
 - `mails[].labelled`：可选，标注工具使用。为 `false` 的邮件尚未标完，评测时跳过；缺少该字段视为已标完。
+
+## 明确时间遗漏率（R102）
+
+在 R81 配对后的事项中，`explicit_time.paired` 统计标注明确给出截止或有效期的项数。`both_empty` 统计这些预测里 `due` 和 `valid_until` 都为空的项数，`rate` 为两者之比。未配对项由漏检率统计。
+
+其中，预测项的证据逐字包含本项任一 `time_evidence` 片段时计入 `cited`。`cited_both_empty / cited` 得到 `cited_rate`，即引用的证据已有明确时间、两个输出时间却都为空的比例。分母为零时对应比例为 `null`。旧标注可直接计算 `rate`，补充引文后可计算 `cited_rate`。汇总只返回计数和比例。
 
 ## 存放
 

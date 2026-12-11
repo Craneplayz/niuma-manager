@@ -13,6 +13,7 @@ import mail_imap
 import mail_sync
 import mail_tasks
 import mail_trial
+import push_schedule
 import recognition
 from server.model_queue import ModelQueue
 from test_mail_import import MailCase, model_failure, model_result
@@ -31,6 +32,57 @@ class TrialTests(MailCase):
         code, result = self.api(f"/mail/accounts/{aid}/trial")
         self.assertEqual((code, result["state"]), (200, "ready"), result)
         return result
+
+    def test_R102_confirm_missed_and_scheduled_tasks_expose_event_time_without_a_deadline_reminder(self):
+        samples = [
+            ("丝弦赏析将于2038年6月4日15:45—16:30在东厅举行。", "丝弦赏析", "talk",
+             [("event_start", "2038-06-04T15:45"), ("event_end", "2038-06-04T16:30")]),
+            ("器材室招新说明会在2038年6月6日00:15开始。", "器材室招新说明会", "recruit", [("event_start", "2038-06-06T00:15")]),
+            ("约你2038年6月8日09:10一起核对抄本。", "核对抄本", "personal", [("event_start", "2038-06-08T09:10")]),
+            ("请在2038年6月9日18:20前归还借用单。", "归还借用单", "admin", [("deadline", "2038-06-09T18:20")]),
+            ("你的试音结果已经通过。", "试音通过", "result", []),
+        ]
+        def model(request, error, *, on_admitted, **options):
+            on_admitted()
+            record, = request["records"]
+            body, title, category, times = next(row for row in samples if row[0] == record["text"])
+            ref = dict(input_id=record["input_id"], quote=body)
+            draft = dict(title=title, description="", type=category, course=None, prerequisites=[], notice_type="create",
+                         target=None, evidence=[ref], review="none", notes_match=False, no_time_reason=None,
+                         times=[dict(ref, kind=kind, normalized=dict(value=value+":00+08:00", precision="datetime",
+                                    derivation="absolute", anchor=None, basis=body)) for kind, value in times])
+            client = OfflineDraftClient([dict(record=record, response=dict(tasks=[draft], excluded_types=[]))])
+            return process_request(request, ExtractionAdapter(client), Settings(max_retries=0))
+
+        self.model.side_effect = model
+        now = time.time()
+        for uid, (body, *_) in enumerate(samples[:2], 98):
+            self.box.put(uid, now, body)
+        aid = self.bind()
+        trial = self.run_trial(aid)
+        item, = trial["items"]
+        missed, = trial["unextracted"]
+        self.assertEqual((item["due"], item["valid_until"]), (None, "2038-06-04T08:30:00Z"))
+        self.assertEqual(missed["type"], "recruit")
+        selection = dict(add_item_ids=[item["item_id"]], missed_mail_ids=[missed["mail_id"]])
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/trial/decision", selection)[0], 200)
+        mail_trial.force_missed(self.path, aid, app.ApiError)
+        for uid, (body, *_) in enumerate(samples[2:], 100):
+            self.box.put(uid, now, body)
+        self.check(aid)
+
+        tasks = {task["title"]: task for task in self.api("/workspace")[1]["tasks"]["value"]}
+        self.assertEqual(set(tasks), {title for _, title, _, _ in samples})
+        for title, day, clock in (("丝弦赏析", "2038-06-04", "16:30"), ("器材室招新说明会", "2038-06-06", "00:15"),
+                                  ("核对抄本", "2038-06-08", "09:10")):
+            self.assertIsNone(tasks[title]["due"])
+            self.assertEqual(tasks[title]["eventAt"], dict(date=day, time=clock, precision="datetime"))
+            self.assertEqual(push_schedule.windows(tasks[title], push_schedule.DEFAULT_SCHEDULE), [])
+        self.assertEqual(tasks["归还借用单"]["due"], dict(date="2038-06-09", time="18:20", precision="datetime"))
+        self.assertTrue(push_schedule.windows(tasks["归还借用单"], push_schedule.DEFAULT_SCHEDULE))
+        self.assertIsNone(tasks["试音通过"]["due"])
+        for title in ("归还借用单", "试音通过"):
+            self.assertNotIn("eventAt", tasks[title])
 
     def test_R99_one_failed_mail_keeps_twenty_items_visible_and_selectable(self):
         now = time.time()
