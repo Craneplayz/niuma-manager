@@ -97,7 +97,8 @@ class DockerBuildContextTests(unittest.TestCase):
             dockerfile.write_text('FROM scratch\nCOPY server/ /server/\n',encoding='utf-8')
             shutil.copyfile(DeploymentConfigTests.root/'Dockerfile.dockerignore',deploy/'Dockerfile.dockerignore')
             for name in ('server/environment_tools/__init__.py','server/environment_tools/account-tools.js',
-                         'server/test_account_reset.py','server/runtime-fixture.py'):
+                         'server/test_account_reset.py','server/dev_inbox.py','server/test_dev_inbox.py',
+                         'server/runtime-fixture.py'):
                 path=context/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_text('synthetic fixture')
             output=Path(folder)/'output'
             result=subprocess.run(['docker','build','-f',str(dockerfile),'--output','type=local,dest='+str(output),str(context)],
@@ -106,6 +107,8 @@ class DockerBuildContextTests(unittest.TestCase):
             self.assertTrue((output/'server/runtime-fixture.py').exists())
             self.assertFalse((output/'server/environment_tools').exists())
             self.assertFalse((output/'server/test_account_reset.py').exists())
+            self.assertFalse((output/'server/dev_inbox.py').exists())
+            self.assertFalse((output/'server/test_dev_inbox.py').exists())
 
 
 class DeploymentTests(unittest.TestCase):

@@ -46,6 +46,8 @@ contracts/
 ├── examples/focus-timer-v01.json      # 旧计时兼容、自定义时长、提前结束和多轮累计样例
 ├── docs/account-avatar.md            # 当前账号头像、服务端持久化与图片校验约定
 ├── docs/email-auth-v0.1.md            # 邮箱验证码注册、补验证、密码找回及会话字段约定
+├── schemas/dev-inbox-v0.1.schema.json # 本机开发专用套接字的有效验证码列表
+├── examples/dev-inbox-v01.json      # 合成测试邮箱和保留前导零的验证码
 ├── schemas/email-auth-v0.1.schema.json # 邮箱验证/密码找回请求、验证码句柄及公开响应独立根
 ├── examples/email-auth-v01.json      # 新旧账号、密码找回、IDNA邮箱、限流及投递错误样例
 ├── tests/test_email_auth.py          # 邮箱接口共享正例、字段缺失和敏感响应字段反例

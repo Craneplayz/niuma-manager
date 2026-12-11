@@ -31,6 +31,8 @@ server/
 ├── app.py                    账号、工作区与规划的本地 HTTP API。
 ├── account_avatar.py         当前账号头像的 PNG 校验、去除元数据与 SQLite 保存。
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
+├── dev_inbox.py              本机 development 的 .test 验证码内存投递与私有查询入口。
+├── test_dev_inbox.py         收件箱、环境限制与真实账号接口的离线回归。
 ├── email_verification.py     邮箱验证码、密码版本绑定、一次性消费、持久限流及验证状态。
 ├── mail_delivery.py          阿里云邮件推送 TLS SMTP 适配，不记录凭据或验证码。
 ├── mail_budget.py            多进程共享发信预算，预占后不退款，累计额度不自动恢复。
@@ -184,7 +186,7 @@ python server/manage_environment.py test-account development
 
 本机命令只操作当前工作树的 `server/data/<环境>/`，不继承终端遗留的生产数据库与配置。服务器容器方式、环境校验与限制见 [空白测试账号操作](deploy/ENVIRONMENTS.md#空白测试账号)。production、未受管或环境标记不匹配的数据目录均拒绝创建；没有网页开发者登录入口。
 
-该工具直接标记测试账号的邮箱状态，便于业务联调，不证明邮箱归属，也不能替代真实验证码注册、补验证和找回密码邮件的验收。本地验证码收件箱尚未实现，分别跟踪 [#173](https://github.com/Craneplayz/niuma-manager/issues/173) / [#176](https://github.com/Craneplayz/niuma-manager/issues/176)。回归命令：`python -m unittest discover -s server -p 'test_dev_account*.py' -v`。
+该工具直接标记测试账号的邮箱状态，便于业务联调，不证明邮箱归属，也不能替代真实验证码注册、补验证和找回密码邮件的验收。本机 development 另可用[本地验证码收件箱](../contracts/docs/email-auth-v0.1.md#本地验证码收件箱)验证业务流程。回归命令：`python -m unittest discover -s server -p 'test_dev_account*.py' -v`。
 
 ## 错误报告
 

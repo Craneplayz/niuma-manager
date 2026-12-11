@@ -320,7 +320,8 @@ class Handler(BaseHTTPRequestHandler):
                     uid = ''
                 else:
                     raise email_verification.VerificationError(400, 'email_code_invalid', '验证码用途不正确')
-                result = email_verification.request_code(db, email, purpose, uid, self.email_client_ip(), DB.parent / 'email-verification.key')
+                result = email_verification.request_code(db, email, purpose, uid, self.email_client_ip(),
+                    DB.parent / 'email-verification.key', inbox=getattr(self.server, 'verification_inbox', None))
                 return self.reply(200, result)
             if path=='/api/auth/reset-password' and self.command=='POST':
                 email = body.get('email')
@@ -818,18 +819,21 @@ def validate_proposal(request,result):
         if totals[tid]<estimates[tid] and tasks[tid].get('due') and not any(w.startswith(title+'：') for w in result['warnings']):
             result['warnings'].append(title+'：未全部安排，请检查可用时间或截止时间')
 
+def serve(*, verification_inbox=None):
+    host=os.environ.get('NIUMA_HOST','127.0.0.1')
+    port=runtime_environment.port()
+    with ThreadingHTTPServer((host,port),Handler) as server:
+        server.verification_inbox = verification_inbox
+        initialize()
+        scheduler_stop=source_schedule.start_worker(DB,ApiError)
+        push_stop=push_reminders.start_worker(DB)
+        print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)
+        try: server.serve_forever()
+        finally:
+            scheduler_stop.set()
+            push_stop.set()
+
+
 if __name__=='__main__':
-    import sys
     if '--seed' in sys.argv: seed()
-    else:
-        host=os.environ.get('NIUMA_HOST','127.0.0.1')
-        port=runtime_environment.port()
-        with ThreadingHTTPServer((host,port),Handler) as server:
-            initialize()
-            scheduler_stop=source_schedule.start_worker(DB,ApiError)
-            push_stop=push_reminders.start_worker(DB)
-            print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)
-            try: server.serve_forever()
-            finally:
-                scheduler_stop.set()
-                push_stop.set()
+    else: serve()

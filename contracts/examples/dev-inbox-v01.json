@@ -1,0 +1,5 @@
+{
+  "messages": [
+    {"email": "student@niuma.test", "purpose": "register", "code": "001234", "expiresAt": 1796688600}
+  ]
+}
