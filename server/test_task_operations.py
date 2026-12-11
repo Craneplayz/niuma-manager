@@ -45,6 +45,28 @@ class TaskOperationTests(unittest.TestCase):
         return self.call('/data/tasks', dict(value=tasks if tasks is not None else [self.task], version=version,
                         operation=operation or self.operation), user, 'PUT')
 
+    def test_shared_write_checks_owner_generation_and_version_and_rejects_invalid_changes(self):
+        guard = dict(owner='alice', generation=0, version=0)
+        from types import SimpleNamespace
+        handler = SimpleNamespace(usage_tasks=None)
+        for change, status in [({'owner':'bob'}, 409), ({'generation':1}, 409),
+                               ({'version':1}, 409), ({'version':False}, 400), ({}, 400)]:
+            with self.subTest(change=change), self.assertRaises(app.ApiError) as raised, app.connection() as db:
+                with task_operations.task_write(handler, db, 'alice', app.ApiError, expected={**guard, **change}) as saved:
+                    saved['value'].append(dict(self.task, subtasks=None))
+            self.assertEqual(raised.exception.status, status)
+        self.assertIsNone(handler.usage_tasks)
+        with app.connection() as db:
+            with task_operations.task_write(handler, db, 'alice', app.ApiError, expected=guard) as saved:
+                self.assertEqual(saved, dict(value=[], version=0))
+                saved['value'].append(self.task)
+            self.assertEqual(saved['version'], 1)
+        self.assertEqual(handler.usage_tasks, [])
+        with app.connection() as db:
+            with task_operations.task_write(handler, db, 'alice', app.ApiError, expected=dict(guard, version=1)) as saved:
+                self.assertEqual(saved['value'], [self.task])
+            self.assertEqual(saved['version'], 1)
+
     def test_conditional_task_read_is_account_and_generation_scoped(self):
         self.assertTrue(self.call('/workspace')[1]['taskUpdates'])
         self.assertEqual(self.write()[0], 200)
