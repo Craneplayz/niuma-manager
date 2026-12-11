@@ -406,10 +406,22 @@ test("unbinding asks in the app's own dialog and only removes after confirming",
   assert.match(f.confirms[0].title, /解绑/);
   assert.equal(f.confirms[0].danger, true);
   assert.ok(!f.calls.some(call => call.path.endsWith("/remove")), "cancel keeps the mailbox");
-  f.answer(true);
+  assert.match(f.confirms[0].option, /移入回收站/);
+  f.answer({ checked: false });
   await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
-  assert.ok(f.calls.some(call => call.path === "/api/mail/accounts/ma_1/remove"));
+  const call = f.calls.find(call => call.path === "/api/mail/accounts/ma_1/remove");
+  assert.deepEqual(call.body, {});
   assert.match(f.toasts.at(-1), /已解绑/);
+});
+
+test("unbinding can move the mailbox's tasks to the trash", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 3 } });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.deepEqual(f.calls.find(call => call.path === "/api/mail/accounts/ma_1/remove").body, { delete_tasks: true });
+  assert.equal(f.toasts.at(-1), "邮箱已解绑，3 项任务和通知已移入回收站");
+  assert.ok(f.refreshes >= 1, "the task list reloads");
 });
 
 test("a failed trial offers a rerun while today's reruns last", async t => {

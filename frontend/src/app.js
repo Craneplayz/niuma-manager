@@ -396,14 +396,15 @@ function toastError(error, action = "general") {
   el.classList.add("visible");
 }
 // The app's own confirmation in place of the browser's confirm(), which looks foreign and
-// is answered "cancel" automatically by some embedded browsers. Resolves true only on confirm.
+// is answered "cancel" automatically by some embedded browsers. Resolves false on cancel; on
+// confirm, true, or { checked } when the dialog offers an extra choice (option: its label).
 let confirmResolve = null;
-function confirmAction({ title, message = "", confirmLabel = "确定", cancelLabel = "取消", danger = false }) {
+function confirmAction({ title, message = "", confirmLabel = "确定", cancelLabel = "取消", danger = false, option = "" }) {
   confirmResolve?.(false);
   return new Promise(resolve => {
     confirmResolve = resolve;
     const lines = String(message).split(/\n+/).filter(Boolean).map(line => `<p>${esc(line)}</p>`).join("");
-    openDialog(`<div class="confirm-dialog" role="alertdialog" aria-labelledby="dialog-heading"><h2 id="dialog-heading">${esc(title)}</h2>${lines ? `<div class="confirm-message">${lines}</div>` : ""}<div class="dialog-actions"><button type="button" class="btn" data-confirm-answer="no">${esc(cancelLabel)}</button><button type="button" class="btn primary${danger ? " danger" : ""}" data-confirm-answer="yes">${esc(confirmLabel)}</button></div></div>`);
+    openDialog(`<div class="confirm-dialog" role="alertdialog" aria-labelledby="dialog-heading"><h2 id="dialog-heading">${esc(title)}</h2>${lines ? `<div class="confirm-message">${lines}</div>` : ""}${option ? `<label class="confirm-option"><input type="checkbox" data-confirm-option><span>${esc(option)}</span></label>` : ""}<div class="dialog-actions"><button type="button" class="btn" data-confirm-answer="no">${esc(cancelLabel)}</button><button type="button" class="btn primary${danger ? " danger" : ""}" data-confirm-answer="yes">${esc(confirmLabel)}</button></div></div>`);
     dialog.querySelector('[data-confirm-answer="yes"]')?.focus();
   });
 }
@@ -493,7 +494,8 @@ function closeDialog() {
 dialog.addEventListener("click", event => {
   const answer = event.target.closest?.("[data-confirm-answer]")?.dataset.confirmAnswer;
   if (!answer) return;
-  settleConfirm(answer === "yes");
+  const option = dialog.querySelector("[data-confirm-option]");
+  settleConfirm(answer === "yes" && (option ? { checked: option.checked } : true));
   closeDialog();
 });
 dialog.addEventListener("close", () => {

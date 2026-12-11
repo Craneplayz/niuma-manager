@@ -433,9 +433,13 @@ export function createMailUI(host) {
     if (action === "profile") { openProfile(); return true; }
     if (!account) return true;
     if (action === "credentials") { openCredentials(account); return true; }
+    let deleteTasks = false;
     if (action === "remove") {
       const generation = revision;
-      if (!await host.confirm?.({ title: `解绑 ${account.address}？`, message: "解绑后会停止检查并立即删除授权码，已加入的任务和通知会保留。", confirmLabel: "解绑", danger: true })) return true;
+      const answer = await host.confirm?.({ title: `解绑 ${account.address}？`, message: "解绑后会停止检查并立即删除授权码。已加入的任务和通知默认保留。",
+        option: "同时把来自这个邮箱的任务和通知移入回收站", confirmLabel: "解绑", danger: true });
+      if (!answer) return true;
+      deleteTasks = answer.checked === true;
       if (busy || revision !== generation || !accountById(id) || !current(accountVersion(), revision)) return true;
     }
     const epoch = accountVersion(), generation = revision;
@@ -444,12 +448,14 @@ export function createMailUI(host) {
     const path = `${root}/accounts/${encodeURIComponent(id)}`;
     try {
       if (action === "remove") {
-        await api(path + "/remove", {});
+        const removed = await api(path + "/remove", deleteTasks ? { delete_tasks: true } : {});
         if (!current(epoch, generation)) return true;
         accounts = accounts.filter(item => item.account_id !== id);
         ignored = ignored.filter(item => item.account_id !== id);
         trials.delete(id); picks.delete(id); notes.delete(id);
-        host.toast("邮箱已解绑，授权码已删除");
+        const trashed = Number(removed?.trashed) || 0;
+        host.toast(deleteTasks ? `邮箱已解绑，${trashed} 项任务和通知已移入回收站` : "邮箱已解绑，授权码已删除");
+        if (deleteTasks && trashed) await host.refresh?.();
       } else if (action === "resume") {
         replace(await api(path + "/resume", {}));
         if (current(epoch, generation)) host.toast("已继续处理暂停的邮件");

@@ -2592,5 +2592,7 @@ dialog p {
 .confirm-message { margin-top: 10px; color: var(--muted); font-size: 14px; line-height: 1.75; }
 .confirm-message p + p { margin-top: 6px; }
 .confirm-dialog .dialog-actions { margin-top: 22px; }
+.confirm-option { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 14px; line-height: 1.6; cursor: pointer; }
+.confirm-option input { margin-top: 4px; flex-shrink: 0; }
 .btn.primary.danger { background: var(--danger); border-color: var(--danger); color: #fff; box-shadow: none; }
 .btn.primary.danger:not(:disabled):hover, .btn.primary.danger:not(:disabled):active { background: #964546; border-color: #964546; }
