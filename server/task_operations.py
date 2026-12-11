@@ -160,7 +160,7 @@ def check_snapshot(db, uid, expected, version, ApiError):
 
 
 @contextmanager
-def task_write(handler, db, uid, ApiError, *, expected=None):
+def task_write(handler, db, uid, ApiError, *, expected=None, advance_on_noop=False):
     """Serialize read/check/change and proposal consumption. Handler.reply commits with usage."""
     db.execute('BEGIN IMMEDIATE')
     snapshot = workspace(db, uid)
@@ -168,7 +168,7 @@ def task_write(handler, db, uid, ApiError, *, expected=None):
         check_snapshot(db, uid, expected, snapshot['version'], ApiError)
     original = deepcopy(snapshot['value'])
     yield snapshot
-    if snapshot['value'] != original:
+    if advance_on_noop or snapshot['value'] != original:
         validate_task_rows(snapshot['value'], ApiError)
         snapshot['version'] += 1
         write_tasks(db, uid, snapshot['value'], snapshot['version'])

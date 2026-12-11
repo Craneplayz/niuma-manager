@@ -26,7 +26,7 @@ task_planning/
 
 结果由业务后端包装成 [contracts/ 中的公开拆解协议](../contracts/task-decomposition/README.md)；账号隔离的 `/api/decomposition/proposals` 返回发起任务 ID，`/api/decomposition/apply` 再核对任务 ID 后写入步骤。文件上传、PDF/DOCX/PPTX/OCR 解析仍由输入方完成，本模块只读取带来源编号的纯文本。
 
-规划 Harness 只让模型估算每个任务的剩余分钟数，具体时段由 `scheduling.py` 确定性产生。排序依据为「DDL 前可用分钟 − 预计所需分钟」，容量越小越先排；同级依次比较 DDL、用户明确优先级和输入顺序。不与已有安排重叠，不超过 DDL；无 DDL 任务仅估时不自动排，排不下时返回等级与缺少分钟数。
+规划 Harness 汇总尚未完成步骤的工时，没有步骤时可复用任务预计分钟。只让模型估算未知任务，具体时段由 `scheduling.py` 确定性产生。锁定时间去重扣除，预览预留至少一分钟，能确定步骤时按依赖和工时分段。排序依据为「DDL 前可用分钟 − 预计所需分钟」，容量越小越先排；同级依次比较 DDL、用户明确优先级和输入顺序。不与已有安排重叠，不超过 DDL；无 DDL 任务仅估时不自动排，排不下时返回等级与缺少分钟数。
 
 ## 行为边界
 
@@ -46,4 +46,4 @@ python -m unittest discover -s task_planning/tests -t . -q
 
 离线测试不会调用模型。规划 2.0 由业务后端默认直接调用 `planning_harness.generate(request, options)`，读取根目录 `.env` 中的七牛配置；显式设置 `HARNESS_URL` 时仍可用 `npm run dev:planning` 提供独立 HTTP 服务，详见 [后端启动说明](../server/README.md)。两种通道共用本模块的生成逻辑，不改变模型指令、20 秒网络超时和零自动重试；模型结果由业务后端统一校验，确认后才写日历。
 
-任务拆解与规划 2.0 使用同一份模型配置，但接口、并发锁和确认写入流程彼此独立；拆解不会直接写入日历，规划也不会自动替换任务步骤。
+任务拆解与规划共享模型队列及任务写入事务。拆解只更新步骤，规划采纳只更新学习安排。临时学习时间、不可用时段和日历回读见[规划 API](../contracts/task-planning/README.md)。

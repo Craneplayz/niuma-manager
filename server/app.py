@@ -3,7 +3,6 @@ import hashlib
 import hmac
 import json
 import os
-import math
 import re
 import secrets
 import sqlite3
@@ -18,6 +17,7 @@ from pathlib import Path
 import recognition
 import text_jobs
 import planning
+import planning_api
 import source_sync
 import source_jobs
 import submission_runtime
@@ -565,13 +565,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(400,'专注累计用时格式不正确')
                 if name=='tasks': task_operations.validate_task_rows(value,ApiError)
                 if name=='availability':
-                    try:
-                        start=datetime.strptime(value['startTime'],'%H:%M')
-                        end=datetime.strptime(value['endTime'],'%H:%M')
-                        days=value['weekdays']
-                        if start>=end or not isinstance(days,list) or not days or any(type(d)!=int or d not in range(7) for d in days) or len(set(days))!=len(days): raise ValueError()
-                        value=dict(startTime=start.strftime('%H:%M'),endTime=end.strftime('%H:%M'),weekdays=days)
-                    except (ValueError,KeyError,TypeError): raise ApiError(400,'可用时间格式不正确')
+                    value=planning.validate_availability(value,ApiError)
                 db.execute('BEGIN IMMEDIATE')
                 operation=body.get('operation') if name=='tasks' else None
                 if operation is not None:
@@ -632,76 +626,7 @@ class Handler(BaseHTTPRequestHandler):
                     db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,name,json.dumps(value),version+1))
                 if operation is not None: task_operations.record(db,uid,operation,version+1,ApiError)
                 return self.reply(200,dict(version=version+1,**({'operationId':operation['id']} if operation is not None else {})))
-            if path=='/api/planning/proposals' and self.command=='POST':
-                rows={r['name']:r for r in db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,))}
-                tasks=json.loads(rows['tasks']['value']) if 'tasks' in rows else []
-                replan=body.get('replan',False)
-                if type(replan)!=bool: raise ApiError(400,'重新规划选项不正确')
-                task_ids=body.get('taskIds')
-                if task_ids is not None:
-                    if not isinstance(task_ids,list) or not task_ids or any(not isinstance(item,str) for item in task_ids) or len(set(task_ids))!=len(task_ids): raise ApiError(400,'规划任务范围不正确')
-                    if replan and any(not any(t['id']==tid and t['status'] not in ['completed','cancelled'] for t in tasks) for tid in task_ids): raise ApiError(400,'要重新规划的任务不存在或已经完成')
-                pending=[t for t in tasks if t.get('content_type','task')!='notice' and t['status'] not in ['completed','cancelled'] and
-                         (not t.get('planningExcluded') or replan and task_ids is not None) and (replan or not t['plans'])]
-                if task_ids is not None:
-                    pending=[t for t in pending if t['id'] in task_ids and t.get('due')]
-                if not pending: raise ApiError(400,'没有需要规划的任务')
-                now=datetime.now(TZ)
-                replace_plans={t['id']:[p['id'] for p in t['plans'] if datetime.fromisoformat(p['startAt'])>now] for t in pending if replan and t.get('due')}
-                existing=[dict(p,taskId=t['id']) for t in tasks if t['status']!='cancelled' for p in t['plans']
-                          if p['id'] not in replace_plans.get(t['id'],[]) and (t['status']!='completed' or datetime.fromisoformat(p['startAt'])<=now)]
-                timetable_version=timetable.read(db,uid)['version']
-                existing.extend(timetable.occupied(db,uid))
-                pending=[dict(t,plans=[p for p in t['plans'] if p['id'] not in replace_plans.get(t['id'],[])]) for t in pending]
-                payload=dict(schemaVersion='2.0',requestId=secrets.token_hex(16),requestedAt=now.isoformat(),timezone='Asia/Shanghai',tasks=pending,existingPlans=existing,availability=json.loads(rows['availability']['value']) if 'availability' in rows else dict(startTime='19:00',endTime='22:00',weekdays=[1,2,3,4,5]),completionHistory=json.loads(rows['feedback']['value']) if 'feedback' in rows else [])
-                payload['completionHistory']=[dict(f,task=next(t for t in tasks if t['id']==f['taskId'])) for f in payload['completionHistory'] if any(t['id']==f['taskId'] for t in tasks)]
-                for task in payload['tasks']:
-                    task.pop('estimatedMinutes',None)
-                from server import model_experiment
-                result, exposure=model_experiment.run(db,uid,'estimation',planning.plan,payload,ApiError)
-                try:
-                    scheduled={block['taskId'] for block in result.get('blocks',[])}
-                    payload['existingPlans'].extend(dict(plan,taskId=task['id']) for task in tasks if task['id'] not in scheduled for plan in task['plans'] if plan['id'] in replace_plans.get(task['id'],[]))
-                    validate_proposal(payload,result)
-                except (ValueError,KeyError,TypeError,AttributeError):
-                    raise ApiError(502,'模型返回的规划格式不正确；任务未修改') from None
-                result['priorityOrder']=planning.priority_explanations(payload,result['estimates'])
-                result['requestId']=payload['requestId']
-                replace_plans={tid:ids for tid,ids in replace_plans.items() if ids and tid in scheduled}
-                result['replannedTaskIds']=list(replace_plans)
-                if timetable_version!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
-                result['timetableVersion']=timetable_version
-                availability_version=rows['availability']['version'] if 'availability' in rows else 0
-                db.execute('INSERT INTO proposals VALUES(?,?,?,?,0)',(payload['requestId'],uid,rows['tasks']['version'],json.dumps(dict(result,replacePlanIds=replace_plans,availabilityVersion=availability_version))))
-                model_experiment.accept(db,exposure,'success')
-                return self.reply(200,result)
-            if path=='/api/planning/apply' and self.command=='POST':
-                db.execute('BEGIN IMMEDIATE')
-                proposal=db.execute('SELECT * FROM proposals WHERE id=? AND user_id=?',(body.get('requestId'),uid)).fetchone()
-                row=db.execute('SELECT * FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                if not proposal or not row: raise ApiError(404,'规划不存在')
-                if proposal['applied']: raise ApiError(409,'规划已应用，请刷新')
-                if row['version']!=proposal['version']: raise ApiError(409,'任务已变化，请重新规划')
-                self.usage_tasks=json.loads(row['value'])
-                tasks=json.loads(row['value'])
-                result=json.loads(proposal['result'])
-                if result.get('timetableVersion',0)!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
-                if 'availabilityVersion' in result:
-                    availability=db.execute('SELECT version FROM workspace WHERE user_id=? AND name="availability"',(uid,)).fetchone()
-                    if result['availabilityVersion']!=(availability['version'] if availability else 0):
-                        raise ApiError(409,'学习时间已变化，请重新规划')
-                timetable.assert_no_conflicts(result['blocks'],db,uid,ApiError)
-                for task in tasks:
-                    if any(plan['id'] in result.get('replacePlanIds',{}).get(task['id'],[]) and datetime.fromisoformat(plan['startAt'])<=datetime.now(TZ) for plan in task['plans']): raise ApiError(409,'原安排已经开始，请重新生成提案')
-                for task in tasks:
-                    task['plans']=[plan for plan in task['plans'] if plan['id'] not in result.get('replacePlanIds',{}).get(task['id'],[])]
-                for block in result['blocks']:
-                    if datetime.fromisoformat(block['startAt'])<datetime.now(TZ): raise ApiError(409,'规划时段已过期，请重新规划')
-                    task=next(t for t in tasks if t['id']==block['taskId'])
-                    task['plans'].append(dict(id=secrets.token_hex(16),title=block['title'],startAt=block['startAt'],endAt=block['endAt'],origin='ai'))
-                db.execute('UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name="tasks"',(json.dumps(tasks),uid))
-                db.execute('UPDATE proposals SET applied=1 WHERE id=?',(proposal['id'],))
-                return self.reply(200,dict(value=tasks,version=row['version']+1))
+            if planning_api.route(self,db,uid,path,body,ApiError): return
             raise ApiError(404,'接口不存在')
 
     def do_GET(self): self.handle_request()
@@ -790,33 +715,6 @@ class Handler(BaseHTTPRequestHandler):
                 context=operations.captured()
                 print(json.dumps(dict(event='http',request_id=context['request_id'],operation=operation,
                     status=self.ops_status,code=self.ops_code,duration_ms=round(elapsed,2),environment=runtime_environment.environment(),revision=runtime_environment.revision())),flush=True)
-
-def validate_proposal(request,result):
-    if not isinstance(result,dict) or not isinstance(result.get('blocks'),list) or not isinstance(result.get('warnings'),list) or not all(isinstance(w,str) for w in result['warnings']): raise ApiError(502,'模型返回格式不正确')
-    tasks={t['id']:t for t in request['tasks']}
-    estimates=result.get('estimates',{})
-    if not isinstance(estimates,dict) or any(type(estimates.get(t)) not in (int,float) or not math.isfinite(estimates[t]) or not 0<estimates[t]<=100000 for t in tasks): raise ApiError(502,'模型未提供有效工时评估')
-    occupied=[]
-    for p in request['existingPlans']:
-        start=datetime.fromisoformat(p['startAt'])
-        occupied.append((start,datetime.fromisoformat(p['endAt']) if p.get('endAt') else start+timedelta(hours=1)))
-    totals={t:0 for t in tasks}
-    a=request['availability']
-    for b in result['blocks']:
-        task=tasks.get(b.get('taskId'))
-        if not task or not isinstance(b.get('title'),str) or not b['title'].strip(): raise ApiError(502,'模型返回未知任务')
-        start,end=datetime.fromisoformat(b['startAt']),datetime.fromisoformat(b['endAt'])
-        if start.utcoffset()!=timedelta(hours=8) or end.utcoffset()!=timedelta(hours=8): raise ApiError(502,'模型时间格式错误')
-        if start>=end or start<datetime.fromisoformat(request['requestedAt']) or start.date()!=end.date() or (start.weekday()+1)%7 not in a['weekdays'] or start.strftime('%H:%M')<a['startTime'] or end.strftime('%H:%M')>a['endTime']: raise ApiError(502,'模型结果违反可用时间')
-        due=task.get('due')
-        if due and end>datetime.fromisoformat(due['date']+'T'+(due.get('time') or '23:59:59')+'+08:00'): raise ApiError(502,'模型结果超过真实截止时间')
-        if any(start<y and x<end for x,y in occupied): raise ApiError(502,'模型结果存在时间冲突')
-        occupied.append((start,end)); totals[task['id']]+=(end-start).total_seconds()/60
-        if totals[task['id']]>estimates[task['id']]: raise ApiError(502,'计划超过模型评估工时')
-    for tid in tasks:
-        title=tasks[tid]['title']
-        if totals[tid]<estimates[tid] and tasks[tid].get('due') and not any(w.startswith(title+'：') for w in result['warnings']):
-            result['warnings'].append(title+'：未全部安排，请检查可用时间或截止时间')
 
 if __name__=='__main__':
     import sys

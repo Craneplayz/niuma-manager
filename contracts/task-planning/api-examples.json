@@ -1,17 +1,151 @@
 {
   "defaultRequest": {},
-  "newTasksRequest": {"taskIds": ["new"]},
-  "singleReplanRequest": {"taskIds": ["scheduled"], "replan": true},
-  "scopedReplanRequest": {"taskIds": ["a", "b"], "replan": true},
-  "allReplanRequest": {"replan": true},
+  "newTasksRequest": {
+    "taskIds": [
+      "new"
+    ]
+  },
+  "singleReplanRequest": {
+    "taskIds": [
+      "scheduled"
+    ],
+    "replan": true
+  },
+  "scopedReplanRequest": {
+    "taskIds": [
+      "a",
+      "b"
+    ],
+    "replan": true
+  },
+  "allReplanRequest": {
+    "replan": true
+  },
   "replanResponse": {
     "requestId": "synthetic-replan",
-    "estimates": {"a": 60, "b": 60},
-    "blocks": [{"taskId": "a", "title": "新学习时段", "startAt": "2026-10-08T22:00:00+08:00", "endAt": "2026-10-08T23:00:00+08:00"}],
-    "warnings": ["b：未生成新时段，保留原安排"],
-    "priorityOrder": [{"taskId": "a", "rank": 1, "level": 3, "availableMinutes": 240, "estimatedMinutes": 60, "slackMinutes": 180}, {"taskId": "b", "rank": 2, "level": 3, "availableMinutes": 240, "estimatedMinutes": 60, "slackMinutes": 180}],
-    "replannedTaskIds": ["a"]
+    "estimates": {
+      "a": 60,
+      "b": 60
+    },
+    "blocks": [
+      {
+        "taskId": "a",
+        "title": "新学习时段",
+        "startAt": "2026-10-08T22:00:00+08:00",
+        "endAt": "2026-10-08T23:00:00+08:00",
+        "stepId": "write"
+      }
+    ],
+    "warnings": [
+      "b：未生成新时段，保留原安排"
+    ],
+    "priorityOrder": [
+      {
+        "taskId": "a",
+        "rank": 1,
+        "level": 3,
+        "availableMinutes": 240,
+        "estimatedMinutes": 60,
+        "slackMinutes": 180,
+        "reason": "截止前可用约 240 分钟，还需安排 60 分钟。"
+      },
+      {
+        "taskId": "b",
+        "rank": 2,
+        "level": 3,
+        "availableMinutes": 240,
+        "estimatedMinutes": 60,
+        "slackMinutes": 180,
+        "reason": "截止前可用约 240 分钟，还需安排 60 分钟。"
+      }
+    ],
+    "replannedTaskIds": [
+      "a"
+    ],
+    "owner": "synthetic-user",
+    "generation": 0,
+    "version": 3,
+    "timetableVersion": 1,
+    "availabilityVersion": 0,
+    "shortfalls": [
+      {
+        "taskId": "b",
+        "missingMinutes": 60,
+        "reason": "insufficient_time"
+      }
+    ]
   },
-  "applyRequest": {"requestId": "synthetic-replan"},
-  "conflictResponse": {"error": "原安排已经开始，请重新生成提案"}
+  "applyRequest": {
+    "requestId": "synthetic-replan"
+  },
+  "conflictResponse": {
+    "error": "原安排已经开始，请重新生成提案"
+  },
+  "temporaryRequest": {
+    "taskIds": [
+      "a",
+      "b"
+    ],
+    "replan": true,
+    "owner": "synthetic-user",
+    "generation": 0,
+    "version": 3,
+    "availability": {
+      "startTime": "18:00",
+      "endTime": "23:00",
+      "weekdays": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ]
+    },
+    "unavailable": [
+      {
+        "startAt": "2026-10-08T19:00:00+08:00",
+        "endAt": "2026-10-08T20:00:00+08:00"
+      }
+    ]
+  },
+  "guardedApplyRequest": {
+    "owner": "synthetic-user",
+    "generation": 0,
+    "version": 3,
+    "requestId": "synthetic-replan"
+  },
+  "blocksQuery": {
+    "from": "2026-10-01",
+    "to": "2026-11-01"
+  },
+  "blocksResponse": {
+    "owner": "synthetic-user",
+    "generation": 0,
+    "version": 4,
+    "blocks": [
+      {
+        "taskId": "a",
+        "title": "新学习时段",
+        "startAt": "2026-10-08T22:00:00+08:00",
+        "endAt": "2026-10-08T23:00:00+08:00",
+        "stepId": "write",
+        "id": "saved-block",
+        "proposalId": "synthetic-replan",
+        "origin": "ai",
+        "taskStatus": "not_started",
+        "isLocked": false
+      }
+    ],
+    "warnings": []
+  },
+  "lockRequest": {
+    "owner": "synthetic-user",
+    "generation": 0,
+    "version": 4,
+    "taskId": "a",
+    "blockId": "saved-block",
+    "isLocked": true
+  }
 }
