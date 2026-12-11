@@ -418,3 +418,9 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 本轮覆盖直接调用七牛的文本识别、教学网识别（含其课程旁证流程）、任务拆解和工时估计。外部桥接、附件导入、缓存、确定性流程和未观察到模型调用的结果不进入实验。打开「账号与数据 → 使用反馈 → 评价已有模型结果」可评价最近 30 天的参与结果；每第二条生成结果至多自动弹窗一次，跳过后可手动补评。管理员在使用数据中展开「在线模型实验」查看模型、组、尝试、生成结果、可用数、耗时、已知 Token 小计、观测调用覆盖和 1–5 分评分分布（每条以最后一次评分为准）；无评分与缺测分别保留。只存聚合所需元数据和数值评分，不复制任务原文或响应。
 
 系统通知由 API 内置工作线程处理；配置与验证步骤见 [Web Push 部署](deploy/PUSH.md)。
+
+## 跨来源同一事件判定
+
+从仓库根目录运行 `python -m server.eval_same_event`，追加外部 JSON 路径和 `--details` 查看逐对结果，`--validate-only` 只校验输入。按 [输入与 HTTP 契约](../contracts/docs/same-event-v0.1.md) 接入重复项列表、保留指定任务、标记不同和撤销。
+
+回归可用 `PYTHONPATH=.:server python -m unittest server.test_same_event server.test_event_publication server.test_push_reminders -q`，使用临时数据库和合成识别、推送替身。入库前的各层键见[现状](../docs/dedup/current-state.md)，三张新增表和保护条件见[设计](../docs/dedup/design.md)。
