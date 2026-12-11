@@ -25,7 +25,7 @@ export function guideTour(key, { mobile = false } = {}) {
   if (key === "mail") return [
     openSettings(mobile, "以后去哪儿管理邮箱？", "绑定的邮箱也收在「设置」里。"),
     { target: () => settingsRow('[data-nav="mail"]'), kind: "done", title: "邮箱",
-      body: "在这里查看每个邮箱的检查状态、修改要识别的邮件类别、更新授权码或解绑。邮件里 AI 拿不准的事项会带「待核对」标签，有用就点一下标签保留，没用直接删除。" },
+      body: "在这里查看每个邮箱的检查状态、调整识别偏好、更新授权码或解绑。邮件里 AI 拿不准的事项会带「待核对」标签，有用就点一下标签保留，没用直接删除。" },
   ];
   if (key === "task") return [
     { target: () => (mobile ? ".tab-bar .tab-add" : ".sidebar .sidebar-add"), kind: "click", title: "以后从这里添加任务",

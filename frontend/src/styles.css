@@ -2472,7 +2472,7 @@ dialog p {
 .drawer-review .btn { flex: none; }
 .drawer-mail p { margin: 0 0 4px; overflow-wrap: anywhere; }
 .mail-account { padding: 16px 0; border-top: 1px solid var(--line); }
-.mail-sources > .mail-account:first-child { border-top: 0; padding-top: 4px; }
+.mail-sources > .mail-account:first-child, .mail-sources > .mail-toolbar + .mail-account { border-top: 0; padding-top: 4px; }
 .mail-account-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .mail-account-heading h3 { margin: 0 0 2px; font-size: 15px; overflow-wrap: anywhere; }
 .mail-account-actions { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -2526,6 +2526,8 @@ dialog p {
 .mail-rerun .status-note { flex: 1 1 240px; margin: 0; }
 .mail-link { border: 0; background: none; padding: 0 2px; font: inherit; color: var(--action-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .mail-link:disabled { color: var(--muted); cursor: default; }
+.mail-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
+.mail-toolbar .btn { margin: 0; }
 .mail-help-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: -6px 0 14px; font-size: 13px; }
 .mail-help-links a[hidden] { display: none; }
 .mail-follow-up { display: grid; gap: 8px; margin: 12px 0 4px; }
