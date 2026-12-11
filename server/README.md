@@ -177,6 +177,8 @@ server/
 
 在仓库根目录使用七牛配置运行 `python server/mail_eval.py --dataset server/mail_eval_data/dev-v1.json`。评测使用数据集的画像和参考时间，只输出汇总，零分母为 `null`。合成集可加 `--details` 查看配对；真实集使用 `source: "real"`，脚本拒绝输出详情。`by_reason.failed` 大于零时退出码为 1。
 
+加 `--failure-summary` 可按公开错误类别和校验字段统计整封失败数，适用于真实或合成评测。邮箱识别保留有正文证据的事项及有效时间，所有候选均无有效依据时走原有的纠错与失败流程。
+
 增量检查、试跑、缓存重跑和漏提补识别都在模型调用前检查账号安全通知。主题或正文出现中英文凭据签发与到期、应用获准访问、新设备或位置登录、密码或多因素验证变更时，按敏感邮件处理。
 
 在测试服务器仓库根目录运行 `python server/mail_probe.py <邮箱地址>`，按隐藏提示输入客户端授权密码。探针只需 Python 3.10+ 和项目已有的 `idna` 依赖，只输出登录、ID、EXAMINE 和读取最近五封邮件头的状态与耗时。服务端未声明 ID 时跳过该步，空收件箱会跳过读取并以非零状态退出。在 `server/` 下运行 `python -m unittest -v test_mail_probe` 可执行合成回归。

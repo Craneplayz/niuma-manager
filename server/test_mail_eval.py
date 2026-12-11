@@ -108,6 +108,21 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual(result["details"][0]["pairs"], [(0,0)])
         self.assertFalse(result["details"][0]["predicted"][0]["expired"])
 
+    def test_R97_failure_summary_counts_only_public_classes_on_real_input(self):
+        mails = [sample(n, []) for n in range(3)]
+        data = dataset(mails, source="real")
+        private = "private-sender-or-model-text"
+        failure = dict(status="failed", errors=[dict(message=private, failure={"reason":"draft_schema"},
+                       diagnostic=dict(schema_path="properties", instance_path="tasks/0/times/1", rule="type"))])
+        unknown = dict(status="failed", errors=[dict(failure={"reason":private})])
+        with patch.object(mail_eval.recognition, "recognize", side_effect=[failure, unknown, RuntimeError(private)]), \
+             patch.object(mail_eval.recognition, "validate_result", side_effect=lambda _, response: response):
+            result = mail_eval.evaluate(data, failure_summary=True)
+        self.assertEqual(result["by_reason"]["failed"], 3)
+        self.assertEqual(result["failure_summary"], {"draft_schema/times/type":1, "unclassified":2})
+        self.assertNotIn(private, json.dumps(result))
+        self.assertNotIn("details", result)
+
     def test_R83_no_content_on_error_and_real_details_refused_before_model(self):
         data = dataset([sample(1, [])], source="real")
         def cli(*flags):

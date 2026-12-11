@@ -195,6 +195,35 @@ class MailRuleTests(unittest.TestCase):
                 task, = self.compile(dict(self.draft, evidence=[evidence], times=[dict(evidence, kind=kind, normalized=stamp)]))
                 self.assertEqual(task["valid_until"], expected)
 
+    def test_R97_broken_optional_references_preserve_verified_fields_on_the_first_response(self):
+        self.record["text"] = "请携带样张，2027年3月18日前交回。"
+        stamp = {"span_id": "q0", "kind": "deadline", "normalized": {"value": "2027-03-18", "precision": "date",
+                 "derivation": "absolute", "anchor": None, "basis": ""}}
+        base = dict(self.draft, evidence=["q0", {"span_id":"missing"}],
+                    times=[dict(stamp, normalized=None), stamp], target={"span_id":"missing"})
+        changed = dict(base, notice_type="update", times=[dict(stamp, span_id="missing")])
+        client = Mock()
+        client.generate.return_value = json.dumps({"tasks":[base, changed], "excluded_types":["unknown-type"]})
+        first, second = ExtractionAdapter(client).extract(self.record, Settings(mode="real"), 0)
+        client.generate.assert_called_once()
+        self.assertEqual((first["deadline"]["value"], first["target_reference"]), ("2027-03-18", None))
+        self.assertEqual(first["evidence"][0]["quote"], self.record["text"])
+        self.assertEqual((second["valid_until"], second["target_reference"]), (None, None))
+        self.assertIn("无法从所引原文核实", second["description"])
+        self.assertFalse(second["needs_review"])
+
+    def test_R97_bad_core_evidence_is_isolated_only_when_a_real_sibling_survives(self):
+        good = dict(self.draft, title="点清画架")
+        bad = dict(good, evidence=[dict(self.ref, quote="伪造的原文")])
+        empty_title = dict(good, title=" ")
+        tasks = self.compile(bad, good, empty_title, dict(good, title="交回夹子"))
+        self.assertEqual([t["title"] for t in tasks], ["点清画架", "交回夹子"])
+        self.assertEqual([t["candidate_id"].rsplit(":",1)[-1] for t in tasks], ["2","4"])
+        self.assertTrue(any("部分候选" in w for w in tasks.warnings))
+        for drafts in ([bad], [bad,empty_title], [bad,dict(good,type="blocked")], [good]*101):
+            with self.assertRaises(AgentError):
+                self.compile(*drafts)
+
     def test_R15_R64_optional_mail_fields_survive_the_first_model_response(self):
         good = dict(self.draft, evidence=[{"span_id": "q0"}], prerequisites=["送到走廊"])
         incomplete = dict(good, prerequisites=["搬到廊道", "送到走廊", "", None])

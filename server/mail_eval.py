@@ -10,6 +10,7 @@ from pathlib import Path
 
 import recognition
 import mail_profile
+from contracts.recognition_errors import CATALOG, DEFAULTS, safe_schema_detail
 from mail_admin import REASONS
 from mail_filters import header_filter, model_text, sensitive_mail, sender_key
 from mail_store import timestamp
@@ -39,7 +40,18 @@ def instant(value):
     return dt.timestamp()
 
 
-def predict(mail, profile, now, admitted):
+def failure_group(reason, detail=None):
+    if not isinstance(reason, str) or reason not in CATALOG:
+        return "unclassified"
+    detail = safe_schema_detail(detail)
+    if reason == "draft_schema" and detail:
+        fields = {"target", "course", "evidence", "times", "prerequisites", "title", "description", "excluded_types"}
+        field = next((part for part in detail.get("instance_path", "").split("/") if part in fields), "draft")
+        return "/".join((reason, field, detail["rule"]))
+    return reason
+
+
+def predict(mail, profile, now, admitted, *, failures=None):
     from app import ApiError
     h = mail["headers"]
     sender = sender_key(mail["sender_address"])
@@ -53,6 +65,9 @@ def predict(mail, profile, now, admitted):
     req = request_for(mail["id"], header, body, quality, instant(mail["received_at"]), profile, kind)
     result = recognition.validate_result(req, recognition.recognize(req, ApiError, on_admitted=admitted))
     if result["status"] == "failed":
+        if failures is not None:
+            error = next(iter(result["errors"]), {})
+            failures[failure_group((error.get("failure") or {}).get("reason"), error.get("diagnostic"))] += 1
         return "failed", []
     items = []
     for c in result["tasks"]:
@@ -62,7 +77,7 @@ def predict(mail, profile, now, admitted):
     return result_reason(result, sum(i["expired"] for i in items)), items
 
 
-def evaluate(dataset, details=False):
+def evaluate(dataset, details=False, *, failure_summary=False):
     if dataset["source"] == "real" and details:
         raise ValueError("real_details")
     if dataset["format"] != "mail-label/0.1" or dataset["source"] not in ("synthetic", "real"):
@@ -70,6 +85,7 @@ def evaluate(dataset, details=False):
     profile = mail_profile.merge(mail_profile.empty(), dataset["profile"])
     now = instant(dataset["reference_time"])
     counts, reasons, report = Counter(), dict.fromkeys(REASONS, 0), []
+    failures = Counter()
     for mail in dataset["mails"]:
         if mail.get("labelled") is False:
             continue
@@ -78,8 +94,11 @@ def evaluate(dataset, details=False):
             counts["model_calls"] += 1
             counts["sensitive_to_ai"] += int(mail["expected"]["reason"] == "sensitive")
         try:
-            reason, predicted = predict(mail, profile, now, admitted)
-        except Exception:
+            reason, predicted = predict(mail, profile, now, admitted, **({"failures": failures} if failure_summary else {}))
+        except Exception as error:
+            if failure_summary:
+                diagnostic = getattr(error, "diagnostic", None) or DEFAULTS.get(getattr(error, "code", None))
+                failures[failure_group(diagnostic)] += 1
             reason, predicted = "failed", []
         reasons[reason] += 1
         matches = pairs(expected, predicted)
@@ -109,6 +128,8 @@ def evaluate(dataset, details=False):
                   sensitive_to_ai=counts["sensitive_to_ai"], model_calls=counts["model_calls"], by_reason=reasons)
     if details:
         result["details"] = report
+    if failure_summary:
+        result["failure_summary"] = dict(failures)
     return result
 
 
@@ -116,6 +137,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="按 mail-label/0.1 数据集评测邮箱识别。")
     parser.add_argument("--dataset", required=True, type=Path)
     parser.add_argument("--details", action="store_true", help="仅合成数据可输出逐封配对结果")
+    parser.add_argument("--failure-summary", action="store_true", help="仅汇总公开错误类别和校验字段，不输出逐封信息")
     args = parser.parse_args(argv)
     level = logging.root.manager.disable
     try:
@@ -125,7 +147,7 @@ def main(argv=None):
             return 2
         logging.disable(logging.CRITICAL)
         with open(os.devnull, "w") as quiet, redirect_stdout(quiet), redirect_stderr(quiet):
-            result = evaluate(dataset, args.details)
+            result = evaluate(dataset, args.details, failure_summary=args.failure_summary)
     except Exception:
         print(json.dumps({"error": "无法读取数据集或执行评测"}, ensure_ascii=False))
         return 1

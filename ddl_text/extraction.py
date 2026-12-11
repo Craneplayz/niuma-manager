@@ -60,26 +60,57 @@ def _reference(ref, available, extra=()):
 
 def compile_drafts(response, record, *, spans=None):
     """Validate semantic proposals and evidence; copy source metadata ourselves."""
-    stage = 'draft_json'
     try:
         require(isinstance(response, str) and len(response.encode("utf-8")) <= MAX_DRAFT_BYTES)
         envelope = json.loads(response, object_pairs_hook=_object,
                               parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite")))
-        stage = 'draft_schema'
+    except (ValueError, RecursionError) as error:
+        diagnostics.failure(error, stage="draft_validation", reason="draft_json",
+                            line=getattr(error, "lineno", None), column=getattr(error, "colno", None))
+        raise AgentError("invalid_agent_output", True, "draft_json") from None
+    try:
+        from jsonschema import Draft202012Validator
+    except ImportError as error:
+        diagnostics.failure(error, stage="prepare", reason="recognition_dependency")
+        raise AgentError("agent_unavailable", False, "recognition_dependency") from None
+    from .draft_schema import draft_schema
+    schema_record = dict(record, evidence_catalog=spans) if spans is not None else record
+    validator = Draft202012Validator(draft_schema(schema_record, historical=spans is None))
+    if mail_import.is_import(record):
+        fields = validator.schema["properties"]["tasks"]["items"]["properties"]
+        envelope = mail_rules.normalize_envelope(envelope, record, spans, validator.evolve(schema=fields["times"]["items"]))
+        drafts = envelope.get("tasks") if isinstance(envelope, dict) else None
+        if isinstance(drafts, list) and 1 < len(drafts) <= 100:
+            return _compile_mail_items(envelope, record, spans, validator)
+    return _compile_envelope(envelope, record, spans, validator)
+
+
+def _compile_mail_items(envelope, record, spans, validator):
+    tasks, first_error = CandidateTasks(), None
+    for index, draft in enumerate(envelope["tasks"], 1):
         try:
-            from jsonschema import Draft202012Validator, ValidationError
-        except ImportError as error:
-            diagnostics.failure(error,stage='prepare',reason='recognition_dependency')
-            raise AgentError('agent_unavailable',False,'recognition_dependency') from None
-        from .draft_schema import draft_schema
-        schema_record = dict(record, evidence_catalog=spans) if spans is not None else record
-        # Generation constraints are not retroactively applied to saved drafts.
-        schema = draft_schema(schema_record, historical=spans is None)
-        mail = mail_import.is_import(record)
-        if mail:
-            envelope = mail_rules.normalize_envelope(envelope, record, spans)
+            batch = _compile_envelope(dict(envelope, tasks=[draft]), record, spans, validator, first_index=index)
+        except AgentError as error:
+            if error.code != "invalid_agent_output":
+                raise
+            first_error = first_error or error
+            continue
+        tasks.extend(batch)
+        tasks.warnings.extend(w for w in batch.warnings if w not in tasks.warnings)
+    if first_error:
+        if not tasks:
+            raise first_error  # No verified candidate. Preserve the normal correction and failure path.
+        tasks.warnings.append("部分候选未通过事项或证据校验，已保留通过校验的事项。")
+    return validate_tasks(tasks, record)
+
+
+def _compile_envelope(envelope, record, spans, validator, *, first_index=1):
+    from jsonschema import ValidationError
+    stage = 'draft_schema'
+    mail = mail_import.is_import(record)
+    try:
         try:
-            Draft202012Validator(schema).validate(envelope)
+            validator.validate(envelope)
         except ValidationError as error:
             failure = AgentError('invalid_agent_output', True, stage)
             failure.detail = validation_detail(error)
@@ -101,8 +132,9 @@ def compile_drafts(response, record, *, spans=None):
         repeated = set()
         if not drafts and v02:
             tasks.warnings.append("no_action: 未识别到需要执行的行动或变更。")
-        for index, draft in enumerate(drafts, 1):
+        for index, draft in enumerate(drafts, first_index):
             if mail:
+                require(nonempty(draft["title"]) and any(ref["input_id"] == record["input_id"] for ref in draft["evidence"]))
                 kind = mail_rules.classify(draft, record)
                 if kind is None:
                     if "category_ignored" not in tasks.warnings:
@@ -260,7 +292,7 @@ def compile_drafts(response, record, *, spans=None):
             raise error
         return validate_tasks(tasks, record)
     except (ContractError, ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError) as error:
-        if stage != 'draft_json' and isinstance(error,(TypeError,KeyError,AttributeError)):
+        if isinstance(error,(TypeError,KeyError,AttributeError)):
             diagnostics.failure(error,stage='draft_validation',reason='internal_error')
             raise AgentError('agent_unavailable',False,'internal_error') from None
         diagnostics.failure(error, stage='draft_validation', reason=stage,

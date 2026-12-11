@@ -64,23 +64,28 @@ def schema(task, header_type, relative_days=None):
     task["required"] = list(props)
 
 
-def _grounded_course(course, record, spans):
-    if record.get("course_or_project") is not None or not isinstance(course, dict) or not nonempty(course.get("value")):
-        return None
-    value = course["value"]
+def _grounded_ref(ref, record, spans):
     if spans is not None:
-        key = course.get("span_id")
-        if isinstance(key, str) and value in spans.get(key, {}).get("quote", ""):
-            return {"span_id": key, "value": value}
-    else:
-        key, quote = course.get("input_id"), course.get("quote")
-        if nonempty(quote) and value in quote and any(
+        key = ref.get("span_id") if isinstance(ref, dict) else ref
+        if isinstance(key, str) and key in spans:
+            return {"span_id": key}
+    elif isinstance(ref, dict):
+        key, quote = ref.get("input_id"), ref.get("quote")
+        if nonempty(quote) and any(
                 key == src["input_id"] and quote in src["text"] for src in [record, *record["context"]]):
-            return {"input_id": key, "quote": quote, "value": value}
+            return {"input_id": key, "quote": quote}
     return None
 
 
-def normalize_envelope(envelope, record, spans):
+def _grounded_course(course, record, spans):
+    if record.get("course_or_project") is None and isinstance(course, dict) and nonempty(course.get("value")):
+        ref = _grounded_ref(course, record, spans)
+        if ref and course["value"] in (spans[ref["span_id"]]["quote"] if spans is not None else ref["quote"]):
+            return dict(ref, value=course["value"])
+    return None
+
+
+def normalize_envelope(envelope, record, spans, time_validator):
     """Recover unambiguous mail drafts before validating every task and its evidence."""
     if isinstance(envelope, list):
         envelope = {"tasks": envelope}
@@ -91,8 +96,9 @@ def normalize_envelope(envelope, record, spans):
         drafts = envelope["tasks"] = [drafts]
     if not isinstance(drafts, list):
         return envelope
-    if envelope.get("excluded_types") is None:
-        envelope["excluded_types"] = []
+    excluded = envelope.get("excluded_types")
+    excluded = excluded if isinstance(excluded, list) else [excluded]
+    envelope["excluded_types"] = list(dict.fromkeys(k for k in excluded if isinstance(k, str) and k in TYPES))
     for draft in drafts:
         if isinstance(draft, dict):
             if not nonempty(draft.get("no_time_reason")):
@@ -100,14 +106,27 @@ def normalize_envelope(envelope, record, spans):
             steps = draft.get("prerequisites")
             draft["prerequisites"] = [s for s in steps if nonempty(s)] if isinstance(steps, list) else []
             draft["course"] = _grounded_course(draft.get("course"), record, spans)
-            if isinstance(draft.get("evidence"), list):
-                evidence = []
-                for group in draft["evidence"]:
-                    for ref in (group if isinstance(group, list) else [group]):
-                        if isinstance(ref, str) and spans is not None and ref in spans:
-                            ref = {"span_id": ref}
-                        evidence.append(ref)
-                draft["evidence"] = evidence
+            draft["target"] = None if draft.get("notice_type") == "create" else _grounded_ref(draft.get("target"), record, spans)
+            evidence = draft.get("evidence")
+            evidence = evidence if isinstance(evidence, list) else [evidence]
+            draft["evidence"] = [ref for group in evidence for item in (group if isinstance(group, list) else [group])
+                                 if (ref := _grounded_ref(item, record, spans))]
+            times = draft.get("times")
+            kept = []
+            for entry in (times if isinstance(times, list) else [times]):
+                if not isinstance(entry, dict) or not isinstance(entry.get("normalized"), dict):
+                    continue
+                ref = _grounded_ref(entry, record, spans)
+                if ref:
+                    normalized = entry["normalized"].copy()
+                    if not nonempty(normalized.get("basis")):
+                        normalized["basis"] = "按来信引用的时间核对。"
+                    stamp = dict(ref, kind=entry.get("kind"), normalized=normalized)
+                    if time_validator.is_valid(stamp):
+                        kept.append(stamp)
+            draft["times"] = kept
+            if times and not kept:
+                draft["no_time_reason"] = "无法从所引原文核实这项安排的时间。"
     return envelope
 
 
