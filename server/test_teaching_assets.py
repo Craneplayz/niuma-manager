@@ -158,6 +158,8 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
                 status,out=self.call('/recognition/candidates/'+card['id']+'/resolve',dict(action='create',auto_apply=True,version=1))
                 self.assertEqual(status,200,out)
                 if name=='broken-docx':
+                    self.assertEqual(batch['omittedAttachments'][batch['request']['records'][0]['input_id']],
+                                     [dict(ref_id='file:1',kind='attachment',label='合成作业.docx',excluded=True)])
                     from server import operations
                     with operations.connection(app.DB) as db:
                         event=db.execute("SELECT result,code FROM events WHERE stage='attachment_read' ORDER BY id DESC LIMIT 1").fetchone()
