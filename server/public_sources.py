@@ -14,7 +14,7 @@ from jsonschema import ValidationError
 
 from contracts import public_import as contract
 from source_sync import CRAWLER
-from server import operations
+from server import operations, event_store
 
 ORIGINS={'cs':'cs.pku.edu.cn','bio':'web.bio.pku.edu.cn','gse':'www.gse.pku.edu.cn'}
 _lock=threading.Lock();_workers=set()
@@ -127,15 +127,19 @@ def route(handler,db,uid,path,body,ApiError,database):
         saved=db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
         tasks=json.loads(saved['value']) if saved else [];version=saved['version'] if saved else 0
         if version!=body['tasks_version']:raise ApiError(409,'任务已变化，请刷新后重试')
-        added=[]
+        added=[]; changed=False
         for eid in body['event_ids']:
             if db.execute('SELECT 1 FROM public_source_imports WHERE user_id=? AND event_id=?',(uid,eid)).fetchone():continue
             event=events[eid];tid=secrets.token_hex(16)
             description='\n'.join(x for x in [event['description'],('活动时间：'+event['start_time']) if event['start_time'] else None,('地点：'+event['location']) if event['location'] else None] if x)
-            tasks.append(dict(id=tid,title=event['title'],description=description,content_type='notice',planningExcluded=True,
+            incoming=dict(id=tid,title=event['title'],description=description,content_type='notice',planningExcluded=True,
                 due=None,status='not_started',source=contract.SOURCES[row['source']],sourceUrl=event['url'],course=None,
-                subtasks=[],plans=[],createdAt=datetime.now(timezone.utc).isoformat(),publicEvent=event))
-            db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,tid));added.append(tid)
-        if added:db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),version+1))
+                subtasks=[],plans=[],createdAt=datetime.now(timezone.utc).isoformat(),publicEvent=event)
+            fact = dict(event_store.projection(incoming), native_id=eid, url=event['url'])
+            target = event_store.publish(db, uid, tasks, incoming, fact)
+            db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,target['id']))
+            changed = True
+            if target is incoming: added.append(tid)
+        if changed:db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),version+1))
         handler.reply(200,dict(added=added,already_imported=len(body['event_ids'])-len(added)));return True
     raise ApiError(404,'公开网站接口不存在')

@@ -1,0 +1,196 @@
+"""Account-local evidence and reversible action identity, within the caller's transaction."""
+from collections import defaultdict
+import hashlib
+import json
+import secrets
+
+from server import same_event
+
+
+def initialize(db):
+    db.executescript('''
+    CREATE TABLE IF NOT EXISTS event_sources(
+        user_id TEXT NOT NULL, task_id TEXT NOT NULL, fact TEXT NOT NULL,
+        PRIMARY KEY(user_id,task_id));
+    CREATE TABLE IF NOT EXISTS event_decisions(
+        user_id TEXT NOT NULL, id TEXT NOT NULL, keeper TEXT NOT NULL, other TEXT NOT NULL,
+        action TEXT NOT NULL, backup TEXT, PRIMARY KEY(user_id,id));
+    CREATE UNIQUE INDEX IF NOT EXISTS event_one_parent ON event_decisions(user_id,other)
+        WHERE action IN ('merge','auto');
+    CREATE TABLE IF NOT EXISTS event_receipts(
+        user_id TEXT NOT NULL, operation_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        decision_id TEXT NOT NULL, PRIMARY KEY(user_id,operation_id));
+    ''')
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def active(task):
+    return not task.get('recycleBin') and task.get('status') != 'cancelled'
+
+
+def projection(task):
+    fact = dict(title=task['title'], course=task.get('course'), due=task.get('due'),
+                content_type=task.get('content_type', 'task'), source='manual')
+    public = task.get('publicEvent')
+    if isinstance(public, dict):
+        fact.update(source='public', role='event_start', due=public.get('start_time'))
+    return fact
+
+
+def recognized(db, uid, task, card, entry, record):
+    """Use only server-owned source bindings and hashes for strong evidence."""
+    fact = projection(task)
+    rid = entry['requestId']
+    fact.update(source=card['sources'][0]['platform'], storage_id=entry['storageId'],
+                request_id=rid, input_id=card['input_id'], notice_type=card['notice_type'],
+                target_reference=card.get('target_reference'), role=card['deadline'].get('role', 'unknown'))
+    if fact['source'] == 'teaching_web':
+        row = db.execute('''SELECT account FROM teaching_submission_requests
+            WHERE user_id=? AND request_id=? AND input_id=?''', (uid, rid, card['input_id'])).fetchone()
+        if row:
+            fact['native_id'] = digest([row[0], card['input_id']])
+            fields = {e.get('field') for e in card['evidence'] if e.get('input_id') == card['input_id']}
+            asset = db.execute('''SELECT identity FROM teaching_asset_inputs WHERE user_id=?
+                AND account=? AND request_id=?''', (uid, row[0], rid)).fetchone()
+            hashes = {sha for ref, sha, _ in json.loads(asset[0]) if ref in fields} if asset else set()
+            if len(hashes) == 1:
+                fact['attachment_sha256'] = hashes.pop()
+    elif record and record.get('attachments'):
+        used = {e.get('asset_id') for e in card['evidence'] if e.get('input_id') == card['input_id']}
+        hashes = set()
+        for asset in record['attachments']:
+            if asset.get('asset_id') in used and asset.get('file_ref'):
+                row = db.execute('SELECT sha256 FROM wechat_assets WHERE user_id=? AND ref=?',
+                                 (uid, asset['file_ref'])).fetchone()
+                if row:
+                    hashes.add(row[0])
+        if len(hashes) == 1:
+            fact['attachment_sha256'] = hashes.pop()
+    return fact
+
+
+def remember(db, uid, task, fact):
+    db.execute('INSERT OR IGNORE INTO event_sources VALUES(?,?,?)', (uid, task['id'], json.dumps(fact)))
+
+
+def history(task):
+    return [h for h in task.get('recognitionHistory') or [] if isinstance(h, dict) and h.get('storageId')]
+
+
+class Registry:
+    """Each original task keeps its own fact. Active merges group these facts by surviving ID."""
+    def __init__(self, db, uid, tasks):
+        self.tasks = {t['id']: t for t in tasks}
+        self.decisions = db.execute('''SELECT id,keeper,other,action FROM event_decisions
+            WHERE user_id=? ORDER BY rowid''', (uid,)).fetchall()
+        self.parents = {d['other']: d['keeper'] for d in self.decisions if d['action'] != 'different'}
+        self.separate = {frozenset((self.root(d['keeper']), self.root(d['other']))) for d in self.decisions
+                         if d['action'] == 'different'}
+        self.facts = defaultdict(list)
+        originals = {row[0]: json.loads(row[1]) for row in db.execute(
+            'SELECT task_id,fact FROM event_sources WHERE user_id=? ORDER BY rowid', (uid,))}
+        for tid, task in self.tasks.items():
+            self.facts[tid].append(originals.get(tid) or projection(task))
+        for tid in self.parents:
+            if tid in originals:
+                self.facts[self.root(tid)].append(originals[tid])
+
+    def root(self, tid):
+        while tid in self.parents:
+            tid = self.parents[tid]
+        return tid
+
+    def available(self, tid):
+        return tid in self.tasks and active(self.tasks[tid])
+
+    def matches(self, tid, incoming):
+        """Expose the strongest evidence for each other task, never hidden children."""
+        inputs = [(fact, same_event.features(fact)) for fact in incoming]
+        for other, task in self.tasks.items():
+            if tid == other or not active(task) or frozenset((tid, other)) in self.separate:
+                continue
+            best = None
+            for fact in self.facts[other]:
+                existing = same_event.features(fact)
+                for new, proposed in inputs:
+                    decision, reason = same_event.compare_actions(existing, proposed, fact, new)
+                    if decision == 'different':
+                        continue
+                    if decision == 'same' and new.get('request_id') and new['request_id'] == fact.get('request_id') and (
+                            new.get('input_id') == fact.get('input_id')):
+                        decision, reason = 'review', 'same_record'
+                    relation = 'change' if existing.change or proposed.change else 'possible_duplicate'
+                    if best is None or decision == 'same':
+                        best = dict(task_id=other, decision=decision, reason=reason, relation=relation)
+            if best:
+                yield best
+
+
+def add_decision(db, uid, action, keeper, other, backup=None):
+    did = secrets.token_hex(16)
+    db.execute('INSERT INTO event_decisions VALUES(?,?,?,?,?,?)',
+               (uid, did, keeper, other, action, json.dumps(backup) if backup else None))
+    return did
+
+
+def merge(db, uid, tasks, keeper, other, *, automatic=False):
+    """Only transfer source history. The user's chosen task owns all editable fields."""
+    remember(db, uid, keeper, projection(keeper))
+    remember(db, uid, other, projection(other))
+    known = {h['storageId'] for h in history(keeper)}
+    extra = [entry for entry in history(other) if entry['storageId'] not in known]
+    backup = dict(task=other, index=tasks.index(other), appended=extra,
+                  had_history='recognitionHistory' in keeper)
+    if extra:
+        keeper.setdefault('recognitionHistory', []).extend(extra)
+    tasks.remove(other)
+    return add_decision(db, uid, 'auto' if automatic else 'merge', keeper['id'], other['id'], backup)
+
+
+def publish(db, uid, tasks, incoming, fact, *, automatic=True):
+    """The new ID is provisional until a unique match has been established."""
+    registry = Registry(db, uid, tasks)
+    remember(db, uid, incoming, fact)
+    matches = list(registry.matches(incoming['id'], [fact])) if automatic else []
+    tasks.append(incoming)
+    targets = [item for item in matches if item['decision'] == 'same']
+    if len(targets) != 1:
+        return incoming
+    chosen = targets[0]
+    existing = registry.tasks[chosen['task_id']]
+    if chosen['relation'] == 'change':
+        if (fact.get('notice_type') in same_event.CHANGES + ('uncertain',)
+                and existing.get('content_type', 'task') == 'task'):
+            incoming['relatedTaskId'] = existing['id']
+        return incoming
+    if existing.get('content_type', 'task') != incoming.get('content_type', 'task'):
+        return incoming
+    merge(db, uid, tasks, existing, incoming, automatic=True)
+    return existing
+
+
+def manual_write(db, uid, before, after, ApiError):
+    """Explicit creation keeps its client ID. Remember initial values across manual edits."""
+    previous = {t['id']: t for t in before}
+    current = {t['id']: t for t in after}
+    removed = previous.keys() - current.keys()
+    added = current.keys() - previous.keys()
+    if removed or added:
+        registry = Registry(db, uid, before)
+        if added & registry.parents.keys():
+            raise ApiError(409, '此编号已合并，请先撤销合并')
+        if removed:
+            deleted = removed | {tid for tid in registry.parents if registry.root(tid) in removed}
+            ids = json.dumps(sorted(deleted))
+            db.execute('DELETE FROM event_sources WHERE user_id=? AND task_id IN (SELECT value FROM json_each(?))',
+                       (uid, ids))
+            db.execute('''DELETE FROM event_decisions WHERE user_id=? AND
+                (keeper IN (SELECT value FROM json_each(?)) OR other IN (SELECT value FROM json_each(?)))''',
+                       (uid, ids, ids))
+    for tid, task in current.items():
+        old = previous.get(tid)
+        if not old or any(old.get(key) != task.get(key) for key in ('title', 'course', 'due')):
+            remember(db, uid, task, projection(old or task))

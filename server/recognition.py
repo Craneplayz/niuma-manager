@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR
-from server import operations
+from server import operations, event_store
 from server import recognition_diagnostics as diagnostics
 from ddl_text.codex_client import live_options
 from server import model_experiment
@@ -114,6 +114,7 @@ def recognize(request, ApiError, *, on_admitted=None):
 
 def initialize(db):
     usage.initialize(db)
+    event_store.initialize(db)
     db.executescript('''
     CREATE TABLE IF NOT EXISTS recognition_batches(user_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, demo INTEGER NOT NULL, attempt_id TEXT, PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_candidates(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,request_id TEXT NOT NULL,candidate TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',version INTEGER NOT NULL DEFAULT 1,resolution TEXT);
@@ -423,6 +424,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
     rows = db.execute("""SELECT id,version,candidate FROM recognition_candidates
         WHERE user_id=? AND request_id=? AND state='pending' AND (? IS NULL OR id=?)""",
         (uid, request['request_id'], candidate_id, candidate_id)).fetchall()
+    added = set()
     for row in rows:
         candidate = json.loads(row['candidate'])
         record = records[candidate['input_id']]
@@ -465,9 +467,11 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
         course = settings.get('course', candidate['course_or_project'] or settings.get('default_course'))
         draft = dict(title=candidate['title'], description=description, course=course, due=when,
                      content_type=candidate.get('content_type', 'task') if candidate['notice_type'] == 'create' else 'notice')
-        resolve_candidate(db, uid, row['id'], dict(action='create', version=row['version'], draft=draft, auto_apply=True),
-                          ApiError, direct_add=True, source_range=source_range, source=source)
-    return {row['id'] for row in rows}
+        created = resolve_candidate(db, uid, row['id'], dict(action='create', version=row['version'], draft=draft, auto_apply=True),
+                                    ApiError, direct_add=True, source_range=source_range, source=source, record=record)
+        if created:
+            added.add(row['id'])
+    return added
 
 
 def current_legacy_task(candidate, record, now):
@@ -537,7 +541,7 @@ def publish_legacy_pending(db, ApiError):
         publish_results(db, batch['user_id'], request, ApiError)
 
 
-def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=False, source_range=None, record_usage=True, source=None):
+def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=False, source_range=None, record_usage=True, source=None, record=None):
     """Resolve in the caller transaction for HTTP, background sync and reprocessing."""
     import submission_runtime
     row=db.execute('SELECT * FROM recognition_candidates WHERE id=? AND user_id=?',(cid,uid)).fetchone()
@@ -583,6 +587,7 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
             teaching.teaching_identity.protect_source_changes(db,uid,row['request_id'],[c])
         if action!='create' or not can_auto_apply(c,json.loads(batch['request']),batch['demo']):
             raise ApiError(400,'此候选需要人工处理，不能自动加入日程')
+    created = False
     if action!='ignore':
         if not auto and not direct_add and body.get('reviewed') is not True: raise ApiError(400,'请先核对证据与变更')
         if not direct_add and c['notice_type']!='uncertain' and action!=c['notice_type']: raise ApiError(400,'操作与通知类型不符')
@@ -628,7 +633,6 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
                 target=dict(id=intent['newTaskId'] if intent is not None else secrets.token_hex(16),title=draft['title'].strip(),description=draft['description'],due=confirmed_due,category='个人事务',course=c['course_or_project'],priority='medium',status='not_started',source=source,subtasks=[],plans=[],createdAt=intent.get('createdAt',datetime.now(timezone.utc).isoformat()) if intent is not None else datetime.now(timezone.utc).isoformat())
                 if source_range:
                     target['sourceTimeRange'] = source_range
-                tasks.append(target)
                 target['course']=course
                 target['category']='课程作业' if course else '个人事务'
                 target['content_type']=content_type
@@ -648,8 +652,14 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         if direct_add and c['notice_type'] in ('update', 'postpone', 'cancel'):
             entry['noticeType'] = c['notice_type']
         target.setdefault('recognitionHistory', []).append(entry)
+        if action == 'create':
+            incoming = target
+            fact = event_store.recognized(db, uid, incoming, c, entry, record)
+            target = event_store.publish(db, uid, tasks, incoming, fact,
+                                         automatic=auto or (direct_add and row['version'] == 1))
+            created = target is incoming
         db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),version+1))
         if record_usage: usage.workspace_changes(db,uid,json.loads(taskrow['value']) if taskrow else [],tasks)
     db.execute('UPDATE recognition_candidates SET state=?,version=version+1,resolution=? WHERE id=?',('ignored' if action=='ignore' else 'applied',canonical,cid))
     if action!='ignore': submission_runtime.candidate_applied(db,uid,cid,target['id'])
-    return
+    return created
