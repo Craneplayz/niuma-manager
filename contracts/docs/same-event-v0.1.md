@@ -1,0 +1,96 @@
+# 同一事件判定 same-event/0.1
+
+## 离线评测输入
+
+在仓库根目录使用 Python 3.11+ 与 server/requirements.txt 中的 jsonschema 和格式校验依赖。无需启动 API、数据库或模型。开发集见 [JSON 样例](../examples/same-event-v01.json)，字段见 [Schema](../schemas/same-event-v0.1.schema.json)。
+
+```sh
+python -m server.eval_same_event /path/to/cases.json --validate-only
+python -m server.eval_same_event /path/to/cases.json --details
+python -m server.eval_same_event
+```
+
+省略路径跑开发集，路径 `-` 从标准输入读 UTF-8 JSON。成功退出 0，输出单个 JSON 对象；非法文件或格式退出 2，错误写 stderr，拒绝未知字段、重复键和重复用例 ID。每对样本独立，不在评测时学习别的样本。
+
+```json
+{
+  "contract_version": "same-event/0.1",
+  "cases": [
+    {
+      "id": "dsa-3",
+      "left": {"title":"第3次作业","course":"数据结构与算法","due":"2026-12-14","source":"teaching_web"},
+      "right": {"title":"Re: HW3 催交","course":"DSA","due":"2026-12-14T15:59:00Z","source":"email"},
+      "expected": "same"
+    }
+  ]
+}
+```
+
+`cases` 非空，id 是非空白唯一字符串。left 是已有行动，right 是新提取的行动，均为**同一登录账号下的结构化结果**，每侧只要求非空 title。expected 只允许 same 或 different，标签不参与判定。一封邮件中两项行动要分开配对。
+
+| 可选字段 | 值与含义 |
+| --- | --- |
+| course | 课程或项目名，允许空串、null。班号、学期有区分意义。 |
+| due | null、YYYY-MM-DD、带时区的 RFC3339 整分钟时间（含 :00 秒，统一转北京时间），或工作区 `{"date":"2026-10-20","precision":"datetime","time":"09:30"}` / `{"date":"2026-10-20","precision":"date"}`。相对日期先由上游按消息发布时间解析，不用执行当天补日期。 |
+| source | 来源字符串，推荐 teaching_web、email、manual、wechat、public。 |
+| native_id、thread_id | 非空字符串，提供时必须有 source。原生记录 ID、邮件线程 ID 均须预先按来源账号隔离；同一来源内才可比。不能填每次生成的 request_id 或候选序号。 |
+| attachment_sha256 | 该行动引用的一个已核验附件的字节散列，64 位小写十六进制。 |
+| role | deadline、registration、event_start、unknown。报名与出席为不同动作。 |
+| notice_type、target_reference | create（默认）、postpone、update、cancel、uncertain；目标原文可为 null。变更指向原行动时标 same，保留变更通知，不直接改任务。 |
+| content_type | task（默认）或 notice。普通告知与待办不自动互相吞并。 |
+
+## 评测口径
+
+`--details` 另给每条的 id、expected、decision 和 reason。decision 取 same、different、review。same 表示有足够证据认定同一行动，变更场景对应自动关联。review 留给用户判断，不能据此删除或覆盖任务。输出包含 total、positives、negatives、按标签分行的 confusion 和以下计数与比例，分母为零时比例为 null。
+
+| 计数 | 比例 | 分子 / 分母 |
+| --- | --- | --- |
+| missed | missed_rate | same 判 different / 全部 same |
+| false_merges | false_merge_rate | different 判 same / 全部 different |
+| review | review_rate | 判 review / 总数 |
+| not_auto_matched | not_auto_matched_rate | same 判 different 或 review / 全部 same |
+
+评测只衡量单对判定。多目标歧义、已编辑任务、决定回放、提醒和并发由服务端集成测试覆盖。
+
+## 登录用户接口
+
+沿用会话 Cookie、同源写入保护和工作区任务格式。[请求和响应 Schema](../schemas/same-event-api-v0.1.schema.json) 的 list、request、receipt、error 对应下表。路径中的 id 用 encodeURIComponent 处理。没有新的模型接口。
+
+| 方法与路径 | 请求 | 成功响应（均 HTTP 200） |
+| --- | --- | --- |
+| GET /api/tasks/{id}/duplicates | 无 body | list，含 owner、generation、tasks_version、task_id、items、sources、decisions、contract_version |
+| POST /api/tasks/{id}/duplicates/merge | 公共写字段 + other_id | receipt，保留路径所指任务，另一项移出任务数组，来源历史并入保留项 |
+| POST /api/tasks/{id}/duplicates/different | 公共写字段 + other_id | receipt，两项均保留，不再互相提示 |
+| POST /api/tasks/{id}/duplicates/undo | 公共写字段 + decision_id | receipt，撤销一个现行决定，包括自动合并 |
+
+列表样例（合成任务）。每个 item 都是一个仍然存在的独立条目。relation 为 possible_duplicate 时标记“可能重复”，即使 decision 为 same 也需用户确认（例如有多个同分目标，或用户明确新建）。relation 为 change 时只提供查看原任务、编辑和排除错误关联，不提供合并按钮。唯一确定的变更目标在新通知上另有 relatedTaskId，实时列表优先。reason 为稳定的机器码，可按 [设计里的规则](../../docs/dedup/design.md) 翻译，未知值显示“请核对来源”。
+
+```json
+{
+  "contract_version":"same-event/0.1","owner":"alice","generation":0,"tasks_version":7,"task_id":"a",
+  "items":[{"task_id":"b","relation":"possible_duplicate","decision":"review","reason":"insufficient_context",
+            "title":"实习报告","course":"职业规划","due":null,"status":"not_started","content_type":"task"}],
+  "sources":[{"source":"manual","title":"提交实习报告","course":"职业规划","due":null}],
+  "decisions":[]
+}
+```
+
+sources 为各原始任务的入库事实，storage_id 可选，对应 recognitionHistory 中的 storageId。识别的原文、引用和链接仍由 `POST /api/recognition/task-evidence` 传 `{"task_id":"a"}` 读取；公开活动用 sources 内的 url 和原始 start_time（due 中的字符串），不把开始时间写成作业截止。decisions 中的 `{decision_id,action,other_id}` 供撤销使用，action 为 auto、merge 或 different；多层合并先在当前保留项撤销外层，再到恢复出的任务处理内层。
+
+提交前等任务保存队列清空，检查账号与列表版本。owner、generation、tasks_version 原样取列表，operation_id 使用新的随机 UUID（1–128 个字母、数字、冒号、下划线或短横线）。同一账号同一操作重试须保留路径和完整 body，原操作只执行一次，重放返回**最新**工作区。不同操作不得复用编号。
+
+```json
+{"owner":"alice","generation":0,"tasks_version":7,"operation_id":"op-1","other_id":"b"}
+```
+
+```json
+{"contract_version":"same-event/0.1","owner":"alice","generation":0,"task_id":"a","operation_id":"op-1","decision_id":"0123456789abcdef0123456789abcdef","replayed":false,"tasks":{"version":8,"value":[{"id":"a","title":"提交实习报告","course":"职业规划","due":null,"status":"not_started","plans":[],"subtasks":[]}]}}
+```
+
+```json
+{"owner":"alice","generation":0,"tasks_version":8,"operation_id":"op-2","decision_id":"0123456789abcdef0123456789abcdef"}
+```
+
+合并前展示两项内容并明确选择保留哪项。保留项原样保留标题、日期、完成状态、备注、计划和子任务。另一项的内容随撤销快照保留，不拼接备注、不叠加计划。写成功检查当前账号及代次，再采用 tasks 全量快照或重新同步工作区，并刷新重复项。标记不同也会推进任务版本。撤销合并恢复另一项并取回相应证据，期间对保留项的标题等修改继续保留。
+
+错误沿用 `{"error":"说明"}`。400 为请求字段、类型或自身配对错误，401 未登录，403 来源被拒绝，404 任务或决定不属于当前账号、已不存在或路由不匹配，409 账号、代次、版本、重用操作号、候选资格、回收/取消、专注/依赖或证据冲突，413 请求过大。409 时重新拉取并让用户核对；仅网络失败时用同一请求重试。

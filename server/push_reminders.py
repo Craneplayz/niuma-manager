@@ -101,6 +101,17 @@ def tasks(db, uid):
 
 
 def current_reminder(db, row, now):
+    # A user may choose to keep the other ID after this window has already
+    # displayed. Look through the active merge tree, leaving receipts intact
+    # for undo, other devices, and independently configured thresholds.
+    if db.execute("""WITH RECURSIVE children(id) AS (
+            SELECT other FROM event_decisions WHERE user_id=? AND keeper=? AND action IN ('merge','auto')
+            UNION ALL SELECT e.other FROM event_decisions e JOIN children c ON e.keeper=c.id
+                WHERE e.user_id=? AND e.action IN ('merge','auto'))
+        SELECT 1 FROM children c JOIN push_deliveries p ON p.task_id=c.id
+        WHERE p.user_id=? AND p.device_id=? AND p.due_key=? AND p.display_claim IS NOT NULL LIMIT 1""",
+        (row['user_id'], row['task_id'], row['user_id'], row['user_id'], row['device_id'], row['due_key'])).fetchone():
+        return None
     for task in tasks(db, row['user_id']):
         if isinstance(task, dict) and task.get('id') == row['task_id']:
             for timing in push_schedule.windows(task, push_schedule.read(db, row['user_id'])):
