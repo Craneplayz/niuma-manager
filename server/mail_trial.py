@@ -14,12 +14,13 @@ from server import mail_history
 from contracts import mail_import as spec
 from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_imap import MessageVanished
-from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, request_for, result_reason, thread_keys
+from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, request_for, result_outcome, thread_keys
 from source_jobs import connection
 
 
 def result_rows(db, tid):
-    return db.execute("""SELECT mail_id,received,header,model,category,reason,items
+    return db.execute("""SELECT mail_id,received,header,model,category,reason,items,
+        CASE WHEN model=0 THEN l1 ELSE model_ignored_type END AS ignored_type
         FROM mail_trial_messages WHERE trial_id=? ORDER BY uid DESC""", (tid,)).fetchall()
 
 
@@ -49,7 +50,10 @@ def view(db, acc):
                 item["valid_until"] = store.timestamp(due_at(item["due"]))
             items.append(dict(item, mail=mail))
         if row["reason"] != "has_items":
-            unextracted.append(dict(mail, reason=row["reason"]))
+            entry = dict(mail, reason=row["reason"])
+            if row["reason"] == "category_ignored" and row["ignored_type"] in spec.TYPES and row["ignored_type"] != "other":
+                entry["type"] = row["ignored_type"]
+            unextracted.append(entry)
     items.sort(key=lambda i: (i["expired"], i["due"] is None, due_at(i["due"]) or 0))
     return dict(contract_version=spec.VERSION, account_id=acc["account_id"], state=trial["state"],
                 run=trial["run"], reruns_left=remaining(db, trial, time.time()),
@@ -96,7 +100,7 @@ def rerun(db, acc, body, path, ApiError):
         reason = l1 if l1 in ("auto_reply", "ignored_sender") else None
         if l1 == "code_platform" and not profile["types"]["code_platform"]:
             reason = "category_ignored"
-        db.execute("UPDATE mail_trial_messages SET reason=?,model=?,items='[]' WHERE mail_id=?",
+        db.execute("UPDATE mail_trial_messages SET reason=?,model=?,model_ignored_type=NULL,items='[]' WHERE mail_id=?",
                    (reason, int(reason is None), row["mail_id"]))
     db.execute("INSERT INTO mail_reruns VALUES(?,?,?,?)", (acc["user_id"], trial["trial_id"], trial["run"] + 1, now))
     db.execute("UPDATE mail_trials SET run=run+1,state='running' WHERE trial_id=?", (trial["trial_id"],))
@@ -195,8 +199,11 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
                 db.execute("UPDATE mail_trial_messages SET missed='done' WHERE mail_id=?", (mid,))
                 return
             items = preview_items(db, acc, row, req, result, time.time())
-            reason = "expired" if items and all(i["expired"] for i in items) else result_reason(result, 0)
-            db.execute("UPDATE mail_trial_messages SET items=?,reason=? WHERE mail_id=?", (json.dumps(items), reason, mid))
+            reason, kind = result_outcome(result, 0)
+            if items and all(i["expired"] for i in items):
+                reason = "expired"
+            db.execute("UPDATE mail_trial_messages SET items=?,reason=?,model_ignored_type=? WHERE mail_id=?",
+                       (json.dumps(items), reason, kind, mid))
             db.execute("""UPDATE recognition_candidates SET state='ignored',version=version+1
                 WHERE user_id=? AND request_id=? AND state='pending'""", (user, req["request_id"]))
         try:

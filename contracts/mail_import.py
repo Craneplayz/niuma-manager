@@ -1,6 +1,7 @@
 """Shared mail-import/0.2 type definitions for the API and extraction model."""
 VERSION = "mail-import/0.2"
 CONSENT = "mail-2026-12b"
+IGNORED_TYPE_PREFIX = "category_ignored:"
 # id -> (label, description, default, kind); a null kind is permanently blocked.
 TYPES = {
     "course_work": ("课程作业、考试、选课", "作业、测验、考试、选课、退课", True, "task"),

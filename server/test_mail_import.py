@@ -86,12 +86,13 @@ def model_result(request, ApiError, **kw):
         candidate["deadline"].update(value="2020-01-02", precision="date", status="explicit", kind="deadline", raw=text)
         candidate["evidence"][0]["supports"].append("deadline")
         candidate["valid_until"] = "2020-01-02T15:59:00Z"
-    ignored = "推广" in text or not r["mail_profile"]["types"][kind]
+    ignored_kind = "blocked" if "推广" in text else kind
+    ignored = ignored_kind == "blocked" or not r["mail_profile"]["types"][kind]
     tasks = [] if ignored or "无事项" in text else [candidate]
     status = "success" if tasks else "no_tasks"
     return dict(contract_version="0.2", request_id=request["request_id"], status=status, tasks=tasks, errors=[],
                 record_results=[dict(input_id=r["input_id"], status=status, task_ids=[t["candidate_id"] for t in tasks],
-                                     warnings=["category_ignored"] if ignored else [])])
+                                     warnings=["category_ignored", spec.IGNORED_TYPE_PREFIX + ignored_kind] if ignored else [])])
 
 
 class MailCase(unittest.TestCase):

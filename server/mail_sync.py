@@ -14,7 +14,7 @@ from mail_connection import session
 from mail_imap import InvalidMime, MessageVanished
 from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_store import MailError, digest, new_id, timestamp
-from mail_tasks import BEIJING, PublishPlan, request_for, result_reason
+from mail_tasks import BEIJING, PublishPlan, request_for, result_outcome
 from source_jobs import connection
 from server import mail_history
 from server.model_queue import CONCURRENCY, QUEUE_LIMIT
@@ -121,7 +121,7 @@ def recognize_one(path, acc, mid, mail, body, received, attachments, clock, ApiE
                 return
             plan = PublishPlan(db, acc, mail, mid, received, clock())
             recognition.publish_results(db, acc["user_id"], req, ApiError, source="邮箱", mail_plan=plan)
-            reason = result_reason(result, plan.expired)
+            reason, _ = result_outcome(result, plan.expired)
             finish(db, acc, mid, reason, attachments=attachments)
             db.execute("UPDATE mail_messages SET tasks=?,notices=?,duplicates=?,expired=? WHERE mail_id=?",
                        (plan.tasks, plan.notices, plan.duplicates, plan.expired, mid))

@@ -18,6 +18,23 @@ const REASONS = {
   expired: "里面的事已经过期",
   failed: "这封没有识别成功",
 };
+// How to get each mailbox's code, in our own words: a help link is shown only where it was
+// checked to lead straight to that page (2026-12-10), since a dead or generic page helps no one.
+export const PASSWORD_STEPS = {
+  pku: { steps: ["用浏览器登录北大邮箱网页版，点左下角的「设置」。", "进入「安全设置」→「客户端专用密码」，点「生成专用密码」。",
+    "给密码起个名字（例如“牛马管理器”）后生成，复制那 16 位密码填到这里。它只显示一次。"], link: true },
+  pku_stu: { steps: ["用浏览器登录北大学生邮箱网页版，打开「设置」。", "在「客户端设置」里开启 IMAP/SMTP 服务。",
+    "在「安全设置」里找到「客户端授权密码」，新增一个，复制生成的密码填到这里。"], link: false },
+  qq: { steps: ["用浏览器登录 QQ 邮箱网页版，打开「设置」→「账号」（新版在「账号与安全」→「安全设置」）。",
+    "找到「POP3/IMAP/SMTP/Exchange/CardDAV 服务」，开启 IMAP/SMTP 服务。", "按提示完成验证后会显示一串授权码，复制填到这里。"], link: false },
+  163: { steps: ["用浏览器登录 163 邮箱网页版，点顶部的「设置」→「POP3/SMTP/IMAP」。", "开启「IMAP/SMTP 服务」，按提示完成验证。",
+    "页面会显示授权码（也可以点「新增授权密码」再生成一个），复制填到这里。"], link: true },
+  126: { steps: ["用浏览器登录 126 邮箱网页版，点顶部的「设置」→「POP3/SMTP/IMAP」。", "开启「IMAP/SMTP 服务」，按提示完成验证。",
+    "页面会显示授权码（也可以点「新增授权密码」再生成一个），复制填到这里。"], link: true },
+  gmail: { steps: ["先给 Google 账号开启两步验证。", "在 Google 账号的「安全性」里搜索「应用专用密码」，新建一个，名称随意。",
+    "复制显示的 16 位密码填到这里，中间的空格可以不填。"], link: true },
+};
+
 export const CONSENT_TEXT = "绑定后，牛马管理器会每小时只读检查该邮箱新收到的邮件，不会标记已读、移动、删除或发送邮件。广告、验证码、安全提醒等邮件会先由程序过滤，验证码类邮件不会发送给 AI。其余邮件的正文会发送给 AI 识别服务（七牛），并保存在你的账号中，用于展示任务来源。你填写的身份信息和识别偏好会和邮件一起发送给 AI 识别服务，仅用于判断哪些内容与你有关。为改进识别效果，系统会以自动化方式使用这些记录和你对识别结果的处理情况（保留、删除、修改）进行评测，维护人员不会查看你的邮件内容，也不会将其用于其他用途。你可以随时解绑，解绑后立即删除授权码。";
 
 const zone = { timeZone: "Asia/Shanghai" };
@@ -238,15 +255,21 @@ export function createMailUI(host) {
 
   const header = title => `<header class="dialog-header"><h2>${esc(title)}</h2><button class="icon-button" type="button" data-mail-action="close" aria-label="关闭">${host.icon("close")}</button></header>`;
   const domains = () => providers.flatMap(provider => provider.domains).map(domain => "@" + domain).join("、");
-  const helpLinks = () => providers.filter(provider => provider.help_url)
-    .map(provider => `<a href="${esc(provider.help_url)}" target="_blank" rel="noopener noreferrer" data-mail-help="${esc(provider.domains.join(" "))}">${esc(provider.label)}${esc(provider.password_label)}说明 ↗</a>`).join("");
+  // One guide per mailbox, all hidden until the typed address names one of them.
+  const helpGuides = () => providers.map(provider => {
+    const guide = PASSWORD_STEPS[provider.id];
+    const link = provider.help_url && (!guide || guide.link)
+      ? `<a href="${esc(provider.help_url)}" target="_blank" rel="noopener noreferrer">${esc(provider.label)}的官方说明 ↗</a>` : "";
+    if (!guide && !link) return "";
+    return `<div class="mail-guide" data-mail-help="${esc(provider.domains.join(" "))}" hidden><p class="mail-guide-title">怎么获取${esc(provider.label)}的${esc(provider.password_label || "授权码")}</p>${guide ? `<ol>${guide.steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>` : ""}${link}</div>`;
+  }).join("");
 
   function openBind() {
     host.openDialog(`<form class="mail-form" data-mail-form="bind">${header("绑定邮箱")}
       <label class="field">邮箱地址<input name="address" type="email" required maxlength="254" autocomplete="email" placeholder="name@example.com"></label>
       <p class="field-hint">目前支持 ${esc(domains())}。</p>
       <label class="field"><span data-mail-password-label>授权码</span><input name="password" type="password" required maxlength="200" autocomplete="off"></label>
-      <p class="field-hint">不是邮箱的登录密码：需要先在邮箱网页版的设置里开启 IMAP，并生成授权码（各邮箱的叫法见下方说明）。</p><p class="mail-help-links">${helpLinks()}</p>
+      <p class="field-hint">不是邮箱的登录密码，而是在邮箱设置里开启 IMAP 后生成的一串专用密码。<span data-mail-help-pending>填好邮箱地址后，这里会告诉你怎么获取。</span></p>${helpGuides()}
       <p class="field-hint">会按你的识别偏好挑出需要处理的邮件，偏好可以随时在本页的“识别偏好”里修改。</p>
       <section class="mail-consent"><p>${esc(CONSENT_TEXT)}</p><label><input type="checkbox" name="consent" required> 我已阅读并同意</label></section>
       <div class="error" data-mail-error hidden></div>
@@ -363,7 +386,13 @@ export function createMailUI(host) {
       const form = target.closest('[data-mail-form="bind"]');
       const domain = String(target.value).trim().toLowerCase().split("@")[1] || "";
       const provider = providers.find(item => item.domains.includes(domain));
-      for (const link of form.querySelectorAll("[data-mail-help]")) link.hidden = Boolean(provider) && !link.dataset.mailHelp.split(" ").includes(domain);
+      let shown = false;
+      for (const guide of form.querySelectorAll("[data-mail-help]")) {
+        guide.hidden = !provider || !guide.dataset.mailHelp.split(" ").includes(domain);
+        shown ||= !guide.hidden;
+      }
+      const pending = form.querySelector("[data-mail-help-pending]");
+      if (pending) pending.hidden = shown;
       const label = form.querySelector("[data-mail-password-label]");
       if (label) label.textContent = provider?.password_label || "授权码";
       return true;

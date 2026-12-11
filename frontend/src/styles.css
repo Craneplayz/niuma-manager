@@ -2528,8 +2528,10 @@ dialog p {
 .mail-link:disabled { color: var(--muted); cursor: default; }
 .mail-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
 .mail-toolbar .btn { margin: 0; }
-.mail-help-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: -6px 0 14px; font-size: 13px; }
-.mail-help-links a[hidden] { display: none; }
+.mail-guide { margin: -4px 0 14px; padding: 10px 12px; border-radius: 8px; background: #f7f3ef; font-size: 13px; line-height: 1.7; }
+.mail-guide[hidden], [data-mail-help-pending][hidden] { display: none; }
+.mail-guide-title { margin: 0 0 4px; font-weight: 600; }
+.mail-guide ol { margin: 0 0 4px; padding-left: 20px; }
 .mail-follow-up { display: grid; gap: 8px; margin: 12px 0 4px; }
 .mail-follow-up .btn { display: grid; gap: 2px; justify-items: start; text-align: left; height: auto; padding: 10px 12px; white-space: normal; }
 .mail-follow-up small { color: var(--muted); font-weight: 400; }

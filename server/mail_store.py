@@ -75,12 +75,15 @@ def initialize(db):
     """)
     db.execute("BEGIN IMMEDIATE")
     mail_profile.migrate(db)
-    if "l1" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trial_messages)")}:
+    message_columns = {r[1] for r in db.execute("PRAGMA table_info(mail_trial_messages)")}
+    if "l1" not in message_columns:
         db.execute("ALTER TABLE mail_trial_messages ADD COLUMN l1 TEXT")
         for mid, raw, reason in db.execute("SELECT mail_id,header,reason FROM mail_trial_messages WHERE header IS NOT NULL"):
             fixed, kind = header_filter(json.loads(raw), spec.DEFAULTS, set())
             l1 = "ignored_sender" if reason == "ignored_sender" else kind or fixed
             db.execute("UPDATE mail_trial_messages SET l1=? WHERE mail_id=?", (l1, mid))
+    if "model_ignored_type" not in message_columns:
+        db.execute("ALTER TABLE mail_trial_messages ADD COLUMN model_ignored_type TEXT")
     if "run" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trials)")}:
         db.execute("ALTER TABLE mail_trials ADD COLUMN run INTEGER NOT NULL DEFAULT 1")
     if "started_at" not in {r[1] for r in db.execute("PRAGMA table_info(mail_trials)")}:
