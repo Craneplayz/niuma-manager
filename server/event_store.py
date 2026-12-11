@@ -133,8 +133,7 @@ class Registry:
                     if new.get('request_id') and new['request_id'] == fact.get('request_id') and (
                             new.get('input_id') == fact.get('input_id')):
                         same_record = True
-                    if reason in ('section', 'course', 'ordinal', 'action_role', 'deliverable', 'session',
-                                  'date', 'recurrence', 'date_conflict', 'time_conflict', 'distinct_records'):
+                    if reason in same_event.CONFLICTS:
                         conflict = True
                     if decision == 'different':
                         continue

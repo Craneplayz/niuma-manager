@@ -1,37 +1,37 @@
 """Pairwise action identity. No storage, wall clock, model or user feedback."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import re
 import unicodedata
 
 BEIJING = timezone(timedelta(hours=8))
 CHANGES = ('postpone', 'update', 'cancel')
-# Only use explicit, unambiguous course families. Unknown aliases may earn review.
+# A conflict anywhere in a group precludes an automatic join through another member.
+CONFLICTS = frozenset((
+    'section', 'course', 'term', 'level', 'ordinal', 'action_role', 'deliverable', 'session',
+    'date', 'recurrence', 'date_conflict', 'time_conflict', 'distinct_records', 'content_type',
+    'unknown_course_alias',
+))
 ALIASES = (
     ('数据结构与算法', '数算', '数据结构和算法', 'data structures and algorithms', 'data structures & algorithms', 'dsa'),
     ('计算机系统导论', 'introduction to computer systems', 'ics'),
     ('操作系统', 'operating systems', 'operating system', 'os'),
-    ('计算机网络', '计网', 'computer networks'),
+    ('计算机网络', '计网', 'computer networks', 'computer networking'),
     ('线性代数', '线代', 'linear algebra'),
     ('高等数学', '高数', 'advanced mathematics'),
     ('离散数学', '离散', 'discrete mathematics'),
-    ('编译原理', 'compilers', 'compiler principles'),
+    ('编译原理', '编原', 'compilers', 'compiler principles'),
     ('人工智能引论', 'introduction to artificial intelligence'),
+    ('数据库', '数据库系统', '数据库系统概论', 'database systems', 'database', 'db'),
+    ('算法设计与分析', '算法分析与设计', '算分', 'design and analysis of algorithms', 'algorithm design and analysis'),
+    ('数学分析', '数分', 'mathematical analysis'),
+    ('数字信号处理', 'digital signal processing', 'dsp'),
+    ('机器学习', 'machine learning', 'ml'),
+    ('概率论', 'probability theory'),
+    ('软件工程', 'software engineering'),
+    ('自然语言处理', 'natural language processing', 'nlp'),
+    ('计算机图形学', 'computer graphics'),
 )
-NUM = r'[0-9零〇一二两三四五六七八九十百]{1,8}'
-DIGITS = '零一二三四五六七八九'
-NUMBERED = re.compile(
-    rf'第?({NUM})(?:次|份|个)?(作业|实验|练习|测验|报告|周|章|题|组|讲|轮|期|单元|部分|场|项目|册)'
-    rf'|(作业|实验|练习|测验|项目|报告)(?:第)?({NUM})(?:次)?')
-SECTION = re.compile(rf'(?:第?({NUM})班|(?:班号|section|class)\s*[:#]?\s*([0-9]+)|\(\s*([0-9]{{2,3}})\s*\)$)')
-CHANGES_TEXT = re.compile(r'延期|推迟|延后|延长|调整|变更|更改|更新|改期|取消|撤销|postponed|cancelled|canceled|rescheduled|updated')
-REMINDER = re.compile(
-    r'^(?:(?:fw|fwd|re|reminder|urgent)\s*[:：]|转发|回复|催交|催缴|温馨提醒|最后提醒|再次提醒|提醒|请及时|请尽快|请|关于)+'
-    r'|(?:还剩|还有|仅剩|剩余|倒计时)\s*[0-9一二三四五六七八九十]+\s*(?:天|小时|分钟|日)'
-    r'|\b(?:due\s+(?:in\s+\d+\s+(?:days?|hours?)|tomorrow|today)|reminder)\b'
-    r'|(?:最后|再次|温馨|截止|提交|逾期)?提醒|催交|即将截止|明天截止|今日截止|今天截止')
-RECURRING = re.compile(r'每周|每月|每[日天]|周报|周记|打卡|例会|周会|weekly|daily')
-GENERIC = re.compile(r'(?:作业|实验|练习|报告|周报|月报|打卡|测验|考试|讲座|活动|会议|签到|论文|项目|任务|问卷|申请|报名|材料|表格|课前|每周|每日|\d)+$')
 
 
 def fold(value):
@@ -43,18 +43,25 @@ def compact(value):
 
 
 COURSES = {compact(name): group[0] for group in ALIASES for name in group}
-PREFIXES = sorted((name for name in COURSES if len(name) >= 2), key=len, reverse=True)
+PREFIXES = sorted(COURSES, key=len, reverse=True)
+NUM = r'[0-9零〇一二两三四五六七八九十百]{1,8}'
+DIGITS = '零一二三四五六七八九'
+SECTION = re.compile(rf'(?:第?({NUM}|[a-z])班|(?:班号|section|class)\s*[:#]?\s*([0-9]+|[a-z])'
+                     r'|\(\s*([0-9]{1,3}|[a-z])\s*\)$)')
+YEAR = re.compile(r'(?:19|20)[0-9]{2}(?:\s*[-~—/]\s*(?:19|20)[0-9]{2})?(?:学年|年)?')
+SEMESTER = re.compile(r'(?:[春夏秋冬](?:季(?:学期)?|学期|(?=\W|$)|(?<=\d.))|第?[一二12]学期'
+                      r'|\b(?:spring|fall|autumn|summer|winter)\b)')
+LEVEL = re.compile('初级|中级|高级')
 
 
 def number(value):
     if value.isascii():
         return value.lstrip('0') or '0'
     value = value.replace('两', '二').replace('〇', '零')
-    if value.isdigit() or re.search('[0-9]', value):
+    if re.search('[0-9]', value):
         return value
     if not re.search('[十百]', value):
         return ''.join(str(DIGITS.index(ch)) for ch in value)
-    # Unusual sequences stay literal rather than being coerced to a valid ordinal.
     if not re.fullmatch('[一二三四五六七八九]?百?零?[一二三四五六七八九]?十?[一二三四五六七八九]?', value):
         return value
     total = digit = 0
@@ -67,9 +74,50 @@ def number(value):
     return str(total + digit)
 
 
-def ordinal(match):
-    a, label, other, b = match.groups()
-    return (label or other) + number(a or b)
+@dataclass(frozen=True)
+class Course:
+    name: str
+    section: str
+    year: str
+    semester: str
+    level: str
+
+
+def course_of(value):
+    raw = fold(value).strip()
+    section = SECTION.search(raw)
+    section_id = number(next(g for g in section.groups() if g)) if section else ''
+    year = YEAR.search(raw)
+    term = SEMESTER.search(raw)
+    level = LEVEL.search(raw)
+    semester = re.sub('季|第|学期', '', term[0]) if term else ''
+    semester = {'spring': '春', 'fall': '秋', 'autumn': '秋', 'summer': '夏', 'winter': '冬',
+                '一': '1', '二': '2'}.get(semester, semester)
+    literal = compact(LEVEL.sub('', SEMESTER.sub('', YEAR.sub('', SECTION.sub('', raw)))))
+    return Course(COURSES.get(literal, literal), section_id, year[0][:4] if year else '',
+                  semester, level[0] if level else '')
+
+
+def course_conflict(a, b):
+    for key in ('section', 'year', 'semester', 'level'):
+        x, y = getattr(a, key), getattr(b, key)
+        if x and y and x != y:
+            return 'term' if key in ('year', 'semester') else key
+    if not a.name or not b.name or a.name == b.name:
+        return None
+    if a.name in COURSES and b.name in COURSES:
+        return 'course'
+    # Unregistered abbreviations and translations are hypotheses only. Keep
+    # incompatible course codes (B1/B2) and distinct full names separate.
+    short, long = sorted((a.name, b.name), key=len)
+    if re.search('[0-9]', short+long):
+        return 'course'
+    letters = iter(long)
+    if (short.isascii() != long.isascii() or short in long or
+            (short.isascii() and len(short) <= 4) or
+            (len(short) < len(long) and (len(short) <= 2 or all(c in letters for c in short)))):
+        return 'unknown_course_alias'
+    return 'course'
 
 
 def when(due):
@@ -87,38 +135,89 @@ def when(due):
     return '', ''
 
 
+CHANGES_TEXT = re.compile(r'延期|延迟|推迟|延后|延长|调整|变更|更改|更新|改期|取消|撤销|postponed|cancelled|canceled|rescheduled|updated')
+REMINDER = re.compile(
+    r'(?<![a-z])(?:(?:fw|fwd|re|urgent)\s*:|(?:final |friendly )?reminder\b)'
+    r'|转发|回复|催交|催缴|(?:最后(?:一次)?|再次|温馨|友情|特别|截止|提交|逾期)(?:提醒|提示)|提醒'
+    rf'|(?:还剩|还有|仅剩|剩余|倒计时)\s*{NUM}\s*(?:天|小时|分钟|日)'
+    r'|\b(?:due\s+in\s+\d+\s+(?:days?|hours?)|(?:(?:due|by)\s+)?(?:tonight|tomorrow|today))\b'
+    r'|(?:请)?(?:及时|尽快|按时|务必)|即将截止')
+# Remove relative wrappers only. The upstream timestamp is the sole time evidence.
+TIME_WORDS = re.compile(
+    r'(?:截止时间为?|请?在|请于)?(?:今天|今日|今早|今晚|明天|明日|明早|明晚|后天|本日)'
+    rf'(?:上午|中午|下午|晚上|早上|凌晨)?\s*(?:{NUM}(?::\d\d|点半?|时))?\s*(?:之?前|截止)?')
+LEADING = re.compile(r'^(?:请|关于|完成|提交|上交|上传|发送|缴交|参加|出席|报名|交(?:一下)?(?!通|流|易|互|接|叉))+')
+TRAILING = re.compile(r'(?:报名截止|提交截止|报名|截止时间|截止|的通知|通知|提交|上交|上传|交)$')
+WORDS = {
+    'homework|assignment|hw': '作业', r'problem\s*sets?|pset|exercises?': '练习',
+    'labs?|experiment': '实验', 'quiz|quizzes': '测验', 'exam': '考试',
+    'presentation|slides?|pptx?': '展示', 'term paper|final paper': '期末论文',
+    'project': '项目', 'report': '报告', 'paper': '论文', 'code': '代码',
+    'final': '期末', 'midterm': '期中', 'online': '在线', 'reading': '阅读',
+    r'chapter|ch\.?': '章', 'week': '周', 'problem|question': '题', 'group': '组',
+    'submit|complete|submission|upload|please': '',
+}
+TRANSLATE = re.compile('(?<![a-z])(?:' + '|'.join('('+p+')' for p in WORDS) + ')(?![a-z])')
+TRANSLATIONS = tuple(WORDS.values())
+ENGLISH_NUMBERS = {
+    word: str(i) for words in (
+        'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty',
+        '- first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth',
+        '- i ii iii iv v vi vii viii ix x xi xii xiii xiv xv xvi xvii xviii xix xx',
+    ) for i, word in enumerate(words.split()) if i
+}
+LABELS = '作业|实验|练习|测验|报告|周|章|题|组|讲|轮|期(?!末|中)|单元|部分|场|项目|册|任务'
+EN_ORDINAL = re.compile(rf'({LABELS})\s*#?\s*([a-z]+)(?![a-z])|(?<![a-z])([a-z]+)\s*({LABELS})')
+NUMBERED = re.compile(
+    rf'第?({NUM})(?:次|份|个)?({LABELS})|({LABELS})(?!第{NUM}(?:次)?(?:{LABELS}))第?({NUM}|[a-z](?![a-z]))(?:次)?')
+RECURRING = re.compile(r'每周|本周|每月|每[日天]|周报|周记|打卡|例会|组会|周会|weekly|daily')
+GENERIC = re.compile(r'(?:作业|实验|练习|报告|周报|月报|打卡|测验|考试|讲座|活动|会议|签到|论文|项目|任务|问卷|申请|报名|材料|表格|课前|每周|每日|\d)+$')
+
+
+def english_ordinal(match):
+    label, value, before, after = match.groups()
+    if (value or before) in ENGLISH_NUMBERS:
+        return (label or after) + ENGLISH_NUMBERS[value or before]
+    return match[0]
+
+
 def action_title(raw, course):
     raw = re.sub(r'[【】\[\]（）()]', ' ', fold(raw)).strip()
-    raw = REMINDER.sub('', raw).strip()
-    raw = re.sub(r'(?<![a-z])(?:homework|assignment|hw|problem\s*set|pset)(?![a-z])', '作业', raw)
-    raw = re.sub(r'(?<![a-z])(?:lab|experiment)(?![a-z])', '实验', raw)
-    # A Roman numeral is unambiguous only next to an assignment label.
-    roman = ('i','ii','iii','iv','v','vi','vii','viii','ix','x')
-    raw = re.sub(r'(作业|实验)\s*([ivx]+)\b', lambda m: m[1] + str(roman.index(m[2])+1)
-                 if m[2] in roman else m[0], raw)
-    raw = re.sub(r'(?<![a-z])(?:submit|complete)(?![a-z])', '提交', raw)
-    raw = re.sub(r'(?<![a-z])week\s*(\d+)', r'第\1周', raw)
-    raw = re.sub(r'^(?:re|fw|fwd|reminder)\s*:', '', raw.strip())
-    raw = re.sub(r'^[\W_]+', '', raw)
-    raw = re.sub(r'^(?:请|完成|提交|上交|交纳|缴交|上传|参加|出席|报名)+', '', raw)
-    text = compact(raw)
-    group = fold(course)
-    section = SECTION.search(group)
-    section_id = number(next(g for g in section.groups() if g)) if section else ''
-    literal = compact(SECTION.sub('', group))
-    key = COURSES.get(literal, literal)
-    for prefix in ([literal] if literal else []) + PREFIXES:
-        if text.startswith(prefix) and (not key or COURSES.get(prefix, prefix) == key):
-            # A short acronym inside a longer Latin word is not a course label.
-            rest = text[len(prefix):]
-            if rest and not (prefix.isascii() and re.match('[a-z]', rest)):
-                key = key or COURSES[prefix]
-                text = rest
-                break
-    text = re.sub('^(?:完成|提交|上交|上传|参加|出席|报名)+', '', text)
-    text = re.sub(r'(?:报名截止|报名|提交截止|截止时间|截止|的通知|通知|提交)$', '', text)
+    raw = TIME_WORDS.sub('', REMINDER.sub('', raw))
+    raw = TRANSLATE.sub(lambda m: TRANSLATIONS[m.lastindex-1], raw)
+    raw = EN_ORDINAL.sub(english_ordinal, raw)
+    text = LEADING.sub('', compact(raw))
+    for prefix in ([course.name] if course.name else []) + PREFIXES:
+        if not text.startswith(prefix) or (course.name and COURSES.get(prefix, prefix) != course.name):
+            continue
+        rest = text[len(prefix):]
+        # Do not read "os" inside a longer Latin word or remove the entire subject.
+        if rest and not (prefix.isascii() and re.match('[a-z]', rest)):
+            course = replace(course, name=COURSES.get(prefix, prefix))
+            text = rest
+            break
+    text = TRAILING.sub('', LEADING.sub('', text))
+    text = re.sub('习题|练习题', '练习', text)
+    text = re.sub('小测验?|(?:随堂|课堂)测验', '测验', text)
+    text = re.sub('幻灯片|演示文稿|汇报|演示', '展示', text)
+    text = re.sub('课堂展示|展示展示', '展示', text)
+    text = re.sub('结课论文', '期末论文', text)
+    text = text.replace('定稿', '终稿')
+    text = re.sub('课程项目|大作业', '项目', text)
+    text = re.sub('期末小?组展示', '小组期末展示', text)
+    text = re.sub('读书笔记|阅读心得', '阅读笔记', text)
+    text = re.sub('(?<=[章周次])的|的(?=报告|代码|文档)', '', text)
+    # Store both the unit and its value. A shared 3 does not make chapter 3 homework 3.
+    slots = []
+
+    def ordinal(match):
+        a, label, other, b = match.groups()
+        slot = (label or other, number(a or b))
+        slots.append(slot)
+        return ''.join(slot)
+
     text = NUMBERED.sub(ordinal, text)
-    return text, key, section_id
+    return text, course, tuple(sorted(slots))
 
 
 def role_of(event):
@@ -135,25 +234,24 @@ def role_of(event):
 @dataclass(frozen=True)
 class Action:
     text: str
-    course: str
-    section: str
+    course: Course
     role: str
     day: str
     clock: str
     numbers: tuple
     change: bool
+    reminder: bool
 
 
 def features(event):
     change = event.get('notice_type') in CHANGES + ('uncertain',)
-    raw = event.get('target_reference') if change else None
-    raw = raw or event.get('title')
+    raw = (event.get('target_reference') if change else None) or event.get('title')
     if change:
         raw = CHANGES_TEXT.sub('', fold(raw))
-    text, course, section = action_title(raw, event.get('course'))
+    text, course, slots = action_title(raw, course_of(event.get('course')))
     day, clock = when(event.get('due'))
-    return Action(text, course, section, role_of(dict(event, title=raw)), day, clock,
-                  tuple(re.findall('[0-9]+', text)), change)
+    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change,
+                  bool(REMINDER.search(fold(raw)) or TIME_WORDS.search(fold(raw))))
 
 
 def similarity(a, b):
@@ -165,68 +263,138 @@ def compare(left, right):
     return compare_actions(features(left), features(right), left, right)
 
 
+# A shared handout can describe multiple phases and required artifacts.
+PHASE = re.compile('初稿|修改稿|终稿|定稿|预习|答辩|开题|中期|补交|互评|申请表|补充材料')
+DISTINCTIONS = (
+    re.compile('作业|练习|测验|考试|实验|讲座|论文'),
+    re.compile('代码|报告|设计文档|展示|互评表|问卷|视频|海报|附件|数据集|日志|总结|申请|答辩'),
+    re.compile('期中|期末'), re.compile('poj|mooc|oj'), re.compile('个人|小组|团队'),
+)
+
+
+def deliverables_differ(left, right):
+    if set(PHASE.findall(left)) != set(PHASE.findall(right)):
+        return True
+    for pattern in DISTINCTIONS:
+        x, y = set(pattern.findall(left)), set(pattern.findall(right))
+        if x and y and x != y:
+            return True
+    return False
+
+
+def with_course_hint(action, other):
+    """An explicit course on one side can also label the other title."""
+    key = other.course.name
+    if not action.course.name and len(key) >= 2 and action.text.startswith(key):
+        rest = action.text[len(key):]
+        if rest and not (key.isascii() and re.match('[a-z]', rest)):
+            return replace(action, course=replace(action.course, name=key), text=LEADING.sub('', rest))
+    return action
+
+
+def core(text):
+    # Preserve all object words and units, allow "Project: X" and "X 大作业".
+    if text.startswith(('项目', '阅读')) and len(text) > 2:
+        return text[2:] + text[:2]
+    return text
+
+
+def reminder_object(text):
+    """Strip addressee and request framing without dropping a phase or artifact."""
+    text = re.sub('^(?:各位同学|同学们|大家|各组|各小组|团队|小组)', '', text)
+    text = re.sub('(?:请|按要求|不要忘记|别忘了|记得|尚未提交的同学)', '', text)
+    return core(TRAILING.sub('', LEADING.sub('', text)))
+
+
+def ordinal_conflict(a, b):
+    if a.numbers and b.numbers and a.numbers != b.numbers:
+        x, y = set(a.numbers), set(b.numbers)
+        if x-y and y-x:
+            return True
+    # Untyped numbers can be dates or named variants. They must not disappear.
+    x, y = (re.findall('[0-9]+', t.text) for t in (a, b))
+    return bool(x and y and not a.numbers and not b.numbers and x != y)
+
+
 def compare_actions(a, b, left, right):
     """Return (same|review|different, stable reason code). Conflict gates come first."""
+    a, b = with_course_hint(a, b), with_course_hint(b, a)
     scoped = bool(left.get('source')) and left.get('source') == right.get('source')
     ids = scoped and left.get('native_id') and right.get('native_id')
     native = ids and left['native_id'] == right['native_id']
     thread = scoped and left.get('thread_id') and left.get('thread_id') == right.get('thread_id')
-    attachment = left.get('attachment_sha256') and left.get('attachment_sha256') == right.get('attachment_sha256')
+    sha = left.get('attachment_sha256')
+    attachment = sha and sha == right.get('attachment_sha256') and re.fullmatch('[0-9a-f]{64}', sha)
     change = a.change or b.change
     same_day = a.day and a.day == b.day
-    course = a.course and a.course == b.course
-    exact = bool(a.text) and a.text == b.text
+    course = a.course.name and a.course.name == b.course.name
+    exact = bool(a.text) and core(a.text) == core(b.text)
     if a.role != b.role and ('registration' in (a.role, b.role) or not change):
         return 'different', 'action_role'
-    if a.section and b.section and a.section != b.section:
-        return 'different', 'section'
-    if a.numbers and b.numbers and a.numbers != b.numbers:
+    conflict = course_conflict(a.course, b.course)
+    if conflict and conflict != 'unknown_course_alias':
+        return 'different', conflict
+    if ordinal_conflict(a, b):
         return 'different', 'ordinal'
-    if a.course and b.course and not course:
-        short, long = sorted((a.course, b.course), key=len)
-        if exact and same_day and (len(short) <= 2 or short in long) and not re.search(r'\d', long+short):
-            return 'review', 'unknown_course_alias'
-        return 'different', 'course'
+    if not exact and deliverables_differ(a.text, b.text):
+        return 'different', 'deliverable'
+    if not change and left.get('content_type', 'task') != right.get('content_type', 'task'):
+        return 'different', 'content_type'
     if not a.text or not b.text:
         return ('review', 'weak_reference') if native or thread or attachment else ('different', 'empty')
+    recurring = RECURRING.search(a.text) or RECURRING.search(b.text)
     if a.day and b.day and not same_day and not change:
-        if RECURRING.search(a.text+b.text):
+        if recurring:
             return 'different', 'recurrence'
-        if exact and (native or thread or attachment or (course and a.numbers)):
+        if a.day[:4] != b.day[:4]:
+            return 'different', 'term'
+        if attachment or (exact and (native or thread or (course and a.numbers))):
             return 'review', 'date_conflict'
         return 'different', 'date'
-    if not exact:
-        # Stronger evidence is required even with one native ID: a document can
-        # contain several deliverables with the same ordinal and deadline.
-        for pattern in ('作业|测验|考试|实验|讲座|论文', '初稿|终稿|预习|答辩|代码|报告|演示|汇报|问卷|视频|附件|数据集',
-                        '期中|期末', 'poj|mooc|oj'):
-            x, y = (set(re.findall(pattern, t)) for t in (a.text, b.text))
-            if x and y and x.isdisjoint(y):
-                return 'different', 'deliverable'
-        score = similarity(a.text, b.text)
-        if (native or attachment or thread) and (score >= .3 or change):
-            return 'review', 'shared_source'
-        if (same_day or change or course) and (score >= .60 or (course and score >= .35)):
-            return 'review', 'similar_title'
-        if course and (same_day or change) and a.numbers and a.numbers == b.numbers:
-            return 'review', 'course_number'
+    same_number = a.numbers and a.numbers == b.numbers
+    similar = similarity(a.text, b.text)
+    if conflict:
+        if exact or attachment or native or thread or (same_number and (same_day or change)) or similar >= .6:
+            return 'review', conflict
         return 'different', 'title'
     if a.clock and b.clock and a.clock != b.clock and same_day and not change:
-        return ('different', 'session') if a.role == 'event_start' else ('review', 'time_conflict')
+        if a.role == 'event_start':
+            return 'different', 'session'
+        if exact or attachment or native or similar >= .6:
+            return 'review', 'time_conflict'
+        return 'different', 'date'
+    if not exact and course and same_day and a.clock and a.clock == b.clock and (a.reminder or b.reminder):
+        obj = reminder_object(a.text)
+        if (len(obj) >= 4 and not GENERIC.fullmatch(obj) and obj == reminder_object(b.text)
+                and a.numbers == b.numbers and not change):
+            if ids and not native and left['source'] in ('teaching_web', 'public'):
+                return 'review', 'distinct_records'
+            return 'same', 'reminder_object'
+    if not exact:
+        if attachment:
+            if (course and same_day and a.numbers == b.numbers and not recurring
+                    and not (ids and not native) and not change):
+                return 'same', 'attachment_action'
+            return 'review', 'shared_source'
+        if (native or thread) and (similar >= .3 or change):
+            return 'review', 'shared_source'
+        if (same_day or change or course) and (similar >= .60 or (course and similar >= .35)):
+            return 'review', 'similar_title'
+        if course and (same_day or change) and same_number:
+            return 'review', 'course_number'
+        return 'different', 'title'
     if ids and not native and left['source'] in ('teaching_web', 'public'):
         return 'review', 'distinct_records'
-    if not change and left.get('content_type', 'task') != right.get('content_type', 'task'):
-        return 'review', 'content_type'
-    if not change and not same_day and RECURRING.search(a.text):
+    if not change and not same_day and recurring:
         return 'review', 'recurrence_without_date'
     if native or attachment:
         return 'same', 'native_action' if native else 'attachment_action'
     specific = not GENERIC.fullmatch(a.text) and len(a.text) >= 4
     if change:
-        if (course and (a.numbers or specific)) or (specific and len(a.text) >= 5) or thread:
+        if (course and (same_number or specific)) or (specific and len(a.text) >= 5) or thread:
             return 'same', 'change_target'
         return 'review', 'weak_reference'
-    if same_day and ((course and (a.numbers or specific)) or (specific and len(a.text) >= 5)
-                     or (thread and (a.numbers or specific))):
+    if same_day and ((course and (same_number or specific)) or (specific and len(a.text) >= 5)
+                     or (thread and (same_number or specific))):
         return 'same', 'action_date'
     return 'review', 'insufficient_context'
