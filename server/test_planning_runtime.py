@@ -13,12 +13,13 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
 import app
 from auth_test_support import registration_payload
 import planning
 from server.model_queue import ModelQueue
+from ddl_text.adapters import AgentError
 from ddl_text.codex_client import ENV_KEYS
 
 
@@ -102,10 +103,15 @@ class PlanningRuntimeTests(unittest.TestCase):
         Draft202012Validator.check_schema(SCHEMA)
         examples = json.loads((CONTRACT / 'api-examples.json').read_text(encoding='utf-8'))
         for key, value in examples.items():
-            name = {'replanResponse': 'proposalResponse', 'guardedApplyRequest': 'applyRequest',
+            name = {'replanResponse': 'proposalResponse', 'partialResponse': 'proposalResponse',
+                    'guardedApplyRequest': 'applyRequest',
                     'applyRequest': 'applyRequest', 'blocksQuery': 'blocksQuery', 'blocksResponse': 'blocksResponse',
                     'lockRequest': 'lockRequest', 'conflictResponse': 'errorResponse'}.get(key, 'proposalRequest')
             validate(name, value)
+        for reason, minutes in [('no_estimate', 1), ('no_deadline', None), ('insufficient_time', None)]:
+            with self.subTest(reason=reason), self.assertRaises(ValidationError):
+                validate('proposalResponse', dict(examples['partialResponse'], shortfalls=[
+                    dict(taskId='b', reason=reason, missingMinutes=minutes)]))
 
     def test_selected_known_steps_bypass_model_even_with_unestimated_sibling(self):
         due = (app.datetime.now(app.TZ) + app.timedelta(days=8)).date().isoformat()
@@ -145,6 +151,93 @@ class PlanningRuntimeTests(unittest.TestCase):
         self.assertEqual(self.call(self.client, '/data/tasks', dict(version=saved['version'], value=[self.task]), 'PUT')[0], 200)
         self.assertEqual(self.propose()[0], 503)
         self.assertEqual(self.call(self.client, '/planning/apply', dict(requestId=preview['requestId']))[0], 409)
+
+    def test_mixed_default_without_configuration_schedules_only_known_work(self):
+        known = dict(self.task, id='a', estimatedMinutes=35)
+        unknown = dict(self.task, id='b', title='待估时')
+        incomplete = dict(self.task, id='c', due=None, estimatedMinutes=90, subtasks=[
+            dict(id='first', status='pending', estimatedMinutes=10), dict(id='second', status='pending')])
+        undated = dict(self.task, id='d', estimatedMinutes=15, due=None)
+        self.replace_tasks(known, unknown, incomplete, undated)
+        guard = self.guard()
+        with patch.object(planning.planning_harness, 'generate') as model:
+            status, preview = self.call(self.client, '/planning/proposals', guard)
+            model.assert_not_called()
+        self.assertEqual(status, 200, preview)
+        validate('proposalResponse', preview)
+        self.assertEqual(preview['estimates'], {'a': 35, 'd': 15})
+        self.assertEqual([item['taskId'] for item in preview['priorityOrder']], ['a'])
+        self.assertEqual([item['taskId'] for item in preview['blocks']], ['a'])
+        examples = json.loads((CONTRACT / 'api-examples.json').read_text(encoding='utf-8'))
+        self.assertCountEqual(preview['shortfalls'], examples['partialResponse']['shortfalls'])
+        self.assertTrue(any('2 项' in w and '预计用时' in w for w in preview['warnings']))
+        self.assertEqual(self.guard(), guard)
+        status, applied = self.call(self.client, '/planning/apply', dict(guard, requestId=preview['requestId']))
+        self.assertEqual(status, 200, applied)
+        self.assertTrue(applied['value'][0]['plans'])
+        self.assertEqual(applied['value'][1:], [unknown, incomplete, undated])
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks'], applied)
+
+    def test_mixed_can_survive_timeout_quota_or_full_queue_without_retry(self):
+        self.replace_tasks(self.task, dict(self.task, id='known', estimatedMinutes=25))
+        def check_partial():
+            status, preview = self.propose()
+            self.assertEqual(status, 200, preview)
+            self.assertEqual(preview['estimates'], {'known': 25})
+            self.assertEqual(preview['shortfalls'], [dict(taskId=self.task['id'], reason='no_estimate', missingMinutes=None)])
+            self.assertTrue(preview['warnings'])
+            self.assertNotIn('synthetic-secret', json.dumps(preview))
+
+        with patch.dict(planning.os.environ, QINIU_API_KEY='synthetic-key'):
+            for error in (TimeoutError('synthetic-secret'), AgentError('agent_timeout', True),
+                          AgentError('agent_unavailable', True, 'model_rate_limited')):
+                with self.subTest(error=error), patch.object(planning.planning_harness.ChatClient, 'complete_json',
+                                                            side_effect=error) as model:
+                    check_partial()
+                    model.assert_called_once()
+                    self.assertEqual(json.loads(model.call_args.args[1])['tasks'], [self.task])
+                    self.assertEqual(self.call(self.client, '/planning/proposals', dict(taskIds=[self.task['id']]))[0], 503)
+        with patch.dict(planning.os.environ, HARNESS_URL='http://synthetic.invalid/planning'), \
+                patch.object(planning.planning_harness, 'generate') as direct:
+            for error in (TimeoutError('synthetic-secret'), ConnectionError('synthetic-secret'),
+                          HTTPError('http://synthetic.invalid', 429, 'synthetic-secret', {}, io.BytesIO()),
+                          HTTPError('http://synthetic.invalid', 502, 'upstream timeout', {}, io.BytesIO()),
+                          HTTPError('http://synthetic.invalid', 503, 'busy', {}, io.BytesIO())):
+                with self.subTest(error=error), patch.object(planning, 'urlopen', side_effect=error) as remote:
+                    check_partial()
+                    remote.assert_called_once()
+            with patch.object(planning, '_ACTIVE', ModelQueue(limit=0, pending=0)), patch.object(planning, 'urlopen') as remote:
+                check_partial()
+                remote.assert_not_called()
+            direct.assert_not_called()
+
+    def test_partial_replan_reserves_unknown_bookings_and_preserves_them_on_apply(self):
+        day = self.task['due']['date']
+        now = app.datetime.fromisoformat(day + 'T18:00:00+08:00')
+        old = dict(id='old', title='原安排', isLocked=False, origin='manual',
+                   startAt=day+'T19:00:00+08:00', endAt=day+'T19:20:00+08:00')
+        unknown = dict(self.task, plans=[old])
+        known = dict(self.task, id='known', estimatedMinutes=60,
+                     plans=[dict(old, id='replace', startAt=old['endAt'], endAt=day+'T19:40:00+08:00')],
+                     due=dict(date=day, precision='datetime', time='20:00'))
+        self.replace_tasks(known, unknown)
+        guard = self.guard()
+        with patch.object(app.planning_api, 'datetime', wraps=app.datetime) as clock, \
+                patch.object(planning, 'datetime', wraps=app.datetime) as dispatch:
+            clock.now.return_value = dispatch.now.return_value = now
+            status, result = self.call(self.client, '/planning/proposals', dict(guard, replan=True))
+            self.assertEqual(status, 200, result)
+            validate('proposalResponse', result)
+            self.assertEqual(result['replannedTaskIds'], ['known'])
+            self.assertEqual(result['blocks'][0]['startAt'], old['endAt'])
+            self.assertCountEqual(result['shortfalls'], [
+                dict(taskId='known', reason='insufficient_time', missingMinutes=20),
+                dict(taskId=unknown['id'], reason='no_estimate', missingMinutes=None)])
+            self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [known, unknown])
+            status, applied = self.call(self.client, '/planning/apply', dict(guard, requestId=result['requestId']))
+        self.assertEqual(status, 200, applied)
+        self.assertEqual(applied['value'][1], unknown)
+        self.assertEqual([p['startAt'] for p in applied['value'][0]['plans']], [old['endAt']])
 
     def test_clock_buffer_blackout_active_steps_calendar_read_and_lock(self):
         day = self.task['due']['date']
@@ -276,6 +369,21 @@ class PlanningRuntimeTests(unittest.TestCase):
         with patch.object(planning, 'plan', side_effect=change_availability):
             self.assertEqual(self.propose()[0], 409)
         self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [self.task])
+
+    def test_timeout_after_task_edit_still_rejects_stale_partial_preview(self):
+        self.replace_tasks(self.task, dict(self.task, id='known', estimatedMinutes=25))
+        guard = self.guard()
+        updated = [self.task, dict(self.task, id='known', estimatedMinutes=40)]
+        def edit_during_estimation(*args, **kwargs):
+            saved = self.call(self.client, '/data/tasks', dict(value=updated, version=guard['version']), 'PUT')
+            self.assertEqual(saved[0], 200)
+            raise TimeoutError()
+        with patch.dict(planning.os.environ, HARNESS_URL='http://synthetic.invalid/planning'), \
+                patch.object(planning, 'urlopen', side_effect=edit_during_estimation):
+            self.assertEqual(self.call(self.client, '/planning/proposals', guard)[0], 409)
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], updated)
+        with app.connection() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM proposals WHERE user_id=?', (guard['owner'],)).fetchone()[0], 0)
 
     def test_tight_deadline_never_spills_and_expired_confirmation_does_not_change_tasks(self):
         day = self.task['due']['date']
@@ -414,10 +522,11 @@ class PlanningRuntimeTests(unittest.TestCase):
         self.assertNotIn('synthetic-secret', json.dumps(result))
         (planning.ROOT / '.env').write_text('', encoding='utf-8')
         with patch.dict(planning.os.environ, {'QINIU_API_KEY': 'synthetic-key'}):
-            for error in [TimeoutError('synthetic-secret'), RuntimeError('synthetic-secret')]:
+            for error, expected in [(TimeoutError('synthetic-secret'), 503), (RuntimeError('synthetic-secret'), 502),
+                                    (AgentError('invalid_agent_output', True), 502)]:
                 with patch.object(planning.planning_harness, 'generate', side_effect=error):
                     status, result = self.propose()
-                self.assertEqual(status, 502)
+                self.assertEqual(status, expected)
                 self.assertNotIn('synthetic-secret', json.dumps(result))
             for invalid in [{}, dict(self.proposal, blocks=[{}]), dict(self.proposal, blocks=[None])]:
                 with patch.object(planning.planning_harness, 'generate', return_value=invalid):
@@ -433,7 +542,8 @@ class PlanningRuntimeTests(unittest.TestCase):
         with patch.dict(planning.os.environ, {'HARNESS_URL': 'http://synthetic.invalid/planning'}), \
                 patch.object(planning.planning_harness, 'generate', side_effect=AssertionError('local fallback')):
             for error, expected in [(HTTPError('http://synthetic.invalid', 503, 'busy', {}, io.BytesIO()), 503),
-                                    (TimeoutError('synthetic-secret'), 502)]:
+                                    (HTTPError('http://synthetic.invalid', 429, 'quota', {}, io.BytesIO()), 503),
+                                    (TimeoutError('synthetic-secret'), 503)]:
                 with patch.object(planning, 'urlopen', side_effect=error):
                     status, result = self.propose()
                 self.assertEqual(status, expected)

@@ -27,13 +27,23 @@ task-planning/
 
 排程同时避开已有安排、课程、考试和临时不可用时段。没有确切时间的考试占用全天。只计算尚未过去且在 DDL 前的锁定时间，重叠部分只计一次，关联已完成或已移除步骤的时间不抵扣新工作。
 
-200 响应包含以下信息。
+当估时未配置、超时、额度不足、队列繁忙或服务不可达时，范围内只要有已知工时，仍返回 200 并只为这些任务排程。未知工时任务保留全部旧安排，重排时这些时段仍占用日历。若全部工时未知，估时不可用则返回 503，不创建提案。估时服务成功响应但结果不合法时仍拒绝提案。
+
+200 响应包含以下信息，部分排程见样例 `partialResponse`。
 
 - requestId、owner、version、generation、timetableVersion 和 availabilityVersion 对应生成快照。预览不修改任务、学习时间或日历。
 - estimates 是按任务 ID 记录的剩余总分钟，priorityOrder 按风险排列，含 rank、level、availableMinutes、estimatedMinutes、slackMinutes 和 reason，其中 estimatedMinutes 是抵扣锁定安排后尚需排入的分钟。
 - blocks 含 taskId、stepId、title、startAt、endAt。对能确定时长和依赖的步骤按顺序切分。没有子步骤、步骤工时不全或已有锁定时段导致无法可靠归属时，stepId 可为 null。
-- warnings 可直接展示。shortfalls 逐项给出 taskId、missingMinutes 和 reason，取 no_deadline 或 insufficient_time。空方案不提供采纳入口。
+- warnings 可直接展示，估时不可用时汇总跳过的任务数。shortfalls 逐项给出 taskId、missingMinutes 和 reason，按下表展示。空方案不提供采纳入口。
 - replannedTaskIds 仅列出采纳后会移除旧安排的任务。未排出新时段的任务保留全部旧安排。替换清单只在服务端保存。
+
+| reason | missingMinutes | 展示含义 |
+| --- | --- | --- |
+| no_estimate | null | 还不知道要多久，先拆解或填写预计用时。该任务不会出现在 estimates、priorityOrder、blocks 或 replannedTaskIds |
+| no_deadline | 正整数 | 已知工时但没有截止日期，未排程 |
+| insufficient_time | 正整数 | 截止前还缺多少分钟 |
+
+工时与截止日期同时缺失时只返回 `no_estimate`。按 taskId 从工作区取任务名，先判断 reason 再格式化分钟。修改预计用时后须等保存成功再重新生成。
 
 本地排程至少预留一分钟确认时间，向上取到五分钟刻度。排队或估时过程中原安排已开始，或新安排距开始不足一分钟时，复用估时重新排程。已开始和锁定的安排不会被替换。自动排程最多查看未来 366 天。
 
@@ -53,4 +63,4 @@ task-planning/
 
 ## 错误
 
-统一返回 `{error: 提示文本}`。400 表示参数、日期或选择范围无效，401 表示未登录，404 表示当前账号没有该方案或时段，409 表示账号、版本、锁定、过期、已有数据异常或重复确认，502 表示规划结果校验失败、超时或服务处理失败，503 表示队列繁忙或缺少所需配置。发生 409 时回读工作区并重新生成预览。失败、取消预览或冲突均保留原安排。
+统一返回 `{error: 提示文本}`。400 表示参数、日期或选择范围无效，401 表示未登录，404 表示当前账号没有该方案或时段，409 表示账号、版本、锁定、过期、已有数据异常或重复确认，502 表示结果校验或规划处理失败，503 表示全部任务工时未知且估时不可用。发生 409 时回读工作区并重新生成预览。失败、取消预览或冲突均保留原安排。
