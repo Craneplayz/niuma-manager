@@ -152,10 +152,48 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(sorted(r[0] for r in results), [200, 409])
         self.assertEqual(self.state()['value'], [left])
         choice, = self.view('a')['decisions']
+        self.assertEqual(choice['other_title'], right['title'])
         self.put([dict(left, title='我改过的标题')], 4)
         self.assertEqual(self.call(root+'undo', dict(undo, operation_id='undo-2', tasks_version=5,
                                                      decision_id=choice['decision_id']))[0], 200)
         self.assertEqual(self.state()['value'], [dict(left, title='我改过的标题'), right])
+
+    def test_summary_uses_account_version_cache_and_never_calls_model(self):
+        from server import event_advice
+        url = '/tasks/duplicates/summary'
+        left = dict(self.task, title='语音识别实验报告', course='人工智能', due='2027-09-01')
+        right = dict(left, id='b', title='提交语音识别实验报告', due=None)
+        self.put([left, right, dict(left, id='c', status='cancelled')])
+        with patch.object(event_advice, 'annotate', side_effect=AssertionError('no model')):
+            code, result = self.call(url)
+            self.assertEqual(code, 200)
+            self.assertEqual(result['items'], [dict(task_id=key, possible_duplicate=1, change=0)
+                                               for key in ('a', 'b')])
+            with patch.object(event_store.Registry, 'summary', side_effect=AssertionError('cache miss')):
+                self.assertEqual(self.call(url), (200, result))
+            self.assertEqual(self.call(url, user='bob')[1]['items'], [])
+        self.assertEqual(self.view('b')['items'][0]['due'], '2027-09-01')
+        body = dict(owner='alice', generation=0, tasks_version=1, operation_id='exclude', other_id='b')
+        code, receipt = self.call('/tasks/a/duplicates/different', body)
+        self.assertEqual(code, 200, receipt)
+        self.assertEqual(self.call(url)[1]['items'], [])
+        self.assertEqual(self.view('b')['decisions'][0]['other_title'], left['title'])
+        undo = dict(owner='alice', generation=0, tasks_version=2, operation_id='restore',
+                    decision_id=receipt['decision_id'])
+        self.assertEqual(self.call('/tasks/a/duplicates/undo', undo)[0], 200)
+        self.assertEqual(self.call(url)[1]['items'], result['items'])
+
+    def test_summary_matches_details_for_cross_day_reviews_and_changes(self):
+        self.offer('one', title='提交需求报告', course='软件工程')
+        self.offer('two', title='需求报告延期', course='软件工程', day='2026-10-01', kind='postpone')
+        self.offer('three', title='实验三', course='物理')
+        self.offer('four', title='Lab 3', course='物理', day='2026-10-11')
+        summary = self.call('/tasks/duplicates/summary')[1]
+        self.assertEqual(len(summary['items']), 4)
+        for row in summary['items']:
+            item, = self.view(row['task_id'])['items']
+            self.assertEqual(row[item['relation']], 1)
+            self.assertEqual(row['change'] + row['possible_duplicate'], 1)
 
     def test_advice_is_read_only_and_discarded_when_version_changes(self):
         from server import event_advice

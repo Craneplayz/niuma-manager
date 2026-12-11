@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "same-event/0.1 HTTP",
   "oneOf": [
-    {"$ref": "#/$defs/list"}, {"$ref": "#/$defs/request"},
+    {"$ref": "#/$defs/list"}, {"$ref": "#/$defs/summary"}, {"$ref": "#/$defs/request"},
     {"$ref": "#/$defs/receipt"}, {"$ref": "#/$defs/error"}
   ],
   "$defs": {
@@ -49,7 +49,24 @@
       "type": "object", "additionalProperties": false, "required": ["decision_id","action","other_id"],
       "properties": {
         "decision_id": {"$ref": "#/$defs/decisionId"}, "action": {"enum": ["merge","auto","different"]},
-        "other_id": {"$ref": "#/$defs/id"}
+        "other_id": {"$ref": "#/$defs/id"},
+        "other_title": {"type": ["string","null"]}, "other_source": {"type": ["string","null"]}
+      }
+    },
+    "summary": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version","owner","generation","tasks_version","items"],
+      "properties": {
+        "contract_version": {"const": "same-event/0.1"}, "owner": {"$ref": "#/$defs/id"},
+        "generation": {"$ref": "#/$defs/version"}, "tasks_version": {"$ref": "#/$defs/version"},
+        "items": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["task_id","possible_duplicate","change"],
+          "properties": {
+            "task_id": {"$ref": "#/$defs/id"}, "possible_duplicate": {"$ref": "#/$defs/version"},
+            "change": {"$ref": "#/$defs/version"}
+          }
+        }}
       }
     },
     "list": {
