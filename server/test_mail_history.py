@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import app
+import mail_filters
 import mail_sync
 import mail_trial
 import task_bulk
@@ -208,7 +209,9 @@ class MailHistoryTests(MailCase):
             db.execute("UPDATE recognition_batches SET request=json_remove(request,'$.mail_source')")
             db.execute("DELETE FROM mail_debug")
             row = db.execute("SELECT id,version FROM recognition_candidates").fetchone()
-        code, _ = self.api(f"/recognition/candidates/{row['id']}/resolve", dict(action="reopen", version=row["version"]))
+        with patch.object(mail_filters, "Address", side_effect=IndexError("empty addr_spec")) as parser:
+            code, _ = self.api(f"/recognition/candidates/{row['id']}/resolve", dict(action="reopen", version=row["version"]))
+        parser.assert_not_called()
         self.assertEqual(code, 200)
         task, = self.tasks()
         self.assertEqual((task["mailOrigin"]["senderName"], task["mailOrigin"]["senderAddress"],

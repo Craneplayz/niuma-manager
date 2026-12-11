@@ -55,7 +55,7 @@ QUOTE_START = re.compile(r"^(?:在\s*.+写道[：:]|On\s+.+\bwrote:|-----Origina
 
 
 def sender_key(address):
-    if not isinstance(address, str) or len(address) > 254 or any(not c.isprintable() for c in address):
+    if not isinstance(address, str) or len(address) > 254 or not address.strip() or any(not c.isprintable() for c in address):
         return ""
     try:
         parts = Address(addr_spec=address)
