@@ -12,7 +12,7 @@
 
 配置在 `server/deploy/environments/<环境>/config.json`，模型配置在同目录 `.env.model`，二者均不入 Git / 镜像；开发和测试不继承仓库根 `.env` 或终端遗留的模型、Compose 配置。
 
-邮箱验证码配置使用同目录独立 `.env.mail`，初始化只补充缺失模板，未配置不阻断已有账号登录；新注册和补验证需先完成 [阿里云发信配置](EMAIL.md)。本地与容器均只读取当前环境邮件配置，Compose 入口生成私有 `.env.mail.compose`；邮件凭据不得放入模型文件或前端变量。Compose 需 2.24 或更新版本。
+邮箱验证码配置使用同目录独立 `.env.mail`，初始化只补充缺失模板，未配置不阻断已有账号登录；真实投递需先完成 [阿里云发信配置](EMAIL.md)，本机开发可选[私有收件箱](#本地验证码收件箱)。本地与容器均只读取当前环境邮件配置，Compose 入口生成私有 `.env.mail.compose`；邮件凭据不得放入模型文件或前端变量。Compose 需 2.24 或更新版本。
 
 模型配置沿用本地识别器的字面量格式，不展开 `$变量`、反斜杠或行内注释；注释单独成行。容器入口自动生成同目录私有 `.env.model.compose` 和 `.env.compose`，不要手工编辑或提交它们。[Compose 变量展开规则](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
 
@@ -82,7 +82,27 @@ python server/manage_environment.py test-account test --container --generate-pas
 
 该命令进入**选定环境当前运行的 API 容器**，使用该容器的数据卷与环境身份，不另起容器，也不写服务器检出目录的本地数据库。当前 API 镜像必须已包含 `server/dev_accounts.py`；旧镜像需按既有测试发布流程构建、部署后再使用，单独更新主机源码不够。容器未运行、环境不匹配或选中 production 时拒绝操作。共享测试各成员使用独立账号，通过已授权的私密渠道领取凭据，不为此向普通测试成员开放 Docker 权限。
 
-账号工具不验证注册、补验证或密码找回的实际发信；这些流程仍按 [邮件部署验收](EMAIL.md) 使用真实阿里云配置检查。当前不包含本地验证码收件箱，剩余事项见 [#173](https://github.com/Craneplayz/niuma-manager/issues/173) / [#176](https://github.com/Craneplayz/niuma-manager/issues/176)。
+账号工具不验证注册、补验证或密码找回的实际发信；这些流程仍按 [邮件部署验收](EMAIL.md) 使用真实阿里云配置检查。
+
+### 本地验证码收件箱
+
+仅限 macOS / Linux 的个人开发环境。显式选择以下命令，默认保持关闭。
+
+```sh
+python server/manage_environment.py init development
+python server/manage_environment.py local development --dev-inbox
+# 只启 API 时改用
+# python server/manage_environment.py api development --dev-inbox
+```
+
+1. 打开启动信息显示的本地网页，在注册页填写 `student@niuma.test` 并请求验证码。找回密码须使用已验证的合成账号，补验证须先登录未验证的旧合成账号。空白测试账号已经验证。
+2. 另开本机终端，执行服务打印的 `curl -q --noproxy '*' --unix-socket … http://localhost/messages` 完整命令。每次启动使用新的私有路径。所示网址只供 curl 通过该套接字发请求，不在普通网页或业务 API 上开放。
+3. 按邮箱及用途取最新的六位字符串（保留前导零），填入原页面。请勿将收件箱输出重定向到日志、分享或提交。重发至少间隔 60 秒，验证码有效 10 分钟，连续错误 5 次失效，读取不消耗次数。
+4. Ctrl+C 结束，内存收件箱和套接字随进程关闭。持久限流和已发挑战仍按原规则到期，重启后如忘记旧码需等冷却结束再申请。
+
+只有 `local development` 和 `api development` 接受该开关。启动器只绑 127.0.0.1，不读取邮件配置、不向子进程传递发信凭据、不连接 SMTP 或消耗供应商预算。仅规范化后域名以 `.test` 结尾的地址可投递。找回时，未注册或未验证地址收到统一受理回执但不会有邮件。详见[查询与保密边界](../../contracts/docs/email-auth-v0.1.md#本地验证码收件箱)。
+
+收件箱使用操作系统权限隔离，同一系统用户可读当前实例所有合成邮件。勿用于共享系统账号或向外转发套接字。test、production、容器及未明确指定环境的启动方式均不可用，正式镜像排除启动器和专用测试。离线回归用 `PYTHONPATH=.:server python -m unittest server.test_dev_inbox`。
 
 ## 3. 测试服务器与构建
 

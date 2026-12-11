@@ -1,5 +1,5 @@
 """Disposable HTTP + private Unix-socket delivery, without SMTP or test-only auth."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.client import HTTPConnection
 import io
 import json
@@ -18,6 +18,7 @@ from jsonschema import Draft202012Validator
 import app
 import dev_inbox
 import email_verification as verification
+import manage_environment as manager
 import test_email_verification as fixtures
 
 
@@ -32,7 +33,6 @@ class GuardTests(unittest.TestCase):
         for change in [dict(email='user@example.com'), dict(code=1234), dict(challengeId='not-for-this-view')]:
             self.assertFalse(MESSAGES.is_valid(dict(messages=[dict(sample['messages'][0], **change)])))
 
-
     def test_only_explicit_development_on_loopback_can_start(self):
         for values in ({}, {'NIUMA_ENVIRONMENT': 'production'}, {'NIUMA_ENVIRONMENT': 'test'},
                        {'NIUMA_ENVIRONMENT': 'development', 'NIUMA_HOST': '0.0.0.0'},
@@ -42,6 +42,37 @@ class GuardTests(unittest.TestCase):
                     dev_inbox.Inbox(None)
                 with self.assertRaises(SystemExit):
                     dev_inbox.main()
+
+    def test_manager_rejects_other_commands_before_reading_profiles(self):
+        for command, name in [('api', 'production'), ('local', 'test'), ('up', 'development'),
+                              ('web', 'development'), ('test-account', 'development')]:
+            with self.subTest(command=command, name=name), patch.object(manager, 'read_config') as read, \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                manager.main([command, name, '--dev-inbox'])
+            read.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'posix' and hasattr(socket, 'AF_UNIX'), 'requires private Unix sockets')
+    def test_manager_selects_source_launcher_without_mail_credentials_only_when_requested(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        manager.initialize('development', folder)
+        inherited = dict(NIUMA_MAIL_PASSWORD='must-not-inherit', NIUMA_ENABLE_DEV_INBOX='1')
+        read = manager.read_config
+        self.enterContext(patch.dict(os.environ, inherited))
+        self.enterContext(patch.object(manager, 'read_config', side_effect=lambda name, **kw: read(name, folder, **kw)))
+        self.enterContext(patch.object(manager, 'source_identity', return_value=('a'*40, False)))
+        launch = self.enterContext(patch.object(manager.subprocess, 'call', return_value=0))
+        self.assertEqual(manager.main(['api', 'development']), 0)
+        self.assertEqual(Path(launch.call_args.args[0][-1]).name, 'app.py')
+        self.assertNotIn('NIUMA_ENABLE_DEV_INBOX', launch.call_args.kwargs['env'])
+        with patch.object(manager, 'read_mail_config', side_effect=AssertionError('unneeded credentials')):
+            self.assertEqual(manager.main(['api', 'development', '--dev-inbox']), 0)
+            self.assertEqual(Path(launch.call_args.args[0][-1]).name, 'dev_inbox.py')
+            env = launch.call_args.kwargs['env']
+            self.assertFalse(manager.MAIL_KEYS.intersection(env))
+            self.assertEqual((env['NIUMA_HOST'], env['NIUMA_ENVIRONMENT']), ('127.0.0.1', 'development'))
+            with patch.object(manager, 'local_servers', return_value=0) as both:
+                self.assertEqual(manager.main(['local', 'development', '--dev-inbox']), 0)
+                self.assertTrue(both.call_args.kwargs['dev_inbox'])
 
     def test_source_only_modules_are_filtered_from_the_image(self):
         rules = (Path(__file__).parent / 'deploy/Dockerfile.dockerignore').read_text().splitlines()

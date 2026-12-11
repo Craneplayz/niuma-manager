@@ -153,7 +153,7 @@ server/
 
 ## 邮箱注册与验证
 
-新账号创建前必须通过邮箱验证码；旧账号保持原有登录和数据权限，在账号入口补验证当前邮箱。已验证邮箱可用独立用途验证码找回密码，成功后撤销该账号全部会话并作废其他待用验证码，保留任务和账号权限，用户重新登录；尚不提供邮箱换绑。接口见 [email-auth/0.1](../contracts/docs/email-auth-v0.1.md)，阿里云发信及环境配置见 [邮箱服务部署](deploy/EMAIL.md)。未配置邮件时发码返回 503，不提供跳过验证的注册模式。
+新账号创建前必须通过邮箱验证码；旧账号保持原有登录和数据权限，在账号入口补验证当前邮箱。已验证邮箱可用独立用途验证码找回密码，成功后撤销该账号全部会话并作废其他待用验证码，保留任务和账号权限，用户重新登录；尚不提供邮箱换绑。接口见 [email-auth/0.1](../contracts/docs/email-auth-v0.1.md)，阿里云发信及环境配置见 [邮箱服务部署](deploy/EMAIL.md)。常规模式未配置邮件时发码返回 503，不提供跳过验证的注册模式。
 
 邮箱域名采用 UTS46 非过渡处理与 STD3 校验，Unicode 与合法 A-label 共享规范地址，`faß` 与 `fass` 等不同域名保持独立；历史账号仍优先按原有精确地址登录，不因新校验改写或合并账号，域名不符合现行规则时发码返回 `email_invalid`。
 
@@ -186,7 +186,7 @@ python server/manage_environment.py test-account development
 
 本机命令只操作当前工作树的 `server/data/<环境>/`，不继承终端遗留的生产数据库与配置。服务器容器方式、环境校验与限制见 [空白测试账号操作](deploy/ENVIRONMENTS.md#空白测试账号)。production、未受管或环境标记不匹配的数据目录均拒绝创建；没有网页开发者登录入口。
 
-该工具直接标记测试账号的邮箱状态，便于业务联调，不证明邮箱归属，也不能替代真实验证码注册、补验证和找回密码邮件的验收。本机 development 另可用[本地验证码收件箱](../contracts/docs/email-auth-v0.1.md#本地验证码收件箱)验证业务流程。回归命令：`python -m unittest discover -s server -p 'test_dev_account*.py' -v`。
+该工具直接标记测试账号的邮箱状态，便于业务联调，不证明邮箱归属，也不能替代真实验证码注册、补验证和找回密码邮件的验收。本机 development 可用 `python server/manage_environment.py local development --dev-inbox` 开启[私有收件箱](deploy/ENVIRONMENTS.md#本地验证码收件箱)，沿用登录页验证三个流程。回归命令：`python -m unittest discover -s server -p 'test_dev_account*.py' -v`。
 
 ## 错误报告
 

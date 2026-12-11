@@ -835,5 +835,7 @@ def serve(*, verification_inbox=None):
 
 
 if __name__=='__main__':
+    if '--dev-inbox' in sys.argv:
+        raise SystemExit('Use manage_environment.py api development --dev-inbox to start the private inbox.')
     if '--seed' in sys.argv: seed()
     else: serve()
