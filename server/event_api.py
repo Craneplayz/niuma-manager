@@ -6,19 +6,19 @@ from urllib.parse import unquote
 
 import submission_runtime
 import task_operations
-from server import event_store, usage
+from server import event_advice, event_store, usage
 
 PATH = re.compile(r'/api/tasks/([^/]+)/duplicates(?:/(merge|different|undo))?')
 VERSION = 'same-event/0.1'
 
 
-def view(db, uid, tid, current, generation, ApiError):
+def view(db, uid, tid, current, generation, ApiError, *, pairs=None):
     registry = event_store.Registry(db, uid, current['value'])
     if tid not in registry.tasks:
         raise ApiError(404, '任务不存在')
     items = []
     if registry.available(tid):
-        for item in registry.matches(tid, registry.facts[tid]):
+        for item in registry.matches(tid, registry.facts[tid], pairs=pairs):
             other = registry.tasks[item['task_id']]
             items.append(dict(item, title=other['title'], course=other.get('course'), due=other.get('due'),
                               status=other.get('status'), content_type=other.get('content_type', 'task')))
@@ -125,8 +125,17 @@ def route(handler, db, uid, path, body, ApiError):
     tid, action = unquote(match[1]), match[2]
     if handler.command == 'GET' and not action:
         db.execute('BEGIN')
-        handler.reply(200, view(db, uid, tid, task_operations.workspace(db, uid),
-                                task_operations.generation(db, uid), ApiError))
+        pairs = {}
+        result = view(db, uid, tid, task_operations.workspace(db, uid),
+                      task_operations.generation(db, uid), ApiError, pairs=pairs)
+        db.commit()
+        if event_advice.annotate(result['items'], pairs):
+            db.execute('BEGIN')
+            current = task_operations.workspace(db, uid)
+            generation = task_operations.generation(db, uid)
+            if (current['version'], generation) != (result['tasks_version'], result['generation']):
+                result = view(db, uid, tid, current, generation, ApiError)
+        handler.reply(200, result)
         return True
     if handler.command != 'POST' or not action:
         raise ApiError(404, '重复项接口不存在')

@@ -26,8 +26,15 @@
       "properties": {
         "task_id": {"$ref": "#/$defs/id"}, "decision": {"enum": ["same","review"]},
         "reason": {"type": "string"}, "relation": {"enum": ["possible_duplicate","change"]},
+        "suggestion": {
+          "type": "object", "additionalProperties": false, "required": ["decision", "reason"],
+          "properties": {
+            "decision": {"enum": ["same", "review", "different"]},
+            "reason": {"type": "string", "minLength": 1, "maxLength": 160}
+          }
+        },
         "title": {"type": "string"}, "course": {"type": ["string","null"]},
-        "due": {"type": ["object","null"]}, "status": {"type": ["string","null"]},
+        "due": {"type": ["object","string","null"]}, "status": {"type": ["string","null"]},
         "content_type": {"enum": ["task","notice"]}
       }
     },

@@ -1,5 +1,6 @@
 """Synthetic source publication and durable user choices through the real HTTP API."""
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import unittest
@@ -155,6 +156,33 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.call(root+'undo', dict(undo, operation_id='undo-2', tasks_version=5,
                                                      decision_id=choice['decision_id']))[0], 200)
         self.assertEqual(self.state()['value'], [dict(left, title='我改过的标题'), right])
+
+    def test_advice_is_read_only_and_discarded_when_version_changes(self):
+        from server import event_advice
+        left = dict(self.task, title='第三次作业', course='离散数学', due=dict(date='2027-05-09', precision='date'))
+        right = dict(left, id='b', title='作业三', due=None)
+        self.put([left, right])
+        answer = dict(decision='same', reason='同一门课作业编号一致')
+        with patch.object(event_advice, 'local_prediction', return_value=answer) as predict:
+            with patch.dict(os.environ, NIUMA_DEDUP_MODEL=''):
+                self.assertNotIn('suggestion', self.view('a')['items'][0])
+                predict.assert_not_called()
+            with patch.dict(os.environ, NIUMA_DEDUP_MODEL='local-stub'):
+                item, = self.view('a')['items']
+                self.assertEqual((item['decision'], item['suggestion']), ('review', answer))
+                self.assertEqual(self.state(), dict(version=1, value=[left, right]))
+
+                def edit_during_call(*args):
+                    # A second connection must be able to commit during the model call.
+                    self.put([left, dict(right, title='用户改过')], version=1)
+                    return answer
+
+                predict.side_effect = edit_during_call
+                result = self.view('a')
+                self.assertEqual(result['tasks_version'], 2)
+                self.assertNotIn('suggestion', result['items'][0])
+                self.assertEqual(result['items'][0]['title'], '用户改过')
+                self.assertEqual(predict.call_count, 2)
 
     def test_competing_requests_publish_once(self):
         def run(i):

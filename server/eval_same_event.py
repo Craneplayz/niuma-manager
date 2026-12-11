@@ -5,6 +5,10 @@ from pathlib import Path
 import sys
 
 from jsonschema import Draft202012Validator, FormatChecker
+if __package__:
+    from . import event_advice, same_event
+else:
+    import event_advice, same_event
 
 CONTRACTS = Path(__file__).resolve().parents[1] / 'contracts'
 SCHEMA = json.loads((CONTRACTS / 'schemas/same-event-v0.1.schema.json').read_text(encoding='utf-8'))
@@ -34,21 +38,42 @@ def parse(text):
     return data['cases']
 
 
-def score(cases, *, details=False):
-    if __package__:
-        from .same_event import compare
-    else:
-        from same_event import compare
+def load_model(value, cases):
+    """No runtime model configuration is consulted, even with --model."""
+    if value == 'stub':
+        return lambda case_id, payload: dict(decision='same', reason='恒定 same 桩，测试规则保护')
+    records = json.loads(Path(value).read_text(encoding='utf-8'), object_pairs_hook=unique_object)
+    if not isinstance(records, dict) or records.keys() - {case['id'] for case in cases}:
+        raise ValueError('model results must map known case IDs to predictions')
+    for key, record in records.items():
+        if not event_advice.valid(record):
+            raise ValueError(f'invalid model result for {key}')
+    return lambda case_id, payload: records.get(case_id)
+
+
+def score(cases, *, details=False, model=None):
     confusion = {key: dict(same=0, review=0, different=0) for key in ('same', 'different')}
     rows = []
+    assisted = 0
     for case in cases:
-        decision, reason = compare(case['left'], case['right'])
+        rule = same_event.compare(case['left'], case['right'])
+        decision, reason = rule
+        if model is not None:
+            suggestion = event_advice.advise(case['left'], case['right'], rule,
+                                             lambda payload: model(case['id'], payload))
+            if suggestion:
+                decision, reason = suggestion['decision'], suggestion['reason']
+                assisted += 1
         confusion[case['expected']][decision] += 1
         if details:
             rows.append(dict(id=case['id'], expected=case['expected'], decision=decision, reason=reason))
+            if model is not None:
+                rows[-1].update(rule_decision=rule[0], rule_reason=rule[1], assisted=bool(suggestion))
     positive, negative = confusion['same'], confusion['different']
     p, n = sum(positive.values()), sum(negative.values())
     report = dict(total=p+n, positives=p, negatives=n, confusion=confusion)
+    if model is not None:
+        report['assisted'] = assisted
     for name, count, denominator in (
         ('missed', positive['different'], p),
         ('false_merge', negative['same'], n),
@@ -69,14 +94,16 @@ def main():
     parser.add_argument('--validate-only', action='store_true')
     parser.add_argument('--details', action='store_true')
     parser.add_argument('--id-prefix', help='Score a subset after validating the whole file')
+    parser.add_argument('--model', metavar='stub|FILE', help='Offline constant stub or recorded decisions by case ID')
     args = parser.parse_args()
     try:
         cases = parse(sys.stdin.read() if args.path == '-' else Path(args.path).read_text(encoding='utf-8'))
+        model = load_model(args.model, cases) if args.model is not None else None
         if args.id_prefix:
             cases = [case for case in cases if case['id'].startswith(args.id_prefix)]
             if not cases:
                 raise ValueError('no cases match --id-prefix')
-        result = dict(valid=True, total=len(cases)) if args.validate_only else score(cases, details=args.details)
+        result = dict(valid=True, total=len(cases)) if args.validate_only else score(cases, details=args.details, model=model)
     except (ValueError, OSError, OverflowError, RecursionError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))

@@ -116,7 +116,7 @@ class Registry:
     def available(self, tid):
         return tid in self.tasks and active(self.tasks[tid])
 
-    def matches(self, tid, incoming):
+    def matches(self, tid, incoming, *, pairs=None):
         """Expose the strongest evidence for each other task, never hidden children."""
         inputs = [(fact, same_event.features(fact)) for fact in incoming]
         for other, task in self.tasks.items():
@@ -153,6 +153,10 @@ class Registry:
                     best.update(decision='same', reason='repeated_evidence')
                 elif conflict and best['decision'] == 'same':
                     best.update(decision='review', reason='conflicting_evidence')
+                # Only unambiguous single-source reviews may be sent for advice.
+                if (pairs is not None and best['decision'] == 'review' and
+                        len(inputs) == len(self.facts[other]) == 1):
+                    pairs[other] = (inputs[0][0], self.facts[other][0])
                 yield best
 
 
