@@ -127,7 +127,7 @@ test("refreshes from the same turn share a request and return independent views"
 test("current task edits preserve server metadata and never write unrelated workspace rows", async () => {
   const original = [
     task("active", {
-      title: "报告", description: "原文说明", course: "课程", source: "教学网",
+      title: "报告", description: "原文说明", course: "课程", source: "教学网", timeZone: "America/Los_Angeles",
       due: { date: "2026-09-30", precision: "date" },
       sourceUrl: "https://example.test/course", sourceRequirements: ["提交 PDF"],
       recognitionHistory: [{ candidateId: "c1" }],
@@ -160,6 +160,7 @@ test("current task edits preserve server metadata and never write unrelated work
   assert.equal(getTaskVersion(), 2);
   const saved = f.tasks.find(item => item.id === "active");
   assert.equal(saved.title, "更新后的报告");
+  assert.equal(saved.timeZone, "America/Los_Angeles");
   assert.equal(saved.description, "更新说明");
   assert.equal(saved.course, "新课程");
   assert.deepEqual(saved.due, { date: "2026-10-01", time: "18:30", precision: "datetime" });
@@ -180,6 +181,7 @@ test("a new task supplies only the required task arrays without client schedulin
   assert.deepEqual(saved.subtasks, []);
   assert.deepEqual(saved.due, { date: "2026-10-14", precision: "date" });
   assert.equal(saved.source, "手动添加");
+  assert.equal(saved.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
   assert.match(saved.createdAt, /^\d{4}-\d{2}-\d{2}T/);
   for (const name of ["hours", "estimatedMinutes", "dependsOn", "location", "owner"]) assert.equal(Object.hasOwn(saved, name), false);
   assert.deepEqual(readStore(), { tasks: [], trash: [] });
