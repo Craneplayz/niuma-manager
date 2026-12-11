@@ -347,22 +347,30 @@ test("binding failures name the fix for a wrong code, IMAP switched off and an u
   }
 });
 
-test("typing a supported address narrows the guide links and names that mailbox's code", async t => {
+test("typing a supported address shows only that mailbox's own steps and names its code", async t => {
   const f = fixture(t, { "/api/mail/providers": { consent_version: "mail-2026-12b", providers: [
     { id: "qq", label: "QQ邮箱", domains: ["qq.com"], password_label: "授权码", help_url: "https://q" },
     { id: "gmail", label: "Gmail", domains: ["gmail.com"], password_label: "应用专用密码", help_url: "https://g" },
   ] } });
   await f.ui.load();
-  const links = [{ dataset: { mailHelp: "qq.com" }, hidden: false }, { dataset: { mailHelp: "gmail.com" }, hidden: false }];
-  const label = { textContent: "授权码" };
-  const form = { querySelectorAll: () => links, querySelector: () => label };
+  await f.ui.click(button({ mailAction: "add" }));
+  const dialog = f.dialogs.at(-1);
+  assert.match(dialog, /怎么获取QQ邮箱的授权码<\/p><ol><li>/);
+  assert.doesNotMatch(dialog, /href="https:\/\/q"/, "an unchecked help page is not linked");
+  assert.match(dialog, /href="https:\/\/g"[^>]*>Gmail的官方说明/);
+  assert.equal((dialog.match(/class="mail-guide"[^>]*hidden/g) || []).length, 2, "every guide starts hidden");
+  const guides = [{ dataset: { mailHelp: "qq.com" }, hidden: true }, { dataset: { mailHelp: "gmail.com" }, hidden: true }];
+  const label = { textContent: "授权码" }, pending = { hidden: false };
+  const form = { querySelectorAll: () => guides, querySelector: sel => sel === "[data-mail-help-pending]" ? pending : label };
   const address = value => ({ name: "address", value, dataset: {}, closest: () => form });
   assert.equal(f.ui.input(address(" Me@Gmail.com ")), true);
-  assert.deepEqual(links.map(link => link.hidden), [true, false]);
+  assert.deepEqual(guides.map(guide => guide.hidden), [true, false]);
   assert.equal(label.textContent, "应用专用密码");
+  assert.equal(pending.hidden, true);
   f.ui.input(address("me@example.org"));
-  assert.deepEqual(links.map(link => link.hidden), [false, false]);
+  assert.deepEqual(guides.map(guide => guide.hidden), [true, true]);
   assert.equal(label.textContent, "授权码");
+  assert.equal(pending.hidden, false);
 });
 
 test("a mail left out by a closed type names that type", async t => {
