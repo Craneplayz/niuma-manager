@@ -9,12 +9,14 @@ const STATES = {
   paused_auth: "授权码已失效，检查已暂停",
   paused_volume: "今天新邮件过多，已暂停识别",
 };
+// Why a mail added nothing, in the user's terms: whether it reached the AI does not matter to them.
 const REASONS = {
   auto_reply: "自动回复",
-  ignored_sender: "已忽略的发件人",
-  category_ignored: "属于已关闭的类型",
-  no_items: "没有识别出事项",
-  expired: "事项已过期",
+  ignored_sender: "你忽略了这个发件人",
+  category_ignored: "按你的识别偏好不需要提取",
+  no_items: "没有需要你处理的事",
+  expired: "里面的事已经过期",
+  failed: "这封没有识别成功",
 };
 export const CONSENT_TEXT = "绑定后，牛马管理器会每小时只读检查该邮箱新收到的邮件，不会标记已读、移动、删除或发送邮件。广告、验证码、安全提醒等邮件会先由程序过滤，验证码类邮件不会发送给 AI。其余邮件的正文会发送给 AI 识别服务（七牛），并保存在你的账号中，用于展示任务来源。你填写的身份信息和识别偏好会和邮件一起发送给 AI 识别服务，仅用于判断哪些内容与你有关。为改进识别效果，系统会以自动化方式使用这些记录和你对识别结果的处理情况（保留、删除、修改）进行评测，维护人员不会查看你的邮件内容，也不会将其用于其他用途。你可以随时解绑，解绑后立即删除授权码。";
 
@@ -105,6 +107,12 @@ export function createMailUI(host) {
   const visible = () => host.isVisible() && current(accountVersion(), revision);
   const configurable = () => types.filter(type => type.configurable);
   const typeLabel = id => types.find(type => type.id === id)?.label || "";
+  // A closed type is named when the server says which one (mail-import 0.2, unextracted[].type).
+  function reasonLabel(mail) {
+    const type = mail.reason === "category_ignored" && types.find(item => item.id === mail.type);
+    if (!type) return REASONS[mail.reason];
+    return type.configurable ? `${type.label}，你在识别偏好里关闭了` : `${type.label}，不会提取`;
+  }
 
   function schedule() {
     clearTimeout(timer);
@@ -465,19 +473,19 @@ export function createMailUI(host) {
     }
     const pick = picks.get(account.account_id) || { items: defaultSelection(trial), missed: new Set() };
     const s = trial.summary;
-    const counted = [`过滤 ${s.filtered} 封`, s.sensitive ? `其中 ${s.sensitive} 封验证码类邮件未读取内容` : ""].filter(Boolean).join("，");
     const items = trial.items.length
-      ? `<ul class="mail-trial-list">${trial.items.map(item => renderItem(account, item, pick)).join("")}</ul>`
-      : '<p class="status-note">这 30 封邮件里没有识别出任务或通知。</p>';
-    const rest = trial.unextracted.length ? `<details class="mail-unextracted"><summary>未提取的 ${trial.unextracted.length} 封邮件</summary>
-      <p class="status-note">如果其中有需要处理的事，勾选后会重新识别并加入任务。</p>
+      ? `<ul class="mail-trial-list">${trial.items.map(item => renderItem(account, item, pick)).join("")}</ul>` : "";
+    const quiet = trial.unextracted.length + (s.sensitive || 0);
+    const privateNote = s.sensitive ? `<p class="status-note">另有 ${s.sensitive} 封验证码、登录与安全提醒类邮件，为保护隐私没有读取内容。</p>` : "";
+    const rest = quiet ? `<details class="mail-unextracted"><summary>没有提取任务的 ${quiet} 封邮件</summary>
+      <p class="status-note">如果其中有需要处理的事，勾选“这封其实有事要做”，提交后会重新识别并加入任务。</p>${privateNote}
       <ul>${trial.unextracted.map(mail => `<li><label><input type="checkbox" data-mail-trial-missed="${esc(mail.mail_id)}" data-account="${id}" ${pick.missed.has(mail.mail_id) ? "checked" : ""} ${busy ? "disabled" : ""}>
-        <span class="mail-trial-copy"><span>${esc(mail.subject || "（无主题）")}</span><span class="status-note">${[mail.sender_name || mail.sender_address, timeLabel(mail.received_at), REASONS[mail.reason]].filter(Boolean).map(esc).join(" · ")}</span><span class="mail-missed-hint">这封其实有事要做</span></span></label></li>`).join("")}</ul></details>` : "";
+        <span class="mail-trial-copy"><span>${esc(mail.subject || "（无主题）")}</span><span class="status-note">${[mail.sender_name || mail.sender_address, timeLabel(mail.received_at), reasonLabel(mail)].filter(Boolean).map(esc).join(" · ")}</span><span class="mail-missed-hint">这封其实有事要做</span></span></label></li>`).join("")}</ul></details>` : "";
     const count = pick.items.size + pick.missed.size, left = trial.reruns_left ?? 0;
     const rerun = `<div class="mail-rerun"><span class="status-note">结果不理想？可以先调整<button type="button" class="mail-link" data-mail-action="profile" ${busy ? "disabled" : ""}>识别偏好</button>，再按新偏好重跑。${left ? `今天还能重跑 ${left} 次。` : "今天的重跑次数已用完。"}</span>
       <button type="button" class="btn quiet" data-mail-action="rerun" data-account="${id}" ${busy || !left ? "disabled" : ""}>按当前偏好重跑</button></div>`;
     return `<section class="mail-trial"><h4>${trial.run > 1 ? `试跑结果（第 ${trial.run} 次识别）` : "试跑结果"}</h4>
-      <p class="status-note">最近 ${s.scanned} 封邮件：${esc(counted)}，识别出 ${s.items} 项${s.expired_items ? `（${s.expired_items} 项已过期，默认不加入）` : ""}。看看效果，勾选要加入的内容。</p>
+      <p class="status-note">${s.items ? `从最近 ${s.scanned} 封邮件里找到 ${s.items} 项任务或通知${s.expired_items ? `，其中 ${s.expired_items} 项已过期，默认不加入` : ""}。勾选要加入的内容。` : `最近 ${s.scanned} 封邮件里没有找到需要加入的任务或通知。可以展开下面的邮件看看有没有漏掉的。`}</p>
       ${items}${rest}${rerun}
       <div class="import-form-actions"><button type="button" class="btn primary" data-mail-action="decide" data-account="${id}" ${busy || !count ? "disabled" : ""}>${pick.items.size ? `加入任务（${pick.items.size} 项）` : "提交标记"}</button>
       <button type="button" class="btn quiet" data-mail-action="skip" data-account="${id}" ${busy ? "disabled" : ""}>跳过</button></div></section>`;
@@ -508,16 +516,20 @@ export function createMailUI(host) {
   function render() {
     if (!session.user) return '<p class="status-note">登录后可以绑定邮箱，自动提取邮件里的任务与通知。</p>';
     if (visible() && !loaded && !reading && !failure) queueMicrotask(load);
-    const add = `<button type="button" class="btn primary" data-mail-action="add" ${busy || !loaded || accounts.length >= limit ? "disabled" : ""}>${host.icon("plus")}添加邮箱</button>`;
+    // With mailboxes bound the page-wide actions sit above them, not after the last trial.
+    const add = `<button type="button" class="btn ${accounts.length ? "" : "primary"}" data-mail-action="add" ${busy || !loaded || accounts.length >= limit ? "disabled" : ""}>${host.icon("plus")}添加邮箱</button>`;
+    const toolbar = `<div class="mail-toolbar">${add}<button type="button" class="btn" data-mail-action="profile" ${busy || !profile ? "disabled" : ""}>识别偏好</button>${accounts.length >= limit ? `<span class="status-note">最多绑定 ${limit} 个邮箱</span>` : ""}</div>`;
     const empty = loaded && !accounts.length
       ? `<div class="empty-panel"><p class="empty-title">还没有绑定邮箱</p><p class="empty-copy">绑定后，系统每小时检查一次新邮件：广告和验证码会被过滤，课程作业、活动报名等事项会自动加入任务；AI 拿不准的会标上“待核对”。</p></div>` : "";
     return `<section class="mail-sources">
       ${failure ? `<div class="mail-alert" role="alert"><p>${esc(failure)}</p><button type="button" class="btn" data-mail-action="retry">重试</button></div>` : ""}
       ${!loaded && !failure ? '<p class="status-note" role="status">正在读取…</p>' : ""}
-      ${empty}${accounts.map(renderAccount).join("")}
-      ${loaded ? `<div class="import-form-actions">${add}<button type="button" class="btn" data-mail-action="profile" ${busy || !profile ? "disabled" : ""}>识别偏好</button>${accounts.length >= limit ? `<span class="status-note">最多绑定 ${limit} 个邮箱</span>` : ""}</div>` : ""}
+      ${loaded && accounts.length ? toolbar : ""}${empty}${accounts.map(renderAccount).join("")}
+      ${loaded && !accounts.length ? toolbar : ""}
     </section>`;
   }
 
-  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone, pauseAlert, typeChoice, disableType };
+  // Other pages (import history) list bound mailboxes even before they have records; null until read.
+  const boundAccounts = () => loaded || summaryLoaded ? accounts.map(account => ({ accountId: account.account_id, address: account.address })) : null;
+  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone, pauseAlert, typeChoice, disableType, boundAccounts };
 }

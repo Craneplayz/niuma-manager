@@ -96,7 +96,11 @@ test("the mail page loads the pending trial and adds the default selection", asy
   await tick();
   assert.match(f.html, /data-mail-trial-item="fresh"[^>]*checked/);
   assert.doesNotMatch(f.html, /data-mail-trial-item="old"[^>]*checked/);
-  assert.match(f.html, /未提取的 1 封邮件/);
+  assert.match(f.html, /没有提取任务的 3 封邮件/);
+  assert.match(f.html, /另有 2 封验证码、登录与安全提醒类邮件，为保护隐私没有读取内容/);
+  assert.match(f.html, /从最近 30 封邮件里找到 2 项任务或通知，其中 1 项已过期，默认不加入/);
+  assert.doesNotMatch(f.html, /过滤|送入|未读取内容/);
+  assert.ok(f.html.indexOf('class="mail-toolbar"') < f.html.indexOf('data-mail-account="ma_1"'), "page actions sit above the mailboxes");
   assert.match(f.html, /加入任务（1 项）/);
   await f.ui.click(button({ mailAction: "decide", account: "ma_1" }));
   const decision = f.calls.find(call => call.path.endsWith("/trial/decision"));
@@ -361,4 +365,25 @@ test("typing a supported address narrows the guide links and names that mailbox'
   f.ui.input(address("me@example.org"));
   assert.deepEqual(links.map(link => link.hidden), [false, false]);
   assert.equal(label.textContent, "授权码");
+});
+
+test("a mail left out by a closed type names that type", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/trial": { ...trial, items: [], summary: { ...trial.summary, items: 0, sensitive: 0 },
+    unextracted: [{ ...mail, mail_id: "a", reason: "category_ignored", type: "talk" }, { ...mail, mail_id: "b", reason: "category_ignored", type: "blocked" },
+      { ...mail, mail_id: "c", reason: "category_ignored" }, { ...mail, mail_id: "d", reason: "no_items" }] } });
+  await f.ui.load();
+  await tick();
+  assert.match(f.html, /讲座、论坛、学术报告，你在识别偏好里关闭了/);
+  assert.match(f.html, /广告推广、验证码、登录与安全提醒，不会提取/);
+  assert.match(f.html, /按你的识别偏好不需要提取/);
+  assert.match(f.html, /没有需要你处理的事/);
+  assert.match(f.html, /最近 30 封邮件里没有找到需要加入的任务或通知/);
+  assert.doesNotMatch(f.html, /为保护隐私/);
+});
+
+test("without a mailbox the add button stays the main action under the empty state", async t => {
+  const f = fixture(t, { "/api/mail/accounts": { accounts: [], limit: 5 } });
+  await f.ui.load();
+  assert.ok(f.html.indexOf("还没有绑定邮箱") < f.html.indexOf('class="mail-toolbar"'));
+  assert.match(f.html, /class="btn primary" data-mail-action="add"/);
 });
