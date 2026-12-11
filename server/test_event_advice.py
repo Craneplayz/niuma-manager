@@ -108,3 +108,21 @@ class AdviceTests(unittest.TestCase):
             self.assertEqual(report['false_merges'], 0)
             self.assertEqual(evaluation.score(cases, model=evaluation.load_model('stub', cases))['auto_matched'], 4)
             runtime.assert_not_called()
+
+    def test_slow_response_is_interrupted_even_if_it_is_sending_bytes(self):
+        import threading
+        interrupted = threading.Event()
+        with patch.object(advice.http.client, 'HTTPConnection') as connection:
+            client = connection.return_value
+            client.sock.shutdown.side_effect = lambda mode: interrupted.set()
+            response = client.getresponse.return_value
+            response.status = 200
+            def read(_limit):
+                if interrupted.wait(1):
+                    raise TimeoutError()
+                return b'{}'
+            response.read.side_effect = read
+            with self.assertRaises(TimeoutError):
+                advice.local_prediction({}, 'stub', 1234, .03)
+            client.close.assert_called_once()
+            response.close.assert_called_once()
