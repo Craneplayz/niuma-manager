@@ -14,7 +14,7 @@ from contracts.recognition_errors import CATALOG, DEFAULTS, safe_schema_detail
 from mail_admin import REASONS
 from mail_filters import header_filter, model_text, sensitive_mail, sender_key
 from mail_store import timestamp
-from mail_tasks import due_at, item_timing, request_for, result_reason, title_score
+from mail_tasks import due_at, item_timing, request_for, result_outcome, title_score
 
 
 def pairs(expected, predicted):
@@ -74,7 +74,8 @@ def predict(mail, profile, now, admitted, *, failures=None):
         draft, _ = recognition.candidate_draft(c, req["records"][0], "邮箱")
         items.append(dict(title=c["title"], type=c["type"], due=timestamp(due_at(draft["due"])), needs_review=c["needs_review"],
                           **item_timing(c, draft, now)))
-    return result_reason(result, sum(i["expired"] for i in items)), items
+    reason, _ = result_outcome(result, sum(i["expired"] for i in items))
+    return reason, items
 
 
 def evaluate(dataset, details=False, *, failure_summary=False):

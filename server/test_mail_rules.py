@@ -96,7 +96,39 @@ class MailRuleTests(unittest.TestCase):
         ideas = [dict(self.draft, type="course_work"), dict(self.draft, type="result"), dict(self.draft, type="digest")]
         kept = self.compile(*ideas, excluded=["digest"])
         self.assertEqual([c["type"] for c in kept], ["course_work","result"])
-        self.assertEqual(mail_tasks.result_reason({"tasks": kept, "record_results": [{"warnings": kept.warnings}]}, 0), "has_items")
+        self.assertEqual(mail_tasks.result_outcome({"tasks": kept, "record_results": [{"warnings": kept.warnings}]}, 0), ("has_items", None))
+
+    def test_R98_closed_types_are_counted_per_item_across_the_whole_mail(self):
+        def outcome(drafts=(), reported=()):
+            tasks = self.compile(*(dict(self.draft, type=k) for k in drafts), excluded=reported)
+            return mail_tasks.result_outcome({"tasks":tasks, "record_results":[{"warnings":tasks.warnings}]}, 0)
+
+        for drafts, reported, expected in [
+            ([], [], ("no_items", None)),
+            ([], ["other"], ("no_items", None)),
+            (["other"], ["receipt"], ("has_items", None)),
+            (["receipt"], ["other"], ("no_items", None)),
+            ([], ["receipt", "unknown-type"], ("no_items", None)),
+            ([], ["code_platform"], ("no_items", None)),
+            (["blocked"], [], ("category_ignored", "blocked")),
+            (["survey", "digest"], ["receipt", "receipt", "receipt"], ("category_ignored", "receipt")),
+            (["digest", "digest", "digest"], ["survey", "survey"], ("category_ignored", "digest")),
+            ([], ["receipt", "survey"], ("category_ignored", "survey")),
+            ([], ["survey", "receipt"], ("category_ignored", "survey")),
+        ]:
+            with self.subTest(drafts=drafts, reported=reported):
+                self.assertEqual(outcome(drafts, reported), expected)
+        with self.assertRaises(AgentError):
+            self.compile({k:v for k,v in self.draft.items() if k != "type"})
+        for warnings in (["category_ignored"], ["category_ignored:other"], ["category_ignored:unknown-type"]):
+            self.assertEqual(mail_tasks.result_outcome({"tasks":[], "record_results":[{"warnings":warnings}]}, 0), ("no_items", None))
+        self.record["upstream_hints"]["force_missed"] = True
+        self.assertEqual(outcome(reported=["digest"]), ("no_items", None))
+        self.assertEqual(outcome(["digest"]), ("has_items", None))
+        self.assertEqual(outcome(["blocked"]), ("category_ignored", "blocked"))
+        self.record["upstream_hints"] = {"header_type":"code_platform"}
+        self.record["mail_profile"]["types"]["code_platform"] = True
+        self.assertEqual(outcome(reported=["receipt"]), ("no_items", None))
 
     def test_R64_R66_validity_priority_beijing_graces_and_missing_time_explanation(self):
         def ref(kind, value, precision):

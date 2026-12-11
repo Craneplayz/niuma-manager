@@ -78,18 +78,28 @@ def compile_drafts(response, record, *, spans=None):
     validator = Draft202012Validator(draft_schema(schema_record, historical=spans is None))
     if mail_import.is_import(record):
         fields = validator.schema["properties"]["tasks"]["items"]["properties"]
-        envelope = mail_rules.normalize_envelope(envelope, record, spans, validator.evolve(schema=fields["times"]["items"]))
+        excluded_items = []
+        time_validator = validator.evolve(schema=fields["times"]["items"])
+        envelope = mail_rules.normalize_envelope(envelope, record, spans, time_validator, excluded_items)
         drafts = envelope.get("tasks") if isinstance(envelope, dict) else None
         if isinstance(drafts, list) and 1 < len(drafts) <= 100:
-            return _compile_mail_items(envelope, record, spans, validator)
+            tasks = _compile_mail_items(envelope, record, spans, validator, excluded_items)
+        else:
+            tasks = _compile_envelope(envelope, record, spans, validator, excluded_items=excluded_items)
+        if not tasks:
+            kind = mail_rules.dominant_closed_type(excluded_items, record)
+            if kind:
+                tasks.warnings.extend(("category_ignored", mail_import.IGNORED_TYPE_PREFIX + kind))
+        return tasks
     return _compile_envelope(envelope, record, spans, validator)
 
 
-def _compile_mail_items(envelope, record, spans, validator):
+def _compile_mail_items(envelope, record, spans, validator, excluded_items):
     tasks, first_error = CandidateTasks(), None
     for index, draft in enumerate(envelope["tasks"], 1):
         try:
-            batch = _compile_envelope(dict(envelope, tasks=[draft]), record, spans, validator, first_index=index)
+            batch = _compile_envelope(dict(envelope, tasks=[draft]), record, spans, validator,
+                                      first_index=index, excluded_items=excluded_items)
         except AgentError as error:
             if error.code != "invalid_agent_output":
                 raise
@@ -104,7 +114,7 @@ def _compile_mail_items(envelope, record, spans, validator):
     return validate_tasks(tasks, record)
 
 
-def _compile_envelope(envelope, record, spans, validator, *, first_index=1):
+def _compile_envelope(envelope, record, spans, validator, *, first_index=1, excluded_items=None):
     from jsonschema import ValidationError
     stage = 'draft_schema'
     mail = mail_import.is_import(record)
@@ -119,26 +129,23 @@ def _compile_envelope(envelope, record, spans, validator, *, first_index=1):
             from .evidence_spans import expand
             envelope = expand(envelope, spans)
         stage = 'draft_semantics'
-        excluded = envelope.pop("excluded_types", []) if mail else []
+        if mail:
+            envelope.pop("excluded_types", None)
         require(isinstance(envelope, dict) and set(envelope) == {"tasks"})
         drafts = envelope["tasks"]
         require(isinstance(drafts, list) and len(drafts) <= 100)
         available = {item["input_id"]: item for item in [record] + record["context"]}
         v02 = record.get("contract_version") == "0.2"
         tasks = CandidateTasks()
-        if excluded and all(k == "blocked" or not record["mail_profile"]["types"].get(k, True) for k in excluded):
-            tasks.warnings.append("category_ignored")
         windows = (record.get("quick_reference") or {}).get("daily_windows", {})
         repeated = set()
-        if not drafts and v02:
+        if not drafts and v02 and not excluded_items:
             tasks.warnings.append("no_action: 未识别到需要执行的行动或变更。")
         for index, draft in enumerate(drafts, first_index):
             if mail:
                 require(nonempty(draft["title"]) and any(ref["input_id"] == record["input_id"] for ref in draft["evidence"]))
-                kind = mail_rules.classify(draft, record)
+                kind = mail_rules.classify(draft, record, excluded_items)
                 if kind is None:
-                    if "category_ignored" not in tasks.warnings:
-                        tasks.warnings.append("category_ignored")
                     continue
                 no_time_reason = draft.pop("no_time_reason")
                 events = {}
