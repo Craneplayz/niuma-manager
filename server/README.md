@@ -23,7 +23,7 @@ server/
 ├── run_course_context_smoke.py 真实合成DOCX、真实模型、HTTP入库及重复同步验收。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。
 ├── test_timetable.py        合成二进制XLS、真实HTTP/SQLite及课程排程冲突回归。
-├── task_operations.py        当前账号任务写入回执、幂等恢复与测试清空代次。
+├── task_operations.py        账号任务写入事务、提案消费、幂等回执和清空代次。
 ├── test_review_operations.py  候选稳定任务身份、混合队列、回执及目标冲突的真实 HTTP/SQLite 回归。
 ├── test_task_operations.py   真实 HTTP/SQLite 的回执丢失、原子性、账号及契约回归。
 ├── README.md                 本目录的文件说明与启动命令。
@@ -79,6 +79,8 @@ server/
 ├── wechat_media.py           微信附件上传、账号凭证、异步导入与结果查询。
 ├── manual_materials.py       登录用户主动上传材料的隔离入口，不接受采集器凭证。
 ├── test_manual_materials.py  主动上传、加密拒绝、会话鉴权与旧作业隔离测试。
+├── task_steps.py             已完成步骤匹配、依赖校验、状态与剩余工时。
+├── test_task_decomposition_api.py  拆解契约、账号、版本与并发回归。
 ├── task_decomposition.py     AI 任务拆解、追问预览与确认写入接口。
 ├── source_sync.py            调用教学网采集并保存 v0.4 来源快照。
 ├── source_jobs.py            教学网后台同步、逐条持久进度、受控并发与自动入库。
@@ -259,6 +261,7 @@ PDF 证据只采用通过可见性校验的本地文字或视觉转录；超过�
 显式导出 `HARNESS_URL` 时走原 HTTP 通道，仍支持 `HARNESS_TOKEN`；HTTP 失败不会转而再调用本地模型。恢复直调需清除此环境变量并重启，`.env` 中的路由变量不生效。
 规划使用同一模型队列，异常后释放名额；排队不占模型执行预算，模型网络超时保持 20 秒、HTTP 等待保持 25 秒，无自动重试。
 任务拆解同样读取当前环境的模型配置并进入共享队列。普通和实验模型共用材料编号和步骤校验，在 20 秒预算内最多纠正一次无效草稿，网络与配置失败不重试。`POST /api/decomposition/proposals` 只生成追问或预览，复杂任务的方案须通过 `POST /api/decomposition/apply` 确认后才替换任务步骤；任务版本变化时旧方案拒绝写入；回应携带任务 ID，确认时必须提交同一任务 ID，公开格式见 [拆解契约](../contracts/task-decomposition/README.md)。
+拆解 v0.2 预览列出待替换步骤，确认只替换未完成步骤。通过 `POST /api/decomposition/steps/status` 完成或重开步骤，和确认共用账号、清空代次及任务版本校验，不改父任务状态或日历。
 两种规划通道仍使用规划 2.0 和同一结果校验，预览只保存提案，用户确认后按账号与任务版本写日历；DDL、任务状态和已有计划不因生成预览而改变。
 `POST /api/planning/proposals` 可带 `taskIds` 限定本账号有 DDL、未完成且未安排的新增任务；无匹配任务返回 400，提案仍须通过 `/api/planning/apply` 确认。
 同一接口可带 `replan: true` 纳入已有安排的任务，格式见 [规划接口约定](../contracts/task-planning/README.md)；使用 `taskIds` 时只重新规划选中任务。共享规划 2.0 输入输出不变，服务端记录待替换的时段 ID，确认时原子替换有新时段的任务尚未开始的安排；无新时段、模型失败、取消预览或版本冲突保留原安排，等待期间原时段已经开始时拒绝应用。

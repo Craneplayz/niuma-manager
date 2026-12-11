@@ -1,40 +1,58 @@
-# AI 任务拆解 API v0.1
+# AI 任务拆解与步骤状态
 
 ```text
 task-decomposition/
-├── README.md           # 前端、业务后端与规划模块的交接说明
-├── schema-v0.1.json     # 请求、回应和错误的 JSON Schema 定义
-└── examples-v0.1.json   # 追问、可确认方案、无需拆解、确认及错误的合成样例
+├── README.md             # 预览、确认和步骤操作
+├── schema-v0.1.json      # 首次拆解兼容接口
+├── examples-v0.1.json    # 旧版三种状态、确认和错误样例
+├── schema-v0.2.json      # 带版本的重拆、确认和步骤操作
+└── examples-v0.2.json    # 三种状态、重拆单行动、确认和勾选的合成样例
 ```
-
-前端（Dranix123）、业务后端及规划模块（Yongzhen23）以本目录为接口对齐依据；所有样例均为人工合成，不代表真实模型评测。
 
 ## 生成预览
 
-`POST /api/decomposition/proposals` 须登录；请求含当前账号的 `taskId` 和可选 `conversation`（默认 `[]`，最多 20 条，仅 `user` / `assistant`，每条 1–4000 字且不能全为空白）。后端从账号任务读取说明、DDL、已有步骤及原始通知要求，前端不传模型凭据或整份任务。
+登录后调用 `POST /api/decomposition/proposals`，新版请求如下。
 
-200 回应含公开版本 `contract_version: "0.1"`、发起任务 `taskId`、`status`、`assessment`、`questions` 和 `plan`；内部模型的 `0.1-internal` 请求不属于前端协议。
+```json
+{"contract_version":"0.2","taskId":"atomic","owner":"synthetic-user","version":1,"generation":0,"conversation":[]}
+```
 
-| status | assessment.complexity | questions | plan | requestId |
+- `owner` 取当前用户 ID，`version` 取工作区 tasks.version，`generation` 取 taskWriteGeneration。发起前等待现有保存队列，三项一起固定。切换任务或账号后丢弃旧响应。
+- 可选 conversation 最多 20 条，每条为 role（user / assistant）和 content（1–4000 字，禁止全空白）。按原顺序附上追问及学生回答。后端从任务读取交付物、已完成进度、DDL 和原通知要求。无 DDL 用 null，仅有日期按北京时间当天末尾理解。
+- 200 返回原样的版本、任务与账号标识，以及 status、assessment、questions、plan、replacedSteps、completedMatches 和可确认时的 requestId。预览不写任务和日历。
+
+| status | complexity | questions | plan | requestId |
 | --- | --- | --- | --- | --- |
 | needs_clarification | uncertain | 1–3 个问题 | null | 无 |
-| ready_to_plan | multi_step | 空数组 | 至少 2 个步骤 | 必有，用于确认 |
-| no_split | atomic | 空数组 | 恰好 1 个步骤 | 无，不提供确认入口 |
+| ready_to_plan | multi_step | 空数组 | 至少 2 步 | 有 |
+| no_split | atomic | 空数组 | 单一行动 | 仅有旧的未完成步骤时提供 |
 
-`assessment` 包含摘要、复杂度、0–1 置信度、带来源的已知事实、明确假设及缺失信息；问题包含编号、提问、理由和可选答案数组。`plan` 包含目标、策略、警告及步骤；步骤字段见 Schema，包括可检查的完成标准、正整数分钟、前置步骤、来源及假设标识。步骤 ID 唯一，依赖必须引用本方案步骤且不得成环。来源引用为 `task`、`source:<id>`、`conversation:<从0开始的索引>` 或 `assumption`，`assumption` 布尔值必须与来源列表一致。
+assessment 包括摘要、置信度、原文事实、假设和缺失信息。问题含 id、prompt、why 和 answer_options。步骤有唯一 ID、完成标准 outcome、正整数 duration_minutes、无环 depends_on 和来源 source_basis。来源只取任务 task、原材料 source:&lt;id&gt;、用户补充 conversation:&lt;从零计的对话下标&gt;。假设额外标记 assumption，不能代替真实材料。助手追问不作事实。scheduled_start 和 scheduled_end 均为 null。
 
-只有用户补充能成为 conversation 来源，助手追问仅作对话上下文。来源编号、原文摘录、步骤和依赖 ID 由程序生成。引用不存在的材料或将假设充作事实会被拒绝。
+## 确认与兼容性
 
-拆解流程只生成步骤，不写日历；`scheduled_start` / `scheduled_end` 无具体时段时为 null，确认步骤不会把这两个字段写成任务排程。日期只精确到天时由后端按北京时间当天末尾传给模型，任务原有 DDL 精度保持原值；无 DDL 传 null。
+确认前展示 `replacedSteps` 中将移除的全部未完成步骤。用户确认后按原顺序回传这些步骤的 ID，包括空数组。不要用更新后的版本重试旧预览。
 
-## 确认方案
+```json
+{"contract_version":"0.2","taskId":"atomic","owner":"synthetic-user","version":1,"generation":0,"requestId":"synthetic-replan","replaceStepIds":["old"]}
+```
 
-`POST /api/decomposition/apply` 请求必须含 `requestId` 和当前 `taskId`；后端校验账号、方案所属任务、任务集合版本及是否已应用，200 回应为 `{value: 当前账号完整任务数组, version: 新任务集合版本}`。确认会替换所选任务的步骤、重建步骤 ID 和依赖并更新预计分钟；已有日历安排保持原值。
+`POST /api/decomposition/apply` 保留已完成步骤的 ID、完成时间、交付物和历史，替换其余步骤并重新映射依赖。多步方案的 completedMatches 将预览步骤 ID 映射到可复用的已完成 ID。仅标题和明确交付物都匹配、前置工作也已完成时复用，每个已完成步骤最多匹配一次。单行动重拆始终保留一个待办。首次或仅余已完成步骤时的 no_split 只提供建议。
 
-前端在发起时固定 taskId 和对话快照，切换任务、重置或切换账号时取消等待并丢弃旧结果；显示和确认前都须核对方案 taskId 与当前选择及 requestId。取消等待不会删除服务器方案，也不会写入步骤。
+省略 contract_version 和版本三项时使用 [v0.1](schema-v0.1.json)。旧版 no_split 始终没有 requestId。旧版可首次确认多步方案，已有未完成步骤的多步重拆须升级至 v0.2，以免用户未看到待替换清单。
 
-## 错误
+## 勾选和重开
 
-错误回应为 `{error: 提示文本}`：400 请求不合法、通知或已完成/取消任务，401 未登录，404 当前账号不存在任务/方案或任务已在回收站；409 taskId 不匹配、方案已应用或任务版本变化；503 模型配置不可用或已有拆解请求正在运行；502 模型超时、不可用或输出不合法。提示文本用于展示，调用方按 HTTP 状态处理，409 后重新读取任务并重新拆解。
+`POST /api/decomposition/steps/status` 请求如下，status 也可用 pending 重开。
 
-Schema 定义入口为 `$defs.proposalRequest`、`proposalResponse`、`applyRequest`、`applyResponse` 和 `errorResponse`；跨字段来源、依赖及版本约束由后端额外校验。后端及前端回归测试直接读取 `examples-v0.1.json`，无需调用模型。
+```json
+{"taskId":"atomic","stepId":"new","owner":"synthetic-user","version":2,"generation":0,"status":"completed"}
+```
+
+完成需满足全部前置依赖，重开需先重开已完成的后续步骤。完成记录带时区的 completedAt，重开移除该时间。同版本同状态不写库。确认和勾选均返回 `{value: 当前账号完整任务数组, version: 当前任务集合版本}`。任务 estimatedMinutes 为未完成步骤的预计总分钟，全部完成为 0，旧步骤缺估时则省略。父任务始终由用户完成，DDL 和已有日历安排保持原值。
+
+## 失败与回读
+
+错误为 `{error: 提示文本}`。400 参数无效、通知或已完成/取消的任务，401 未登录，404 当前账号无此任务、步骤、方案或任务在回收站，409 账号、版本、清空代次、替换列表、重复确认或步骤依赖冲突，502 模型超时或输出不合格，503 配置不可用或队列繁忙。冲突后重读工作区，重新展示并确认，禁止自动覆盖。
+
+两个版本的 Schema 均从 $defs 选择 proposalRequest、proposalResponse、applyRequest、applyResponse、errorResponse。v0.2 另有 stepStatusRequest 和 stepStatusResponse。测试用例只包含合成数据。

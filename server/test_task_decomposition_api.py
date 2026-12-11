@@ -4,6 +4,7 @@ import threading
 import unittest
 from http.cookiejar import CookieJar
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 from unittest.mock import patch
@@ -18,6 +19,8 @@ CONTRACTS = Path(__file__).resolve().parent.parent / 'contracts' / 'task-decompo
 EXAMPLES = json.loads((CONTRACTS / 'examples-v0.1.json').read_text(encoding='utf-8'))
 SCHEMA = json.loads((CONTRACTS / 'schema-v0.1.json').read_text(encoding='utf-8'))
 
+
+V2 = json.loads((CONTRACTS / 'examples-v0.2.json').read_text(encoding='utf-8'))
 
 def validate_contract(name, value):
     Draft202012Validator({'$schema': SCHEMA['$schema'], '$defs': SCHEMA['$defs'],
@@ -63,7 +66,8 @@ class TaskDecompositionApiTests(unittest.TestCase):
             response = client.open(request)
         except HTTPError as error:
             response = error
-        return response.status, json.loads(response.read())
+        with response:
+            return response.status, json.loads(response.read())
 
     def register(self, client, email):
         account = registration_payload(dict(name='拆解测试', email=email, password='Test-password-2026'),
@@ -117,9 +121,10 @@ class TaskDecompositionApiTests(unittest.TestCase):
         status, applied = self.call(client, '/decomposition/apply', dict(requestId=response['requestId'], taskId='project'))
         self.assertEqual(status, 200)
         updated = applied['value'][0]
-        self.assertEqual([item['title'] for item in updated['subtasks']], ['完成任务页', '制作演示文稿'])
+        self.assertEqual(updated['subtasks'][0], task['subtasks'][0])
+        self.assertEqual([item['title'] for item in updated['subtasks'][1:]], ['完成任务页', '制作演示文稿'])
         self.assertEqual(updated['estimatedMinutes'], 120)
-        self.assertEqual(updated['subtasks'][1]['dependsOn'], [updated['subtasks'][0]['id']])
+        self.assertEqual(updated['subtasks'][2]['dependsOn'], [updated['subtasks'][1]['id']])
         self.assertEqual(self.call(client, '/decomposition/apply', dict(requestId=response['requestId'], taskId='project'))[0], 409)
 
     def test_completed_tasks_bad_conversation_and_stale_preview_are_rejected(self):
@@ -238,6 +243,146 @@ class TaskDecompositionApiTests(unittest.TestCase):
         self.assertEqual(updated['subtasks'][1]['dependsOn'], [updated['subtasks'][0]['id']])
         self.assertEqual(updated['plans'], [])
         self.assertEqual(applied['value'][1], atomic)
+
+
+    def account(self, name, task):
+        client = self.client()
+        self.register(client, name + '@test.local')
+        self.assertEqual(self.save_task(client, task)[0], 200)
+        workspace = self.call(client, '/workspace', None, 'GET')[1]
+        guard = dict(owner=self.call(client, '/auth/me', None, 'GET')[1]['user']['id'],
+                     version=workspace['tasks']['version'], generation=workspace['taskWriteGeneration'])
+        return client, guard
+
+    def test_versioned_schema_and_examples(self):
+        schema = json.loads((CONTRACTS / 'schema-v0.2.json').read_text(encoding='utf-8'))
+        Draft202012Validator.check_schema(schema)
+        for name in ('clarification', 'ready', 'no_split', 'no_split_replan', 'apply', 'stepStatus'):
+            kind = name if name in ('apply', 'stepStatus') else 'proposal'
+            for side in ('request', 'response'):
+                app.task_decomposition._VALIDATORS['0.2', kind + side.title()].validate(V2[name][side])
+        validator = app.task_decomposition._VALIDATORS['0.2', 'proposalResponse']
+        self.assertFalse(validator.is_valid(dict(V2['no_split']['response'], requestId='bad')))
+        self.assertFalse(validator.is_valid(dict(V2['no_split_replan']['response'], replacedSteps=[])))
+
+    def test_no_split_replacement_requires_receipt_scope_version_and_explicit_confirmation(self):
+        task = dict(V2['before'], due={'date': '2027-03-09', 'precision': 'date'},
+                    plans=[{'id': 'old-plan', 'title': '保留安排', 'isLocked': True}])
+        client, guard = self.account('atomic-owner', task)
+        other, other_guard = self.account('atomic-other', task)
+        example = V2['no_split_replan']
+        draft = {k: example['response'][k] for k in ('status', 'assessment', 'questions', 'plan')}
+        with patch.object(app.task_decomposition, 'generate', return_value=draft):
+            status, legacy = self.call(client, '/decomposition/proposals', dict(taskId=task['id']))
+            self.assertEqual(status, 200)
+            self.assertNotIn('requestId', legacy)
+            status, preview = self.call(client, '/decomposition/proposals', {**example['request'], **guard})
+        self.assertEqual(status, 200)
+        self.assertEqual(preview, dict(example['response'], **guard, requestId=preview['requestId']))
+        apply = dict(V2['apply']['request'], **guard, requestId=preview['requestId'])
+        path = '/decomposition/apply'
+        self.assertEqual(self.call(other, path, apply)[0], 409)
+        self.assertEqual(self.call(other, path, {**apply, **other_guard})[0], 404)
+        for invalid in [dict(apply, replaceStepIds=[]), dict(apply, version=2), dict(apply, generation=1),
+                        dict(taskId=task['id'], requestId=preview['requestId'])]:
+            self.assertEqual(self.call(client, path, invalid)[0], 409)
+        self.assertEqual(self.call(client, '/workspace', None, 'GET')[1]['tasks']['value'], [task])
+        with patch.object(app.task_operations, 'write_tasks', side_effect=RuntimeError('synthetic storage failure')):
+            self.assertEqual(self.call(client, path, apply)[0], 502)
+        self.assertEqual(self.call(client, '/workspace', None, 'GET')[1]['tasks']['value'], [task])
+        code, saved = self.call(client, path, apply)
+        self.assertEqual(code, 200)
+        self.assertEqual(self.call(client, path, apply)[0], 409)
+        original, added = saved['value'][0]['subtasks']
+        self.assertEqual(original, task['subtasks'][0])
+        self.assertEqual(added, dict(V2['apply']['response']['value'][0]['subtasks'][1], id=added['id']))
+        self.assertEqual(saved['value'][0], dict(task, subtasks=[original, added], estimatedMinutes=5))
+        self.assertEqual(self.call(client, '/workspace', None, 'GET')[1]['tasks'], saved)
+        self.assertEqual(self.call(other, '/workspace', None, 'GET')[1]['tasks']['value'], [task])
+        finish = dict(V2['stepStatus']['request'], owner=guard['owner'], stepId=added['id'])
+        code, saved = self.call(client, '/decomposition/steps/status', finish)
+        self.assertEqual(code, 200)
+        self.assertEqual(saved['value'][0]['estimatedMinutes'], 0)
+        self.assertEqual(saved['value'][0]['status'], 'not_started')
+        with patch.object(app.task_decomposition, 'generate', return_value=draft):
+            code, advice = self.call(client, '/decomposition/proposals',
+                                     dict(example['request'], **guard) | dict(version=3))
+        self.assertEqual(code, 200)
+        self.assertNotIn('requestId', advice)
+
+    def test_dependency_order_no_op_reopen_and_two_browser_writers(self):
+        task = dict(V2['before'], subtasks=EXAMPLES['apply']['response']['value'][0]['subtasks'])
+        client, guard = self.account('two-windows', task)
+        other, _ = self.account('two-windows-other', task)
+        path = '/decomposition/steps/status'
+        first, second = [dict(guard, taskId=task['id'], stepId=s['id'], status='completed') for s in task['subtasks']]
+        self.assertEqual(self.call(client, path, second)[0], 409)
+        self.assertEqual(self.call(other, path, first)[0], 409)
+        self.assertEqual(self.call(client, path, dict(first, generation=3))[0], 409)
+        self.assertEqual(self.call(client, path, dict(first, status='done'))[0], 400)
+        self.assertEqual(self.call(client, path, dict(first, stepId='not-here'))[0], 404)
+        window = self.client()
+        self.assertEqual(self.call(window, '/auth/login', dict(email='two-windows@test.local',
+                                                            password='Test-password-2026'))[0], 200)
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda c: self.call(c, path, first), [client, window]))
+        self.assertEqual(sorted(code for code, _ in replies), [200, 409])
+        written = next(s for code, s in replies if code == 200)
+        self.assertEqual(written['value'][0]['estimatedMinutes'], 40)
+        self.assertEqual(self.call(client, path, dict(first, version=2)), (200, written))
+        status, both = self.call(window, path, dict(second, version=2))
+        self.assertEqual(status, 200)
+        self.assertTrue(all(s['completedAt'] for s in both['value'][0]['subtasks']))
+        self.assertEqual(both['value'][0]['status'], 'not_started')
+        self.assertEqual(self.call(client, path, dict(first, status='pending', version=3))[0], 409)
+        self.assertEqual(self.call(client, path, dict(second, status='pending', version=3))[0], 200)
+        code, reopened = self.call(window, path, dict(first, status='pending', version=4))
+        self.assertEqual((code, reopened['version']), (200, 5))
+        self.assertEqual(reopened['value'][0], dict(task, estimatedMinutes=120))
+        self.assertEqual(self.call(client, '/workspace', None, 'GET')[1]['tasks'], reopened)
+
+    def test_replan_matches_only_explicit_deliverables_once_and_keeps_history(self):
+        completed = dict(id='done', title='生成图表', outcome='第一组数据图表', status='completed',
+                         history=['v1'], completedAt='2026-11-30T19:15:00+08:00')
+        unknown = dict(id='legacy', title='生成图表', status='completed')
+        task = dict(V2['before'], subtasks=[completed, unknown, V2['before']['subtasks'][1]])
+        client, guard = self.account('same-title', task)
+        items = [dict(step('a', '生成图表', 30), outcome='第一组数据图表'),
+                 dict(step('b', '生成图表', 45, ['a']), outcome='第二组数据图表'),
+                 dict(step('c', '生成图表', 5, ['b']), outcome='第一组数据图表')]
+        draft = dict(status='ready_to_plan', assessment=assessment('multi_step'), questions=[],
+                     plan=dict(goal='结果', strategy='按组完成', warnings=[], subtasks=items))
+        request = dict(guard, taskId=task['id'], contract_version='0.2')
+        with patch.object(app.task_decomposition, 'generate', return_value=draft):
+            status, preview = self.call(client, '/decomposition/proposals', request)
+        self.assertEqual(status, 200)
+        self.assertEqual(preview['completedMatches'], {'a': 'done'})
+        self.assertEqual(preview['replacedSteps'], task['subtasks'][2:])
+        apply = dict(request, requestId=preview['requestId'], replaceStepIds=['old'])
+        status, saved = self.call(client, '/decomposition/apply', apply)
+        self.assertEqual(status, 200)
+        updated = saved['value'][0]
+        self.assertEqual(updated['subtasks'][:2], [completed, unknown])
+        new, again = updated['subtasks'][2:]
+        self.assertEqual((new['status'], new['outcome'], new['dependsOn']), ('pending', '第二组数据图表', ['done']))
+        self.assertEqual((again['status'], again['dependsOn']), ('pending', [new['id']]))
+        self.assertEqual(updated['estimatedMinutes'], 50)
+
+    def test_inflight_changes_and_corrupt_legacy_dependencies_do_not_overwrite(self):
+        task = V2['before']
+        client, guard = self.account('inflight', task)
+        def generate(*args):
+            self.assertEqual(self.save_task(client, dict(task, title='修改后'), 1)[0], 200)
+            return V2['ready']['response']
+        with patch.object(app.task_decomposition, 'generate', side_effect=generate):
+            self.assertEqual(self.call(client, '/decomposition/proposals',
+                                       {**V2['no_split_replan']['request'], **guard})[0], 409)
+        bad = dict(task, subtasks=[dict(id='one', title='甲', status='pending', dependsOn=['two']),
+                                   dict(id='two', title='乙', status='pending', dependsOn=['one'])])
+        self.assertEqual(self.save_task(client, bad, 2)[0], 200)
+        self.assertEqual(self.call(client, '/decomposition/steps/status', dict(guard, taskId='atomic',
+                                                    stepId='one', version=3, status='completed'))[0], 409)
+        self.assertEqual(self.call(client, '/workspace', None, 'GET')[1]['tasks']['value'], [bad])
 
 
 if __name__ == '__main__':

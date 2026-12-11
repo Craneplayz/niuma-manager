@@ -1,0 +1,598 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:niuma:task-decomposition:0.2",
+  "$defs": {
+    "proposalRequest": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "conversation": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "enum": [
+                  "user",
+                  "assistant"
+                ]
+              },
+              "content": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
+            },
+            "required": [
+              "role",
+              "content"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "contract_version": {
+          "const": "0.2"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "taskId",
+        "contract_version",
+        "owner",
+        "version",
+        "generation"
+      ],
+      "additionalProperties": false
+    },
+    "proposalResponse": {
+      "type": "object",
+      "properties": {
+        "contract_version": {
+          "const": "0.2"
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "needs_clarification",
+            "ready_to_plan",
+            "no_split"
+          ]
+        },
+        "assessment": {
+          "type": "object",
+          "properties": {
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            },
+            "complexity": {
+              "enum": [
+                "uncertain",
+                "multi_step",
+                "atomic"
+              ]
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "known_facts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "source": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": "^(task|source:.+|conversation:(0|[1-9][0-9]*))$"
+                  }
+                },
+                "required": [
+                  "text",
+                  "source"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "assumptions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "missing_information": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "summary",
+            "complexity",
+            "confidence",
+            "known_facts",
+            "assumptions",
+            "missing_information"
+          ],
+          "additionalProperties": false
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "why": {
+                "type": "string",
+                "minLength": 1
+              },
+              "answer_options": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "prompt",
+              "why",
+              "answer_options"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "plan": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "goal": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "strategy": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "warnings": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "subtasks": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "title": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "outcome": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "duration_minutes": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "depends_on": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "uniqueItems": true
+                      },
+                      "scheduled_start": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "format": "date-time"
+                      },
+                      "scheduled_end": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "format": "date-time"
+                      },
+                      "source_basis": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "pattern": "^(task|source:.+|conversation:(0|[1-9][0-9]*)|assumption)$"
+                        },
+                        "uniqueItems": true
+                      },
+                      "assumption": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "title",
+                      "outcome",
+                      "duration_minutes",
+                      "depends_on",
+                      "scheduled_start",
+                      "scheduled_end",
+                      "source_basis",
+                      "assumption"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "goal",
+                "strategy",
+                "warnings",
+                "subtasks"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replacedSteps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "status"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "title": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "pending",
+                  "in_progress",
+                  "not_started"
+                ]
+              }
+            }
+          }
+        },
+        "completedMatches": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "contract_version",
+        "taskId",
+        "status",
+        "assessment",
+        "questions",
+        "plan",
+        "owner",
+        "version",
+        "generation",
+        "replacedSteps",
+        "completedMatches"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "needs_clarification"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "assessment": {
+                "properties": {
+                  "complexity": {
+                    "const": "uncertain"
+                  }
+                }
+              },
+              "questions": {
+                "minItems": 1,
+                "maxItems": 3
+              },
+              "plan": {
+                "type": "null"
+              },
+              "replacedSteps": {
+                "maxItems": 0
+              },
+              "completedMatches": {
+                "maxProperties": 0
+              }
+            },
+            "not": {
+              "required": [
+                "requestId"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "ready_to_plan"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "assessment": {
+                "properties": {
+                  "complexity": {
+                    "const": "multi_step"
+                  }
+                }
+              },
+              "questions": {
+                "maxItems": 0
+              },
+              "plan": {
+                "type": "object",
+                "properties": {
+                  "subtasks": {
+                    "minItems": 2
+                  }
+                }
+              }
+            },
+            "required": [
+              "requestId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "no_split"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "assessment": {
+                "properties": {
+                  "complexity": {
+                    "const": "atomic"
+                  }
+                }
+              },
+              "questions": {
+                "maxItems": 0
+              },
+              "plan": {
+                "type": "object",
+                "properties": {
+                  "subtasks": {
+                    "minItems": 1,
+                    "maxItems": 1
+                  }
+                }
+              },
+              "completedMatches": {
+                "maxProperties": 0
+              }
+            },
+            "if": {
+              "properties": {
+                "replacedSteps": {
+                  "minItems": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "requestId"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "requestId"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "applyRequest": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contract_version": {
+          "const": "0.2"
+        },
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "replaceStepIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "requestId",
+        "taskId",
+        "contract_version",
+        "owner",
+        "version",
+        "generation",
+        "replaceStepIds"
+      ],
+      "additionalProperties": false
+    },
+    "applyResponse": {
+      "type": "object",
+      "properties": {
+        "value": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "value",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "errorResponse": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "additionalProperties": false
+    },
+    "stepStatusRequest": {
+      "type": "object",
+      "properties": {
+        "owner": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stepId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "completed"
+          ]
+        }
+      },
+      "required": [
+        "owner",
+        "version",
+        "generation",
+        "taskId",
+        "stepId",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "stepStatusResponse": {
+      "$ref": "#/$defs/applyResponse"
+    }
+  }
+}
