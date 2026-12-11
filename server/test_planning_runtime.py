@@ -107,6 +107,45 @@ class PlanningRuntimeTests(unittest.TestCase):
                     'lockRequest': 'lockRequest', 'conflictResponse': 'errorResponse'}.get(key, 'proposalRequest')
             validate(name, value)
 
+    def test_selected_known_steps_bypass_model_even_with_unestimated_sibling(self):
+        due = (app.datetime.now(app.TZ) + app.timedelta(days=8)).date().isoformat()
+        report = dict(self.task, id='p-1', due=dict(date=due, precision='date'), subtasks=[
+            dict(id='s1', status='completed', estimatedMinutes=40),
+            dict(id='s2', status='pending', estimatedMinutes=120, dependsOn=['s1']),
+            dict(id='s3', status='pending', estimatedMinutes=45),
+            dict(id='s4', status='pending', estimatedMinutes=20, dependsOn=['s2', 's3'])])
+        self.replace_tasks(report, dict(self.task, id='p-2'))
+        body = dict(self.guard(), taskIds=['p-1'])
+        with patch.object(planning, '_ACTIVE') as queue, patch.object(planning, 'live_options') as config, \
+                patch.object(planning, 'urlopen') as remote:
+            status, preview = self.call(self.client, '/planning/proposals', body)
+            queue.acquire.assert_not_called()
+            config.assert_not_called()
+            remote.assert_not_called()
+        self.assertEqual(status, 200, preview)
+        validate('proposalResponse', preview)
+        self.assertEqual(preview['estimates'], {'p-1': 185})
+        self.assertEqual(preview['shortfalls'], [])
+        self.assertEqual({b['stepId'] for b in preview['blocks']}, {'s2', 's3', 's4'})
+
+    def test_manual_task_minutes_survive_delta_and_can_be_cleared(self):
+        guard = self.guard()
+        task = dict(self.task, estimatedMinutes=35)
+        op = dict(id='edit-task-minutes', owner=guard['owner'], intent=dict(kind='save',
+                  workspaceGeneration=guard['generation'], expected='previous',
+                  draft=dict(id=task['id'], estimatedMinutes=35)))
+        status, saved = self.call(self.client, '/tasks/delta',
+                                  dict(version=guard['version'], operation=op, changes=[task]), 'PUT')
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks'], dict(version=saved['version'], value=[task]))
+        status, preview = self.propose()
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview['estimates'], {task['id']: 35})
+        self.assertIsNone(preview['blocks'][0]['stepId'])
+        self.assertEqual(self.call(self.client, '/data/tasks', dict(version=saved['version'], value=[self.task]), 'PUT')[0], 200)
+        self.assertEqual(self.propose()[0], 503)
+        self.assertEqual(self.call(self.client, '/planning/apply', dict(requestId=preview['requestId']))[0], 409)
+
     def test_clock_buffer_blackout_active_steps_calendar_read_and_lock(self):
         day = self.task['due']['date']
         now = app.datetime.fromisoformat(day + 'T19:12:03+08:00')
