@@ -1,0 +1,35 @@
+{
+  "contract_version": "task-backup/0.1",
+  "exportedAt": "2026-12-11T15:00:00+08:00",
+  "warnings": ["source_evidence_excluded"],
+  "tasks": [
+    {
+      "id": "report", "title": "提交课程报告", "course": "示例原理(Ⅰ)", "description": "附实验图表",
+      "category": "课程作业", "priority": "high", "content_type": "task", "status": "in_progress",
+      "due": {"date": "2026-12-20", "precision": "datetime", "time": "21:15"},
+      "createdAt": "2026-12-08T12:00:00Z", "estimatedMinutes": 45, "dependsOn": "reading",
+      "subtasks": [
+        {"id": "chart", "title": "制作图表", "status": "completed", "completedAt": "2026-12-10T19:45:00+08:00", "estimatedMinutes": 30, "dependsOn": []},
+        {"id": "write", "title": "撰写报告", "outcome": "一份报告", "status": "pending", "estimatedMinutes": 45, "assumption": false, "dependsOn": ["chart"]}
+      ],
+      "plans": [
+        {"id": "slot", "stepId": "write", "title": "撰写报告", "startAt": "2026-12-15T19:00:00+08:00", "endAt": "2026-12-15T19:45:00+08:00", "origin": "ai", "isLocked": true}
+      ]
+    },
+    {
+      "id": "reading", "title": "阅读讲义", "course": "示例原理(Ⅰ)", "status": "completed", "completedAt": "2026-12-09",
+      "due": {"date": "2026-12-11", "precision": "date"}, "subtasks": [], "plans": []
+    },
+    {
+      "id": "notice", "title": "下周停课", "description": "", "course": null, "due": null, "status": "not_started",
+      "content_type": "notice", "planningExcluded": true, "subtasks": [], "plans": []
+    }
+  ],
+  "timetables": [{
+    "id": "1058d7615e60500e5ea45cc0", "firstMonday": "2026-09-07", "lastDate": "2026-09-27",
+    "meetings": [
+      {"id": "0123456789abcdef0123", "title": "示例原理(Ⅰ)", "location": "示例楼101", "notes": "", "weekday": 1, "startPeriod": 1, "endPeriod": 2, "parity": "all", "startTime": "08:00", "endTime": "09:50", "examNote": "考试方式另行通知", "exam": null},
+      {"id": "abcdef0123456789abcd", "title": "示例实验", "location": "", "notes": "地点另行通知", "weekday": 2, "startPeriod": 10, "endPeriod": 11, "parity": "even", "startTime": "18:40", "endTime": "20:30", "examNote": "考试方式：论文", "exam": null}
+    ]
+  }]
+}

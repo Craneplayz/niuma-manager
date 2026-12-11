@@ -29,6 +29,7 @@ import manual_materials
 import task_decomposition
 import task_operations
 import task_bulk
+import task_backup
 import reprocessing
 import runtime_environment
 import usage
@@ -416,6 +417,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,{},session_cookie('',0,True))
             if push_reminders.route(self,db,uid,path,body,ApiError): return
             if usage.route(self,db,uid,path,body,ApiError): return
+            if task_backup.route(self,db,uid,path,body,ApiError): return
             if timetable.route(self,db,uid,path,body,ApiError): return
             if wechat_enabled() and wechat_media.route(self,db,uid,path,body,DB.parent): return
             if manual_materials.route(self,db,uid,path,body,DB.parent): return

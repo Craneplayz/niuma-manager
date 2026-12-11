@@ -29,7 +29,7 @@ def _time(value):
     return stamp.astimezone(TZ)
 
 
-def _interval(plan):
+def plan_interval(plan):
     start = _time(plan['startAt'])
     end = _time(plan['endAt']) if plan.get('endAt') else start + timedelta(hours=1)
     if end <= start:
@@ -45,7 +45,7 @@ def _unavailable(values, Error):
         for index, item in enumerate(values):
             if not isinstance(item, dict) or set(item) != {'startAt', 'endAt'} or not item['endAt']:
                 raise ValueError()
-            start, end = _interval(item)
+            start, end = plan_interval(item)
             result.append(dict(id=f'unavailable:{index}', taskId=f'unavailable:{index}', title='本次不可用',
                                startAt=start.isoformat(), endAt=end.isoformat(), isLocked=True, origin='manual'))
     except (ValueError, OverflowError):
@@ -78,7 +78,7 @@ def _bookings(tasks, replaceable, now, Error):
                         or plan['id'] in ids or type(plan.get('isLocked', False)) is not bool):
                     raise ValueError()
                 ids.add(plan['id'])
-                start, end = _interval(plan)
+                start, end = plan_interval(plan)
             except (KeyError, ValueError, OverflowError):
                 raise Error(409, '已有学习安排的编号或时间异常，请核对后再规划') from None
             if task.get('status') == 'completed' and start > now:
@@ -161,7 +161,7 @@ def validate_proposal(request, result, Error):
         raise Error(502, '规划改变了已确认的预计工时')
     requested = _time(request['requestedAt'])
     remaining = {tid: scheduling.minutes_to_schedule(task, requested, estimates[tid]) for tid, task in tasks.items()}
-    occupied = [_interval(p) for p in request['existingPlans']]
+    occupied = [plan_interval(p) for p in request['existingPlans']]
     totals = dict.fromkeys(tasks, 0)
     availability = request['availability']
     for block in result['blocks']:
@@ -303,7 +303,7 @@ def _blocks(db, uid, url, Error):
             try:
                 if not isinstance(plan, dict) or not isinstance(plan.get('id'), str) or not plan['id']:
                     raise ValueError()
-                start, end = _interval(plan)
+                start, end = plan_interval(plan)
             except (KeyError, ValueError, OverflowError):
                 warnings.append(f"{task['title']} 有无法读取的历史安排，请核对任务")
                 continue

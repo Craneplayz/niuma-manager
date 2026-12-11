@@ -23,6 +23,9 @@ server/
 ├── run_course_context_smoke.py 真实合成DOCX、真实模型、HTTP入库及重复同步验收。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。
 ├── test_timetable.py        合成二进制XLS、真实HTTP/SQLite及课程排程冲突回归。
+├── backup_format.py         个人任务和课表备份的可迁移字段及版本校验。
+├── task_backup.py           当前账号的备份与恢复接口。
+├── test_task_backup.py      合成备份、来源隔离和真实 HTTP/SQLite 回归。
 ├── task_operations.py        账号任务写入事务、提案消费、幂等回执和清空代次。
 ├── test_review_operations.py  候选稳定任务身份、混合队列、回执及目标冲突的真实 HTTP/SQLite 回归。
 ├── test_task_operations.py   真实 HTTP/SQLite 的回执丢失、原子性、账号及契约回归。
@@ -128,6 +131,8 @@ server/
 ├── docs/archive/2026-10-01-issue69-direct-planning.json  Windows 无独立识别/规划服务的合成实测。
 └── data/                     本地 SQLite 数据目录，不提交数据库文件。
 ```
+
+个人任务备份只读取本人的任务和课表，接口与保留范围见[备份契约](../contracts/task-backup/README.md)。合成回归运行 `PYTHONPATH=.:server python -m unittest server.test_task_backup`。
 
 课表导入使用 [课表契约](../contracts/timetable/README.md)，原文件仅处理时读取，确认的课程保存在本人 SQLite 工作区；安装 `requirements.txt`，课表回归另安装 `requirements-test.txt` 后执行 `PYTHONPATH=.:server python -m unittest server.test_timetable`。
 

@@ -1,0 +1,143 @@
+"""Portable data only. Project workspace rows onto the public schema before serialization."""
+import json
+from datetime import date, datetime, timezone
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+from urllib.parse import urljoin
+
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
+from referencing import Registry, Resource
+
+import planning_api
+import task_steps
+import timetable
+
+CONTRACTS = Path(__file__).resolve().parents[1] / 'contracts'
+SCHEMA = json.loads((CONTRACTS / 'task-backup/schema-v0.1.json').read_text(encoding='utf-8'))
+DEFS = SCHEMA['$defs']
+VERSION = DEFS['backup']['properties']['contract_version']['const']
+MAX_BYTES = 2_000_000
+# Resolve the existing timetable contract locally, including its internal references.
+REGISTRY = Registry().with_resource(urljoin(SCHEMA['$id'], '../timetable/schema.json'),
+    Resource.from_contents(json.loads((CONTRACTS / 'timetable/schema.json').read_text(encoding='utf-8'))))
+
+
+def validator(name):
+    return Draft202012Validator({**SCHEMA, '$ref': '#/$defs/' + name},
+                                registry=REGISTRY, format_checker=FormatChecker())
+
+
+BACKUP = validator('backup')
+
+
+def _fields(record, kind):
+    if not isinstance(record, dict):
+        raise ValueError('记录格式异常')
+    return {key: record[key] for key in DEFS[kind]['properties'] if key in record}
+
+
+def portable_tasks(tasks):
+    # Fresh workspace IDs never resurrect old submission, focus or reminder bindings.
+    # Keep the portable ID stable across edits and subsequent exports.
+    ids = {row['id']: row.get('backupId', row['id']) for row in tasks}
+    result = []
+    for row in tasks:
+        task = _fields(row, 'task')
+        task['id'] = ids[row['id']]
+        task.setdefault('status', 'not_started')
+        if task.get('dependsOn'):
+            task['dependsOn'] = ids[task['dependsOn']]
+        for key in ('due', 'eventAt', 'recycleBin'):
+            if task.get(key) is not None:
+                task[key] = _fields(task[key], 'recycleBin' if key == 'recycleBin' else 'due')
+        steps = task['subtasks'] = [_fields(step, 'step') for step in row['subtasks']]
+        step_ids = {step['id'] for step in steps}
+        task['plans'] = []
+        for entry in row['plans']:
+            plan = _fields(entry, 'plan')
+            plan.pop('retiredStepId', None)
+            # Replanning can retain a locked booking for a step removed by re-decomposition.
+            # An unassigned slot would incorrectly count towards the remaining workload.
+            if plan.get('stepId') is not None and plan['stepId'] not in step_ids:
+                plan['retiredStepId'] = plan.pop('stepId')
+            task['plans'].append(plan)
+        result.append(task)
+    return result
+
+
+def _check_tasks(tasks):
+    ids = {task['id'] for task in tasks}
+    if len(ids) != len(tasks):
+        raise ValueError('任务编号重复')
+    graph = {}
+    for index, task in enumerate(tasks, 1):
+        dep = task.get('dependsOn')
+        if dep and dep not in ids:
+            raise ValueError(f'第 {index} 项任务的前置任务不在文件中')
+        graph[task['id']] = [dep] if dep else []
+        steps = task_steps.index_steps(task, lambda _, message: ValueError(f'第 {index} 项任务的{message}'))
+        if any(step.get('completedAt') and step['status'] != 'completed' for step in steps.values()):
+            raise ValueError(f'第 {index} 项任务的步骤完成状态与时间不符')
+        if task.get('recycleBin'):
+            expected = 'completed' if task['recycleBin']['status'] == 'completed' else 'cancelled'
+            if task['status'] != expected:
+                raise ValueError(f'第 {index} 项任务的回收站状态不符')
+        plans = set()
+        for plan in task['plans']:
+            if (plan['id'] in plans or plan.get('stepId') is not None and plan['stepId'] not in steps
+                    or plan.get('retiredStepId') in steps):
+                raise ValueError(f'第 {index} 项任务的安排编号重复或步骤关联无效')
+            plans.add(plan['id'])
+            try:
+                planning_api.plan_interval(plan)
+            except (ValueError, OverflowError):
+                raise ValueError(f'第 {index} 项任务的学习时段无效') from None
+    try:
+        return tuple(TopologicalSorter(graph).static_order())
+    except CycleError:
+        raise ValueError('任务之间存在循环依赖') from None
+
+
+def _check_tables(tables):
+    if len({t['id'] for t in tables}) != len(tables):
+        raise ValueError('课表编号重复')
+    for table in tables:
+        first, last = date.fromisoformat(table['firstMonday']), date.fromisoformat(table['lastDate'])
+        meetings = table['meetings']
+        if (first.weekday() != 0 or not 0 <= (last - first).days <= 279 or last.year == 9999
+                or len({m['id'] for m in meetings}) != len(meetings)
+                or any(not m['title'].strip() or m['startTime'] >= m['endTime']
+                       or m['startPeriod'] > m['endPeriod'] or m['exam'] and m['exam']['date'] == '9999-12-31'
+                       or any(len(m[key]) > 3000 for key in ('title', 'notes', 'location', 'examNote'))
+                       for m in meetings)):
+            raise ValueError('课表学期、课程编号、节次或时刻无效')
+        if not any(event['kind'] == 'class' for event in timetable.occurrences([table])):
+            raise ValueError('课表日期范围内没有课程')
+        if table['id'] != timetable.table_id(table):
+            raise ValueError('课表内容与编号不符')
+
+
+def validate(data):
+    if not isinstance(data, dict) or data.get('contract_version') != VERSION:
+        raise ValueError('无法识别备份版本，需要 ' + VERSION)
+    try:
+        BACKUP.validate(data)
+    except ValidationError as error:
+        # Do not echo file contents or an attacker-controlled field name.
+        location = '.'.join(str(p) for p in error.absolute_path) or '根对象'
+        raise ValueError('备份字段无效或存在额外字段（' + location + '）') from None
+    _check_tables(data['timetables'])
+    return _check_tasks(data['tasks'])
+
+
+def export(tasks, tables, Error):
+    try:
+        data = dict(contract_version=VERSION, exportedAt=datetime.now(timezone.utc).isoformat(),
+                    tasks=portable_tasks(tasks), timetables=tables, warnings=['source_evidence_excluded'])
+        validate(data)
+        size = len(json.dumps(data, ensure_ascii=False, allow_nan=False).encode())
+    except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+        raise Error(409, '现有任务或课表数据异常，无法完整导出，请先核对。原数据未修改') from None
+    if size > MAX_BYTES:
+        raise Error(413, '备份超过 2 MB，未导出不完整的文件')
+    return data
