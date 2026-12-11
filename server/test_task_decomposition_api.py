@@ -10,6 +10,8 @@ from unittest.mock import patch
 from jsonschema import Draft202012Validator
 
 import app
+from ddl_text.adapters import AgentError
+from task_planning.decomposition import ChatClient
 from auth_test_support import registration_payload
 
 CONTRACTS = Path(__file__).resolve().parent.parent / 'contracts' / 'task-decomposition'
@@ -139,6 +141,61 @@ class TaskDecompositionApiTests(unittest.TestCase):
         changed = dict(active, description='任务已经修改')
         self.assertEqual(self.save_task(client, changed, 2)[0], 200)
         self.assertEqual(self.call(client, '/decomposition/apply', dict(requestId=response['requestId'], taskId='active'))[0], 409)
+
+    def test_generated_compact_drafts_match_contract_and_fail_closed(self):
+        client = self.client()
+        self.register(client, 'compact@test.local')
+        task = dict(id='p', title='上传项目', status='not_started', subtasks=[], plans=[], due=None,
+                    sourceRequirements=['附带说明文件'])
+        self.assertEqual(self.save_task(client, task)[0], 200)
+        first = dict(title='整理说明', outcome='说明文档', minutes=15, refs=[2])
+        second = dict(title='提交', outcome='有回执', minutes=5, refs=[1], after=[1])
+        base = dict(summary='剩余工作', confidence=0.8)
+        ready = dict(base, status='ready_to_plan', steps=[first, second])
+        invalid = dict(ready, steps=[dict(first, refs=[99]), second])
+        options = dict(key='stub', model='stub', endpoint='https://example.test')
+        with patch.object(app.task_decomposition, 'live_options', return_value=options) as config:
+            for draft in [dict(base, status='needs_clarification', questions=[dict(prompt='进度？', why='确认范围')]),
+                          dict(base, status='no_split', steps=[first]), ready]:
+                with patch.object(ChatClient, 'complete_json', return_value=json.dumps(draft)) as model:
+                    code, response = self.call(client, '/decomposition/proposals', dict(taskId='p'))
+                self.assertEqual(code, 200)
+                model.assert_called_once()
+                validate_contract('proposalResponse', response)
+                if response['plan']:
+                    step = response['plan']['subtasks'][0]
+                    self.assertEqual(step['source_basis'], ['source:requirement-1'])
+                    self.assertIsNone(step['scheduled_start'])
+                    self.assertIsNone(step['scheduled_end'])
+                else:
+                    self.assertIsNone(response['plan'])
+            for error, count, expected in [([json.dumps(invalid)] * 2, 2, 502),
+                                           (AgentError('agent_timeout'), 1, 502),
+                                           (AgentError('agent_unavailable', False, 'model_configuration'), 1, 503)]:
+                with patch.object(ChatClient, 'complete_json', side_effect=error) as model:
+                    code, response = self.call(client, '/decomposition/proposals', dict(taskId='p'))
+                self.assertEqual((code, model.call_count), (expected, count))
+                validate_contract('errorResponse', response)
+            config.return_value = dict(options, key='')
+            with patch.object(ChatClient, 'complete_json') as model:
+                self.assertEqual(self.call(client, '/decomposition/proposals', dict(taskId='p'))[0], 503)
+                model.assert_not_called()
+        self.assertEqual(self.call(client, '/workspace', None, 'GET')[1]['tasks'], dict(value=[task], version=1))
+        with app.connection() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM decomposition_proposals WHERE task_id=?',
+                                        ('p',)).fetchone()[0], 1)
+
+    def test_non_actionable_tasks_do_not_reach_the_model(self):
+        client = self.client()
+        self.register(client, 'ineligible@test.local')
+        with patch.object(app.task_decomposition, 'generate') as generate:
+            for version, (fields, expected) in enumerate([(dict(content_type='notice'), 400),
+                    (dict(status='completed'), 400), (dict(status='cancelled'), 400),
+                    (dict(recycleBin={'status': 'not_started'}), 404)]):
+                task = dict(id='p', title='无须拆解', status='not_started', subtasks=[], plans=[], due=None)
+                self.assertEqual(self.save_task(client, {**task, **fields}, version)[0], 200)
+                self.assertEqual(self.call(client, '/decomposition/proposals', dict(taskId='p'))[0], expected)
+            generate.assert_not_called()
 
     def test_public_contract_examples_round_trip_without_exposing_internal_drafts(self):
         client = self.client()

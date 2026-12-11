@@ -96,18 +96,14 @@ def generate(task, conversation, ApiError):
             raise ApiError(503, 'AI 拆解配置不可用，请检查模型配置与密钥') from None
         try:
             client = model_experiment.direct_client(options)
+            request = _request(task, conversation)
             if client is not None:
-                from ddl_text.config import Settings
-                from task_planning.decomposition import load_instructions, validate_request
-                request = _request(task, conversation)
-                validate_request(request)
-                settings = Settings(mode='real', model=options['model'], endpoint=options['endpoint'],
-                                    timeout_seconds=20, max_retries=0)
-                raw = client.complete_json(load_instructions(),json.dumps(request,ensure_ascii=False),settings)
-                return validate_model_draft(json.loads(raw),request)
-            with operations.span('model_call','decomposition.harness'):
-                return generate_decomposition(_request(task, conversation), options)
+                return generate_decomposition(request, options, client=client)
+            with operations.span('model_call', 'decomposition.harness'):
+                return generate_decomposition(request, options)
         except AgentError as error:
+            if error.diagnostic == 'model_configuration':
+                raise ApiError(503, 'AI 拆解配置不可用，请检查模型配置与密钥') from None
             message = 'AI 拆解请求超时，请稍后重试' if error.code == 'agent_timeout' else 'AI 拆解模型暂时不可用，请稍后重试'
             raise ApiError(502, message) from None
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
@@ -125,8 +121,10 @@ def route(handler, db, user_id, path, body, ApiError):
         row = db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="tasks"', (user_id,)).fetchone()
         tasks = json.loads(row['value']) if row else []
         task = next((item for item in tasks if item.get('id') == task_id), None)
-        if not task:
+        if not task or task.get('recycleBin'):
             raise ApiError(404, '任务不存在')
+        if task.get('content_type') == 'notice':
+            raise ApiError(400, '通知无需拆解，请选择任务')
         if task.get('status') in ['completed', 'cancelled']:
             raise ApiError(400, '已完成或已取消的任务无需拆解')
         result, exposure = model_experiment.run(db,user_id,'decomposition',generate,task,conversation,ApiError)

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
+from ddl_text.adapters import AgentError
 from ddl_text.chat_client import ChatClient
 from ddl_text.config import Settings
 
@@ -16,7 +19,6 @@ SKILL_ROOT = ROOT / "skills" / "contextual-task-decomposition"
 MAX_SOURCE_CHARS = 200_000
 MAX_CONVERSATION_ITEMS = 100
 STATUSES = {"needs_clarification", "ready_to_plan", "no_split"}
-COMPLEXITIES = {"uncertain", "multi_step", "atomic"}
 
 
 def _require_text(value: Any, path: str, *, allow_empty: bool = False) -> str:
@@ -107,14 +109,15 @@ def load_instructions() -> str:
     """Load the concise workflow and the draft contract used for every call."""
     skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
     schema = (SKILL_ROOT / "references" / "model-draft-schema.md").read_text(encoding="utf-8")
-    return skill + "\n\n# Required model draft contract\n\n" + schema
+    return skill + "\n\n" + schema
 
 
 def _allowed_sources(request: dict[str, Any] | None) -> set[str] | None:
     if request is None:
         return None
     sources = {"task", "assumption"}
-    sources.update(f"conversation:{index}" for index, _ in enumerate(request.get("conversation", [])))
+    sources.update(f"conversation:{index}" for index, turn in enumerate(request.get("conversation", []))
+                   if turn["role"] == "user")
     sources.update(f"source:{source['id']}" for source in request["task"].get("source_materials", []))
     return sources
 
@@ -177,7 +180,7 @@ def _validate_plan(plan: Any, status: str, request: dict[str, Any] | None) -> No
         if subtask["assumption"] != ("assumption" in basis):
             raise ValueError(f"{path}.assumption must match source_basis")
         for field in ("scheduled_start", "scheduled_end"):
-            _optional_text(subtask.get(field), f"{path}.{field}")
+            _optional_text(subtask.setdefault(field, None), f"{path}.{field}")
     for index, subtask in enumerate(subtasks):
         unknown = set(subtask["depends_on"]) - ids
         if unknown or subtask["id"] in subtask["depends_on"]:
@@ -247,7 +250,7 @@ def validate_model_draft(draft: Any, request: dict[str, Any] | None = None) -> d
     if not isinstance(draft, dict):
         raise ValueError("model draft must be an object")
     status = draft.get("status")
-    if status not in STATUSES:
+    if not isinstance(status, str) or status not in STATUSES:
         raise ValueError("model draft has an invalid status")
     assessment = draft.get("assessment")
     if not isinstance(assessment, dict):
@@ -259,7 +262,7 @@ def validate_model_draft(draft: Any, request: dict[str, Any] | None = None) -> d
         "ready_to_plan": "multi_step",
         "no_split": "atomic",
     }[status]
-    if complexity not in COMPLEXITIES or complexity != expected_complexity:
+    if complexity != expected_complexity:
         raise ValueError("assessment.complexity contradicts status")
     confidence = assessment.get("confidence")
     if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or not 0 <= confidence <= 1:
@@ -290,7 +293,7 @@ def validate_model_draft(draft: Any, request: dict[str, Any] | None = None) -> d
         if not isinstance(options, list) or any(not isinstance(item, str) for item in options):
             raise ValueError(f"{path}.answer_options must be an array of strings")
 
-    plan = draft.get("plan")
+    plan = draft.setdefault("plan", None)
     if status == "needs_clarification":
         if not questions or plan is not None:
             raise ValueError("needs_clarification requires questions and no plan")
@@ -301,17 +304,121 @@ def validate_model_draft(draft: Any, request: dict[str, Any] | None = None) -> d
     return draft
 
 
-def generate_decomposition(request: dict[str, Any], options: dict[str, str]) -> dict[str, Any]:
-    """Call the configured model and validate its internal planning draft."""
+def _model_context(request):
+    """Number source passages so the model can cite input without generating identifiers."""
+    passages = []
+    origins = []
+
+    def add(label, text, origin):
+        if text and text.strip():
+            origins.append(origin)
+            passages.append({"ref": len(origins), "label": label, "text": text.strip()})
+
+    task = request["task"]
+    for field, label in (("title", "任务"), ("description", "说明"), ("current_progress", "已有进度"),
+                         ("user_scope", "本人负责的部分"), ("deadline", "截止时间")):
+        add(label, task.get(field), "task")
+    for material in task.get("source_materials", []):
+        text = material["text"].strip()
+        for start in range(0, len(text), 1200):
+            add(material["name"], text[start:start + 1200], "source:" + material["id"])
+    dialogue = []
+    for index, turn in enumerate(request.get("conversation", [])):
+        if turn["role"] == "user":
+            add("用户补充", turn["content"], f"conversation:{index}")
+            dialogue.append({"role": "user", "ref": len(origins)})
+        else:
+            dialogue.append(turn)
+    return {"passages": passages, "dialogue": dialogue, "now": request["now"],
+            "timezone": request["timezone"], "preferences": request.get("preferences", {}),
+            "availability": request.get("availability", {})}, origins
+
+
+def _indices(values, size, field):
+    if not isinstance(values, list) or any(type(n) is not int or not 1 <= n <= size for n in values):
+        raise ValueError(f"{field} must reference existing one-based indices")
+    return list(dict.fromkeys(values))
+
+
+def _expand_draft(raw, request, passages, origins):
+    if not isinstance(raw, dict) or not isinstance(raw.get("status"), str) or raw["status"] not in STATUSES:
+        raise ValueError("invalid decomposition decision")
+    status = raw["status"]
+    summary = _require_text(raw.get("summary"), "summary")
+    assumptions = raw.get("assumptions", [])
+    if not isinstance(assumptions, list) or any(not isinstance(a, str) or not a.strip() for a in assumptions):
+        raise ValueError("assumptions must contain explicit statements")
+    evidence = _indices(raw.get("facts", []), len(origins), "facts")
+    questions = []
+    plan = None
+    if status == "needs_clarification":
+        if raw.get("steps") not in (None, []) or raw.get("plan") is not None or not isinstance(raw.get("questions"), list):
+            raise ValueError("clarification requires questions only")
+        for i, q in enumerate(raw["questions"], 1):
+            if not isinstance(q, dict):
+                raise ValueError("invalid question")
+            questions.append({"id": f"q-{i}", "prompt": q.get("prompt"), "why": q.get("why"),
+                              "answer_options": q.get("options", [])})
+    else:
+        if raw.get("questions") not in (None, []) or not isinstance(raw.get("steps"), list):
+            raise ValueError("a plan requires steps only")
+        subtasks = []
+        for i, step in enumerate(raw["steps"], 1):
+            if not isinstance(step, dict):
+                raise ValueError("invalid step")
+            refs = _indices(step.get("refs"), len(origins), "step.refs")
+            if not refs:
+                raise ValueError("step.refs needs at least one passage")
+            after = _indices(step.get("after", []), i - 1, "step.after")
+            evidence.extend(refs)
+            basis = list(dict.fromkeys(origins[n - 1] for n in refs))
+            assumed = step.get("assumed", False)
+            if type(assumed) is not bool or (assumed and not assumptions):
+                raise ValueError("assumed step requires an explicit assumption")
+            if assumed:
+                basis.append("assumption")
+            subtasks.append({"id": f"step-{i}", "title": step.get("title"), "outcome": step.get("outcome"),
+                             "duration_minutes": step.get("minutes"), "depends_on": [f"step-{n}" for n in after],
+                             "source_basis": basis, "assumption": assumed,
+                             "scheduled_start": step.get("start"), "scheduled_end": step.get("end")})
+        plan = {"goal": raw.get("goal", request["task"]["title"]), "strategy": raw.get("strategy", summary),
+                "warnings": raw.get("warnings", []), "subtasks": subtasks}
+
+    known = []
+    for n in dict.fromkeys(evidence):
+        passage = passages[n - 1]["text"]
+        known.append({"source": origins[n - 1], "text": passage if len(passage) <= 300 else passage[:299] + "…"})
+    assessment = {"summary": summary, "confidence": raw.get("confidence"),
+                  "complexity": {"needs_clarification": "uncertain", "ready_to_plan": "multi_step", "no_split": "atomic"}[status],
+                  "known_facts": known, "assumptions": assumptions,
+                  "missing_information": [q["prompt"] for q in questions]}
+    return validate_model_draft({"status": status, "assessment": assessment, "questions": questions, "plan": plan}, request)
+
+
+def generate_decomposition(request: dict[str, Any], options: dict[str, str], *, client=None) -> dict[str, Any]:
+    """Ask only for semantic decisions; derive provenance and public IDs in code."""
     validate_request(request)
-    settings = Settings(
-        mode="real",
-        model=options["model"],
-        endpoint=options["endpoint"],
-        timeout_seconds=20,
-        max_retries=0,
-    )
-    raw = ChatClient(options["key"]).complete_json(
-        load_instructions(), json.dumps(request, ensure_ascii=False), settings
-    )
-    return validate_model_draft(json.loads(raw), request)
+    payload, origins = _model_context(request)
+    settings = Settings(mode="real", model=options["model"], endpoint=options["endpoint"], timeout_seconds=20,
+                        max_retries=0, thinking_mode="disabled" if options["model"].startswith("deepseek/") else None)
+    client = client if client is not None else ChatClient(options["key"])
+    instructions = load_instructions()
+    deadline = monotonic() + settings.timeout_seconds
+    for attempt in range(2):
+        # Only a returned draft may be corrected. Transport/configuration errors propagate.
+        raw = client.complete_json(instructions, json.dumps(payload, ensure_ascii=False), settings)
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise AgentError("agent_timeout")
+        try:
+            return _expand_draft(json.loads(raw), request, payload["passages"], origins)
+        except (ValueError, RecursionError) as error:
+            if attempt:
+                raise ValueError("invalid corrected draft") from error
+            # Feedback is a validator diagnostic, never an echo of the rejected model output.
+            payload["correction"] = str(error)[:200] if type(error) is ValueError else "invalid JSON"
+            instructions += "\n上一份草稿校验失败。按 correction 提示，从原材料重新生成完整 JSON，不猜测来源。"
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise AgentError("agent_timeout") from error
+            settings = replace(settings, timeout_seconds=remaining)
