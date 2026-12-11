@@ -107,10 +107,15 @@ def item_timing(candidate, draft, now):
     return dict(valid_until=valid, expired=expired)
 
 
-def result_reason(result, expired):
-    if not result["tasks"]:
-        return "category_ignored" if "category_ignored" in result["record_results"][0]["warnings"] else "no_items"
-    return "expired" if expired == len(result["tasks"]) else "has_items"
+def result_outcome(result, expired):
+    if result["tasks"]:
+        return ("expired" if expired == len(result["tasks"]) else "has_items"), None
+    for warning in result["record_results"][0]["warnings"]:
+        if warning.startswith(spec.IGNORED_TYPE_PREFIX):
+            kind = warning[len(spec.IGNORED_TYPE_PREFIX):]
+            if kind in spec.TYPES and kind != "other":
+                return "category_ignored", kind
+    return "no_items", None
 
 
 class PublishPlan:

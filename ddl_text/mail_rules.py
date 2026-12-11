@@ -1,5 +1,6 @@
 """Mail-only generation rules and deterministic per-item decisions."""
 import re
+from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -21,7 +22,7 @@ RULES = """从待识别资料中判断收件人的主要事项，输出结构由
 默认一封一项。先找这封信希望收件人完成或知晓的主要结果。同一次参与的邀请、办理方式和提醒合成一项，即使分别写在不同段落。把前置步骤、确认方式、阅读指引等附属动作归入描述。不同日期或多个动词本身不足以拆分；顺带转述的无关消息也不另成项。
 周期性群发中，对所有读者重复提供的联络渠道、回执请求和订阅指引，本身没有独立交付结果。只保留符合条件的主事项；主事项被过滤时，这些步骤也随之舍弃。另段专门给某个人交办的实质工作仍独立判断。
 以完成结果判断事项是否彼此独立。完成一次就同时满足的要求只列一项；需要分别交付、做完一项仍欠另一项，且各自符合上述条件时分别列出。单纯的背景介绍跳过。
-excluded_types 默认填空数组，只列已排除且没有放进 tasks 的类型。检查完正文中的各个事项后才决定 tasks 是否为空。
+excluded_types 默认填空数组。只有独立事项确实因类型关闭而省略时，才为每个未放入 tasks 的事项填一个类型，同类多项重复填写。纯背景、没有行动、资格不符或缺少类型均不列入。other 固定开启，blocked 只表示固定过滤的内容。检查完正文中的各个事项后才决定 tasks 是否为空。
 本人的自动收件回执按 receipt 交给开关过滤。实质审核结论按 result。有明确归属的代码平台提醒按邮件头给出的类型。固定关闭项始终过滤。
 明确命中补充说明才设 notes_match。对有个人依据的义务、安排变化、个人结果或具体类型存疑时保留并标记。没有具体机会或本人要求的泛泛号召，或附属动作，拿不准时舍弃。review 只表示对象、行动必要性或类型不确定；缺少课程、期限或变更目标本身均填 none。
 即使时间已过也按原文提取。逐项核对正文和主题中属于这次行动的时间，把每个有效时间及其证据写入 times。办理窗口取最后可办理的时间为 deadline；约见、上课、开场等发生时刻用 event_start，持续区间还填 event_end。没有写报名期限的活动也要填活动时间。改期取替换后的安排；发信、背景和被替换的日期不能给行动续期。
@@ -85,7 +86,7 @@ def _grounded_course(course, record, spans):
     return None
 
 
-def normalize_envelope(envelope, record, spans, time_validator):
+def normalize_envelope(envelope, record, spans, time_validator, excluded_items):
     """Recover unambiguous mail drafts before validating every task and its evidence."""
     if isinstance(envelope, list):
         envelope = {"tasks": envelope}
@@ -96,9 +97,11 @@ def normalize_envelope(envelope, record, spans, time_validator):
         drafts = envelope["tasks"] = [drafts]
     if not isinstance(drafts, list):
         return envelope
-    excluded = envelope.get("excluded_types")
-    excluded = excluded if isinstance(excluded, list) else [excluded]
-    envelope["excluded_types"] = list(dict.fromkeys(k for k in excluded if isinstance(k, str) and k in TYPES))
+    reported = envelope.get("excluded_types")
+    if reported is not None:
+        excluded_items.extend(reported if isinstance(reported, list) else [reported])
+    # Validate this advisory list against the profile once per mail, outside the per-draft schema.
+    envelope["excluded_types"] = []
     for draft in drafts:
         if isinstance(draft, dict):
             if not nonempty(draft.get("no_time_reason")):
@@ -130,7 +133,25 @@ def normalize_envelope(envelope, record, spans, time_validator):
     return envelope
 
 
-def classify(draft, record):
+def type_closed(kind, record):
+    if kind == "blocked":
+        return True
+    hints = record.get("upstream_hints") or {}
+    header_kind = hints.get("header_type")
+    if (kind == "code_platform" or header_kind == "code_platform") and kind != header_kind:
+        return False  # Only the header can establish a code-platform classification.
+    return (isinstance(kind, str) and kind in DEFAULTS and not hints.get("force_missed")
+            and not record["mail_profile"]["types"].get(kind, DEFAULTS[kind]))
+
+
+def dominant_closed_type(excluded_items, record):
+    if not excluded_items or not all(type_closed(kind, record) for kind in excluded_items):
+        return None
+    counts = Counter(excluded_items)
+    return max(TYPES, key=counts.__getitem__)  # Contract order breaks ties.
+
+
+def classify(draft, record, excluded_items):
     profile = record["mail_profile"]
     kind, review = draft.pop("type"), draft.pop("review")
     if draft["notice_type"] == "create":
@@ -138,8 +159,8 @@ def classify(draft, record):
     notes_match = draft.pop("notes_match") and bool(profile["notes"].strip())
     if kind != "blocked" and (record.get("upstream_hints") or {}).get("header_type") == "code_platform":
         kind = "code_platform"
-    force_missed = (record.get("upstream_hints") or {}).get("force_missed", False)
-    if kind == "blocked" or not (force_missed or profile["types"].get(kind, True) or review == "type" or notes_match):
+    if kind == "blocked" or (type_closed(kind, record) and review != "type" and not notes_match):
+        excluded_items.append(kind)
         return None
     draft["review_reasons"] = [REVIEW[review]] if review in REVIEW else []
     return kind

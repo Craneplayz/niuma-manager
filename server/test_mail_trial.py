@@ -1,7 +1,9 @@
 import json
+import os
 import sqlite3
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
@@ -11,6 +13,9 @@ import mail_sync
 import mail_tasks
 import mail_trial
 from test_mail_import import MailCase, model_result
+from ddl_text.config import Settings
+from ddl_text.extraction import ExtractionAdapter, OfflineDraftClient
+from ddl_text.pipeline import process_request
 
 
 REAL_LAUNCH = mail_sync.launch
@@ -22,6 +27,47 @@ class TrialTests(MailCase):
         code, result = self.api(f"/mail/accounts/{aid}/trial")
         self.assertEqual((code, result["state"]), (200, "ready"), result)
         return result
+
+    def test_R98_trial_reports_the_actual_filter_and_refreshes_it_on_rerun(self):
+        self.enable(patch.dict(os.environ, NIUMA_MAIL_IMPORT_PROVIDERS="qq"))
+        now = time.time()
+        for uid in range(70, 76):
+            self.box.put(uid, now, "保密内容", subject="Your API key has expired")
+        for uid in range(76, 91):
+            self.box.put(uid, now, "仓库操作通知", sender="robot@github.com")
+        for uid in range(91, 100):
+            self.box.put(uid, now, "有两份独立的签收回执和一份意见调查。")
+
+        def recognize(request, error, *, on_admitted):
+            on_admitted()
+            # Replay a model proposal through the normal compiler and result validation.
+            response = dict(tasks=[], excluded_types=["survey", "receipt", "receipt"])
+            client = OfflineDraftClient([dict(record=request["records"][0], response=response)])
+            return process_request(request, ExtractionAdapter(client), Settings(max_retries=0))
+
+        self.model.side_effect = recognize
+        aid = self.bind(address="trial-fixture@qq.com")
+        url = f"/mail/accounts/{aid}/trial"
+        first = self.run_trial(aid)
+        self.assertEqual(first["summary"], dict(scanned=30, filtered=15, sensitive=6, recognized=9, items=0, expired_items=0))
+        self.assertEqual(self.model.call_count, 9)
+        self.assertEqual(Counter((m["reason"], m["type"]) for m in first["unextracted"]),
+                         {("category_ignored", "code_platform"):15, ("category_ignored", "receipt"):9})
+        self.assertEqual(self.api(url)[1]["unextracted"], first["unextracted"])
+
+        # Pre-R98 results have a durable header classification but no model classification.
+        with app.connection() as db:
+            db.execute("ALTER TABLE mail_trial_messages DROP COLUMN model_ignored_type")
+        app.initialize()
+        old = self.api(url)[1]["unextracted"]
+        self.assertEqual(Counter(m.get("type") for m in old), {"code_platform":15, None:9})
+        self.assertTrue(all(m["reason"] == "category_ignored" for m in old))
+        self.assertEqual(self.api("/mail/profile", dict(types={"receipt":True}, consent_version="mail-2026-12b"), "PUT")[0], 200)
+        self.assertEqual(self.api(url + "/rerun", {})[0], 202)
+        after = self.run_trial(aid)
+        self.assertEqual(Counter((m["reason"], m.get("type")) for m in after["unextracted"]),
+                         {("category_ignored", "code_platform"):15, ("no_items", None):9})
+        self.assertTrue(all("type" not in m for m in after["unextracted"] if m["reason"] == "no_items"))
 
     def test_R96_cached_security_messages_cannot_reenter_model_through_rerun_or_missed(self):
         now = time.time()
@@ -217,8 +263,12 @@ class TrialTests(MailCase):
             self.assertTrue(all(isinstance(q, str) for q in item["evidence"]))
             self.assertEqual(set(item["mail"]), {"mail_id","subject","sender_name","sender_address","received_at"})
         self.assertEqual({m["reason"] for m in trial["unextracted"]}, {"auto_reply","category_ignored","expired","no_items"})
-        self.assertTrue(all(set(m) == {"mail_id","subject","sender_name","sender_address","received_at","reason"}
-                            for m in trial["unextracted"]))
+        for m in trial["unextracted"]:
+            fields = {"mail_id","subject","sender_name","sender_address","received_at","reason"}
+            if m["reason"] == "category_ignored":
+                self.assertIn(m["type"], ("blocked", "code_platform"))
+                fields.add("type")
+            self.assertEqual(set(m), fields)
         self.assertFalse(self.tasks())
         self.assertIsNone(trial["decision"])
         self.assertEqual(self.api("/mail/accounts")[1]["accounts"][0]["counts"]["recognized"], 0)
