@@ -1,0 +1,320 @@
+#main:has(> #focus-launcher) {
+  padding-block-end: calc(86px + env(safe-area-inset-bottom, 0px));
+}
+
+.focus-launcher {
+  position: fixed;
+  inset-inline-end: calc(24px + env(safe-area-inset-right, 0px));
+  inset-block-end: calc(24px + env(safe-area-inset-bottom, 0px));
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  inline-size: 54px;
+  block-size: 54px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--action);
+  color: var(--action-ink);
+  box-shadow: 0 6px 18px #4a291c26;
+  cursor: pointer;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+
+.focus-launcher .icon { width: 24px; height: 24px; }
+.focus-launcher:hover { background: var(--action-hover); }
+.focus-launcher:active { background: var(--action-active); transform: scale(.95); }
+
+.focus-launcher span {
+  position: absolute;
+  inset-inline-end: calc(100% + 10px);
+  visibility: hidden;
+  padding: 6px 9px;
+  border-radius: var(--radius-small);
+  background: var(--ink);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.focus-launcher:focus-visible span { visibility: visible; }
+@media (hover: hover) {
+  .focus-launcher:hover span { visibility: visible; }
+}
+
+#main[inert] .focus-launcher, body:has(#usage-rating) .focus-launcher { visibility: hidden; }
+
+@media (max-width: 700px) {
+  .focus-launcher {
+    inset-inline-end: calc(16px + env(safe-area-inset-right, 0px));
+    inset-block-end: calc(16px + env(safe-area-inset-bottom, 0px));
+    inline-size: 50px;
+    block-size: 50px;
+  }
+
+  body:has(.bulk-toolbar:not(.is-trash), #toast.visible) .focus-launcher { visibility: hidden; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #dialog[open]:has(> #focus-timer) {
+    animation: focus-panel-in 180ms cubic-bezier(.16, 1, .3, 1);
+  }
+}
+
+@keyframes focus-panel-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+#dialog[open]:has(> #focus-timer) {
+  display: flex;
+  flex-direction: column;
+  block-size: min(460px, calc(100dvh - 48px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+@media (max-width: 700px) {
+  #dialog[open]:has(> #focus-timer) { block-size: min(460px, calc(100dvh - 28px)); }
+}
+
+#dialog:has(> #focus-timer) .dialog-header {
+  flex: none;
+  margin: -6px -6px 14px 0;
+}
+
+#dialog:has(> #focus-timer) .dialog-header h2 {
+  margin: 0;
+}
+
+#focus-timer {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+}
+
+#focus-timer:not(:has(.focus-stage, .focus-feedback)) {
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+#focus-timer > * { flex-shrink: 0; }
+
+.focus-stage {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding-block: 12px 4px;
+}
+
+.focus-status {
+  min-block-size: 1.5em;
+  margin: 0;
+  color: var(--muted);
+}
+
+.focus-clock {
+  margin: 0;
+  font-size: clamp(44px, 10vw, 66px);
+  line-height: 1.15;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.focus-clock-editable {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.focus-clock-editable input {
+  width: 2.16ch;
+  height: 1.08em;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  box-shadow: inset 0 -1px var(--control-border);
+  font: inherit;
+  letter-spacing: inherit;
+  font-variant-numeric: inherit;
+  text-align: center;
+  cursor: text;
+}
+
+.focus-clock-editable input:focus {
+  outline-offset: 2px;
+  background: #fff;
+  box-shadow: none;
+}
+
+.focus-clock-editable input[aria-invalid="true"] {
+  box-shadow: inset 0 -2px var(--danger);
+}
+
+.focus-clock-editable span { padding-inline: 2px 4px; }
+
+#focus-notices {
+  display: grid;
+  gap: 4px;
+}
+
+#focus-notices:not(:has(> :not(:empty, .sr-only))) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.focus-notice, .focus-error, .focus-saved, .focus-total-label {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.focus-notice:empty, .focus-error:empty { margin: 0; }
+.focus-notice, .focus-saved, .focus-total-label { color: var(--muted); }
+.focus-error { color: #8a3637; }
+
+.focus-total-clock {
+  min-width: 0;
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.focus-total-label { margin-top: 4px; }
+
+.focus-feedback label {
+  padding: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 550;
+}
+
+.focus-duration {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  margin: 2px 0 0;
+  padding: 0;
+  gap: 8px;
+  border: 0;
+}
+
+.focus-duration label {
+  position: relative;
+  min-width: 0;
+}
+
+.focus-duration input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.focus-duration label span {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 4px 12px;
+  border: 1px solid #8d949b;
+  border-radius: var(--radius-small);
+  background: #fff;
+  font-size: 13px;
+  text-align: center;
+}
+
+.focus-duration input:checked + span {
+  border-color: var(--action-text);
+  background: var(--action-soft);
+  color: var(--brand-ink);
+  font-weight: 650;
+}
+
+.focus-duration input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.focus-duration input:not(:disabled):not(:checked):hover + span { background: var(--rail); }
+.focus-duration input:disabled + span { opacity: .65; }
+
+#focus-minutes {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 7px 9px;
+  border: 1px solid #8d949b;
+  border-radius: var(--radius-small);
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-size: 16px;
+}
+
+.focus-round {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  margin: 0;
+}
+
+.focus-round dt { color: var(--muted); font-size: 12px; }
+.focus-round dd { margin: 2px 0 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 550; }
+
+.focus-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-block-start: auto;
+  gap: 8px;
+}
+
+.focus-actions .primary { min-width: 92px; }
+.focus-actions.focus-controls { align-items: center; gap: 10px; }
+.focus-actions .focus-control {
+  width: 46px;
+  min-width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 50%;
+}
+.focus-control .icon { width: 20px; height: 20px; }
+#focus-timer button[aria-disabled="true"] { cursor: wait; opacity: .7; }
+
+.focus-feedback {
+  display: grid;
+  gap: 14px;
+}
+
+.focus-record-summary {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.focus-feedback-row {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+@media (max-width: 480px) {
+  #focus-timer { gap: 14px; }
+  .focus-actions { gap: 6px; }
+  .focus-actions .btn:not(.focus-control) { padding-inline: 10px; }
+  .focus-actions .primary:not(.focus-control) { min-width: 74px; }
+}

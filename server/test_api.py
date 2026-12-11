@@ -218,6 +218,29 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
             model.assert_not_called()
         self.assertEqual(self.call(a,'/data/availability','PUT',dict(value=dict(startTime='22:00',endTime='19:00',weekdays=[]),version=0))[0],400)
 
+    def test_feedback_preserves_history_after_reopening_task(self):
+        client=self.client();self.register(client,'feedback-reopen@test.local')
+        first=dict(id='first',title='First task',status='completed',plans=[],subtasks=[])
+        second=dict(first,id='second',title='Second task',status='not_started')
+        original=dict(taskId='first',actualMinutes=43.0,recordedAt='2026-10-01T00:00:00Z')
+        self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=[first,second],version=0))[0],200)
+        self.assertEqual(self.call(client,'/data/feedback','PUT',dict(value=[original],version=0))[0],200)
+        first['status']='not_started'
+        second['status']='completed'
+        self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=[first,second],version=1))[0],200)
+
+        carried=dict(original,actualMinutes=43)  # Browsers serialize a whole number without a decimal.
+        added=dict(taskId='second',actualMinutes=25,recordedAt='2026-10-02T00:00:00Z')
+        expected=dict(value=[original,added],version=2)
+        self.assertEqual(self.call(client,'/data/feedback','PUT',dict(value=[carried,added],version=1)),(200,dict(version=2)))
+        for invalid in ([dict(carried,actualMinutes=44),added], [carried,carried,added],
+                        [dict(carried,recordedAt=added['recordedAt']),added],
+                        [carried,dict(added,taskId=['second'])]):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.call(client,'/data/feedback','PUT',dict(value=invalid,version=2))[0],400)
+        self.assertEqual(self.call(client,'/data/feedback','PUT',dict(value=[carried,added],version=1))[0],409)
+        self.assertEqual(self.call(client,'/workspace')[1]['feedback'],expected)
+
     def test_deadline_time_edit_preserves_plans(self):
         client=self.client();self.register(client,'deadline-edit@test.local')
         plan=dict(id='p1',title='原执行安排',startAt='2026-10-01T10:00:00+08:00',endAt='2026-10-01T11:00:00+08:00',origin='manual')
@@ -245,11 +268,100 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         a,b=self.client(),self.client();self.register(a,'focus@test.local');self.register(b,'focus-other@test.local')
         timer=dict(duration=1500,remaining=1500,running=True,endsAt=app.time.time()*1000+1500000,taskId='')
         self.assertEqual(self.call(a,'/data/focus','PUT',dict(value=timer,version=0))[0],200)
-        self.assertEqual(self.call(a,'/workspace')[1]['focus']['value'],timer)
+        workspace=self.call(a,'/workspace')[1]
+        self.assertEqual(workspace['focus']['value'],timer)
+        self.assertEqual(self.call(b,'/data/focus','PUT',dict(value=timer,version=0,owner=workspace['taskWriteOwner']))[0],409)
+        self.assertEqual(self.call(b,'/data/feedback','PUT',dict(value=[],version=0,owner=workspace['taskWriteOwner']))[0],409)
         self.assertNotIn('focus',self.call(b,'/workspace')[1])
         self.assertEqual(self.call(a,'/data/focus','PUT',dict(value=timer,version=0))[0],409)
-        for bad in [dict(timer,remaining=-1),dict(timer,duration=10),dict(timer,taskId='foreign'),dict(timer,endsAt=float('inf'))]:
+        for bad in [dict(timer,remaining=-1),dict(timer,duration=0),dict(timer,duration=6000),dict(timer,taskId='foreign'),dict(timer,endsAt=float('inf'))]:
             self.assertEqual(self.call(a,'/data/focus','PUT',dict(value=bad,version=1))[0],400)
+
+    def test_focus_custom_duration_and_early_finish(self):
+        from jsonschema import Draft202012Validator
+
+        contracts=Path(__file__).resolve().parents[1]/'contracts'
+        schema=json.loads((contracts/'schemas/focus-timer-v0.1.schema.json').read_text(encoding='utf-8'))
+        examples=json.loads((contracts/'examples/focus-timer-v01.json').read_text(encoding='utf-8'))
+        Draft202012Validator.check_schema(schema)
+        validator=Draft202012Validator(schema)
+        client=self.client();self.register(client,'focus-custom@test.local')
+        owner=self.call(client,'/workspace')[1]['taskWriteOwner']
+        early=examples['customEarlyFinish']
+        task=dict(id=early['taskId'],title='计时任务',status='not_started',plans=[],subtasks=[])
+        self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=[task],version=0))[0],200)
+
+        zero_elapsed=dict(early,duration=1,elapsedSeconds=0)
+        longest_elapsed=dict(early,duration=5999,elapsedSeconds=5998)
+        states=[examples[key] for key in ('legacyNaturalFinish','customShortest','customLongest','customEarlyFinish')]
+        states.extend((zero_elapsed,longest_elapsed))
+        for version,state in enumerate(states):
+            with self.subTest(state=state):
+                self.assertEqual(self.call(client,'/data/focus','PUT',dict(value=state,version=version,owner=owner)),(200,dict(version=version+1)))
+                stored=self.call(client,'/workspace')[1]['focus']
+                validator.validate(stored['value'])
+                self.assertEqual(stored,dict(value=state,version=version+1))
+
+        for invalid in (dict(duration=True),dict(duration=1.5),dict(duration=6000),dict(remaining=early['duration']+1),
+                        dict(remaining=1),dict(running=True),dict(endsAt=0),dict(endsAt=10**400),dict(elapsedSeconds=-1),
+                        dict(elapsedSeconds=1.5),dict(elapsedSeconds=True),dict(elapsedSeconds=None),
+                        dict(elapsedSeconds=early['duration'])):
+            with self.subTest(invalid=invalid):
+                value=dict(early,**invalid)
+                self.assertEqual(self.call(client,'/data/focus','PUT',dict(value=value,version=len(states),owner=owner))[0],400)
+        self.assertEqual(self.call(client,'/workspace')[1]['focus'],dict(value=longest_elapsed,version=len(states)))
+
+    def test_focus_totals_are_versioned_scoped_and_legacy_compatible(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from jsonschema import Draft202012Validator
+
+        contracts=Path(__file__).resolve().parents[1]/'contracts'
+        schema=json.loads((contracts/'schemas/focus-timer-v0.1.schema.json').read_text(encoding='utf-8'))
+        examples=json.loads((contracts/'examples/focus-timer-v01.json').read_text(encoding='utf-8'))
+        sample=examples['settledRounds']
+        totals=sample['settledSecondsByTask']
+        active=sample['taskId']
+        removed='removed-round-task'
+
+        first,second,other=self.client(),self.client(),self.client()
+        email='focus-totals@test.local'
+        self.register(first,email);self.register(other,'focus-totals-other@test.local')
+        self.assertEqual(self.call(second,'/auth/login','POST',dict(email=email,password='Test-password-2026'))[0],200)
+        owner=self.call(first,'/workspace')[1]['taskWriteOwner']
+        for client,ids in ((first,[active,removed]),(other,['foreign-task'])):
+            tasks=[dict(id=task_id,title=task_id,status='not_started',plans=[],subtasks=[]) for task_id in ids]
+            self.assertEqual(self.call(client,'/data/tasks','PUT',dict(value=tasks,version=0))[0],200)
+
+        def put(client, state, version):
+            return self.call(client,'/data/focus','PUT',dict(value=state,version=version,owner=owner))
+
+        self.assertEqual(put(first,sample,0),(200,dict(version=1)))
+        legacy={key:value for key,value in sample.items() if key!='settledSecondsByTask'}
+        self.assertEqual(put(first,legacy,1),(200,dict(version=2)))
+        stored=self.call(first,'/workspace')[1]['focus']
+        Draft202012Validator(schema).validate(stored['value'])
+        self.assertEqual(stored,dict(value=sample,version=2))
+        self.assertEqual(put(other,sample,0)[0],409)
+        self.assertNotIn('focus',self.call(other,'/workspace')[1])
+
+        self.assertEqual(self.call(first,'/data/tasks','DELETE',dict(ids=[removed],version=1))[0],200)
+        updated=dict(sample,settledSecondsByTask=dict(totals,**{active:9007199254740991}))
+        self.assertEqual(put(first,updated,2),(200,dict(version=3)))
+        for invalid in (None, [], {active:True}, {active:2.5}, {active:-1}, {active:2**53},
+                        {'':0}, {'foreign-task':1}, {removed:totals[removed]+1}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(put(first,dict(sample,settledSecondsByTask=invalid),3)[0],400)
+        self.assertEqual(put(first,dict(sample,taskId=removed),3)[0],400)
+        self.assertEqual(self.call(first,'/workspace')[1]['focus'],dict(value=updated,version=3))
+
+        candidates=[dict(sample,settledSecondsByTask=dict(totals,**{active:seconds})) for seconds in (0,100)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending=[pool.submit(put,client,state,3) for client,state in zip((first,second),candidates)]
+            statuses=[result.result()[0] for result in pending]
+        self.assertCountEqual(statuses,[200,409])
+        self.assertEqual(self.call(first,'/workspace')[1]['focus'],dict(value=candidates[statuses.index(200)],version=4))
+        self.assertEqual(put(first,dict(sample,settledSecondsByTask={}),4),(200,dict(version=5)))
+        self.assertEqual(self.call(first,'/workspace')[1]['focus']['value']['settledSecondsByTask'],{})
 
     def test_availability_used_by_planner_and_version_bound(self):
         client,other=self.client(),self.client()
