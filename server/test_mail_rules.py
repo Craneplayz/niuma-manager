@@ -192,7 +192,67 @@ class MailRuleTests(unittest.TestCase):
             event = candidate(*times)
             self.assertEqual(event["valid_until"], "2029-01-04T15:59:00Z")
             draft, _ = mail_tasks.recognition.candidate_draft(event, self.record)
-            self.assertTrue(mail_tasks.item_timing(event, draft, datetime.fromisoformat("2029-01-04T16:00:00Z").timestamp())["expired"])
+            self.assertTrue(mail_tasks.item_timing(event, draft, datetime.fromisoformat("2029-01-04T16:00:00+00:00").timestamp())["expired"])
+
+    def test_R102_cited_day_end_survives_iso_normalization_and_calendar_boundaries(self):
+        self.record["published_at"] = dict(value="2027-08-01T01:00:00Z", precision="datetime", basis="source")
+        cases = [
+            ("参赛队伍请于11月23日24:00前完成登记。", "2027-11-23T24:00:00+08:00", "2027-11-23"),
+            ("请于4月30日24时前交回凭单。", "2027-05-01T00:00:00+08:00", "2027-04-30"),
+            ("2027年12月31日２４点前签回。", "2028-01-01T00:00:00+08:00", "2027-12-31"),
+            ("Uploads close at 24:00 on 29 February 2028.", None, "2028-02-29"),
+            ("Reply by December 31st, 2027 at 24:00.", "2027-12-31", "2027-12-31"),
+            ("Please sign by 2027-06-30T24:00.", "2027-06-30T16:00:00Z", "2027-06-30"),
+            ("Send your sketch by 24:00 on the 31st of December.", "2028-01-01T00:00:00+08:00", "2027-12-31"),
+            ("The deadline is midnight at the end of Sept. 30th, 2027.", "2027-09-30T23:59:59+08:00", "2027-09-30"),
+        ]
+        for text, proposed, day in cases:
+            with self.subTest(text=text):
+                self.record["text"] = text
+                ref = dict(input_id=self.record["input_id"], quote=text)
+                precision = "unknown" if proposed is None else "date" if len(proposed) == 10 else "datetime"
+                normalized = dict(value=proposed, precision=precision, basis="邮件引文",
+                                  derivation="unresolved" if proposed is None else "absolute", anchor=None)
+                candidate, = self.compile(dict(self.draft, evidence=[ref], times=[
+                    dict(ref, kind="deadline", normalized=normalized)]))
+                draft, _ = mail_tasks.recognition.candidate_draft(candidate, self.record)
+                self.assertEqual(draft["due"], dict(date=day, time="23:59", precision="datetime"))
+                self.assertEqual(candidate["valid_until"], day + "T15:59:00Z")
+                self.assertIn(text, [e["quote"] for e in candidate["evidence"] if "deadline" in e["supports"]])
+
+    def test_R102_preserves_midnight_another_deadline_and_unrelated_clocks(self):
+        cases = [
+            ("请在2027年4月1日00:00前提交。", "deadline", "2027-04-01T00:00:00+08:00", "2027-03-31T16:00:00Z"),
+            ("场馆3月31日24:00闭馆，请在18:30前还书。", "deadline", "2027-03-31T18:30:00+08:00", "2027-03-31T10:30:00Z"),
+            ("Old cut-off: March 31 at 24:00. New deadline: April 1 at 00:00.", "deadline",
+             "2027-04-01T00:00:00+08:00", "2027-03-31T16:00:00Z"),
+            ("3月31日24:00开始值班。", "event_start", "2027-04-01T00:00:00+08:00", "2027-03-31T16:00:00Z"),
+            ("一轮观测持续24小时。", "deadline", None, None),
+            ("收表截止写成了4月30日24:15。", "deadline", "2027-04-30T24:15:00+08:00", None),
+            ("收表截止是4月30日24点。", "deadline", "2027-05-05T24:00:00+08:00", None),
+        ]
+        for text, kind, proposed, expected in cases:
+            with self.subTest(text=text):
+                self.record["text"] = text
+                ref = dict(input_id=self.record["input_id"], quote=text)
+                normalized = dict(value=proposed, precision="datetime" if proposed else "unknown", basis=text,
+                                  derivation="absolute" if proposed else "unresolved", anchor=None)
+                candidate, = self.compile(dict(self.draft, evidence=[ref], times=[dict(ref, kind=kind, normalized=normalized)]))
+                self.assertEqual(candidate["valid_until"], expected)
+                self.assertEqual(candidate["deadline"]["value"], proposed if expected and kind == "deadline" else None)
+
+    def test_R102_explicit_source_offset_uses_its_own_civil_day_before_conversion(self):
+        for text, value, utc, local_clock in (
+                ("Sign by 2028-12-31T24:00Z.", "2028-12-31T24:00:00Z", "2028-12-31T23:59:00Z", "07:59"),
+                ("Closes at 24:00 UTC+02:00 on 31 December 2028.", "2029-01-01T06:00:00+08:00",
+                 "2028-12-31T21:59:00Z", "05:59")):
+            with self.subTest(text=text):
+                self.record["text"] = text
+                ref = dict(input_id=self.record["input_id"], quote=text)
+                normalized = dict(value=value, precision="datetime", derivation="absolute", anchor=None, basis=text)
+                candidate, = self.compile(dict(self.draft, evidence=[ref], times=[dict(ref, kind="deadline", normalized=normalized)]))
+                draft, _ = mail_tasks.recognition.candidate_draft(candidate, self.record)
+                self.assertEqual((candidate["valid_until"], draft["due"]), (utc, dict(date="2029-01-01", precision="datetime", time=local_clock)))
 
     def test_R93_relative_intervals_without_a_calendar_word_keep_the_receipt_as_anchor(self):
         phrase = "Please sign off within thirty-six hours of receiving this request."

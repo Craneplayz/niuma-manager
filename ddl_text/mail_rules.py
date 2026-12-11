@@ -1,5 +1,6 @@
 """Mail-only generation rules and deterministic per-item decisions."""
 import re
+import unicodedata
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -26,6 +27,7 @@ excluded_types 默认填空数组。只有独立事项确实因类型关闭而�
 本人的自动收件回执按 receipt 交给开关过滤。实质审核结论按 result。有明确归属的代码平台提醒按邮件头给出的类型。固定关闭项始终过滤。
 明确命中补充说明才设 notes_match。对有个人依据的义务、安排变化、个人结果或具体类型存疑时保留并标记。没有具体机会或本人要求的泛泛号召，或附属动作，拿不准时舍弃。review 只表示对象、行动必要性或类型不确定；缺少课程、期限或变更目标本身均填 none。
 即使时间已过也按原文提取。逐项核对正文和主题中属于这次行动的时间，把每个有效时间及其证据写入 times。办理窗口取最后可办理的时间为 deadline；约见、上课、开场等发生时刻用 event_start，持续区间还填 event_end。没有写报名期限的活动也要填活动时间。改期取替换后的安排；发信、背景和被替换的日期不能给行动续期。
+中英文期限写到某日 24:00、24时、24点，或明确写到该日结束时的午夜，均取该日当地时间 23:59。把原文日期和钟点所在的证据选入 deadline，即使无法写出标准时间也保留这个引用。明确写作 00:00 的时刻按所写日期的零点记录。
 原截止已过但作业仍接受补交，保留这份作业。原文明示补交期限时，只把当前可用的补交期限填为 deadline，把旧期限当背景。只说还能提交而未给新期限时，不推算日期。
 以 published_at 的本地日期推算相对日期，周一为每周第一天。mail_relative_dates 是原文中日词的日历。如果行动恰在其中某天，可选对应引文中的日词作 anchor。其他相对表达用 published_at 作 anchor，按原文完整含义填入 times。省略年份用 missing_year，完整日期用 absolute。仅有日期保持 date，value 为 YYYY-MM-DD。时刻为带秒和时区的 ISO 8601。
 明确从收信时刻起算的时长用 derivation=offset、anchor=published_at、precision=datetime，value 写 ISO 8601 时长，保留原文数量和单位（如 PT45M、P2DT3H），由程序计算时刻。活动本身的时长或从别的事件起算的间隔不能用作收信偏移。
@@ -209,6 +211,86 @@ def _after_receipt(value, received):
         return None
 
 
+_CLOSING_CLOCK = re.compile(
+    r"(?<![\d:])24\s*(?::00(?::00)?(?![:\d]|\.\d)|[时点](?:\s*0{1,2}分)?(?!\s*[\d半刻]))"
+    r"|\bmidnight\s+at\s+the\s+end\s+of\b", re.I)
+_ISO_24 = re.compile(r"(?<=[T ])24:00(?=(?::00(?:\.0+)?)?(?:Z|[+-]\d\d:\d\d)?$)")
+_CLOCK_ZONE = re.compile(r"\s*(?:(?:UTC|GMT)\s*)?(?P<offset>[+-](?:[01]\d|2[0-3]):?[0-5]\d)(?!\d)"
+                         r"|\s*(?:UTC|GMT|Z)(?![A-Za-z])", re.I)
+_MONTHS = {name: number for number, full in enumerate(
+    "january february march april may june july august september october november december".split(), 1)
+    for name in (full, full[:3])}
+_MONTHS["sept"] = 9
+_MONTH_NAME = r"(?P<month>" + "|".join(_MONTHS) + r")\.?"
+_ORDINAL = r"(?P<day>\d{1,2})(?:st|nd|rd|th)?"
+_YEAR = r"(?:,?\s+(?P<year>\d{4}))?"
+_CIVIL_DATES = tuple(re.compile(pattern, re.I) for pattern in (
+    r"(?<!\d)(?:(?P<year>\d{4})\s*年\s*)?(?P<month>\d{1,2})\s*月\s*(?P<day>\d{1,2})\s*[日号]",
+    r"(?<!\d)(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})(?!\d)",
+    rf"\b{_MONTH_NAME}\s+{_ORDINAL}{_YEAR}\b", rf"\b{_ORDINAL}\s+(?:of\s+)?{_MONTH_NAME}{_YEAR}\b",
+))
+
+
+def _closing_deadline(quote, source, proposal):
+    """Resolve a cited civil day before ISO validation rejects 24:00 or rolls it into tomorrow."""
+    quote = unicodedata.normalize("NFKC", quote)
+    clocks = list(_CLOSING_CLOCK.finditer(quote))
+    if len(clocks) != 1:
+        return None
+    clock, = clocks
+    suffix = _CLOCK_ZONE.match(quote, clock.end())
+    clock_end = suffix.end() if suffix else clock.end()
+    dates = [m for pattern in _CIVIL_DATES for m in pattern.finditer(quote)]
+    adjacent = [m for m in dates if (
+        m.end() <= clock.start() and re.fullmatch(r"\s*,?\s*(?:at\s+|T)?", quote[m.end():clock.start()], re.I)
+        or clock_end <= m.start() and re.fullmatch(r"\s*,?\s*(?:on\s+)?(?:the\s+)?", quote[clock_end:m.start()], re.I))]
+    if len(adjacent) != 1:
+        return None
+    cited, = adjacent
+    year, month, day = cited["year"], cited["month"].lower(), int(cited["day"])
+    try:
+        zone = ZoneInfo(source["timezone"])
+        written_zone = datetime.strptime(suffix["offset"] or "+0000", "%z").tzinfo if suffix else zone
+        last = date(int(year or 2000), _MONTHS[month] if month in _MONTHS else int(month), day)
+        if not year:
+            receipt = local_receipt(source)
+            if receipt is None:
+                return None
+            last = _nearest_year(last, receipt.astimezone(written_zone).date())
+        value = proposal["value"] or ""
+        # A span may also give another item's deadline. Only reconcile a boundary
+        # proposal for this date (including the equivalent next-day midnight).
+        if value:
+            proposed_day = date.fromisoformat(value[:10])
+            proposed_clock = None
+            if proposal["precision"] == "datetime":
+                if _ISO_24.search(value):
+                    proposed_clock = time(23, 59)
+                else:
+                    proposed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    proposed = (proposed if proposed.tzinfo else proposed.replace(tzinfo=zone)).astimezone(written_zone)
+                    proposed_day, proposed_clock = proposed.date(), proposed.time()
+            if not year:
+                proposed_day = _nearest_year(proposed_day, last)
+            if proposed_clock == time.min:
+                other_text = quote[:clock.start()] + " " + quote[clock_end:]
+                if re.search(r"(?<![\d:])0{1,2}:00", other_text):
+                    return None
+                if (proposed_day - last).days == 1:
+                    proposed_day = last
+            elif proposed_clock and proposed_clock.replace(microsecond=0) not in (time(23, 59), time(23, 59, 59)):
+                return None
+            if proposed_day != last:
+                return None
+        elif len(dates) != 1:
+            return None
+        end = datetime.combine(last, time(23, 59), written_zone).astimezone(zone)
+        return dict(proposal, value=end.isoformat(), precision="datetime",
+                    derivation="absolute" if year else "missing_year", anchor=None if year else "published_at")
+    except (ValueError, OverflowError):
+        return None
+
+
 def time_reference(ref, source):
     """The receipt supplies both the civil time zone and the anchor for relative dates."""
     n = dict(ref["normalized"])
@@ -224,7 +306,10 @@ def time_reference(ref, source):
     if n["value"]:
         try:
             zone = ZoneInfo(source["timezone"])
-            if n["precision"] == "datetime" and "T" in n["value"]:
+            # Some Python versions reject hour 24, others immediately roll it
+            # into tomorrow. Keep the written day until the citation check below.
+            raw_closing = ref["kind"] == "deadline" and _ISO_24.search(n["value"])
+            if n["precision"] == "datetime" and "T" in n["value"] and not raw_closing:
                 stamp = datetime.fromisoformat(n["value"].replace("Z", "+00:00"))
                 local = stamp.replace(tzinfo=zone) if stamp.tzinfo is None else stamp.astimezone(zone)
                 n["value"] = local.isoformat()
@@ -243,6 +328,8 @@ def time_reference(ref, source):
                     n["value"] = _nearest_year(month_day, day).isoformat() + n["value"][10:]
         except (ValueError, OverflowError):
             pass  # The shared validator will reject the value.
+    if ref["kind"] == "deadline" and source.get("timezone"):
+        n = _closing_deadline(ref["quote"], source, n) or n
     return dict(ref, normalized=n)
 
 

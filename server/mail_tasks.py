@@ -138,6 +138,9 @@ class PublishPlan:
         category = candidate.get("type") or legacy_type(self.legacy_category, candidate["content_type"])
         fields = dict(mailOrigin=dict(self.origin, type=category))
         draft["content_type"] = spec.TYPES[category][3]
+        if draft["due"] is None and candidate.get("valid_until"):
+            local = datetime.fromisoformat(candidate["valid_until"].replace("Z", "+00:00")).astimezone(BEIJING)
+            fields["eventAt"] = dict(date=local.date().isoformat(), precision="datetime", time=local.strftime("%H:%M"))
         if change and target:
             fields["relatedTaskId"] = target
         if self.decision == "missed" or self.decision is None and candidate["needs_review"]:

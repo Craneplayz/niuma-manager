@@ -73,6 +73,7 @@ def predict(mail, profile, now, admitted, *, failures=None):
     for c in result["tasks"]:
         draft, _ = recognition.candidate_draft(c, req["records"][0], "邮箱")
         items.append(dict(title=c["title"], type=c["type"], due=timestamp(due_at(draft["due"])), needs_review=c["needs_review"],
+                          evidence=[ref["quote"] for ref in c["evidence"]],
                           **item_timing(c, draft, now)))
     reason, _ = result_outcome(result, sum(i["expired"] for i in items))
     return reason, items
@@ -116,6 +117,13 @@ def evaluate(dataset, details=False, *, failure_summary=False):
             e, p = expected[i], predicted[j]
             counts["typed"] += e["type"] == p["type"]
             counts["expiry_errors"] += e["expired"] != p["expired"] or (e["valid_until"] is not None and p["valid_until"] is None)
+            if e["due"] is not None or e["valid_until"] is not None:
+                empty = p["due"] is None and p["valid_until"] is None
+                counts["timed_pairs"] += 1
+                counts["time_missing"] += empty
+                if any(fragment in quote for fragment in e.get("time_evidence", []) for quote in p["evidence"]):
+                    counts["timed_citations"] += 1
+                    counts["cited_time_missing"] += empty
         if details:
             report.append(dict(id=mail["id"], expected=expected, predicted=predicted, pairs=matches))
     def rate(n, d):
@@ -127,6 +135,10 @@ def evaluate(dataset, details=False, *, failure_summary=False):
                   type_accuracy=rate(counts["typed"], paired), expiration_error_rate=rate(counts["expiry_errors"], paired),
                   needs_review_rate=rate(counts["review"], n), excess_split_rate=rate(counts["excess"], sum(reasons.values())),
                   sensitive_to_ai=counts["sensitive_to_ai"], model_calls=counts["model_calls"], by_reason=reasons)
+    result["explicit_time"] = dict(paired=counts["timed_pairs"], both_empty=counts["time_missing"],
+                                   rate=rate(counts["time_missing"], counts["timed_pairs"]),
+                                   cited=counts["timed_citations"], cited_both_empty=counts["cited_time_missing"],
+                                   cited_rate=rate(counts["cited_time_missing"], counts["timed_citations"]))
     if details:
         result["details"] = report
     if failure_summary:

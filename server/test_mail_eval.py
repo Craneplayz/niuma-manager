@@ -80,6 +80,26 @@ class DatasetTests(unittest.TestCase):
         self.assertIsNone(invisible["false_add_rate"])
         self.assertEqual(invisible["excess_split_rate"], 0)
 
+    def test_R102_missing_time_uses_evidence_for_the_matched_item(self):
+        stamp = "2027-03-08T15:59:00Z"
+        expected = dict(item("label", valid=stamp), time_evidence=["3月8日"])
+        mails = [sample(n, [expected]) for n in range(5)] + [sample(5, [item("undated")])]
+        outputs = [(None, None, "请在3月8日前交回。"), (None, stamp, "活动时间为3月8日。"),
+                   (stamp, None, "限3月8日。"), (None, None, "上次截止是2月8日。"),
+                   None, (None, None, "上次截止是3月8日。")]
+        def predict(mail, *_):
+            output = outputs[int(mail["id"])]
+            if output is None:
+                return "no_items", []
+            due, valid, quote = output
+            return "has_items", [dict(item("prediction", valid=valid), due=due, evidence=[quote], needs_review=False)]
+        with patch.object(mail_eval, "predict", side_effect=predict):
+            summary = mail_eval.evaluate(dataset(mails))
+        self.assertEqual(summary["explicit_time"], dict(paired=4, both_empty=2, rate=1/2,
+                         cited=3, cited_both_empty=1, cited_rate=1/3))
+        self.assertNotIn("交回", json.dumps(summary, ensure_ascii=False))
+        self.assertIsNone(mail_eval.evaluate(dataset([]))["explicit_time"]["cited_rate"])
+
     def test_R70_R80_R82_R83_real_filters_synthetic_inputs_reference_time_and_no_storage(self):
         import sqlite3
         import mail_connection
@@ -152,6 +172,12 @@ class DatasetTests(unittest.TestCase):
         self.assertEqual((data["source"], data["format"]), ("synthetic", "mail-label/0.1"))
         self.assertGreaterEqual(len(set(m["id"] for m in data["mails"])), 40)
         items = [i for m in data["mails"] for i in m["expected"]["items"]]
+        for mail in data["mails"]:
+            for item in mail["expected"]["items"]:
+                if item["due"] is not None or item["valid_until"] is not None:
+                    self.assertTrue(item["time_evidence"])
+                    for fragment in item["time_evidence"]:
+                        self.assertTrue(fragment and (fragment in mail["body"] or fragment in mail["subject"]))
         self.assertTrue(all(i["type"] in TYPES and i["type"] != "blocked" for i in items))
         self.assertEqual(set(data["profile"]["types"]), set(mail_profile.empty()["types"]))
         self.assertTrue(any(len(m["expected"]["items"]) > 1 for m in data["mails"]))
