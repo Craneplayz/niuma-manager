@@ -35,7 +35,10 @@ def parse(text):
 
 
 def score(cases, *, details=False):
-    from server.same_event import compare
+    if __package__:
+        from .same_event import compare
+    else:
+        from same_event import compare
     confusion = {key: dict(same=0, review=0, different=0) for key in ('same', 'different')}
     rows = []
     for case in cases:

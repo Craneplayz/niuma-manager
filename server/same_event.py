@@ -9,7 +9,7 @@ CHANGES = ('postpone', 'update', 'cancel')
 # Only use explicit, unambiguous course families. Unknown aliases may earn review.
 ALIASES = (
     ('数据结构与算法', '数算', '数据结构和算法', 'data structures and algorithms', 'data structures & algorithms', 'dsa'),
-    ('计算机系统导论', '计算机系统基础', 'introduction to computer systems', 'ics'),
+    ('计算机系统导论', 'introduction to computer systems', 'ics'),
     ('操作系统', 'operating systems', 'operating system', 'os'),
     ('计算机网络', '计网', 'computer networks'),
     ('线性代数', '线代', 'linear algebra'),
@@ -18,17 +18,19 @@ ALIASES = (
     ('编译原理', 'compilers', 'compiler principles'),
     ('人工智能引论', 'introduction to artificial intelligence'),
 )
-NUM = r'[0-9零〇一二两三四五六七八九十百]+'
+NUM = r'[0-9零〇一二两三四五六七八九十百]{1,8}'
 DIGITS = '零一二三四五六七八九'
 NUMBERED = re.compile(
     rf'第?({NUM})(?:次|份|个)?(作业|实验|练习|测验|报告|周|章|题|组|讲|轮|期|单元|部分|场|项目|册)'
     rf'|(作业|实验|练习|测验|项目|报告)(?:第)?({NUM})(?:次)?')
-SECTION = re.compile(rf'(?:第?({NUM})班|(?:班号|section|class)\s*[:#]?\s*([0-9]+))')
+SECTION = re.compile(rf'(?:第?({NUM})班|(?:班号|section|class)\s*[:#]?\s*([0-9]+)|\(\s*([0-9]{{2,3}})\s*\)$)')
 CHANGES_TEXT = re.compile(r'延期|推迟|延后|延长|调整|变更|更改|更新|改期|取消|撤销|postponed|cancelled|canceled|rescheduled|updated')
 REMINDER = re.compile(
     r'^(?:(?:fw|fwd|re|reminder|urgent)\s*[:：]|转发|回复|催交|催缴|温馨提醒|最后提醒|再次提醒|提醒|请及时|请尽快|请|关于)+'
-    r'|(?:还剩|仅剩|剩余|倒计时)\s*[0-9一二三四五六七八九十]+\s*(?:天|小时|分钟|日)'
+    r'|(?:还剩|还有|仅剩|剩余|倒计时)\s*[0-9一二三四五六七八九十]+\s*(?:天|小时|分钟|日)'
+    r'|\b(?:due\s+(?:in\s+\d+\s+(?:days?|hours?)|tomorrow|today)|reminder)\b'
     r'|(?:最后|再次|温馨|截止|提交|逾期)?提醒|催交|即将截止|明天截止|今日截止|今天截止')
+RECURRING = re.compile(r'每周|每月|每[日天]|周报|周记|打卡|例会|周会|weekly|daily')
 GENERIC = re.compile(r'(?:作业|实验|练习|报告|周报|月报|打卡|测验|考试|讲座|活动|会议|签到|论文|项目|任务|问卷|申请|报名|材料|表格|课前|每周|每日|\d)+$')
 
 
@@ -90,6 +92,10 @@ def action_title(raw, course):
     raw = REMINDER.sub('', raw).strip()
     raw = re.sub(r'(?<![a-z])(?:homework|assignment|hw|problem\s*set|pset)(?![a-z])', '作业', raw)
     raw = re.sub(r'(?<![a-z])(?:lab|experiment)(?![a-z])', '实验', raw)
+    # A Roman numeral is unambiguous only next to an assignment label.
+    roman = ('i','ii','iii','iv','v','vi','vii','viii','ix','x')
+    raw = re.sub(r'(作业|实验)\s*([ivx]+)\b', lambda m: m[1] + str(roman.index(m[2])+1)
+                 if m[2] in roman else m[0], raw)
     raw = re.sub(r'(?<![a-z])(?:submit|complete)(?![a-z])', '提交', raw)
     raw = re.sub(r'(?<![a-z])week\s*(\d+)', r'第\1周', raw)
     raw = re.sub(r'^(?:re|fw|fwd|reminder)\s*:', '', raw.strip())
@@ -98,7 +104,7 @@ def action_title(raw, course):
     text = compact(raw)
     group = fold(course)
     section = SECTION.search(group)
-    section_id = number(section.group(1) or section.group(2)) if section else ''
+    section_id = number(next(g for g in section.groups() if g)) if section else ''
     literal = compact(SECTION.sub('', group))
     key = COURSES.get(literal, literal)
     for prefix in ([literal] if literal else []) + PREFIXES:
@@ -177,13 +183,14 @@ def compare_actions(a, b, left, right):
     if a.numbers and b.numbers and a.numbers != b.numbers:
         return 'different', 'ordinal'
     if a.course and b.course and not course:
-        if exact and same_day and min(len(a.course), len(b.course)) <= 2 and not re.search(r'\d', a.course+b.course):
+        short, long = sorted((a.course, b.course), key=len)
+        if exact and same_day and (len(short) <= 2 or short in long) and not re.search(r'\d', long+short):
             return 'review', 'unknown_course_alias'
         return 'different', 'course'
     if not a.text or not b.text:
         return ('review', 'weak_reference') if native or thread or attachment else ('different', 'empty')
     if a.day and b.day and not same_day and not change:
-        if re.search('每周|每月|每[日天]|周报|周记|打卡|例会|周会|weekly|daily', a.text+b.text):
+        if RECURRING.search(a.text+b.text):
             return 'different', 'recurrence'
         if exact and (native or thread or attachment or (course and a.numbers)):
             return 'review', 'date_conflict'
@@ -210,6 +217,8 @@ def compare_actions(a, b, left, right):
         return 'review', 'distinct_records'
     if not change and left.get('content_type', 'task') != right.get('content_type', 'task'):
         return 'review', 'content_type'
+    if not change and not same_day and RECURRING.search(a.text):
+        return 'review', 'recurrence_without_date'
     if native or attachment:
         return 'same', 'native_action' if native else 'attachment_action'
     specific = not GENERIC.fullmatch(a.text) and len(a.text) >= 4
