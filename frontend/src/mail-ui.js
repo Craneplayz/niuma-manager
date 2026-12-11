@@ -502,7 +502,10 @@ export function createMailUI(host) {
       return `<section class="mail-trial" aria-live="polite"><h4>${trial?.run > 1 ? "正在按当前偏好重新识别" : "正在试跑最近 30 封邮件"}</h4><p class="status-note">${progress ? `已处理 ${progress.done} / ${progress.total} 封，` : ""}通常几分钟内完成，可以先离开这个页面。</p></section>`;
     }
     if (trial.state === "failed") {
-      return `<section class="mail-trial"><h4>试跑没有完成</h4><p class="status-note">不影响之后每小时的自动检查。</p></section>`;
+      const left = trial.reruns_left ?? 0;
+      return `<section class="mail-trial"><h4>试跑没有完成</h4><p class="status-note">大部分邮件这次没能识别，通常是识别服务暂时不稳定，稍后重新试跑一般就好。不影响之后每小时的自动检查。</p>
+        <div class="mail-rerun"><span class="status-note">${left ? `今天还能重新试跑 ${left} 次。` : "今天的重跑次数已用完，明天再试。"}</span>
+        <button type="button" class="btn" data-mail-action="rerun" data-account="${id}" ${busy || !left ? "disabled" : ""}>重新试跑</button></div></section>`;
     }
     const pick = picks.get(account.account_id) || { items: defaultSelection(trial), missed: new Set() };
     const s = trial.summary;
