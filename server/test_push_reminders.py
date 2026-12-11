@@ -167,6 +167,32 @@ class PushTests(unittest.TestCase):
         self.assertEqual(end-start,15*3600)
         self.assertEqual(identity,'2026-12-04')
 
+    def test_merge_respects_already_displayed_window_even_if_other_id_survives(self):
+        now = time.time()
+        local = datetime.fromtimestamp(now, push_schedule.TZ)
+        day, clock = (local+timedelta(minutes=20)).strftime('%Y-%m-%d %H:%M').split()
+        base = dict(title='提交期末调研报告', status='not_started', plans=[], subtasks=[],
+                    due=dict(date=day, time=clock, precision='datetime'))
+        self.set_tasks([dict(base, id='first'), dict(base, id='second')])
+        push.schedule(app.DB, self.config, now)
+        ticket = self.transport(now)
+        self.assertEqual(self.receive(ticket)[0], 200)
+        self.assertEqual(self.receive(ticket, 'displayed')[0], 204)
+        shown = self.call(self.browser, 'push/open', dict(id=ticket))[1]['taskId']
+        keep = 'first' if shown == 'second' else 'second'
+        code, saved = self.call(self.browser, f'tasks/{keep}/duplicates/merge',
+                                 dict(owner=self.uid, operation_id='merge', generation=0, tasks_version=1, other_id=shown))
+        self.assertEqual(code, 200, saved)
+        push.schedule(app.DB, self.config, now+1)
+        self.assertIsNone(self.transport(now+1))
+        self.assertEqual(self.receive(ticket)[0], 204)
+        # Undo restores independent delivery without deleting or changing old receipts.
+        self.assertEqual(self.call(self.browser, f'tasks/{keep}/duplicates/undo',
+            dict(owner=self.uid, operation_id='undo', generation=0, tasks_version=2,
+                 decision_id=saved['decision_id']))[0], 200)
+        push.schedule(app.DB, self.config, now+2)
+        self.assertIsNotNone(self.transport(now+2))
+
     def test_date_only_provider_envelope_survives_a_morning_offline(self):
         morning = datetime(2026, 12, 4, 9, tzinfo=push_schedule.TZ)
         self.set_tasks([dict(id='today', title='Date-only homework', due={'date':'2026-12-04'}, status='not_started')])

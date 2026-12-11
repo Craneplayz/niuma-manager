@@ -15,6 +15,7 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS event_decisions(
         user_id TEXT NOT NULL, id TEXT NOT NULL, keeper TEXT NOT NULL, other TEXT NOT NULL,
         action TEXT NOT NULL, backup TEXT, PRIMARY KEY(user_id,id));
+    CREATE INDEX IF NOT EXISTS event_children ON event_decisions(user_id,keeper);
     CREATE UNIQUE INDEX IF NOT EXISTS event_one_parent ON event_decisions(user_id,other)
         WHERE action IN ('merge','auto');
     CREATE TABLE IF NOT EXISTS event_receipts(
