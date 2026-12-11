@@ -497,3 +497,22 @@ test('history lists a bound mailbox and a connected teaching account before they
  assert.doesNotMatch(html,/去绑定邮箱/);
  assert.match(html,/已连接教学网，还没有同步记录。 <button type="button" class="mail-link" data-nav="teaching">去同步/);
 });
+
+test('an ignored mail item in history can be added later without new recognition',async t=>{
+ const one=teachingCase('date-only');let resolved=null,asked=null;
+ const f=fixture({syncCases:[one],confirm:()=>true,intercept(path,body,method){
+  if(path==='/api/recognition/candidates/c9/resolve'&&method==='POST'){resolved=body;f.batches.A[0].items[0].state='applied';f.batches.A[0].items[0].version=3;return {batches:structuredClone(f.batches.A)};}
+ }});f.host.importSource='history';
+ f.host.confirm=async options=>{asked=options;return true;};
+ const mail={accountId:'ma_1',address:'me@qq.com',run:'trial'};
+ f.batches.A=[{importId:'trial:1',importKind:'mail',importMail:mail,importedAt:'2026-12-10T02:00:00Z',request:structuredClone(one.request),result:structuredClone(one.result),items:[{...structuredClone(item),id:'c9',state:'ignored',version:2}]}];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ await new Promise(r=>setImmediate(r));
+ ui.focusHistory('mail:ma_1');
+ await ui.click({dataset:{importHistoryCategory:'review',importHistoryBatch:'trial:1'}});
+ assert.match(ui.render(),/已忽略 · 点击加入/);
+ await ui.click({dataset:{importHistoryItem:'0',importHistoryBatch:'trial:1'}});
+ assert.equal(asked?.confirmLabel,'加入');
+ assert.deepEqual(resolved,{action:'reopen',version:2});
+ assert.equal(f.messages.at(-1),'已加入任务');
+});

@@ -157,6 +157,29 @@ export function createImportUI(host) {
     }
     return true;
   };
+  // A mail item left out of a trial or check can still be added later (R106), without new recognition.
+  function addableStatus(group, status) {
+    return group.kind === "mail" && status.label === "已忽略" ? { ...status, label: "已忽略 · 点击加入", addable: true } : status;
+  }
+  async function addIgnored(item) {
+    const candidate = itemById(item.candidate_id);
+    if (!candidate || candidate.state !== "ignored" || historyBusy()) return;
+    const title = candidate.candidate?.title || item.label || "这一项";
+    if (!await host.confirm?.({ title: "加入任务？", message: `把「${title}」加入任务清单。会沿用当时识别的类型和时间，不会重新识别。`, confirmLabel: "加入" })) return;
+    const stamp = current();
+    busy = true; error = ""; refresh();
+    try {
+      const next = await api(`/api/recognition/candidates/${encodeURIComponent(candidate.id)}/resolve`, { action: "reopen", version: candidate.version });
+      if (!valid(stamp)) return;
+      acceptBatches(next.batches);
+      await host.refresh?.();
+      host.toast("已加入任务");
+    } catch (cause) {
+      if (valid(stamp)) error = describeImportError(cause);
+    } finally {
+      if (valid(stamp)) { busy = false; refresh(); }
+    }
+  }
   function itemById(id) {
     const item = candidatesById.get(id);
     return item && readStoredCandidates([item])[0];
@@ -344,7 +367,7 @@ export function createImportUI(host) {
       `<button id="${esc(region)}-${key}" class="sync-category sync-category-${tone}" type="button" data-import-history-category="${key}" data-import-history-batch="${esc(group.id)}" aria-expanded="${category === key}" aria-controls="${esc(region)}" title="${esc(description)}" aria-description="${esc(description)}">${label} ${count} ${unit}</button>`).join("");
     const items = collections[category] || [];
     const names = items.map((item, index) => {
-      const status = importResultStatus(item, category, { ...host, getCandidate: itemById });
+      const status = addableStatus(group, importResultStatus(item, category, { ...host, getCandidate: itemById }));
       return `<li><button id="${esc(region)}-${category}-${index}" class="sync-result-name" type="button" data-import-history-item="${index}" data-import-history-batch="${esc(group.id)}" title="${esc([item.label,item.course,status.label].filter(Boolean).join(" · "))}" ${category === "error" ? `aria-expanded="${historyProblems.get(group.id) === index}"` : ""}>${importTypeMarkup(status)}<span class="sync-result-title">${esc(item.label)}</span>${importStatusMarkup(status)}</button></li>`;
     }).join("");
     const problem = category === "error" ? items[historyProblems.get(group.id)] : null;
@@ -588,8 +611,9 @@ export function createImportUI(host) {
         if (category === "error") {
           historyProblems.set(group.id, historyProblems.get(group.id) === index ? null : index); refresh();
         } else {
-          const status = importResultStatus(item, category, { ...host, getCandidate: itemById });
+          const status = addableStatus(group, importResultStatus(item, category, { ...host, getCandidate: itemById }));
           if (status.taskId) host.openTask?.(status.taskId);
+          else if (status.addable) await addIgnored(item);
           else if (status.message) host.toast(status.message);
         }
       }
