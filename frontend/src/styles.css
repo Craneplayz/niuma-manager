@@ -1080,6 +1080,15 @@ dialog::backdrop {
   margin-right: auto;
   padding-inline: 0;
 }
+[data-completion-minutes] fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+[data-completion-minutes] .status-note:empty {
+  display: none;
+}
 .reprocess-choices,
 .reprocess-records {
   display: grid;
@@ -2016,6 +2025,7 @@ dialog p {
 }
 .account-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin: 22px 0;
 }
