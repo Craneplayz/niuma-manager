@@ -21,6 +21,9 @@ server/
 ├── test_course_context.py     课程/学期隔离、取段、预算、标题、周次与增量回归。
 ├── test_course_context_http.py HTTP证据、自动入库、人工决定和迟到结果回归。
 ├── run_course_context_smoke.py 真实合成DOCX、真实模型、HTTP入库及重复同步验收。
+├── phone_calendar.py        日历凭证、日程映射及新增、改名和改期持久化。
+├── phone_caldav.py          日程及待办集合发现、增量同步、版本核对与写回。
+├── test_phone_calendar.py   真实 HTTP 与开源 CalDAV 客户端互操作回归。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。
 ├── test_timetable.py        合成二进制XLS、真实HTTP/SQLite及课程排程冲突回归。
 ├── event_api.py              当前账号可能重复项、合并、标记不同与撤销。
@@ -162,6 +165,7 @@ server/
 ├── requirements-test.txt     安装完整业务测试及共享附件读取依赖。
 ├── text_contract.py          文本识别结果的服务端契约校验。
 ├── test_api.py               账号与业务 API 测试。
+├── test_phone_calendar_ingress.py 宿主 Nginx、Caddy 与真实 API 的隔离 TLS 和日志验收。
 ├── test_deployment.py        公网来源、HTTPS Cookie、健康检查与本机兼容测试。
 ├── deploy/                   Docker 全栈、HTTPS 代理与持久数据部署配置。
 │   ├── ENVIRONMENTS.md        三环境启动、旧生产接管、验收与回滚步骤。
@@ -169,6 +173,8 @@ server/
 │   ├── OPERATIONS_PROBE.md    主机探针、私有通知配置和定时执行步骤。
 │   ├── TEAM_GUIDE.md          团队本机开发、SSH 测试和协作发布的简明指南。
 │   ├── EMAIL.md               阿里云发信准备、配置、验收与旧账号升级说明。
+│   ├── compose.tls-ingress.yaml  为宿主 TLS 代理发布独立回环端口。
+│   ├── nginx/                宿主 Nginx 的回源与访问、错误日志配置。
 │   ├── compose.testing-tools.yaml 仅 development/test 挂载只读测试工具源码。
 │   ├── compose.mail-budget.yaml  显式挂载共享发信计数卷，不共享用户数据。
 │   └── environments/         本机私有环境配置，不提交也不进入镜像。
@@ -183,6 +189,8 @@ server/
 ```
 
 个人任务备份只读取本人的任务和课表，接口与保留范围见[备份契约](../contracts/task-backup/README.md)。合成回归运行 `PYTHONPATH=.:server python -m unittest server.test_task_backup`。
+
+手机日历使用 Xandikos 和 icalendar，按账号映射任务和通知的主日期，按连接选择只读学习安排、额外活动与未排期通知。设备端任务变更使用共享写入事务和资源版本校验。旧连接下次同步时会移除无日期任务，网页任务数据保留。安装本模块测试依赖后执行 `PYTHONPATH=.:server python -m unittest server.test_phone_calendar` 验证真实 DAV 客户端、订阅和账号边界。见[协议与写回边界](../contracts/docs/phone-calendar.md)。
 
 课表导入使用 [课表契约](../contracts/timetable/README.md)，原文件仅处理时读取，确认的课程保存在本人 SQLite 工作区；安装 `requirements.txt`，课表回归另安装 `requirements-test.txt` 后执行 `PYTHONPATH=.:server python -m unittest server.test_timetable`。
 

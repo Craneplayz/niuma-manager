@@ -510,6 +510,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
         created = resolve_candidate(
             db, uid, row['id'], dict(action='create', version=row['version'], draft=draft, auto_apply=True),
             ApiError, direct_add=True, source_range=source_range, source=source,
+            source_zone=record.get('timezone') or candidate['deadline'].get('timezone'),
             record=record if request.get('contract_version') == '0.3.1' else None,
             mail_fields=mail_fields, mail_plan=mail_plan)
         if created:
@@ -585,7 +586,7 @@ def publish_legacy_pending(db, ApiError):
 
 
 def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=False, source_range=None, record_usage=True,
-                      source=None, record=None, mail_fields=None, mail_plan=None):
+                      source=None, source_zone=None, record=None, mail_fields=None, mail_plan=None):
     """Resolve in the caller transaction for HTTP, background sync and reprocessing."""
     import submission_runtime
     row=db.execute('SELECT * FROM recognition_candidates WHERE id=? AND user_id=?',(cid,uid)).fetchone()
@@ -683,6 +684,8 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
                 platform=c['sources'][0]['platform']
                 source=source or {'teaching_web':'教学网','wechat':'微信','manual':'一句话添加'}.get(platform,c['sources'][0]['label'] or '文本识别')
                 target=dict(id=intent['newTaskId'] if intent is not None else secrets.token_hex(16),title=draft['title'].strip(),description=draft['description'],due=confirmed_due,category='个人事务',course=c['course_or_project'],priority='medium',status='not_started',source=source,subtasks=[],plans=[],createdAt=intent.get('createdAt',datetime.now(timezone.utc).isoformat()) if intent is not None else datetime.now(timezone.utc).isoformat())
+                if source_zone:
+                    target['timeZone'] = source_zone
                 if source_range:
                     target['sourceTimeRange'] = source_range
                 target['course']=course

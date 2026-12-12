@@ -70,7 +70,7 @@ frontend/
 ├── favicon.svg              嵌入确认品牌图的主站与后台标签页图标
 ├── package.json / package-lock.json
 ├── playwright.config.js      隔离浏览器显示与反馈交互检查
-├── vite.config.ts            开发端口与同源 API 代理
+├── vite.config.ts            开发端口、同源 API 与 CalDAV 发现代理
 ├── src/
 │   ├── timetable.js          课表上传预览、确认保存、单双周课程及删除管理
 │   ├── task-journal.js       IndexedDB 加密操作暂存、事务边界与按账号清理
@@ -127,6 +127,7 @@ frontend/
 │   ├── theme.css             普通应用与独立后台共用的颜色、圆角和页面尺寸
 │   └── styles.css            应用布局、导航、抽屉和表单
 ├── tests/
+│   ├── phone-calendar-proxy.test.js   原生日历能力查询、浏览器预检与发现转发
 │   ├── browser/brand-theme.spec.js 白底主题、主站与后台共用标识及三视口截图
 │   ├── timetable.test.js     共享样例、学期边界、单双周和日历显示
 │   ├── browser/focus-timer.spec.js 真实 HTTP/SQLite 的计时恢复、用时保存和账号隔离

@@ -47,6 +47,26 @@ class AccountHttpFixture:
 
 
 class TaskOperationTests(AccountHttpFixture, unittest.TestCase):
+    def test_shared_write_checks_owner_generation_and_version_and_rejects_invalid_changes(self):
+        guard = dict(owner='alice', generation=0, version=0)
+        for change, status in [({'owner':'bob'}, 409), ({'generation':1}, 409),
+                               ({'version':1}, 409), ({'version':False}, 400), ({}, 400)]:
+            with self.subTest(change=change), self.assertRaises(app.ApiError) as raised, app.connection() as db:
+                with task_operations.task_write(db, 'alice', app.ApiError, expected={**guard, **change}) as (saved, previous):
+                    saved['value'].append(dict(self.task, subtasks=None))
+            self.assertEqual(raised.exception.status, status)
+        with app.connection() as db:
+            with task_operations.task_write(db, 'alice', app.ApiError, expected=guard) as (saved, previous):
+                self.assertEqual(saved, dict(value=[], version=0))
+                saved['value'].append(self.task)
+            self.assertEqual(saved['version'], 1)
+        self.assertEqual(previous, [])
+        with app.connection() as db:
+            with task_operations.task_write(db, 'alice', app.ApiError, expected=dict(guard, version=1)) as (saved, previous):
+                self.assertEqual(saved['value'], [self.task])
+                self.assertEqual(previous, [self.task])
+            self.assertEqual(saved['version'], 1)
+
     def test_conditional_task_read_is_account_and_generation_scoped(self):
         self.assertTrue(self.call('/workspace')[1]['taskUpdates'])
         self.assertEqual(self.write()[0], 200)

@@ -9,6 +9,10 @@ deploy/
 ├── Dockerfile                构建 API、HTTPS 网页和 HTTP IP 网页镜像。
 ├── Dockerfile.dockerignore   排除凭据、数据库、采集数据和本机配置。
 ├── compose.ip.yaml           单机 HTTP IP 部署，仅向外开放 1331。
+├── compose.tls-ingress.yaml  将可信 TLS 回源端口仅发布到宿主机回环。
+├── nginx/
+│   ├── niuma-http.conf        宿主 HTTPS 回源与站点访问日志格式。
+│   └── niuma-server-logs.conf 域名 TLS 和 HTTP 跳转共用的日志设置。
 ├── compose.mail-budget.yaml   可选共享发信计数卷，需显式创建且随预算保留。
 ├── compose.yaml              域名 HTTPS 部署，仅向外开放 80/443。
 ├── Caddyfile.eci              HTTP 网页与同网络空间 API 的代理配置。
