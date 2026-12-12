@@ -1035,25 +1035,34 @@ export async function logout() {
     session.changing = false;
   }
 }
-// Step responses include the entire task snapshot. Serialize with ordinary
-// writes so the next request uses the right version even after closing the drawer.
-export function saveStoredStep(taskId, stepId, status) {
+// Both step changes and accepted plans return a full task snapshot. Serialize
+// them with ordinary writes, including when the drawer has already closed.
+function writeSteps(path, payload) {
   const epoch = accountEpoch, generation = taskGeneration;
   if (!session.user || session.changing || failed) return Promise.reject(new Error("请先处理未保存的任务"));
   stepWrites++;
   editRevision++;
   const update = queue.then(async () => {
     if (epoch !== accountEpoch || generation !== taskGeneration || failed) throw new Error("任务已变化，请重新读取");
-    const result = await api("/api/decomposition/steps/status", { taskId, stepId, status, ...taskWriteGuard() });
-    if (epoch !== accountEpoch || generation !== taskGeneration || !Array.isArray(result.value) ||
-        !Number.isInteger(result.version) || result.version < taskVersion) throw new Error("未能确认步骤，请重新读取");
+    const result = await api(path, payload());
+    if (epoch !== accountEpoch || generation !== taskGeneration) throw new Error("任务已变化，请重新读取");
+    if (!Array.isArray(result?.value) || !Number.isSafeInteger(result.version) || result.version < taskVersion) return false;
     canonicalTasks = result.value;
     taskVersion = result.version;
     announceTaskRevision();
     reviewChanged();
+    return true;
   }).finally(() => { if (epoch === accountEpoch) stepWrites--; });
   queue = update.catch(() => {});
   return update;
+}
+export async function saveStoredStep(taskId, stepId, status) {
+  const accepted = await writeSteps("/api/decomposition/steps/status", () => ({ taskId, stepId, status, ...taskWriteGuard() }));
+  if (!accepted) throw new Error("未能确认步骤，请重新读取");
+}
+export function applyStoredSteps(body) {
+  // Never upgrade the version of a preview when another edit finishes first.
+  return writeSteps("/api/decomposition/apply", () => body);
 }
 // Server-side task writes (decomposition, step status) pin the list they were based on.
 export function taskWriteGuard() {

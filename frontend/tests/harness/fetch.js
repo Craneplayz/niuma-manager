@@ -63,6 +63,7 @@ function defaults(server) {
     contract_version: "source-sync/0.1", enabled: false, available: true, interval_minutes: 180, revision: 0,
   });
   server.on("GET /api/recognition/batches", []);
+  server.on("GET /api/sources/public/imports", { contract_version: "import-history/0.1", imports: [] });
   server.on("GET /api/recognition/text-jobs", { contract_version: "text-import-jobs/0.1", jobs: [] });
   server.on("GET /api/materials/jobs", []);
   server.on("GET /api/materials/limits", {});

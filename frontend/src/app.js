@@ -19,6 +19,7 @@ import {
   flushStore,
   taskWriteGuard,
   saveStoredStep,
+  applyStoredSteps,
   retrySave,
   trashStoredTasks,
   restoreStoredTasks,
@@ -1129,6 +1130,7 @@ function anchorQuickEntry() {
 function openTask(id, editing = false, selectedDate = "", recovered = null, example = "") {
   hideSidebarTooltip();
   if (!requireAccount()) return;
+  taskSteps.reset();
   drawerVisit++;
   lastFocus = document.activeElement;
   drawerId = id;
@@ -1195,6 +1197,12 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
 }
 const taskSteps = createStepsController({
   notify: (message) => toast(message),
+  apply: async body => {
+    if (!await applyStoredSteps(body)) return false;
+    state = readProjectedStore();
+    render();
+    return true;
+  },
   saveStep: async (...args) => {
     await saveStoredStep(...args);
     state = readProjectedStore();
@@ -1232,10 +1240,8 @@ function updateDrawer() {
   }).replace('id="task-evidence"', `id="task-evidence"${reuse ? ' data-preserve-content' : ''}`), { reset: !reuse });
   renderedDrawer = identity;
   const steps = drawer.querySelector("#task-steps");
-  if (steps) {
-    if (!reuse) taskSteps.reset();
-    taskSteps.mount(steps);
-  }
+  if (steps && !demo) taskSteps.mount(steps);
+  else if (steps) steps.hidden = true;
   const actionError = drawer.querySelector("#task-action-error");
   if (actionError) actionError.innerHTML = drawerError ? userErrorMarkup(drawerError.error, drawerError.action) : "";
   if (!reuse && !drawerEditing && task.id && !task.originalText && !task.quickRecognition?.text) {
@@ -1641,6 +1647,7 @@ const actions = {
   },
   "drawer-edit": () => {
     if (!canChangeTask(drawerId)) return;
+    taskSteps.reset();
     drawerEditing = true;
     updateDrawer();
     drawer.querySelector('[name="title"]').focus();
