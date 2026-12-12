@@ -746,15 +746,19 @@ function scheduleTour() {
   // Let a closing dialog or a page change settle before dimming the screen.
   tourTimer = setTimeout(() => {
     if (!pendingTours.length || coach.active() || dialog.open || drawer.open || !session.user) return;
-    startTour(pendingTours.shift());
+    startTour(pendingTours.shift(), { auto: true });
   }, 600);
 }
-function startTour(key) {
+function startTour(key, { auto = false } = {}) {
   if (!session.user || !GUIDE_TOURS.includes(key)) return;
   const saved = readGuide(session.user.id);
   writeGuide(session.user.id, { ...saved, toured: { ...saved.toured, [key]: true } });
   hideSidebarTooltip();
-  coach.start(guideTour(key, { mobile: mobileLayout() }));
+  // Saving the account is not the end: the sync still has to be switched on.
+  const starts = imports.teachingStarts();
+  const setup = key === "teaching" && auto && ui.page === "import" && ui.importSource === "teaching" &&
+    document.querySelector(".teaching-controls") ? { started: () => imports.teachingStarts() > starts } : null;
+  coach.start(() => guideTour(key, { mobile: mobileLayout(), setup }));
 }
 function guideMarkup(full) {
   if (demo || !session.user || ui.scope !== "all") return "";
@@ -2187,6 +2191,7 @@ window.addEventListener('niuma:bulk-saved', event => {
 });
 matchMedia("(max-width: 700px)").addEventListener("change", () => {
   hideSidebarTooltip();
+  coach.retarget();
 });
 document.addEventListener("visibilitychange", () => {
   syncToday();
