@@ -316,3 +316,57 @@ test("first sync can start once across a viewport change", async ({ page }) => {
   expect(starts).toBe(1);
   expect(state.errors).toEqual([]);
 });
+
+test("dismissing the checklist cancels a queued automatic entry tour", async ({ page }) => {
+  await page.clock.install();
+  await workspace(page);
+  await page.locator('[data-action="guide-toggle"]').click();
+  await taskStep(page).locator(".guide-card").click();
+  await page.locator(".quick-submit").click();
+  await expect(page.locator("#task-drawer")).not.toBeVisible();
+  await page.locator('[data-action="guide-close"]').click();
+  await expect(page.locator(".guide")).toHaveCount(0);
+  await page.clock.fastForward(1000);
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await page.clock.fastForward(1000);
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await taskStep(page).getByRole("button", { name: /入口在哪/ }).click();
+  await expect(page.locator(".coach-card")).toContainText("以后从这里添加任务");
+});
+
+test("browser Back leaves the tour when its settings target goes away", async ({ page }) => {
+  await workspace(page);
+  await page.locator('[data-action="guide-toggle"]').click();
+  await page.getByRole("button", { name: "连接教学网：入口在哪" }).click();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".coach-card")).toContainText("2 / 3");
+  await page.goBack();
+  await expect(page.locator(".task-page")).toBeVisible();
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await openNav(page, "settings");
+  await expect(page.locator(".settings-page")).toBeVisible();
+});
+
+test("reopening a fully completed checklist still offers the individual tours", async ({ page }) => {
+  const endpoint = "https://push.example.test/complete";
+  await page.addInitScript(endpoint => {
+    localStorage.setItem("niuma.guide.v1:guide-browser-user", JSON.stringify({ taskTried: true }));
+    Object.defineProperty(Notification, "permission", { value: "granted" });
+    navigator.serviceWorker.getRegistration = async () => ({
+      pushManager: { getSubscription: async () => ({ endpoint }) },
+    });
+  }, endpoint);
+  const devices = [{ current: true, endpointHash: createHash("sha256").update(endpoint).digest("hex") }];
+  await workspace(page, { devices });
+  await expect(page.locator(".guide-finished")).toBeVisible();
+  await page.locator('[data-action="guide-close"]').click();
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await page.getByRole("button", { name: "连接教学网：入口在哪" }).click();
+  await expect(page.locator(".coach-card")).toContainText("1 / 3");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".coach")).toHaveCount(0);
+});

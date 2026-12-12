@@ -134,7 +134,10 @@ export function createImportUI(host) {
     isStopping: () => stopping,
     start: async () => {
       const started = await sourceSync.start();
-      if (started) teachingStarts++;
+      if (started) {
+        teachingStarts++;
+        host.onTeachingStarted?.();
+      }
       return started;
     },
   });

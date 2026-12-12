@@ -251,6 +251,7 @@ const host = {
   isDemo: () => demo,
   getImportSource: () => ui.importSource,
   isImportVisible: () => ui.page === "import",
+  onTeachingStarted() { coach.refresh(); },
   onDeviceReminderChange(enabled) {
     guideReminderRead = null;
     if (guideReminder === enabled) return;
@@ -674,7 +675,7 @@ function guideStatus(saved) {
 // When a guide step turns done during this visit, walk the user to where that
 // feature lives so they can find it again. Each tour runs once per account;
 // the finished step keeps an "入口在哪？" link to replay it.
-const coach = createCoach({ escapeHtml: esc, mascot: mascotPeek });
+const coach = createCoach({ escapeHtml: esc, mascot: mascotPeek, onEnd: scheduleTour });
 let guideSeen = { owner: "", status: {} }, pendingTours = [], tourTimer = 0;
 function watchGuideProgress() {
   if (demo || loading || !session.user) return;
@@ -695,12 +696,23 @@ function queueTour(key) {
   const saved = readGuide(session.user.id);
   if (!saved.dismissed && !saved.toured?.[key] && !pendingTours.includes(key)) pendingTours.push(key);
 }
+function cancelTours() {
+  clearTimeout(tourTimer);
+  pendingTours = [];
+  coach.end();
+}
+drawer.addEventListener("close", scheduleTour);
 function scheduleTour() {
+  if (!pendingTours.length) return;
   clearTimeout(tourTimer);
   // Let a closing dialog or a page change settle before dimming the screen.
   tourTimer = setTimeout(() => {
     if (!pendingTours.length || coach.active() || dialog.open || drawer.open || !session.user) return;
-    startTour(pendingTours.shift(), { auto: true });
+    if (guideSeen.owner !== session.user.id) return cancelTours();
+    const saved = readGuide(session.user.id);
+    if (saved.dismissed) return cancelTours();
+    pendingTours = pendingTours.filter(key => !saved.toured?.[key]);
+    if (pendingTours.length) startTour(pendingTours.shift(), { auto: true });
   }, 600);
 }
 function startTour(key, { auto = false } = {}) {
@@ -719,7 +731,7 @@ function guideMarkup(full) {
   const saved = readGuide(session.user.id);
   if (saved.dismissed) return "";
   const status = guideStatus(saved);
-  const mode = guideComplete(status) ? "finished" : full ? "full" : "compact";
+  const mode = guideComplete(status) && !ui.guideOpen ? "finished" : full ? "full" : "compact";
   return renderGuide({ status, mode, expanded: ui.guideOpen, mobile: mobileLayout(), mascot: mascotPeek, escapeHtml: esc, icon });
 }
 function onboardingPanel() {
@@ -1556,6 +1568,7 @@ const actions = {
   },
   "guide-close": () => {
     if (!session.user) return;
+    cancelTours();
     writeGuide(session.user.id, { ...readGuide(session.user.id), dismissed: true });
     render();
   },
@@ -1984,6 +1997,8 @@ drawer.addEventListener("cancel", (e) => {
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  cancelTours();
+  guideSeen = { owner: "", status: {} };
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;
   clearBulkSelection(true);
@@ -2021,6 +2036,7 @@ window.addEventListener("niuma:account-reset", () => {
   render();
 });
 window.addEventListener("popstate", () => {
+  cancelTours();
   recentTaskId = "";
   clearBulkSelection(true);
   Object.assign(ui, readNavigation(new URLSearchParams(location.search), { today: todayKey(), preferences }));

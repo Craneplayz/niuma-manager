@@ -2,8 +2,7 @@
 // one step at a time. A "click" step waits for the user to press the lit
 // entry themself (the click goes through to the app), so they learn the path
 // by walking it; "next" and "done" steps are read-only and continue from the
-// card. Targets are selectors, looked up every frame, because the app
-// re-renders its DOM freely while a tour runs.
+// card. Re-resolve the target after the app renders or the layout changes.
 //
 // step: { target: () => selector, kind: "click" | "next" | "done",
 //         title, body, hint?, until? }
@@ -15,6 +14,8 @@ const GAP = 14;
 
 export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) {
   let root = null, steps = [], buildTour = null, entryTarget = null, index = 0, frame = 0, lastRect = null, waiting = 0, invoker = null, permitted = null;
+
+  let mutations, sizes, observedTarget;
 
   const active = () => Boolean(root);
   const current = () => steps[index];
@@ -46,6 +47,9 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     const step = current();
     root.dataset.kind = step.kind;
     root.innerHTML = markup(step);
+    sizes.disconnect();
+    observedTarget = null;
+    sizes.observe(root.querySelector(".coach-card"));
     lastRect = null;
     const target = targetOf(step);
     entryTarget = step.responsive ? target : null;
@@ -59,6 +63,11 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
   function place() {
     if (!root) return;
     const target = targetOf(current());
+    if (target !== observedTarget) {
+      if (observedTarget) sizes.unobserve(observedTarget);
+      observedTarget = target;
+      if (target) sizes.observe(target);
+    }
     const rect = target?.getBoundingClientRect() || lastRect;
     const vw = innerWidth, vh = innerHeight;
     const spot = root.querySelector(".coach-spot"), card = root.querySelector(".coach-card");
@@ -89,13 +98,19 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     card.style.left = `${left}px`; card.style.top = `${top}px`;
   }
 
-  function loop() {
-    if (permitted?.until?.()) { permitted = null; advance(); }
-    place();
-    frame = requestAnimationFrame(loop);
+  // Coalesce renders and movement. An idle tour needs no animation-frame loop.
+  function refresh() {
+    if (!root || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (!root || waiting) return;
+      if (permitted?.until?.()) return advance();
+      place();
+    });
   }
 
   function advance() {
+    if (waiting) return;
     if (index >= steps.length - 1) return end(true);
     index++;
     permitted = null;
@@ -103,7 +118,11 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     const started = performance.now();
     const wait = () => {
       if (!root) return;
-      if (targetOf(current()) || performance.now() - started > 3000) return show();
+      if (targetOf(current())) {
+        waiting = 0;
+        return show();
+      }
+      if (performance.now() - started > 3000) return end(false);
       waiting = requestAnimationFrame(wait);
     };
     root.querySelector(".coach-card")?.classList.add("is-leaving");
@@ -164,13 +183,26 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     document.body.append(root);
     document.addEventListener("click", onClick, true);
     document.addEventListener("keydown", onKey, true);
+    mutations = new MutationObserver(refresh);
+    // Observe the application, never the coach's own positioning writes.
+    mutations.observe(document.querySelector("#app"), { childList: true, subtree: true, attributes: true, characterData: true });
+    sizes = new ResizeObserver(refresh);
+    window.addEventListener("resize", refresh);
+    document.addEventListener("scroll", refresh, true);
+    document.addEventListener("transitionend", refresh, true);
     show();
-    frame = requestAnimationFrame(loop);
   }
 
   function end(finished = false, silent = false) {
     if (!root) return;
     cancelAnimationFrame(frame); cancelAnimationFrame(waiting);
+    frame = waiting = 0;
+    mutations.disconnect();
+    sizes.disconnect();
+    observedTarget = mutations = sizes = null;
+    window.removeEventListener("resize", refresh);
+    document.removeEventListener("scroll", refresh, true);
+    document.removeEventListener("transitionend", refresh, true);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("keydown", onKey, true);
     const focused = document.activeElement;
@@ -192,6 +224,7 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     if (!root) return;
     const was = current();
     steps = buildTour();
+    refresh();
     if (!was.responsive || permitted !== was) return;
     // Keep the current step and its card; only refresh layout-dependent state.
     permitted = current();
@@ -203,5 +236,5 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     if (moveFocus) (entryTarget || root.querySelector(".coach-card")).focus({ preventScroll: true });
   }
 
-  return { start, retarget, end: () => end(false), active, step: () => (root ? { index, kind: current().kind } : null) };
+  return { start, retarget, refresh, end: () => end(false), active, step: () => (root ? { index, kind: current().kind } : null) };
 }
