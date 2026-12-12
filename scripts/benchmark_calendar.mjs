@@ -1,0 +1,34 @@
+// Pure-function costs only. The Python driver supplies the same synthetic workspace as the API run.
+import { readFileSync } from "node:fs";
+import { studyBlocks } from "../frontend/src/study-plan.js";
+import { renderCalendar } from "../frontend/src/calendar.js";
+import { filterTasks } from "../frontend/src/task-model.js";
+
+const { tasks, repeats, today } = JSON.parse(readFileSync(0, "utf8"));
+const rows = tasks.map(task => ({
+  ...task, status: task.status === "completed" ? "done" : "todo", due: task.due.date, dueTime: "",
+}));
+const studies = studyBlocks(rows);
+const open = filterTasks(rows, { scope: "calendar", today });
+const calendar = { tasks: open, activityTasks: rows, studies, today, anchorDate: today, selectedDate: today };
+const round = n => Number(n.toFixed(3));
+function measure(fn) {
+  fn(); // warm up
+  const samplesMs = Array.from({ length: repeats }, () => {
+    const start = performance.now();
+    fn();
+    return round(performance.now() - start);
+  });
+  const sorted = [...samplesMs].sort((a, b) => a - b);
+  return { medianMs: round((sorted[Math.floor((repeats - 1) / 2)] + sorted[Math.floor(repeats / 2)]) / 2),
+    p95Ms: sorted[Math.ceil(.95 * repeats) - 1], samplesMs };
+}
+
+console.log(JSON.stringify({
+  version: process.version, blocks: studies.length,
+  filterAndSort: measure(() => filterTasks(rows, { query: "实验", today })),
+  studyBlocksOnce: measure(() => studyBlocks(rows)),
+  studyBlocksTwice: measure(() => { studyBlocks(rows); studyBlocks(rows); }),
+  monthWithPreparedBlocks: measure(() => renderCalendar(calendar)),
+  weekWithPreparedBlocks: measure(() => renderCalendar({ ...calendar, mode: "week" })),
+}));

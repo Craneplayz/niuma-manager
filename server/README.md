@@ -152,6 +152,14 @@ server/
 
 课表导入使用 [课表契约](../contracts/timetable/README.md)，原文件仅处理时读取，确认的课程保存在本人 SQLite 工作区；安装 `requirements.txt`，课表回归另安装 `requirements-test.txt` 后执行 `PYTHONPATH=.:server python -m unittest server.test_timetable`。
 
+## 工作区性能基准
+
+在仓库根目录运行 `python scripts/benchmark_workspace.py --frontend > /tmp/workspace.json`。脚本只启动本机回环 HTTP、临时 SQLite 和内置估时桩，默认测 100、1000、5000 项任务及相同数量的学习安排，每档 5 轮。用 `--sizes 1000 --repeats 3` 指定范围，省略 `--frontend` 可跳过 Node 纯函数测量。
+
+- 每轮读取工作区、轮询、修改单行、再次轮询、读取周回顾、为 10 项任务生成提案，并将备份恢复到独立空账号后回读核对。计时从发送请求至读完未压缩响应体，记录毫秒、请求及响应字节、中位数和最近秩 P95。样本少时 P95 可能等于最大值。
+- 有清单去重摘要接口时，每轮写入新版本后连续查两次，分别记录冷、热读。缺少接口时明确标为 unavailable，加 `--require-summary` 可要求缺失即失败。
+- Node 仅测筛选排序、时段转换和月周历 HTML 生成。回归运行 `python -m unittest scripts.test_benchmark_workspace`。
+
 ## 后台同步容量
 
 教学网后台同步最多执行4轮、额外排队20轮，每账号最多一轮；复用有界FIFO等待器，排队最长180秒，停止或凭据失效会退出等待，超时可重试且不调用采集器；每轮记录仍最多4并发，模型总池仍为20并发。
