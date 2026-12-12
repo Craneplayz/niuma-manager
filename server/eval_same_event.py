@@ -1,5 +1,8 @@
 """Validate and score structured action pairs without a database, network or model."""
 import argparse
+from datetime import datetime, timezone
+import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import sys
@@ -51,13 +54,55 @@ def load_model(value, cases):
     return lambda case_id, payload: records.get(case_id)
 
 
+def due_forms(value):
+    """Construct equivalent encodings independently of the production parser."""
+    if value is None:
+        return [None]
+    if isinstance(value, dict):
+        day = value['date']
+        if value['precision'] == 'date':
+            return [day, value]
+        stamp = datetime.fromisoformat(f"{day}T{value['time']}:00+08:00")
+    elif 'T' not in value:
+        return [value, dict(date=value, precision='date')]
+    else:
+        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    local = stamp.astimezone(same_event.BEIJING)
+    utc = stamp.astimezone(timezone.utc)
+    return [local.isoformat(), utc.isoformat().replace('+00:00', 'Z'),
+            dict(date=local.date().isoformat(), time=local.strftime('%H:%M'), precision='datetime')]
+
+
+def input_forms(event):
+    courses = [event['course']] if event.get('course') else [None, '']
+    return [dict(event, due=due, course=course) for due, course in product(due_forms(event.get('due')), courses)]
+
+
+def check_forms(cases):
+    """Only compare equivalent representations. Never invent a missing time or call a model."""
+    count, failed = 0, []
+    for row in cases:
+        left, right = row['left'], row['right']
+        baseline = same_event.compare(left, right)
+        actions = same_event.features(left), same_event.features(right)
+        mismatch = False
+        for a, b in product(input_forms(left), input_forms(right)):
+            count += 1
+            prepared = same_event.features(a), same_event.features(b)
+            mismatch |= (prepared != actions or same_event.compare_actions(*prepared, a, b) != baseline)
+        if mismatch:
+            failed.append(row['id'])
+    return dict(variants=count, mismatched_ids=failed)
+
+
 def score(cases, *, details=False, model=None):
     confusion = {key: dict(same=0, review=0, different=0) for key in ('same', 'different')}
     rows = []
     assisted = 0
     for case in cases:
         evidence = {} if details else None
-        rule = same_event.compare(case['left'], case['right'], diagnostics=evidence)
+        signals = {} if details else None
+        rule = same_event.compare(case['left'], case['right'], diagnostics=evidence, signals=signals)
         decision, reason = rule
         if model is not None:
             suggestion = event_advice.advise(case['left'], case['right'], rule,
@@ -67,7 +112,7 @@ def score(cases, *, details=False, model=None):
                 assisted += 1
         confusion[case['expected']][decision] += 1
         if details:
-            rows.append(dict(id=case['id'], expected=case['expected'], decision=decision, reason=reason))
+            rows.append(dict(id=case['id'], expected=case['expected'], decision=decision, reason=reason, signals=signals))
             if evidence:
                 rows[-1]['overlap'] = evidence
             if model is not None:
@@ -88,6 +133,7 @@ def score(cases, *, details=False, model=None):
         report[name + '_rate'] = count / denominator if denominator else None
     if details:
         report['details'] = rows
+        report['rule_sha256'] = hashlib.sha256(Path(same_event.__file__).read_bytes()).hexdigest()
     return report
 
 
@@ -96,9 +142,12 @@ def main():
     parser.add_argument('path', nargs='?', default=str(DEFAULT))
     parser.add_argument('--validate-only', action='store_true')
     parser.add_argument('--details', action='store_true')
+    parser.add_argument('--check-forms', action='store_true', help='Check rule invariance across equivalent JSON forms')
     parser.add_argument('--id-prefix', help='Score a subset after validating the whole file')
     parser.add_argument('--model', metavar='stub|FILE', help='Offline constant stub or recorded decisions by case ID')
     args = parser.parse_args()
+    if args.validate_only and args.check_forms:
+        parser.error('--check-forms requires scoring')
     try:
         cases = parse(sys.stdin.read() if args.path == '-' else Path(args.path).read_text(encoding='utf-8'))
         model = load_model(args.model, cases) if args.model is not None else None
@@ -107,9 +156,13 @@ def main():
             if not cases:
                 raise ValueError('no cases match --id-prefix')
         result = dict(valid=True, total=len(cases)) if args.validate_only else score(cases, details=args.details, model=model)
+        if args.check_forms:
+            result['forms'] = check_forms(cases)
     except (ValueError, OSError, OverflowError, RecursionError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+    if args.check_forms and result['forms']['mismatched_ids']:
+        sys.exit(1)
 
 
 if __name__ == '__main__':

@@ -161,3 +161,164 @@ class EventContractTests(unittest.TestCase):
         b = dict(base, title='实验二 气体扩散，实验一 反应动力学')
         self.assertNotEqual(compare(a, b)[0], 'same')
         self.assertNotEqual(compare(b, a)[0], 'same')
+
+    def test_json_forms_match_prepared_publication_even_across_utc_midnight(self):
+        from itertools import product
+        from server import same_event
+        # Exactly the same day or instant, including a UTC day and year rollover.
+        dates = ['2032-01-01', dict(date='2032-01-01', precision='date')]
+        minutes = ['2031-12-31T16:05:00Z', '2032-01-01T00:05:00+08:00',
+                   dict(date='2032-01-01', time='00:05', precision='datetime')]
+        pairs = []
+        fixtures = [
+            ('第七章', 'Chapter7', 'same'),
+            ('第三次实验', 'Re: LAB 3 提醒', 'same'),
+            ('Xyz 2', 'xyz2', 'same'),
+            ('实验二', 'Lab3', 'different'),
+            ('第七章', '第七次作业', 'different'),
+        ]
+        for title, alternate, expected in fixtures:
+            for a, b in product(dates+minutes, repeat=2):
+                left = dict(course='光谱分析', title=title, due=a, source='teaching_web', native_id='r1')
+                right = dict(course='光谱分析', title=alternate, due=b, source='email',
+                             native_id='r2', thread_id='ref1')
+                pairs.append(dict(id=str(len(pairs)), expected=expected, left=left, right=right))
+        raw = json.dumps(dict(contract_version='same-event/0.1', cases=pairs))
+        data = evaluation.parse(raw)
+        rows = evaluation.score(data, details=True)['details']
+        for row, pair in zip(rows, data):
+            left, right = pair['left'], pair['right']
+            a, b = same_event.features(left), same_event.features(right)
+            self.assertEqual((a.day, b.day), ('2032-01-01', '2032-01-01'))
+            for action, event in ((a, left), (b, right)):
+                self.assertEqual(action.clock, '00:05' if event['due'] in minutes else '')
+            self.assertEqual((row['decision'], row['reason']), same_event.compare_actions(a, b, left, right))
+            self.assertEqual(row['decision'], pair['expected'], pair)
+
+    def test_empty_courses_preserve_reasons_identifiers_and_precision(self):
+        from server import same_event
+        left = dict(title='第三次实验', source='email', native_id='r1', thread_id='x',
+                    course=None, due='2032-01-01T00:05:00+08:00')
+        right = dict(left, title='Lab3', native_id='r2', due='2032-01-01', course='')
+        # Exercise same thread, distinct records, missing context and a true time conflict.
+        variants = [(left, right), (dict(left, source='teaching_web'), dict(right, source='teaching_web')),
+                    (dict(left, course='光谱分析'), dict(right, source='manual')),
+                    (left, dict(right, due='2031-12-31T16:06:00Z'))]
+        for x, y in variants:
+            expected = same_event.compare(x, y)
+            for a in evaluation.input_forms(x):
+                for b in evaluation.input_forms(y):
+                    self.assertEqual(same_event.compare(a, b), expected)
+                    self.assertEqual(same_event.compare(b, a), expected)
+        self.assertEqual(same_event.compare(*variants[1]), ('review', 'distinct_records'))
+        self.assertEqual(same_event.compare(*variants[3]), ('review', 'time_conflict'))
+        cases = evaluation.parse(evaluation.DEFAULT.read_text(encoding='utf-8'))
+        checked = evaluation.check_forms(cases)
+        self.assertGreater(checked['variants'], len(cases))
+        self.assertEqual(checked['mismatched_ids'], [])
+
+    def test_forwarding_and_number_markers_are_not_delivery_requirements(self):
+        from server.same_event import compare
+        item = dict(title='第九次实验', course='仪器分析', due='2030-01-07', source='teaching_web', native_id='a')
+        for title in ('Lab No. 9', '9th Lab', '实验〇九', 'Lab 9 — 还剩1天到期',
+                      '转发：实验九的提交说明', 'Fw: Lab9 instructions', '提醒：第九次实验的截止时间为明晚'):
+            other = dict(item, title=title, source='email', native_id='b', due='2030-01-07T11:30:00Z')
+            self.assertEqual(compare(item, other)[0], 'same', title)
+            self.assertEqual(compare(item, other), compare(other, item))
+        for title in ('Fw: Lab 9 原理说明', 'Fwd: 实验九说明书', 'Fw: 提交实验九的说明',
+                      '实验九说明', '实验九设计说明', 'Fw: 实验十说明', '实验九答辩说明'):
+            self.assertNotEqual(compare(item, dict(item, title=title, source='email'))[0], 'same', title)
+        other = dict(item, title='Fw: Lab9 说明', source='email')
+        for candidate in (dict(other, due='2030-01-08'), dict(other, course='定量分析'),
+                          dict(other, source='teaching_web', native_id='b'), dict(other, content_type='notice')):
+            self.assertNotEqual(compare(item, candidate)[0], 'same')
+
+    def test_course_evidence_and_anonymous_numbered_reminders(self):
+        from server.same_event import compare
+        base = dict(course='医学统计', title='第六次实验', due='2033-04-21T17:45:00+08:00',
+                    source='teaching_web', native_id='n')
+        nudge = dict(base, course='', title='催交：Lab 6', source='email')
+        self.assertEqual(compare(base, nudge), ('same', 'numbered_reminder'))
+        for other in (dict(nudge, due='2033-04-21'), dict(nudge, course='药物化学'),
+                      dict(nudge, title='Lab 6'), dict(nudge, title='提醒：Lab6 图注'),
+                      dict(nudge, title='催交：Lab7'), dict(nudge, due=None)):
+            self.assertNotEqual(compare(base, other)[0], 'same')
+        bare = dict(base, course=None)
+        self.assertNotEqual(compare(bare, nudge)[0], 'same')
+        self.assertEqual(compare(base, dict(nudge, title='Lab 6（医学统计）', due='2033-04-21'))[0], 'same')
+        self.assertNotEqual(compare(base, dict(nudge, title='Lab 6 医学统计'))[0], 'same')
+        for course, short in [('交通地理学', '交地'), ('Environmental Chemistry', 'EC')]:
+            full = dict(base, course=course, title='城区土壤采样坐标')
+            alt = dict(full, course=short)
+            self.assertEqual(compare(full, alt)[0], 'same')
+            self.assertNotEqual(compare(full, dict(alt, due='2033-04-21'))[0], 'same')
+
+    def test_missing_date_requires_one_specific_event_and_the_same_role(self):
+        from server.same_event import compare
+        dated = dict(title='报名青瓷纹饰创意设计展', source='email', due='2034-05-20')
+        open_item = dict(title='青瓷纹饰创意设计展报名截止', source='manual', due=None)
+        self.assertEqual(compare(dated, open_item), ('same', 'named_event'))
+        self.assertEqual(compare(open_item, dated), ('same', 'named_event'))
+        for other in (dict(open_item, title='参加青瓷纹饰创意设计展'), dict(open_item, due='2034-05-21'),
+                      dict(open_item, content_type='notice'), dict(open_item, title='报名青瓷纹饰创意设计展第二场')):
+            self.assertNotEqual(compare(dated, other)[0], 'same', other)
+        for title in ('报名技术交流系列讲座', '报名年度优秀志愿者评选', '每周师生交流会报名',
+                      '参加会议', '提交青瓷纹饰创意设计展资料', '学校开放日'):
+            self.assertNotEqual(compare(dict(dated, title=title), dict(open_item, title=title))[0], 'same', title)
+        self.assertNotEqual(compare(dict(dated, due=None), open_item)[0], 'same')
+
+    def test_day_precision_can_verify_an_inline_clock_without_promoting_the_precision(self):
+        from server import same_event
+        when = '2031-12-31T16:05:00Z'
+        precise = dict(title='第二章课后习题', course='实变函数', due=when)
+        day = dict(title='Chapter2 Exercises (DDL ００：０５)', course='实变函数',
+                   due=dict(date='2032-01-01', precision='date'))
+        cached = same_event.features(day)
+        for other in (precise, dict(precise, due='2032-01-01T00:05:00+08:00')):
+            self.assertEqual(same_event.compare(day, other)[0], 'same')
+            self.assertEqual(same_event.compare(day, other), same_event.compare(other, day))
+        for other in (dict(precise, due='2032-01-01T00:06:00+08:00'), dict(precise, due='2032-01-02'),
+                      dict(precise, due=None), dict(precise, title='第三章课后习题')):
+            self.assertNotEqual(same_event.compare_actions(cached, same_event.features(other), day, other)[0], 'same')
+        self.assertEqual(cached, same_event.features(day))
+        self.assertEqual(cached.clock, '')
+
+    def test_wrapper_combinations_keep_each_different_object(self):
+        from server.same_event import compare
+        for topic, label in [('第四次实验', 'Lab4'), ('第四章练习', 'Chapter 4 Exercises'),
+                             ('第4次测验', 'Quiz #4'), ('第4次作业', 'hw04'), ('Design Sprint4', 'design sprint 4')]:
+            old = dict(title=topic, course='信息工程', due='2031-02-23T14:00:00Z')
+            for wrapper in ('温馨提示：{}明晚截止', '转发：{}提交说明', '通知：{}', 'Re: {}（只剩一天）',
+                            '{} DDL 22:00', '{}的提交截止日期是明天'):
+                event = dict(old, title=wrapper.format(label), due='2031-02-23')
+                self.assertEqual(compare(old, event)[0], 'same', event)
+                for extra in ('图样', '结构说明书', '第三题', '修改稿', '附件', '英文版', '互评表'):
+                    changed = dict(event, title=wrapper.format(label + extra))
+                    self.assertNotEqual(compare(old, changed)[0], 'same', changed)
+
+    def test_form_audit_catches_a_broken_decoder_without_exposing_subjects(self):
+        from unittest.mock import patch
+        from server import same_event
+        left = dict(title='第四次实验', course='图像处理', due='2030-03-02T02:30:00Z')
+        right = dict(title='Lab 4', course=None, due='2030-03-02')
+        case = dict(id='pair', left=left, right=right, expected='same')
+        report = evaluation.score([case], details=True)
+        self.assertEqual(len(report['rule_sha256']), 64)
+        signals = report['details'][0]['signals']
+        self.assertEqual((signals['course'], signals['day'], signals['minute'], signals['numbers']),
+                         ('one_missing', 'equal', 'one_missing', 'equal'))
+        self.assertTrue(signals['exact_title'])
+        for value in ('第四次实验', 'Lab 4', '图像处理', '2030-03-02'):
+            self.assertNotIn(value, json.dumps(report, ensure_ascii=False))
+        original = same_event.when
+        with patch.object(same_event, 'when', side_effect=lambda d: ('', '') if isinstance(d, dict) else original(d)):
+            self.assertEqual(evaluation.check_forms([case]), dict(variants=12, mismatched_ids=['pair']))
+
+    def test_mixed_formats_keep_correct_actions_and_do_not_hide_counterexamples(self):
+        rows = [r for r in evaluation.parse(evaluation.DEFAULT.read_text(encoding='utf-8'))
+                if r['id'].startswith('s4-')]
+        report = evaluation.score(rows)
+        self.assertGreaterEqual(min(report['positives'], report['negatives']), 40)
+        self.assertGreaterEqual(report['auto_matched_rate'], .80)
+        self.assertEqual(report['false_merges'], 0)
+        self.assertEqual(report['missed'], 0)

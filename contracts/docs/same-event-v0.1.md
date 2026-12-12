@@ -9,10 +9,12 @@
 ```sh
 python -m server.eval_same_event /path/to/cases.json --validate-only
 python -m server.eval_same_event /path/to/cases.json --details
+python -m server.eval_same_event /path/to/cases.json --details --check-forms
 python -m server.eval_same_event
 python -m server.eval_same_event --id-prefix s2-
 python -m server.eval_same_event --id-prefix s3- --details
 python -m server.eval_same_event --id-prefix s3- --model stub
+python -m server.eval_same_event --id-prefix s4- --check-forms
 python -m server.eval_same_event --model stub --details
 python -m server.eval_same_event /path/to/cases.json --model /path/to/recorded.json --details
 ```
@@ -58,11 +60,23 @@ python -m server.eval_same_event /path/to/cases.json --model /path/to/recorded.j
 | auto_matched | auto_matched_rate | same 判 same / 全部 same |
 | not_auto_matched | not_auto_matched_rate | same 判 different 或 review / 全部 same |
 
-评测只衡量单对判定。多目标歧义、已编辑任务、决定回放、提醒和并发由服务端集成测试覆盖。
+评测只衡量单对判定。多目标歧义、已编辑任务、决定回放、提醒和并发由服务端集成测试覆盖。评测输入的 due 是提取后的事实。进入实际识别入口时仍使用识别卡的 deadline 字段，时刻偏移须与 timezone 一致，例如 Z 配 UTC。
 
 ### 分组与录制回放
 
-`--id-prefix s2-` 选择第二阶段 102 对，`--id-prefix s3-` 选择第三阶段 100 对，`--id-prefix s3-chat-` 可单看 12 对聊天提醒。先校验整份输入，再按前缀统计。外部集可使用自己的前缀。没有匹配项时退出 2。
+`--id-prefix s2-` 选择第二阶段 102 对，`--id-prefix s3-` 选择第三阶段 100 对，`--id-prefix s4-` 选择第四阶段 80 对。先校验整份输入，再按前缀统计。外部集可使用自己的前缀。没有匹配项时退出 2。
+
+`--check-forms` 额外输出 `forms.variants` 和 `forms.mismatched_ids`。每条样本保留左右侧各自的实际精度、来源和 ID，遍历以下等价表示的组合，比较归一化特征、规则结论和原因码。变体不重复计入评测分母，也不为变体调用模型。发现差异时仍输出完整报告，退出 1。不能同时使用 `--validate-only`。
+
+| 原始信息 | 等价表示 |
+| --- | --- |
+| 已知日期 | 日期字符串、precision 为 date 的工作区对象 |
+| 已知时刻 | Z、+08:00、北京时间的 datetime 对象，包括 UTC 换日 |
+| 缺课程 | null、空串 |
+
+日期和具体时刻有不同的信息量。兼容同日不意味着可以推断未提供的分钟。测试另外验证同课同编号的普通行动在不同精度搭配下保持结论一致。两端都有明确时间且不一致时继续保护冲突。
+
+`--details` 的 `rule_sha256` 是运行时导入的 `same_event.py` 文件摘要。可与当前工作树 `shasum -a 256 server/same_event.py` 核对。每条 `details[].signals` 输出判定时的证据状态，方便在本地汇总未命中原因。course、day、minute、numbers 分别表示课程、北京时间日期、分钟和带单位编号的关系，取 equal、unequal、one_missing、both_missing。course 还可直接给出 section、term、level、course、unknown_course_alias 等冲突或歧义。exact_title、same_role、reminder、same_source、same_record、same_thread 均为布尔值。signals 不含标题、具体日期、课程名、编号或来源 ID。报告仍含用例 ID 和可能来自录制的理由，请按本地数据管理。
 
 启用 `--details` 时，遇到进入标题打分的样本会额外输出 `details[].overlap`。结果只含计数和布尔值。`score` 是 0–100 的规则分，`lexical_points` 是其中的标题分，`common_chars` 为最长共同片段的字数。`same_course`、`abbreviation`、`same_minute`、`numbered` 表示同课、可推导简称、同一分钟、同类型同编号。`framing` 表示提醒语气，`covered` 表示未匹配部分均可解释，`supported` 表示满足必要条件。只有 `supported=true` 且 `score>=76` 才由此规则判为 `same / action_overlap`。直接命中、冲突和不适用此规则时可没有 overlap。完整权重见[设计](../../docs/dedup/design.md)。HTTP 不返回这些分数。
 
@@ -106,6 +120,8 @@ decision 限 same、different、review。reason 为 1–160 个可打印字符�
 ```
 
 列表样例（合成任务）。每个 item 都是一个仍然存在的独立条目。relation 为 possible_duplicate 时标记“可能重复”，即使 decision 为 same 也需用户确认（例如有多个同分目标，或用户明确新建）。relation 为 change 时只提供查看原任务、编辑和排除错误关联，不提供合并按钮。唯一确定的变更目标在新通知上另有 relatedTaskId，实时列表优先。reason 为稳定的机器码，可按 [设计里的规则](../../docs/dedup/design.md) 翻译，未知值显示“请核对来源”。
+
+新增原因码 `forwarded_action` 表示同课同日的转发说明，`numbered_reminder` 表示一侧缺课程且编号和时刻吻合的跨来源提醒，`named_event` 表示同名活动只有一侧有日期。最后一种情况下，新待办带来唯一截止日时服务端会保留两项。合并面板应标出哪一项带提醒日期，推荐保留有日期的一项，并说明保留无日期项将不再按该日期提醒。客户端不可仅凭 same 自动提交。
 
 ```json
 {

@@ -45,6 +45,11 @@ def compact(value):
 
 COURSES = {compact(name): group[0] for group in ALIASES for name in group}
 PREFIXES = sorted(COURSES, key=len, reverse=True)
+COURSE_INITIALS = {
+    (group[0], ''.join(word[0] for word in name.split()))
+    for group in ALIASES for name in group if re.fullmatch('[a-z]+(?: [a-z]+)+', name)
+}
+SUFFIX_TAG = re.compile(r'[\[【(]([^\[\]【】()]{2,64})[\]】)]\s*[!。.!?？]*$')
 HAN_NUMERALS = '零〇一二两三四五六七八九十百'
 NUM = rf'[0-9{HAN_NUMERALS}]{{1,8}}'
 DIGITS = '零一二三四五六七八九'
@@ -64,7 +69,7 @@ def number(value):
     if re.search('[0-9]', value):
         return value
     if not re.search('[十百]', value):
-        return ''.join(str(DIGITS.index(ch)) for ch in value)
+        return ''.join(str(DIGITS.index(ch)) for ch in value).lstrip('0') or '0'
     if not re.fullmatch('[一二三四五六七八九]?百?零?[一二三四五六七八九]?十?[一二三四五六七八九]?', value):
         return value
     total = digit = 0
@@ -144,15 +149,15 @@ def when(due):
 CHANGES_TEXT = re.compile(r'延期|延迟|推迟|延后|延长|调整|变更|更改|更新|改期|取消|撤销|postponed|cancelled|canceled|rescheduled|updated')
 REMINDER = re.compile(
     r'(?<![a-z])(?:(?:fw|fwd|re|urgent)\s*:|(?:final |friendly |quick |gentle )?reminder\b)'
-    r'|^\s*[\[【](?:re|fw|fwd)[\]】]|^\s*heads\s+up\s*:|\blast\s+call\s*[!。！]*$'
+    r'|^\s*[\[【](?:re|fw|fwd)[\]】]|^\s*(?:heads\s+up|通知)\s*:|\blast\s+call\s*[!。！]*$'
     r'|转发|回复|催交|催缴|(?:最后(?:一次)?|再次|温馨|友情|特别|截止|提交|逾期)(?:提醒|提示)|提醒(?:一?下)?'
-    rf'|(?:还剩|还有|仅剩|剩余|倒计时)\s*{NUM}\s*(?:天|小时|分钟|日)'
+    rf'|(?:还剩|还有|仅剩|只剩|剩余|倒计时)\s*{NUM}\s*(?:天|小时|分钟|日)(?:就?到期)?'
     r'|\b(?:due\s+in\s+\d+\s+(?:days?|hours?)|(?:(?:due|by)\s+)?(?:tonight|tomorrow|today))\b'
     r'|(?:请)?(?:及时|尽快|按时|务必)|即将截止')
 DEADLINE_CLOCK = re.compile(r'(?<![a-z])(?:ddl|due(?: by)?|截止(?:时间)?)\s*[:为]?\s*(\d{1,2}):(\d{2})(?![\d:])')
 # Remove relative wrappers only. The upstream timestamp is the sole time evidence.
 TIME_WORDS = re.compile(
-    r'(?:截止时间为?|请?在|请于)?(?:今天|今日|今早|今晚|明天|明日|明早|明晚|后天|本日)'
+    r'(?:(?:的?(?:提交)?截止(?:时间|日期)?(?:是|为|在|于)?|请?在|请于)\s*)?(?:今天|今日|今早|今晚|明天|明日|明早|明晚|后天|本日)'
     rf'(?:上午|中午|下午|晚上|早上|凌晨)?\s*(?:{NUM}(?::\d\d|点半?|时))?\s*(?:之?前|截止)?')
 LEADING = re.compile(r'^(?:请|关于|完成|提交|上交|上传|发送|缴交|参加|出席|报名|交(?:一下)?(?!通|流|易|互|接|叉))+')
 TRAILING = re.compile(r'(?:报名截止|提交截止|报名|截止时间|截止|的通知|通知|提交|上交|上传|交)$')
@@ -183,7 +188,11 @@ NUMBER_BREAK = re.compile(rf'(?<=[0-9{HAN_NUMERALS}])[\W_]+(?=[{HAN_NUMERALS}])'
 EN_ORDINAL = re.compile(rf'({LABELS})\s*#?\s*([a-z]+)(?![a-z])|(?<![a-z])([a-z]+)\s*({LABELS})')
 NUMBERED = re.compile(
     rf'第?({NUM})(?:次|份|个)?({LABELS})|({LABELS})(?!第{NUM}(?:次)?(?:{LABELS}))第?({NUM}|[a-z](?![a-z]))(?:次)?')
+EN_NUMBER_PREFIX = re.compile(rf'({LABELS})\s*(?:no\.?|number)\s*#?\s*(?=[0-9])')
+EN_NUMBER_SUFFIX = re.compile(rf'(?<![a-z0-9])([0-9]{{1,8}})(?:st|nd|rd|th)\s*(?={LABELS})')
+LATIN_ID = re.compile(r'[a-z]{2,}[0-9]+')
 RECURRING = re.compile(r'每周|本周|每月|每[日天]|周报|周记|打卡|例会|组会|周会|weekly|daily')
+SERIES = re.compile(r'系列|定期|每年|年度|每期|每学期|每两周|每季度|月度|例行|series|annual|monthly|recurring')
 GENERIC = re.compile(r'(?:作业|实验|练习|报告|周报|月报|打卡|测验|考试|讲座|活动|会议|签到|论文|项目|任务|问卷|申请|报名|材料|表格|课前|每周|每日|\d)+$')
 
 
@@ -195,7 +204,15 @@ def english_ordinal(match):
 
 
 def action_title(raw, course):
-    raw = re.sub(r'[【】\[\]（）()]', ' ', REMINDER.sub('', raw)).strip()
+    raw = REMINDER.sub('', raw).strip()
+    # Keep evidence of a delimited course tag. A bare suffix may instead
+    # be part of the deliverable, and is never stripped as a course.
+    suffix = SUFFIX_TAG.search(raw)
+    tag = compact(suffix[1]) if suffix and suffix.start() else ''
+    if tag in COURSES and (not course.name or course.name == COURSES[tag]):
+        course = replace(course, name=COURSES[tag])
+        raw, tag = raw[:suffix.start()], ''
+    raw = re.sub(r'[【】\[\]（）()]', ' ', raw).strip()
     section = TITLE_SECTION.search(raw)
     if section:
         label = number(section[1] or section[2])
@@ -204,6 +221,9 @@ def action_title(raw, course):
             raw = raw[:section.start()] + ' ' + raw[section.end():]
     raw = TIME_WORDS.sub('', raw)
     raw = TRANSLATE.sub(lambda m: TRANSLATIONS[m.lastindex-1], raw)
+    # Preserve the unit. A naked number elsewhere may be a version or a date.
+    raw = EN_NUMBER_PREFIX.sub(r'\1', raw)
+    raw = EN_NUMBER_SUFFIX.sub(r'第\1', raw)
     raw = EN_ORDINAL.sub(english_ordinal, raw)
     text = LEADING.sub('', ' '.join(compact(part) for part in NUMBER_BREAK.split(raw)))
     for prefix in ([course.name] if course.name else []) + PREFIXES:
@@ -236,7 +256,8 @@ def action_title(raw, course):
         return ''.join(slot)
 
     text = NUMBERED.sub(ordinal, text).replace(' ', '')
-    return text, course, tuple(sorted(slots))
+    text = re.sub(r'(章[0-9]+)课后练习', r'\1练习', text)
+    return text, course, tuple(sorted(slots)), tag
 
 
 def role_of(event):
@@ -260,21 +281,24 @@ class Action:
     numbers: tuple
     change: bool
     reminder: bool
+    course_tag: str
+    clock_label: str
 
 
-def features(event):
+def features(event, *, verified_clock=''):
     change = event.get('notice_type') in CHANGES + ('uncertain',)
     raw = fold((event.get('target_reference') if change else None) or event.get('title'))
     day, clock = when(event.get('due'))
     reminder = bool(REMINDER.search(raw) or TIME_WORDS.search(raw))
+    label = None if change else DEADLINE_CLOCK.search(raw)
+    clock_label = f'{label[1].zfill(2)}:{label[2]}' if label else ''
     if change:
         raw = CHANGES_TEXT.sub('', raw)
-    elif clock:
-        stripped = DEADLINE_CLOCK.sub(lambda m: '' if f'{m[1].zfill(2)}:{m[2]}' == clock else m[0], raw)
-        reminder |= stripped != raw
-        raw = stripped
-    text, course, slots = action_title(raw, course_of(event.get('course')))
-    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder)
+    elif label and clock_label == (clock or verified_clock):
+        raw = raw[:label.start()] + ' ' + raw[label.end():]
+        reminder = True
+    text, course, slots, tag = action_title(raw, course_of(event.get('course')))
+    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder, tag, clock_label)
 
 
 def similarity(a, b):
@@ -282,8 +306,8 @@ def similarity(a, b):
     return 2 * len(left & right) / max(1, len(left) + len(right))
 
 
-def compare(left, right, *, diagnostics=None):
-    return compare_actions(features(left), features(right), left, right, diagnostics=diagnostics)
+def compare(left, right, *, diagnostics=None, signals=None):
+    return compare_actions(features(left), features(right), left, right, diagnostics=diagnostics, signals=signals)
 
 
 # A shared handout can describe multiple phases and required artifacts.
@@ -312,6 +336,9 @@ def deliverables_differ(left, right):
 def with_course_hint(action, other):
     """An explicit course on one side can also label the other title."""
     key = other.course.name
+    if (not action.course.name and action.course_tag == key and len(key) >= 2
+            and action.text.endswith(key) and len(action.text) > len(key)):
+        return replace(action, course=replace(action.course, name=key), text=action.text[:-len(key)])
     if not action.course.name and len(key) >= 2 and action.text.startswith(key):
         rest = action.text[len(key):]
         if rest and not (key.isascii() and re.match('[a-z]', rest)):
@@ -331,6 +358,32 @@ def reminder_object(text):
     text = re.sub('^(?:各位同学|同学们|大家|各组|各小组|团队|小组)', '', text)
     text = re.sub('(?:请|按要求|不要忘记|别忘了|记得|尚未提交的同学)', '', text)
     return core(TRAILING.sub('', LEADING.sub('', text)))
+
+
+INSTRUCTIONS = re.compile(r'(?:的?(?:提交|上交|上传)?说明|instructions?)$')
+FORWARDED = re.compile(r'^(?:(?:fw|fwd|re)\s*:|[\[【](?:fw|fwd|re)[\]】]|转发[：:\s]*)\s*')
+
+
+def forwarded_subject(action, event):
+    """Interpret instructions about an identified action only in a forwarded subject."""
+    if not action.reminder or not INSTRUCTIONS.search(action.text):
+        return ''
+    raw = fold(event.get('title')).strip()
+    forward = FORWARDED.match(raw)
+    # A request to *write* or submit an explanation can be a new deliverable.
+    if not forward or re.match(r'(?:请|提交|交|撰写|写|上传|submit|write)', raw[forward.end():]):
+        return ''
+    subject = INSTRUCTIONS.sub('', action.text)
+    if LATIN_ID.fullmatch(subject):
+        return subject
+    if len(action.numbers) == 1:
+        # Keep the entire topic and compare it with the other side. Bare
+        # 说明 after a substantive word can name a separate explanation.
+        marker = ''.join(action.numbers[0])
+        suffix = action.text[len(subject):]
+        if suffix != '说明' or subject.endswith(marker) or subject in (marker + '练习', marker + '作业'):
+            return core(subject)
+    return ''
 
 
 def ordinal_conflict(a, b):
@@ -356,8 +409,8 @@ def abbreviation(a, b):
     short, long = sorted((a, b), key=lambda c: (len(c.name), c.name))
     name = short.name
     if name.isascii():
-        return len(name) >= 3 and name == long.initials
-    if not (3 <= len(name) < len(long.name) and long.name.startswith(name[0])):
+        return len(name) >= 2 and (name == long.initials or (long.name, name) in COURSE_INITIALS)
+    if not (2 <= len(name) < len(long.name) and long.name.startswith(name[0])):
         return False
     # A contiguous prefix can denote a separate subfield (or a follow-up course).
     letters = iter(long.name)
@@ -445,8 +498,32 @@ def overlap_evidence(a, b):
                 numbered=numbered, framing=bool(wrapped), covered=covered)
 
 
-def compare_actions(a, b, left, right, *, diagnostics=None):
+def named_event(a, b):
+    """Only after exact subject and role agreement. One event date may be absent."""
+    if a.role not in ('registration', 'event_start') or bool(a.day) == bool(b.day):
+        return False
+    subject = core(a.text)
+    return (len(subject) >= (12 if subject.isascii() else 6)
+            and not GENERIC.fullmatch(subject) and not SERIES.search(subject))
+
+
+def presence(x, y):
+    if not x and not y:
+        return 'both_missing'
+    if not x or not y:
+        return 'one_missing'
+    return 'equal' if x == y else 'unequal'
+
+
+def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
     """Return (same|review|different, stable reason code). Conflict gates come first."""
+    # The other side may verify a labelled time on a date-only title. Keep
+    # the original precision and never mutate a cached Action for another pair.
+    if a.day and a.day == b.day and not (a.change or b.change):
+        if not a.clock and b.clock and a.clock_label == b.clock:
+            a = features(left, verified_clock=b.clock)
+        elif not b.clock and a.clock and b.clock_label == a.clock:
+            b = features(right, verified_clock=a.clock)
     a, b = with_course_hint(a, b), with_course_hint(b, a)
     scoped = bool(left.get('source')) and left.get('source') == right.get('source')
     ids = scoped and left.get('native_id') and right.get('native_id')
@@ -458,9 +535,17 @@ def compare_actions(a, b, left, right, *, diagnostics=None):
     same_day = a.day and a.day == b.day
     course = a.course.name and a.course.name == b.course.name
     exact = bool(a.text) and core(a.text) == core(b.text)
+    conflict = course_conflict(a.course, b.course)
+    if signals is not None:
+        # Aggregate explanations are safe to share without revealing either title,
+        # the deadline, the course, the number or any source identifiers.
+        signals.update(course=conflict or presence(a.course.name, b.course.name),
+                       day=presence(a.day, b.day), minute=presence(a.clock, b.clock),
+                       numbers=presence(a.numbers, b.numbers), exact_title=exact,
+                       same_role=a.role == b.role, reminder=a.reminder or b.reminder,
+                       same_source=scoped, same_record=bool(native), same_thread=bool(thread))
     if a.role != b.role and ('registration' in (a.role, b.role) or not change):
         return 'different', 'action_role'
-    conflict = course_conflict(a.course, b.course)
     if conflict and conflict != 'unknown_course_alias':
         return 'different', conflict
     if ordinal_conflict(a, b):
@@ -489,6 +574,9 @@ def compare_actions(a, b, left, right, *, diagnostics=None):
             return 'review', 'time_conflict'
         return 'different', 'date'
     distinct = ids and not native and left['source'] in ('teaching_web', 'public')
+    if (not exact and course and same_day and not distinct and not change and a.numbers == b.numbers
+            and (forwarded_subject(a, left) == core(b.text) or forwarded_subject(b, right) == core(a.text))):
+        return 'same', 'forwarded_action'
     if not exact and course and same_day and a.clock and a.clock == b.clock and (a.reminder or b.reminder):
         obj = reminder_object(a.text)
         if (len(obj) >= 4 and not GENERIC.fullmatch(obj) and obj == reminder_object(b.text)
@@ -536,7 +624,15 @@ def compare_actions(a, b, left, right, *, diagnostics=None):
         if (course and (same_number or specific)) or (specific and len(a.text) >= 5) or thread:
             return 'same', 'change_target'
         return 'review', 'weak_reference'
-    if same_day and ((course and (same_number or specific)) or (specific and len(a.text) >= 5)
+    if named_event(a, b):
+        return 'same', 'named_event'
+    # An absent course and a common ordinal alone cannot identify a task.
+    # Require corroboration from a second channel and the same exact minute.
+    if (same_day and a.clock and a.clock == b.clock and same_number and (a.reminder or b.reminder)
+            and bool(a.course.name) != bool(b.course.name) and not recurring
+            and left.get('source') and right.get('source') and not scoped):
+        return 'same', 'numbered_reminder'
+    if same_day and ((course and (same_number or specific or LATIN_ID.fullmatch(a.text))) or (specific and len(a.text) >= 5)
                      or (thread and (same_number or specific))):
         return 'same', 'action_date'
     if (course and same_day and a.clock and a.clock == b.clock and not GENERIC.fullmatch(a.text)

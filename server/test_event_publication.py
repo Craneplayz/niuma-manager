@@ -45,7 +45,13 @@ class PublicationTests(unittest.TestCase):
         card['sources'][0]['platform'] = platform
         card.update(title=title, course_or_project=course, course_basis='provided' if course else 'unknown',
                     notice_type=kind)
-        card['deadline']['value'] = day
+        if day is None:
+            card['deadline'] = sample['expected']['tasks'][1]['deadline']
+            card['evidence'][0]['supports'].remove('deadline')
+        else:
+            card['deadline'].update(value=day, precision='datetime' if 'T' in day else 'date')
+            if day.endswith('Z'):
+                card['deadline']['timezone'] = 'UTC'
         if kind != 'create':
             card['evidence'][0]['supports'].extend(['target_reference','notice_type'])
             card.update(target_reference='需求报告', needs_review=True, review_reasons=['核对原任务'])
@@ -132,6 +138,44 @@ class PublicationTests(unittest.TestCase):
         for task in (first, second):
             item, = self.view(task['id'])['items']
             self.assertEqual((item['decision'], item['reason']), ('review', 'conflicting_evidence'))
+
+    def test_string_due_and_object_due_use_the_same_rule_in_publication(self):
+        item = dict(self.task, title='第八次实验', course='运动机能学', due='2026-09-30')
+        self.put([item])
+        self.offer('forwarded', platform='email', title='Fw: Lab No. 8 提交说明', course='运动机能学',
+                   day='2026-09-29T16:05:00Z')
+        saved, = self.state()['value']
+        self.assertEqual(saved['id'], item['id'])
+        self.assertEqual(saved['due'], item['due'])
+        view = self.view(saved['id'])
+        self.assertEqual(view['sources'][0]['due'], '2026-09-30')
+        self.assertEqual(view['sources'][1]['due'], dict(date='2026-09-30', time='00:05', precision='datetime'))
+        self.assertEqual(view['decisions'][0]['action'], 'auto')
+        self.offer('other', platform='email', title='Fw: Lab No. 9 提交说明', course='运动机能学')
+        self.assertEqual(len(self.state()['value']), 2)
+
+    def test_named_event_keeps_the_only_scheduled_deadline_and_the_users_original(self):
+        original = dict(self.task, title='报名校园诗歌创作大赛', due=None, course=None)
+        self.put([original])
+        self.offer('deadline', title='校园诗歌创作大赛报名截止', platform='email', course=None)
+        unchanged, dated = self.state()['value']
+        self.assertEqual(unchanged, original)
+        self.assertEqual(dated['due']['date'], '2026-09-30')
+        item, = self.view('a')['items']
+        self.assertEqual((item['decision'], item['reason']), ('same', 'named_event'))
+        self.assertEqual(len(self.call('/tasks/duplicates/summary')[1]['items']), 2)
+        # Keep the dated task explicitly, then feed two undated reminders.
+        code, _ = self.call('/tasks/'+dated['id']+'/duplicates/merge',
+                            dict(owner='alice', operation_id='keep-date', generation=0, tasks_version=2, other_id='a'))
+        self.assertEqual(code, 200)
+        for channel in ('wechat', 'email'):
+            self.offer(channel, platform=channel, title=original['title'], course=None, day=None)
+        kept, = self.state()['value']
+        self.assertEqual(kept['id'], dated['id'])
+        self.assertEqual(kept['due']['date'], '2026-09-30')
+        self.assertEqual(len(self.view(kept['id'])['sources']), 4)
+        self.offer('next', platform='wechat', title=original['title'], course=None, day='2026-10-07')
+        self.assertEqual(len(self.state()['value']), 2)
 
     def test_qualifiers_remain_visible_and_suggestions_never_change_summary_or_tasks(self):
         from server import event_advice
