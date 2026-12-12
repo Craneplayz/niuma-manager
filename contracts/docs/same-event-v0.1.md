@@ -11,6 +11,8 @@ python -m server.eval_same_event /path/to/cases.json --validate-only
 python -m server.eval_same_event /path/to/cases.json --details
 python -m server.eval_same_event /path/to/cases.json --details --check-forms
 python -m server.eval_same_event
+python -m server.eval_same_event --isolated
+python -m server.eval_same_event --workspace
 python -m server.eval_same_event --id-prefix s2-
 python -m server.eval_same_event --id-prefix s3- --details
 python -m server.eval_same_event --id-prefix s3- --model stub
@@ -60,7 +62,7 @@ python -m server.eval_same_event /path/to/cases.json --model /path/to/recorded.j
 | auto_matched | auto_matched_rate | same 判 same / 全部 same |
 | not_auto_matched | not_auto_matched_rate | same 判 different 或 review / 全部 same |
 
-评测只衡量单对判定。多目标歧义、已编辑任务、决定回放、提醒和并发由服务端集成测试覆盖。评测输入的 due 是提取后的事实。进入实际识别入口时仍使用识别卡的 deadline 字段，时刻偏移须与 timezone 一致，例如 Z 配 UTC。
+默认评测只衡量单对判定。`--isolated` 另跑隔离单对集，`--workspace [FILE|-]` 按场景回放已有任务和新来源。两个新模式只给分组汇总，见[工作区协议与计分](same-event-workspace-v0.1.md)。用户手改、决定、提醒和并发由服务端集成测试覆盖。评测输入的 due 是提取后的事实。实际识别入口使用识别卡的 deadline 字段，时刻偏移须与 timezone 一致，例如 Z 配 UTC。
 
 ### 分组与录制回放
 
@@ -121,7 +123,9 @@ decision 限 same、different、review。reason 为 1–160 个可打印字符�
 
 列表样例（合成任务）。每个 item 都是一个仍然存在的独立条目。relation 为 possible_duplicate 时标记“可能重复”，即使 decision 为 same 也需用户确认（例如有多个同分目标，或用户明确新建）。relation 为 change 时只提供查看原任务、编辑和排除错误关联，不提供合并按钮。唯一确定的变更目标在新通知上另有 relatedTaskId，实时列表优先。reason 为稳定的机器码，可按 [设计里的规则](../../docs/dedup/design.md) 翻译，未知值显示“请核对来源”。
 
-新增原因码 `forwarded_action` 表示同课同日的转发说明，`numbered_reminder` 表示一侧缺课程且编号和时刻吻合的跨来源提醒，`named_event` 表示同名活动只有一侧有日期。最后一种情况下，新待办带来唯一截止日时服务端会保留两项。合并面板应标出哪一项带提醒日期，推荐保留有日期的一项，并说明保留无日期项将不再按该日期提醒。客户端不可仅凭 same 自动提交。
+`numbered_topic` 表示同课同日、同类型同编号，一侧补充了主题。`action_scope` 表示还有需核对的要求。`section` 可用于提示核对班次。`dated_reminder` 表示两侧课程都空，标题截止说明与已知日期相符，核心短语相同。此项保留两条供核对，不触发模型建议。客户端不可仅凭 same 自动提交。
+
+`forwarded_action` 表示同课同日的转发说明，`numbered_reminder` 表示一侧缺课程且编号和时刻吻合的跨来源提醒，`named_event` 表示同名活动只有一侧有日期。最后一种情况下，新待办带来唯一截止日时服务端会保留两项。合并面板应标出哪一项带提醒日期，推荐保留有日期的一项，并说明保留无日期项将不再按该日期提醒。
 
 ```json
 {

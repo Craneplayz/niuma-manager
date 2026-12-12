@@ -11,7 +11,7 @@ CHANGES = ('postpone', 'update', 'cancel')
 CONFLICTS = frozenset((
     'section', 'course', 'term', 'level', 'ordinal', 'action_role', 'deliverable', 'session',
     'date', 'recurrence', 'date_conflict', 'time_conflict', 'distinct_records', 'content_type',
-    'unknown_course_alias',
+    'unknown_course_alias', 'action_scope', 'dated_reminder',
 ))
 ALIASES = (
     ('数据结构与算法', '数算', '数据结构和算法', 'data structures and algorithms', 'data structures & algorithms', 'dsa'),
@@ -155,6 +155,39 @@ REMINDER = re.compile(
     r'|\b(?:due\s+in\s+\d+\s+(?:days?|hours?)|(?:(?:due|by)\s+)?(?:tonight|tomorrow|today))\b'
     r'|(?:请)?(?:及时|尽快|按时|务必)|即将截止')
 DEADLINE_CLOCK = re.compile(r'(?<![a-z])(?:ddl|due(?: by)?|截止(?:时间)?)\s*[:为]?\s*(\d{1,2}):(\d{2})(?![\d:])')
+CALENDAR_DATE = re.compile(
+    rf'(?<!\d)(?:(\d{{4}})\s*[年/.-]\s*)?({NUM})\s*[月/.-]\s*({NUM})(?!\d)\s*[日号]?'
+    rf'(?:\s*(\d{{1,2}}):(\d\d)(?!\d)|\s*((?:上午|中午|下午|晚上|晚间|晚|早上|凌晨)?'
+    rf'\s*{NUM}\s*(?:点半?|时)(?:{NUM}分)?))?')
+BEFORE_DATE = re.compile(r'(?:的?(?:提交)?截止(?:时间|日期|日)?(?:为|是|在|于)?|ddl|due(?: by)?|请[于在]|须于)\s*[:：]?\s*$')
+AFTER_DATE = re.compile(r'^\s*(?:之?前\s*(?:提交|上交|交|上传|截止)?|(?:提交)?截止)')
+
+
+def dated_instruction(raw, day, clock):
+    """Remove only a single deadline instruction corroborated by a structured date."""
+    found = CALENDAR_DATE.search(raw)
+    if not found or CALENDAR_DATE.search(raw, found.end()):
+        return raw, ''
+    start, end = found.span()
+    prefix = BEFORE_DATE.search(raw[:start])
+    suffix = AFTER_DATE.match(raw[end:])
+    if not (prefix or suffix):
+        return raw, ''
+    if not day:
+        return raw, 'pending'
+    year, month, date, hour, minute, spoken = found.groups()
+    if f'{year or day[:4]}-{number(month).zfill(2)}-{number(date).zfill(2)}' != day:
+        return raw, 'conflict'
+    # A verified day is enough to surface a review. An unverified clock
+    # must neither hide that review nor become evidence of an exact time.
+    status = 'day_only' if spoken or (hour and not clock) else 'verified'
+    if hour and clock and f'{hour.zfill(2)}:{minute}' != clock:
+        status = 'clock_conflict'
+    before = raw[:prefix.start() if prefix else start]
+    after = raw[end + (suffix.end() if suffix else 0):]
+    return before + ' ' + after, status
+
+
 # Remove relative wrappers only. The upstream timestamp is the sole time evidence.
 TIME_WORDS = re.compile(
     r'(?:(?:的?(?:提交)?截止(?:时间|日期)?(?:是|为|在|于)?|请?在|请于)\s*)?(?:今天|今日|今早|今晚|明天|明日|明早|明晚|后天|本日)'
@@ -283,13 +316,17 @@ class Action:
     reminder: bool
     course_tag: str
     clock_label: str
+    date_label: str
 
 
-def features(event, *, verified_clock=''):
+def features(event, *, verified_clock='', verified_day=''):
     change = event.get('notice_type') in CHANGES + ('uncertain',)
     raw = fold((event.get('target_reference') if change else None) or event.get('title'))
     day, clock = when(event.get('due'))
-    reminder = bool(REMINDER.search(raw) or TIME_WORDS.search(raw))
+    date_label = ''
+    if not change:
+        raw, date_label = dated_instruction(raw, day or verified_day, clock or verified_clock)
+    reminder = bool(date_label or REMINDER.search(raw) or TIME_WORDS.search(raw))
     label = None if change else DEADLINE_CLOCK.search(raw)
     clock_label = f'{label[1].zfill(2)}:{label[2]}' if label else ''
     if change:
@@ -298,7 +335,8 @@ def features(event, *, verified_clock=''):
         raw = raw[:label.start()] + ' ' + raw[label.end():]
         reminder = True
     text, course, slots, tag = action_title(raw, course_of(event.get('course')))
-    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder, tag, clock_label)
+    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder, tag,
+                  clock_label, date_label)
 
 
 def similarity(a, b):
@@ -452,6 +490,50 @@ def framed_number(action):
     return bool(marker) and framing(before, after)
 
 
+# A chapter, week or group identifies context, not an individual submission.
+ACTION_UNITS = frozenset(('作业', '实验', '练习', '测验', '项目', '任务', '报告'))
+# Reject evidence of another artifact, audience, occurrence or instruction.
+# Topic names themselves are open vocabulary, in either language.
+QUALIFIER = re.compile(
+    rf'[0-9]|第|[{HAN_NUMERALS}]+(?:次|份|题|组|轮|期|班|场)|场次|班|分组|组别|个人|小组|团队'
+    r'|稿|课前|课后|复习|复核|更正|补充|重交|另|提交|上交|上传|截止|到期|要求|说明|反馈|互评'
+    r'|附件|文件|材料|文档|清单|记录|图样|答题卡|作品|演讲|演示|答案|成绩|评分|结果|翻译|部分|版|签到'
+    r'|源(?:程序|码)|程序包|可执行|测试用例|截图|签字|签名|扫描|证明|附录|样例|样本|模板|组队|加分|选做'
+    r'|[件表图稿书单包卷篇册集上下场组]$|(?:签字|封面|确认|附加)页|^(?:上半|下半|上午|下午|晚上|线上|线下)')
+SCOPE_WORD = re.compile(
+    r'(?<![a-z])(?:part|section|version|attempt|session|group|individual|team|phase|stage|draft|feedback|review'
+    r'|solution|answer|sheet|document|appendix|attachment|poster|video|deliverable|summary|deadline|source'
+    r'|readme|script|archive|proof|slide|chart|diagram|screenshot|rubric|presentation|resubmit|revision'
+    r'|supplement|outline|result|bonus|optional|extra|variant|copy|first|second|third|repeat|ddl|due'
+    r'|pdf|zip|docx|xlsx|png|jpg)s?(?![a-z])')
+
+
+def numbered_subject(action, event):
+    """Classify the material around one typed number, without translating the topic."""
+    text = forwarded_subject(action, event) or action.text
+    before, marker, after = text.partition(''.join(action.numbers[0]))
+    if not marker:
+        return 'unknown'
+    if framing(before, after):
+        return 'bare'
+    # Only one side of the marker can introduce a topic. The other has
+    # to be empty or entirely explained by address / reminder framing.
+    if framing(before, ''):
+        topic = after.removeprefix('的')
+    elif framing('', after):
+        topic = before
+    else:
+        return 'unknown'
+    if (not 2 <= len(topic) <= MAX_OVERLAP_LENGTH or not topic.isalpha()
+            or (topic.isascii() and len(topic) < 3)
+            or SCOPE_WORD.search(fold(event.get('title'))) or topic.endswith(('file', 'files', 'instructions'))
+            or QUALIFIER.search(topic) or PHASE.search(topic) or CHANGES_TEXT.search(topic)
+            or RECURRING.search(topic) or SERIES.search(topic) or GENERIC.fullmatch(topic)
+            or any(pattern.search(topic) for pattern in DISTINCTIONS)):
+        return 'unknown'
+    return 'topic'
+
+
 def overlap_evidence(a, b):
     """Symmetric, bounded comparison after hard gates. Returns an auditable score."""
     if (max(len(a.text), len(b.text)) > MAX_OVERLAP_LENGTH or a.numbers != b.numbers
@@ -519,6 +601,11 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
     """Return (same|review|different, stable reason code). Conflict gates come first."""
     # The other side may verify a labelled time on a date-only title. Keep
     # the original precision and never mutate a cached Action for another pair.
+    if not (a.change or b.change) and (not a.day or not b.day or a.day == b.day):
+        if a.date_label in ('pending', 'day_only') and b.day:
+            a = features(left, verified_day=b.day, verified_clock=b.clock)
+        if b.date_label in ('pending', 'day_only') and a.day:
+            b = features(right, verified_day=a.day, verified_clock=a.clock)
     if a.day and a.day == b.day and not (a.change or b.change):
         if not a.clock and b.clock and a.clock_label == b.clock:
             a = features(left, verified_clock=b.clock)
@@ -574,9 +661,40 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
             return 'review', 'time_conflict'
         return 'different', 'date'
     distinct = ids and not native and left['source'] in ('teaching_web', 'public')
+    if not change and (a.date_label or b.date_label):
+        labels = {a.date_label, b.date_label}
+        if 'conflict' in labels and (exact or same_number or attachment or native):
+            return 'review', 'date_conflict'
+        subject = reminder_object(a.text)
+        identical = bool(subject) and subject == reminder_object(b.text)
+        if 'clock_conflict' in labels and (identical or same_number or attachment or native):
+            return 'review', 'time_conflict'
+        if (labels & {'verified', 'day_only'} and identical
+                and not fold(left.get('course')).strip() and not fold(right.get('course')).strip()):
+            return 'review', 'dated_reminder'
+        if labels & {'day_only', 'clock_conflict'}:
+            if identical or same_number or attachment or native or thread or similar >= .35:
+                return 'review', 'time_conflict'
+            return 'different', 'title'
+    if (same_day and not change and same_number and a.course.section != b.course.section
+            and any(TITLE_SECTION.search(fold(e.get('title'))) for e in (left, right))):
+        return 'review', 'section'
     if (not exact and course and same_day and not distinct and not change and a.numbers == b.numbers
             and (forwarded_subject(a, left) == core(b.text) or forwarded_subject(b, right) == core(a.text))):
         return 'same', 'forwarded_action'
+    numbered_action = (not exact and same_day and not change and same_number and len(a.numbers) == 1
+                       and a.numbers[0][0] in ACTION_UNITS and a.numbers[0][1].isdigit())
+    if numbered_action:
+        shape = {numbered_subject(a, left), numbered_subject(b, right)}
+        if 'bare' in shape and 'topic' in shape:
+            if distinct:
+                return 'review', 'distinct_records'
+            if (course and not recurring and a.role == 'deadline'
+                    and left.get('content_type', 'task') == 'task'):
+                return 'same', 'numbered_topic'
+            return 'review', conflict or 'course_number'
+        if 'bare' in shape and 'unknown' in shape:
+            return 'review', 'action_scope'
     if not exact and course and same_day and a.clock and a.clock == b.clock and (a.reminder or b.reminder):
         obj = reminder_object(a.text)
         if (len(obj) >= 4 and not GENERIC.fullmatch(obj) and obj == reminder_object(b.text)
@@ -600,7 +718,7 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
         if attachment:
             # A single handout may list variants with a shared name. Avoid
             # overriding an unmatched qualifier on a near-identical subject.
-            if evidence and not evidence['covered'] and similar >= .60:
+            if numbered_action or (evidence and not evidence['covered'] and similar >= .60):
                 return 'review', 'shared_source'
             if (course and same_day and a.numbers == b.numbers and not recurring
                     and not (ids and not native) and not change):

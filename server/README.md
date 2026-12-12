@@ -33,6 +33,10 @@ server/
 ├── event_advice.py           可选的本机模型建议、推理预算与回放保护。
 ├── test_event_advice.py      模型桩、回放、超时、冲突保护与限额回归。
 ├── eval_same_event.py        本地校验与评分外部同一事件 JSON 样本。
+├── eval_workspaces.py       工作区场景校验、到达顺序回放和分组统计。
+├── event_suites.py          按规则独立生成单对与工作区合成评测集。
+├── eval_publisher.py        在隔离数据中调用本分支的实际发布判定。
+├── test_event_workspaces.py 工作区评测、分母与冲突回归。
 ├── test_same_event.py        判定、反例和评测分母回归。
 ├── backup_format.py         个人任务和课表备份的可迁移字段及版本校验。
 ├── task_backup.py           当前账号的备份与恢复接口。
@@ -539,6 +543,8 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 系统通知由 API 内置工作线程处理；配置与验证步骤见 [Web Push 部署](deploy/PUSH.md)。
 
 ## 跨来源同一事件判定
+
+`python -m server.eval_same_event --isolated` 按组统计隔离单对集。`python -m server.eval_same_event --workspace` 回放单候选、多候选、无正确目标和不同到达顺序。可追加工作区 JSON 文件路径，见[输入格式、分母与结果](../contracts/docs/same-event-workspace-v0.1.md)。
 
 从仓库根目录运行 `python -m server.eval_same_event`，追加外部 JSON 路径和 `--details` 查看逐对结果，`--validate-only` 只校验输入。按 [输入与 HTTP 契约](../contracts/docs/same-event-v0.1.md) 接入重复项列表、保留指定任务、标记不同和撤销。
 

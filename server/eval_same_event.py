@@ -1,4 +1,4 @@
-"""Validate and score structured action pairs without a database, network or model."""
+"""Score action pairs or replay workspaces without real data, network or model."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -137,9 +137,20 @@ def score(cases, *, details=False, model=None):
     return report
 
 
+def score_groups(cases):
+    """For the generated suite report whole families only, never individual predictions."""
+    groups = {}
+    for case in cases:
+        groups.setdefault(case['id'].split('.')[0], []).append(case)
+    return dict(score(cases), groups={key: score(group) for key, group in groups.items()})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('path', nargs='?', default=str(DEFAULT))
+    parser.add_argument('path', nargs='?')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--workspace', action='store_true', help='Replay workspaces from a file or built-in scenarios')
+    mode.add_argument('--isolated', action='store_true', help='Score the separate synthetic suite by family')
     parser.add_argument('--validate-only', action='store_true')
     parser.add_argument('--details', action='store_true')
     parser.add_argument('--check-forms', action='store_true', help='Check rule invariance across equivalent JSON forms')
@@ -148,14 +159,41 @@ def main():
     args = parser.parse_args()
     if args.validate_only and args.check_forms:
         parser.error('--check-forms requires scoring')
+    if args.workspace and (args.model or args.details or args.check_forms):
+        parser.error('--workspace accepts aggregate rule evaluation only')
+    if args.isolated and (args.path or args.model or args.details or args.check_forms or args.id_prefix):
+        parser.error('--isolated accepts aggregate rule evaluation only')
+    if args.workspace and not args.path and args.id_prefix:
+        parser.error('built-in workspace results cannot be filtered')
     try:
-        cases = parse(sys.stdin.read() if args.path == '-' else Path(args.path).read_text(encoding='utf-8'))
+        if args.isolated or (args.workspace and not args.path):
+            if __package__:
+                from . import event_suites
+            else:
+                import event_suites
+            data = json.dumps(event_suites.workspaces() if args.workspace else event_suites.pairs())
+        else:
+            data = sys.stdin.read() if args.path == '-' else Path(args.path or DEFAULT).read_text(encoding='utf-8')
+        if args.workspace:
+            if not __package__:
+                sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from server import eval_workspaces
+            cases = eval_workspaces.parse(data, unique_object)
+        else:
+            cases = parse(data)
         model = load_model(args.model, cases) if args.model is not None else None
         if args.id_prefix:
             cases = [case for case in cases if case['id'].startswith(args.id_prefix)]
             if not cases:
                 raise ValueError('no cases match --id-prefix')
-        result = dict(valid=True, total=len(cases)) if args.validate_only else score(cases, details=args.details, model=model)
+        if args.validate_only:
+            result = dict(valid=True, total=len(cases))
+        elif args.workspace:
+            result = eval_workspaces.score(cases)
+        elif args.isolated:
+            result = score_groups(cases)
+        else:
+            result = score(cases, details=args.details, model=model)
         if args.check_forms:
             result['forms'] = check_forms(cases)
     except (ValueError, OSError, OverflowError, RecursionError) as exc:
