@@ -161,3 +161,58 @@ class EventContractTests(unittest.TestCase):
         b = dict(base, title='实验二 气体扩散，实验一 反应动力学')
         self.assertNotEqual(compare(a, b)[0], 'same')
         self.assertNotEqual(compare(b, a)[0], 'same')
+
+    def test_json_forms_match_prepared_publication_even_across_utc_midnight(self):
+        from itertools import product
+        from server import same_event
+        # Exactly the same day or instant, including a UTC day and year rollover.
+        dates = ['2032-01-01', dict(date='2032-01-01', precision='date')]
+        minutes = ['2031-12-31T16:05:00Z', '2032-01-01T00:05:00+08:00',
+                   dict(date='2032-01-01', time='00:05', precision='datetime')]
+        pairs = []
+        fixtures = [
+            ('第七章', 'Chapter7', 'same'),
+            ('第三次实验', 'Re: LAB 3 提醒', 'same'),
+            ('Xyz 2', 'xyz2', 'same'),
+            ('实验二', 'Lab3', 'different'),
+            ('第七章', '第七次作业', 'different'),
+        ]
+        for title, alternate, expected in fixtures:
+            for a, b in product(dates+minutes, repeat=2):
+                left = dict(course='光谱分析', title=title, due=a, source='teaching_web', native_id='r1')
+                right = dict(course='光谱分析', title=alternate, due=b, source='email',
+                             native_id='r2', thread_id='ref1')
+                pairs.append(dict(id=str(len(pairs)), expected=expected, left=left, right=right))
+        raw = json.dumps(dict(contract_version='same-event/0.1', cases=pairs))
+        data = evaluation.parse(raw)
+        rows = evaluation.score(data, details=True)['details']
+        for row, pair in zip(rows, data):
+            left, right = pair['left'], pair['right']
+            a, b = same_event.features(left), same_event.features(right)
+            self.assertEqual((a.day, b.day), ('2032-01-01', '2032-01-01'))
+            for action, event in ((a, left), (b, right)):
+                self.assertEqual(action.clock, '00:05' if event['due'] in minutes else '')
+            self.assertEqual((row['decision'], row['reason']), same_event.compare_actions(a, b, left, right))
+            self.assertEqual(row['decision'], pair['expected'], pair)
+
+    def test_empty_courses_preserve_reasons_identifiers_and_precision(self):
+        from server import same_event
+        left = dict(title='第三次实验', source='email', native_id='r1', thread_id='x',
+                    course=None, due='2032-01-01T00:05:00+08:00')
+        right = dict(left, title='Lab3', native_id='r2', due='2032-01-01', course='')
+        # Exercise same thread, distinct records, missing context and a true time conflict.
+        variants = [(left, right), (dict(left, source='teaching_web'), dict(right, source='teaching_web')),
+                    (dict(left, course='光谱分析'), dict(right, source='manual')),
+                    (left, dict(right, due='2031-12-31T16:06:00Z'))]
+        for x, y in variants:
+            expected = same_event.compare(x, y)
+            for a in evaluation.input_forms(x):
+                for b in evaluation.input_forms(y):
+                    self.assertEqual(same_event.compare(a, b), expected)
+                    self.assertEqual(same_event.compare(b, a), expected)
+        self.assertEqual(same_event.compare(*variants[1]), ('review', 'distinct_records'))
+        self.assertEqual(same_event.compare(*variants[3]), ('review', 'time_conflict'))
+        cases = evaluation.parse(evaluation.DEFAULT.read_text(encoding='utf-8'))
+        checked = evaluation.check_forms(cases)
+        self.assertGreater(checked['variants'], len(cases))
+        self.assertEqual(checked['mismatched_ids'], [])
