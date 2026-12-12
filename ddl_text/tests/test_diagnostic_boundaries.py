@@ -1,10 +1,13 @@
 """Fault injection through real worker/HTTP boundaries, not model accuracy tests."""
 import json
+import multiprocessing
 import os
 import threading
 import time
 import unittest
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import patch
 
 from ddl_text import diagnostics
 from ddl_text.adapters import AgentError
@@ -43,6 +46,41 @@ class FaultAdapter:
 
 
 class DiagnosticBoundaries(unittest.TestCase):
+    def test_concurrent_reap_cannot_replace_worker_result_or_error(self):
+        # Another thread starting a worker can reap this child before publishing
+        # its exit code. The sentinel is already readable and close() would fail.
+        for boundary in ('text', 'media'):
+            for success in (True, False):
+                with self.subTest(boundary=boundary, success=success):
+                    reader, writer = multiprocessing.Pipe(duplex=False)
+                    writer.close()
+                    self.addCleanup(reader.close)
+                    with patch('multiprocessing.get_context') as context:
+                        process = context.return_value.Process.return_value
+                        process.sentinel = reader.fileno()
+                        process.exitcode = None
+                        process.close.side_effect = ValueError('still running')
+                        receiver, sender = multiprocessing.Pipe(duplex=False)
+                        context.return_value.Pipe.return_value = receiver, sender
+                        if boundary == 'text':
+                            response = (dict(ok=True, tasks=[]) if success else
+                                        dict(ok=False, code='agent_timeout', retryable=True, diagnostic='worker_timeout'))
+                            sender.send_bytes(json.dumps(response).encode())
+                            invoke = partial(run_attempt, FaultAdapter(crash), {}, Settings(timeout_seconds=2), 0)
+                        else:
+                            error = ('agent_timeout', True, 'worker_timeout', None)
+                            sender.send((success, [] if success else error))
+                            invoke = partial(bounded, crash, (), 2)
+                        if success:
+                            self.assertEqual(invoke(), [])
+                        else:
+                            with self.assertRaises(AgentError) as caught:
+                                invoke()
+                            self.assertEqual(caught.exception.diagnostic, 'worker_timeout')
+                        process.terminate.assert_not_called()
+                        process.kill.assert_not_called()
+                        process.close.assert_not_called()
+
     def test_worker_event_cap_marks_truncation_and_keeps_terminal_failure(self):
         for boundary in ('text','media'):
             events=[]
