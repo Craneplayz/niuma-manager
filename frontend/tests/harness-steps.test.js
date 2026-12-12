@@ -58,7 +58,7 @@ for (const kind of ["no_split", "no_split_replan"]) {
   });
 }
 
-test("r3 #8 saved steps with a failed refresh need a visible receipt, not another apply", { todo: true }, async t => {
+test("r3 #8 saved steps with a failed refresh need a visible receipt, not another apply", async t => {
   const f = await stepsApp(t);
   await f.click(start);
   f.server.fail("GET /api/workspace", 500);
@@ -70,7 +70,7 @@ test("r3 #8 saved steps with a failed refresh need a visible receipt, not anothe
   assert.ok(!f.doc.querySelector(save) || f.get(save).disabled);
 });
 
-test("r3 #9 a drawer redraw keeps both an answer choice and the typed clarification", { todo: true }, async t => {
+test("r3 #9 a drawer redraw keeps both an answer choice and the typed clarification", async t => {
   const f = await stepsApp(t, "clarification");
   await f.click(start);
   await f.change(choice);
@@ -80,7 +80,7 @@ test("r3 #9 a drawer redraw keeps both an answer choice and the typed clarificat
   assert.deepEqual([f.get(choice).checked, f.get(question).value], [true, "已写完实验部分"]);
 });
 
-test("r3 #9 a background update preserves an unsent refinement", { todo: true }, async t => {
+test("r3 #9 a background update preserves an unsent refinement", async t => {
   const f = await stepsApp(t);
   await f.click(start);
   await f.input(extra, "还差插图");
@@ -88,7 +88,7 @@ test("r3 #9 a background update preserves an unsent refinement", { todo: true },
   assert.equal(f.get(extra).value, "还差插图");
 });
 
-test("r3 #9 a redraw during apply does not submit the same proposal twice", { todo: true }, async t => {
+test("r3 #9 a redraw during apply does not submit the same proposal twice", async t => {
   const f = await stepsApp(t);
   await f.click(start);
   const gate = f.server.hold(apply, { value: f.server.workspace.tasks.value, version: 2 });
@@ -102,7 +102,7 @@ test("r3 #9 a redraw during apply does not submit the same proposal twice", { to
   assert.deepEqual(f.server.calls(apply).map(r => r.body.requestId), ["synthetic-proposal"]);
 });
 
-test("r3 #9 A's late save cannot discard B's preview", { todo: true }, async t => {
+test("r3 #9 A's late save cannot discard B's preview", async t => {
   const f = await stepsApp(t);
   await f.click(start);
   const gate = f.server.hold(apply);
@@ -118,7 +118,7 @@ test("r3 #9 A's late save cannot discard B's preview", { todo: true }, async t =
   assert.ok(f.doc.querySelector(save), "B's pending preview disappeared");
 });
 
-test("r3 #10 a decomposition conflict refreshes before manual retry", { todo: true }, async t => {
+test("r3 #10 a decomposition conflict refreshes before manual retry", async t => {
   const f = await stepsApp(t);
   f.server.workspace.tasks.version++;
   f.server.fail(propose, 409);
@@ -128,7 +128,7 @@ test("r3 #10 a decomposition conflict refreshes before manual retry", { todo: tr
   assert.deepEqual(f.server.calls(propose).map(r => r.body.version), [1, 2]);
 });
 
-test("r3 #23 keyboard focus moves into the new clarification after the trigger is removed", { todo: true }, async t => {
+test("r3 #23 keyboard focus moves into the new clarification after the trigger is removed", async t => {
   const f = await stepsApp(t, "clarification");
   await f.click(start);
   assert.ok(f.doc.querySelector(question));
@@ -136,7 +136,7 @@ test("r3 #23 keyboard focus moves into the new clarification after the trigger i
 });
 
 for (const id of ["null-step", "bad-dependency"]) {
-  test("r3 #24 malformed history still allows task details and editing: " + id, { todo: true }, async t => {
+  test("r3 #24 malformed history still allows task details and editing: " + id, async t => {
     const ws = makeWorkspace({ tasks: 0, edges: true });
     const f = await loadApp(t, { server: createServer(ws) });
     const task = f.store.readSavedTasks().find(row => row.id === id);

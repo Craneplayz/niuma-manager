@@ -3,7 +3,7 @@
 import { userErrorMarkup } from "./user-errors.js";
 
 export function completionCardMarkup({ title, draft = "", saving = false, error = null, esc }) {
-  return `<form class="completion-card" data-completion-form aria-labelledby="completion-title"><p id="completion-title" class="completion-title">完成了！「${esc(title)}」大概用了多久？</p><div class="completion-row"><label><span class="sr-only">实际用时（分钟）</span><input name="minutes" type="number" min="0.1" max="100000" step="any" inputmode="decimal" placeholder="分钟" value="${esc(draft)}"${saving ? " disabled" : ""}></label><span class="completion-unit">分钟</span><button type="submit" class="btn primary small"${saving ? " disabled" : ""}>${saving ? "保存中…" : "记下"}</button><button type="button" class="btn quiet small" data-completion-skip${saving ? " disabled" : ""}>跳过</button></div>${error ? userErrorMarkup(error, "tasks_save") : ""}<p class="completion-hint">用于周回顾，也会帮助估算你以后类似任务的用时；可在设置里关闭。</p></form>`;
+  return `<form class="completion-card" data-completion-form aria-labelledby="completion-title"><p id="completion-title" class="completion-title">完成了！「${esc(title)}」大概用了多久？</p><div class="completion-row"><label><span class="sr-only">实际用时（分钟）</span><input name="minutes" type="number" min="0.1" max="100000" step="any" inputmode="decimal" placeholder="分钟" value="${esc(draft)}"${saving ? " disabled" : ""}></label><span class="completion-unit">分钟</span><button type="submit" class="btn primary small"${saving ? " disabled" : ""}>${saving ? "保存中…" : "记下"}</button><button type="button" class="btn quiet small" data-completion-skip${saving ? " disabled" : ""}>跳过</button></div>${error ? error.conflictShown ? `<p class="error" role="alert">${esc(error.message)}</p>` : userErrorMarkup(error, "tasks_save") : ""}<p class="completion-hint">用于周回顾，也会帮助估算你以后类似任务的用时；可在设置里关闭。</p></form>`;
 }
 
 export function createCompletionMinutes({ api, esc, owner }) {
@@ -102,7 +102,14 @@ export function createCompletionMinutes({ api, esc, owner }) {
       if (mine !== token) return;
       entry.saving = false; entry.error = error;
       if (error.status === 409) {
-        try { entry.record = await api(`/api/completion-minutes?taskId=${encodeURIComponent(entry.taskId)}`); } catch { /* keep the error shown */ }
+        try {
+          const fresh = await api(`/api/completion-minutes?taskId=${encodeURIComponent(entry.taskId)}`);
+          if (mine !== token || fresh.taskId !== entry.taskId) return;
+          entry.record = fresh;
+          const latest = fresh.actualMinutes == null ? "还没有记录" : `已记录为 ${Number(fresh.actualMinutes) || 0} 分钟`;
+          entry.error = new Error(`这项任务刚在别处${fresh.actualMinutes == null ? "改过" : "填写过"}，${latest}。你的输入已保留，确认后再记下会覆盖它。`);
+          entry.error.conflictShown = true;
+        } catch { /* keep the error shown */ }
       }
       paint(true);
     }

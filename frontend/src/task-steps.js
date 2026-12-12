@@ -22,8 +22,15 @@ export function usableSteps(subtasks) {
       dependsOn: Array.isArray(step.dependsOn) ? step.dependsOn.filter(id => typeof id === "string") : [] }));
 }
 
+// Older or damaged step lists are shown but not changed in place, so the server never receives a guess.
+function damagedSteps(subtasks) {
+  return Array.isArray(subtasks) && subtasks.some(step => !step || typeof step !== "object" || typeof step.id !== "string" || !step.id ||
+    step.dependsOn != null && !Array.isArray(step.dependsOn));
+}
+
 export function stepsMarkup(task, esc) {
   const steps = usableSteps(task.subtasks);
+  const damaged = damagedSteps(task.subtasks);
   if (!steps.length) {
     if (!canDecompose(task)) return "";
     return `<div class="steps-empty"><div><strong>拆成小步骤</strong><span>AI 会根据任务要求列出步骤和预计用时，确认后才保存。</span></div><div class="steps-empty-actions">${task.due && !task.eventOnly ? '<button type="button" class="btn quiet" data-planner-task>安排时间</button>' : ""}<button type="button" class="btn quiet" data-steps-start>AI 拆解</button></div></div>`;
@@ -41,14 +48,15 @@ export function stepsMarkup(task, esc) {
     const hint = !isDone(step) && blockers.length ? `先完成：${blockers.map(dep => dep.title).join("、")}`
       : isDone(step) && dependents.length ? `后续步骤已完成：${dependents.map(dep => dep.title).join("、")}` : "";
     return `<li class="step-row${isDone(step) ? " is-done" : ""}">
-      <label><input type="checkbox" data-step-toggle="${esc(step.id)}" ${isDone(step) ? "checked" : ""} ${locked || !canDecompose(task) ? "disabled" : ""}${hint ? ` title="${esc(hint)}"` : ""}>
+      <label><input type="checkbox" data-step-toggle="${esc(step.id)}" ${isDone(step) ? "checked" : ""} ${locked || damaged || !canDecompose(task) ? "disabled" : ""}${hint ? ` title="${esc(hint)}"` : ""}>
       <span class="step-text"><strong>${esc(step.title)}</strong>${step.outcome && step.outcome !== step.title ? `<span>${esc(step.outcome)}</span>` : ""}${hint ? `<span class="step-hint">${esc(hint)}</span>` : ""}</span></label>
       ${minutesText(Number(step.estimatedMinutes)) ? `<span class="step-minutes">${esc(minutesText(Number(step.estimatedMinutes)))}</span>` : ""}
     </li>`;
   }).join("");
+  const damagedNote = damaged ? '<p class="step-hint" role="note">这些步骤来自旧数据，暂时不能直接勾选；需要的话可以重新拆解。</p>' : "";
   const summary = `已完成 ${done}/${steps.length}${remaining && done < steps.length ? ` · 剩余约 ${minutesText(remaining)}` : ""}`;
   return `<h3 class="steps-title">步骤</h3><div class="steps-head"><span class="steps-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${steps.length}" aria-valuenow="${done}" aria-label="步骤进度"><span style="width:${Math.round(done / steps.length * 100)}%"></span></span><span class="steps-summary">${summary}</span></div>
-    <ul class="step-list">${rows}</ul>
+    ${damagedNote}<ul class="step-list">${rows}</ul>
     ${canDecompose(task) ? `<div class="steps-foot">${task.due && !task.eventOnly && remaining ? '<button type="button" class="btn quiet small" data-planner-task>安排时间</button>' : ""}<button type="button" class="btn quiet small" data-steps-start>重新拆解</button></div>` : ""}`;
 }
 
@@ -115,10 +123,11 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
     if (!container?.isConnected) return;
     const task = currentTask();
     if (!task) return;
+    if (savedNote === task.id && usableSteps(task.subtasks).length) savedNote = null;
     const showingFlow = flow && flow.taskId === task.id;
     const kept = showingFlow && container.dataset.stepsTask === task.id ? captureInputs() : [];
     container.innerHTML = showingFlow ? proposalMarkup(flow, task, esc)
-      : `${stepError?.taskId === task.id ? userErrorMarkup(stepError.error, "task_steps") : ""}${stepsMarkup(task, esc)}`;
+      : `${savedNote === task.id ? '<p class="status-note" role="status">步骤已保存，但页面没能刷新，请稍后重新读取。</p>' : ""}${stepError?.taskId === task.id ? userErrorMarkup(stepError.error, "task_steps") : ""}${stepsMarkup(task, esc)}`;
     container.dataset.stepsTask = task.id;
     container.hidden = !container.innerHTML.trim();
     for (const entry of kept) {
@@ -132,7 +141,7 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
     if (showingFlow && flow.applying) container.querySelectorAll("[data-steps-apply], [data-steps-answer], [data-steps-refine], [data-steps-start]").forEach(button => { button.disabled = true; });
     if (togglingTask === task.id) container.querySelectorAll("[data-step-toggle]").forEach(input => { input.disabled = true; });
   };
-  let togglingTask = null;
+  let togglingTask = null, savedNote = null;
 
   async function propose(conversation) {
     const task = currentTask();
@@ -149,8 +158,13 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
     } catch (error) {
       if (mine !== visit) return;
       flow = { taskId: task.id, error, conversation, retryable: error.status !== 400 && error.status !== 404 };
+      // A changed workspace is read again now, so a manual retry starts from the latest version.
+      if (error.status === 409) await refresh().catch(() => {});
+      if (mine !== visit) return;
     }
     paint();
+    // The button that started this is gone; move focus to the first thing to answer or confirm.
+    container?.querySelector(".steps-question input, [data-steps-apply], [data-steps-retry], button")?.focus();
   }
 
   function collectAnswers() {
@@ -198,8 +212,11 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
       try {
         await api("/api/decomposition/apply", { contract_version: "0.2", taskId: task.id, ...pinned, requestId: proposal.requestId,
           replaceStepIds: (proposal.replacedSteps || []).map(step => step.id) }, "POST");
-        if (ours()) flow = null;
-        await refresh().catch(() => {});
+        const current = ours();
+        if (current) flow = null;
+        let refreshed = true;
+        await refresh().catch(() => { refreshed = false; });
+        if (!refreshed && current) savedNote = task.id;
         paint();
       } catch (error) {
         if (!ours()) return true;
@@ -234,7 +251,9 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
     mount(element) { container = element; paint(); },
     repaint: paint,
     handle,
+    // The saved-but-not-refreshed note outlives drawer redraws; it clears once the steps are read back.
     reset() { visit++; flow = null; stepError = null; togglingTask = null; },
+    forget() { savedNote = null; },
     busy: () => Boolean(flow),
   };
 }

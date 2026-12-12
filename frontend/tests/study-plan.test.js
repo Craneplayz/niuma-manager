@@ -40,5 +40,5 @@ test("study blocks survive missing ends, midnight and damaged steps", async () =
     plans: [{ id: "a", startAt: "2026-12-10T14:00:00Z" }, { id: "b", startAt: "2026-12-10T15:30:00Z", endAt: "2026-12-10T17:00:00Z" }] }]);
   const a = blocks.filter(block => block.id === "a"), b = blocks.filter(block => block.id === "b");
   assert.deepEqual(a.map(block => [block.day, block.start, block.end]), [["2026-12-10", "22:00", "23:00"]]);
-  assert.deepEqual(b.map(block => [block.day, block.start, block.end]), [["2026-12-10", "23:30", "24:00"], ["2026-12-11", "00:00", "01:00"]]);
+  assert.deepEqual(b.map(block => [block.day, block.start, block.end]), [["2026-12-10", "23:30", "次日 01:00"], ["2026-12-11", "00:00", "01:00"]]);
 });

@@ -38,7 +38,7 @@ export function studyBlocks(tasks = []) {
       if (end.day === start.day) blocks.push({ ...base, day: start.day, start: start.time, end: end.time });
       else {
         // A block that runs past midnight shows on both days.
-        blocks.push({ ...base, day: start.day, start: start.time, end: "24:00" });
+        blocks.push({ ...base, day: start.day, start: start.time, end: `次日 ${end.time}` });
         if (end.time !== "00:00") blocks.push({ ...base, day: end.day, start: "00:00", end: end.time, continued: true });
       }
     }
@@ -104,7 +104,7 @@ export function createStudyPlanner({ api, esc, flush, guard, refresh, tasks, ico
 
   function paint(focus) {
     const locked = busy || adopting;
-    const choices = scope?.fixed || saved ? "" : `<fieldset class="planner-scope"${locked ? " disabled" : ""}><legend>安排哪些任务</legend>${scopes().map(choice => `<label><input type="radio" name="planner-scope" value="${choice.key}" ${currentChoice().key === choice.key ? "checked" : ""}><span><strong>${esc(choice.label)}</strong><small>${esc(choice.hint)}</small></span></label>`).join("")}</fieldset>`;
+    const choices = scope?.fixed || saved ? "" : `<fieldset class="planner-scope"${adopting ? " disabled" : ""}><legend>安排哪些任务</legend>${scopes().map(choice => `<label><input type="radio" name="planner-scope" value="${choice.key}" ${currentChoice().key === choice.key ? "checked" : ""}><span><strong>${esc(choice.label)}</strong><small>${esc(choice.hint)}</small></span></label>`).join("")}</fieldset>`;
     const body = saved ? `<p class="planner-summary" role="status">已写入日历，但页面没能刷新。</p><p class="planner-intro">安排已经保存，不需要重新采纳。</p>`
       : busy ? '<p class="planner-loading" role="status">正在计算可用时间并安排…</p>'
       : `${error ? userErrorMarkup(error, "study_plan") : ""}${proposal ? previewMarkup(proposal, tasks(), esc)
@@ -186,8 +186,11 @@ export function createStudyPlanner({ api, esc, flush, guard, refresh, tasks, ico
   });
   dialog.addEventListener("cancel", () => { visit++; busy = false; adopting = false; });
   dialog.addEventListener("change", event => {
-    if (event.target.name !== "planner-scope" || busy || adopting) return;
+    if (event.target.name !== "planner-scope") return;
+    // While writing, the scope cannot change; while generating, a new choice discards the pending answer.
+    if (adopting) { paint(); return; }
     visit++;
+    busy = false;
     scope = { key: event.target.value }; proposal = null; error = null;
     paint(`[name="planner-scope"][value="${event.target.value}"]`);
   });

@@ -59,7 +59,7 @@ async function completionApp(t) {
 
 // integ2 already has the editToken fix on d78cbfa6. Keep the requested TODO
 // until integration removes it, and verify the actual PUT as well as the form.
-test("r3 #1 editing B after A responds last writes 58 minutes only to B", { todo: true }, async t => {
+test("r3 #1 editing B after A responds last writes 58 minutes only to B", async t => {
   const f = await loadApp(t, { server: reviewServer() });
   await f.click(enter);
   const a = f.server.hold(read + "?taskId=a"), b = f.server.hold(read + "?taskId=b");
@@ -77,7 +77,7 @@ test("r3 #1 editing B after A responds last writes 58 minutes only to B", { todo
   assert.deepEqual(f.server.workspace.feedback.value.map(r => [r.taskId, r.actualMinutes]), [["a", 12.5], ["b", 58]]);
 });
 
-test("r3 #2 a cookie change must not expose or edit the other account's weekly review", { todo: true }, async t => {
+test("r3 #2 a cookie change must not expose or edit the other account's weekly review", async t => {
   const f = await loadApp(t, { server: reviewServer() });
   const epoch = f.store.accountVersion();
   const other = reviewWorkspace("synthetic-2");
@@ -99,7 +99,7 @@ test("r3 #2 a cookie change must not expose or edit the other account's weekly r
     { exposed: false, writes: [] });
 });
 
-test("r3 #3 a title-only edit cannot restore 30 over another window's 90 minutes", { todo: true }, async t => {
+test("r3 #3 a title-only edit cannot restore 30 over another window's 90 minutes", async t => {
   const server = createServer();
   const task = server.workspace.tasks.value[0];
   task.estimatedMinutes = 30;
@@ -118,13 +118,13 @@ test("r3 #3 a title-only edit cannot restore 30 over another window's 90 minutes
   if (!writes.length) assert.match(f.get("#task-edit-error").textContent, /变化|冲突|修改|更新/);
 });
 
-test("r3 #5 the minutes prompt discloses that similar tasks may use this estimate", { todo: true }, async t => {
+test("r3 #5 the minutes prompt discloses that similar tasks may use this estimate", async t => {
   const f = await completionApp(t);
   await f.click(finishA);
   assert.match(f.get(card).textContent, /周回顾.*(?:估算|估时|预估)/);
 });
 
-test("r3 #7 editing before the GET finishes cannot overwrite an unseen 45 with 25", { todo: true }, async t => {
+test("r3 #7 editing before the GET finishes cannot overwrite an unseen 45 with 25", async t => {
   const f = await loadApp(t, { server: reviewServer() });
   await f.click(enter);
   const { feedback } = f.server.workspace;
@@ -143,7 +143,7 @@ test("r3 #7 editing before the GET finishes cannot overwrite an unseen 45 with 2
   assert.equal(f.get(formB + " input").value, "25");
 });
 
-test("r3 #7 completion conflict shows the other tab's 48 and keeps the draft 35", { todo: true }, async t => {
+test("r3 #7 completion conflict shows the other tab's 48 and keeps the draft 35", async t => {
   const f = await completionApp(t);
   await f.click(finishA);
   await f.input(card + " input", "35");
@@ -168,7 +168,7 @@ for (const fail of [false, true]) {
   });
 }
 
-test("r3 #12 completing an overdue item from review moves it to completed", { todo: true }, async t => {
+test("r3 #12 completing an overdue item from review moves it to completed", async t => {
   const f = await loadApp(t, { server: reviewServer() });
   await f.click(enter);
   assert.match(f.app.textContent, /本周到期、仍未完成/);
@@ -180,7 +180,7 @@ test("r3 #12 completing an overdue item from review moves it to completed", { to
   assert.ok(f.doc.querySelector('[data-review-minutes="d"]'));
 });
 
-test("r3 #12 browser Back after completing a task must not reuse the old overdue list", { todo: true }, async t => {
+test("r3 #12 browser Back after completing a task must not reuse the old overdue list", async t => {
   const f = await loadApp(t, { server: reviewServer() });
   await f.click(enter);
   assert.match(f.app.textContent, /本周到期、仍未完成/);
@@ -192,7 +192,7 @@ test("r3 #12 browser Back after completing a task must not reuse the old overdue
   assert.ok(f.doc.querySelector('[data-review-minutes="d"]'), "d must have moved to completed");
 });
 
-test("r3 #12 a Los Angeles Sunday opens the current Beijing Monday review", { todo: true }, async t => {
+test("r3 #12 a Los Angeles Sunday opens the current Beijing Monday review", async t => {
   const tz = process.env.TZ;
   process.env.TZ = "America/Los_Angeles";
   t.after(() => { if (tz === undefined) delete process.env.TZ; else process.env.TZ = tz; });
@@ -202,7 +202,7 @@ test("r3 #12 a Los Angeles Sunday opens the current Beijing Monday review", { to
   assert.ok(week === null || week === "2026-12-14", "server default or Beijing Monday, received " + week);
 });
 
-test("r3 #13 undoing completion cancels a pending minutes prompt", { todo: true }, async t => {
+test("r3 #13 undoing completion cancels a pending minutes prompt", async t => {
   const f = await completionApp(t);
   const gate = f.server.hold(read);
   await f.click(finishA);
@@ -214,7 +214,7 @@ test("r3 #13 undoing completion cancels a pending minutes prompt", { todo: true 
   assert.equal(Boolean(f.doc.querySelector(card)), false, "a reopened task cannot ask for minutes");
 });
 
-test("r3 #13 completing B with recorded time cannot strand A in saving", { todo: true }, async t => {
+test("r3 #13 completing B with recorded time cannot strand A in saving", async t => {
   const f = await completionApp(t);
   f.server.workspace.feedback.value.push({ taskId: "task-2", actualMinutes: 20 });
   await f.click(finishA);
@@ -230,7 +230,7 @@ test("r3 #13 completing B with recorded time cannot strand A in saving", { todo:
   assert.equal(Boolean(f.doc.querySelector(card + " input:disabled")), false, "A is still saving after its receipt");
 });
 
-test("r3 #23 the prompt must be reachable while the task drawer is modal", { todo: true }, async t => {
+test("r3 #23 the prompt must be reachable while the task drawer is modal", async t => {
   const f = await completionApp(t);
   await f.click('[data-task-open="task-1"]');
   await f.click("#task-drawer " + finishA);

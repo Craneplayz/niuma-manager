@@ -153,8 +153,11 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
       const fresh = await readMinutes(taskId);
       if (mine !== editToken) return;
       record = fresh;
-      if (draft === (item.actualMinutes ?? "") && record.actualMinutes !== item.actualMinutes) {
-        draft = record.actualMinutes ?? ""; rerender(); focusInput();
+      if (record.actualMinutes !== item.actualMinutes) {
+        // Someone changed it elsewhere: take the new value if nothing was typed, otherwise say so before any save.
+        if (String(draft) === String(item.actualMinutes ?? "")) draft = record.actualMinutes ?? "";
+        else editError = `这项任务刚在别处改过，当前用时为${record.actualMinutes == null ? "尚未填写" : minutesText(record.actualMinutes)}。已保留你的输入，请核对后再保存。`;
+        rerender(); focusInput();
       }
     } catch (cause) {
       if (mine !== editToken) return;

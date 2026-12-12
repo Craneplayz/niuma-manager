@@ -2137,6 +2137,7 @@ window.addEventListener("niuma:account-reset", () => {
   completionMinutes.reset();
   backup.close();
   emptyEvidence.clear();
+  taskSteps.forget();
   studyPlanner.reset();
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;

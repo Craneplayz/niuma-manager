@@ -27,7 +27,7 @@ function duplicateServer() {
   return server;
 }
 
-test("r3 #2 identical task IDs must not expose a different owner's duplicate comparison", { todo: true }, async t => {
+test("r3 #2 identical task IDs must not expose a different owner's duplicate comparison", async t => {
   const f = await loadApp(t, { server: duplicateServer() });
   const other = makeWorkspace({ owner: "synthetic-2" });
   other.tasks.value[1].title = "乙的比较来源";
@@ -80,7 +80,7 @@ test("r3 #15 compare both deadline times even when their dates match", { todo: t
   assert.match(comparison, /09:00/);
 });
 
-test("r3 #16 retry requests the original evidence again and displays the successful result", { todo: true }, async t => {
+test("r3 #16 retry requests the original evidence again and displays the successful result", async t => {
   const f = await loadApp(t);
   f.server.fail(evidence, 500);
   f.server.on(evidence, { evidence: [{ original: "请交合成报告" }] });
@@ -90,7 +90,7 @@ test("r3 #16 retry requests the original evidence again and displays the success
   assert.match(f.get("#task-evidence").textContent, /请交合成报告/);
 });
 
-test("r3 #16 an empty evidence pane stays hidden after an unrelated task update", { todo: true }, async t => {
+test("r3 #16 an empty evidence pane stays hidden after an unrelated task update", async t => {
   const f = await loadApp(t);
   await f.click(open);
   const visible = () => {

@@ -32,7 +32,7 @@ async function planner(t) {
   return f;
 }
 
-test("r3 #4 switching back to new tasks discards an in-flight full replan", { todo: true }, async t => {
+test("r3 #4 switching back to new tasks discards an in-flight full replan", async t => {
   const f = await planner(t);
   await f.change(all);
   const gate = f.server.hold(propose);
@@ -49,7 +49,7 @@ test("r3 #4 switching back to new tasks discards an in-flight full replan", { to
   assert.deepEqual(f.server.calls(apply).map(r => r.body.requestId), [], "new tasks must never adopt replace");
 });
 
-test("r3 #4 no second generation while adopting a proposal", { todo: true }, async t => {
+test("r3 #4 no second generation while adopting a proposal", async t => {
   const f = await planner(t);
   await f.click(generate);
   const gate = f.server.hold(apply);
@@ -62,7 +62,7 @@ test("r3 #4 no second generation while adopting a proposal", { todo: true }, asy
   assert.equal(f.server.calls(propose).length, 1, "regeneration sent while apply was pending");
 });
 
-test("r3 #4 a completed adoption cannot close a later planner visit", { todo: true }, async t => {
+test("r3 #4 a completed adoption cannot close a later planner visit", async t => {
   const f = await planner(t);
   await f.click(generate);
   const gate = f.server.hold(apply);
@@ -77,7 +77,7 @@ test("r3 #4 a completed adoption cannot close a later planner visit", { todo: tr
   assert.equal(reopened.open, true, "an old receipt closed the new visit");
 });
 
-test("r3 #6 changing the local session dismisses a private planning preview", { todo: true }, async t => {
+test("r3 #6 changing the local session dismisses a private planning preview", async t => {
   const f = await planner(t);
   await f.click(generate);
   const modal = f.get(".planner-dialog[open]");
@@ -89,7 +89,7 @@ test("r3 #6 changing the local session dismisses a private planning preview", { 
   assert.doesNotMatch(modal.textContent, /合成任务 2/);
 });
 
-test("r3 #8 adoption followed by a failed refresh reports success where the student can see it", { todo: true }, async t => {
+test("r3 #8 adoption followed by a failed refresh reports success where the student can see it", async t => {
   const f = await planner(t);
   await f.click(generate);
   f.server.fail("GET /api/workspace", 500);
@@ -101,7 +101,7 @@ test("r3 #8 adoption followed by a failed refresh reports success where the stud
     "report the successful write and failed refresh outside any closed dialog");
 });
 
-test("r3 #10 planner retries after 409 read the new version before generating again", { todo: true }, async t => {
+test("r3 #10 planner retries after 409 read the new version before generating again", async t => {
   const f = await planner(t);
   f.server.workspace.tasks.version++;
   f.server.fail(propose, 409);
@@ -111,7 +111,7 @@ test("r3 #10 planner retries after 409 read the new version before generating ag
   assert.deepEqual(f.server.calls(propose).map(r => r.body.version), [1, 2]);
 });
 
-test("r3 #17 preview counts the 30 scheduled minutes separately from 180 estimated and 150 missing", { todo: true }, async t => {
+test("r3 #17 preview counts the 30 scheduled minutes separately from 180 estimated and 150 missing", async t => {
   const f = await planner(t);
   await f.click(generate);
   assert.match(f.get(".planner-days").textContent, /19:00.19:30/);
@@ -119,7 +119,7 @@ test("r3 #17 preview counts the 30 scheduled minutes separately from 180 estimat
   assert.match(f.get(".planner-summary").textContent, /30\s*分钟/);
 });
 
-test("r3 #23 changing planner scope keeps keyboard focus on the active option", { todo: true }, async t => {
+test("r3 #23 changing planner scope keeps keyboard focus on the active option", async t => {
   const f = await planner(t);
   await f.change(all);
   assert.ok(f.get(all).checked);

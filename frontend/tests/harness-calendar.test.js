@@ -7,13 +7,13 @@ import { example, makeWorkspace } from "./harness/workspace.js";
 const calendar = "/?view=calendar&anchor=2026-12-15&date=";
 const edges = () => createServer(makeWorkspace({ tasks: 0, edges: true }));
 
-test("r3 #18 old 23:30 plans without an end use the server's one-hour duration", { todo: true }, async t => {
+test("r3 #18 old 23:30 plans without an end use the server's one-hour duration", async t => {
   const f = await loadApp(t, { server: edges(), url: calendar + "2026-12-15" });
   const time = f.get('.study-row[data-task-open="legacy"] .study-row-time').textContent;
   assert.match(time, /23:30.*00:30/);
 });
 
-test("r3 #18 overnight study time also appears on the second Beijing day", { todo: true }, async t => {
+test("r3 #18 overnight study time also appears on the second Beijing day", async t => {
   const f = await loadApp(t, { server: edges(), url: calendar + "2026-12-15" });
   assert.ok(f.doc.querySelector('.study-row[data-task-open="overnight"]'));
   await f.click('[data-calendar-day="2026-12-16"]');
@@ -22,7 +22,7 @@ test("r3 #18 overnight study time also appears on the second Beijing day", { tod
   assert.ok(secondDay?.textContent.includes("00:30"), "the next day omits the continuation to 00:30");
 });
 
-test("r3 #18 calendar orders mixed UTC and Beijing blocks by instant", { todo: true }, async t => {
+test("r3 #18 calendar orders mixed UTC and Beijing blocks by instant", async t => {
   const ws = makeWorkspace({ tasks: 1 });
   ws.tasks.value[0].plans = [
     { id: "later", startAt: "2026-12-15T12:00:00Z", endAt: "2026-12-15T12:30:00Z" },
@@ -32,7 +32,7 @@ test("r3 #18 calendar orders mixed UTC and Beijing blocks by instant", { todo: t
   assert.deepEqual(f.doc.querySelectorAll(".study-row-time").map(el => el.textContent.slice(0, 5)), ["19:00", "20:00"]);
 });
 
-test("r3 #18 an event time alone cannot enable the deadline planner", { todo: true }, async t => {
+test("r3 #18 an event time alone cannot enable the deadline planner", async t => {
   const f = await loadApp(t, { server: edges() });
   await f.click('[data-task-open="event"]');
   assert.equal(f.get("#drawer-heading").textContent, "仅活动时间");
@@ -50,7 +50,7 @@ test("a real deadline still offers planning, and a block ending at midnight stay
   assert.equal(f.doc.querySelectorAll(".study-row").length, 0);
 });
 
-test("r3 #20 weekly review is reachable outside the desktop sidebar on mobile", { todo: true }, async t => {
+test("r3 #20 weekly review is reachable outside the desktop sidebar on mobile", async t => {
   const f = await loadApp(t, { width: 390 });
   f.server.on("GET /api/review/weekly", ({ owner }) => ({ ...example("personal-review/weekly-example"), owner }));
   await f.click('.tab-bar [data-nav="settings"]');
@@ -71,12 +71,12 @@ async function mobileCalendar(t) {
   return cell.querySelector(".calendar-date-button");
 }
 
-test("r3 #21 study-only day announces both blocks in the date button's accessible name", { todo: true }, async t => {
+test("r3 #21 study-only day announces both blocks in the date button's accessible name", async t => {
   const button = await mobileCalendar(t);
   assert.match(button.getAttribute("aria-label"), /2\s*(?:段|项|个)?\s*学习|学习安排.*2/);
 });
 
-test("r3 #21 study-only day has a mobile indicator outside the hidden preview list", { todo: true }, async t => {
+test("r3 #21 study-only day has a mobile indicator outside the hidden preview list", async t => {
   const button = await mobileCalendar(t);
   const count = button.querySelector(".calendar-day-mobile-count");
   assert.ok(count && !count.classList.contains("calendar-day-mobile-empty") && count.textContent.includes("2")

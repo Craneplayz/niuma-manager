@@ -36,7 +36,7 @@ test("backup uses the original text and its preview token exactly once on succes
   assert.match(f.get(".backup-dialog").textContent, /已恢复/);
 });
 
-test("r3 #6 changing the local session closes the backup and clears its private preview", { todo: true }, async t => {
+test("r3 #6 changing the local session closes the backup and clears its private preview", async t => {
   const f = await backupApp(t);
   await pickFile(f);
   const modal = f.get(".backup-dialog[open]");
@@ -48,7 +48,7 @@ test("r3 #6 changing the local session closes the backup and clears its private 
   assert.doesNotMatch(modal.textContent, /提交课程报告/);
 });
 
-test("r3 #6 cancelling while the save queue drains prevents sending the selected file", { todo: true }, async t => {
+test("r3 #6 cancelling while the save queue drains prevents sending the selected file", async t => {
   const f = await backupApp(t);
   const gate = f.server.hold("PUT /api/tasks/delta");
   const saving = f.click('[data-task-complete="task-1"]');
@@ -65,7 +65,7 @@ test("r3 #6 cancelling while the save queue drains prevents sending the selected
   assert.equal(f.server.calls(preview).length, 0, "cancelled backup sent after flush");
 });
 
-test("r3 #8 backup receipt plus failed refresh can never replay a restore with a cleared file", { todo: true }, async t => {
+test("r3 #8 backup receipt plus failed refresh can never replay a restore with a cleared file", async t => {
   const f = await backupApp(t);
   await pickFile(f);
   f.server.fail("GET /api/workspace", 500);
@@ -111,7 +111,7 @@ test("r3 #19 invalid backup data needs its own actionable conflict message", { t
   assert.match(f.get("#toast").textContent, /合成任务 1/);
 });
 
-test("r3 #23 focus stays inside the backup dialog when the file input is replaced", { todo: true }, async t => {
+test("r3 #23 focus stays inside the backup dialog when the file input is replaced", async t => {
   const f = await backupApp(t);
   await pickFile(f);
   assert.ok(f.doc.querySelector(confirm));

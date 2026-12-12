@@ -195,12 +195,14 @@ export class Element extends Surface {
   scrollIntoView() {}
   showModal() {
     this.open = true;
+    this.modal = true; // lets ":modal" match, as in browsers
     this.previousFocus = document.activeElement;
     (this.querySelector("[autofocus]") || this.querySelector("button,input") || this).focus();
   }
   close() {
     if (!this.open) return;
     this.open = false;
+    this.modal = false;
     this.previousFocus?.focus();
     this.dispatchEvent({ type: "close" });
   }
