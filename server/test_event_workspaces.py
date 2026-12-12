@@ -100,3 +100,30 @@ class WorkspaceTests(unittest.TestCase):
             parse(scenario('dup', a, a), scenario('dup', a, a))
         with self.assertRaises(ValueError):
             eval_workspaces.parse('{"scenarios":[],"scenarios":[]}', eval_same_event.unique_object)
+
+    def test_isolated_suites_use_disjoint_subjects_and_aggregate_results(self):
+        from server import event_suites
+        self.assertTrue(set(event_suites.PAIR_TOPICS).isdisjoint(event_suites.WORK_TOPICS))
+        cases = eval_same_event.parse(json.dumps(event_suites.pairs()))
+        totals = eval_same_event.score_groups(cases)
+        self.assertEqual(sum(g['total'] for g in totals['groups'].values()), totals['total'])
+        self.assertNotIn('details', totals)
+        self.assertEqual(totals['false_merges'], 0)
+        self.assertEqual(totals['missed'], 0)
+        rows = eval_workspaces.parse(json.dumps(event_suites.workspaces()), eval_same_event.unique_object)
+        result = eval_workspaces.score(rows)
+        self.assertEqual(sum(g['scenarios'] for g in result['groups'].values()), result['total'])
+        self.assertTrue(all(g['steps'] and not g['false_merges'] and not g['missed']
+                            for g in result['groups'].values()))
+        self.assertNotIn('details', result)
+
+    def test_builtin_evaluation_cannot_print_individual_predictions(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from unittest.mock import patch
+        for mode in ('--isolated', '--workspace'):
+            for extra in (['--details'], ['--id-prefix', 'x'], ['--model', 'stub'], ['--check-forms']):
+                with patch('sys.argv', ['score', mode, *extra]), redirect_stderr(StringIO()):
+                    with self.assertRaises(SystemExit) as exc:
+                        eval_same_event.main()
+                    self.assertEqual(exc.exception.code, 2)
