@@ -136,6 +136,9 @@ test('refresh while the first request is held restores ordered completion, edit 
     await row(page,'c').locator('.task-open').click();
     await page.getByRole('button',{name:'移入回收站',exact:true}).click();
     await expect.poll(async ()=>(await pending(page)).length).toBe(3);
+    // Cancel the held write with the document still under Playwright's route.
+    // Closing first can forward a paused synthetic write to the Vite proxy.
+    await page.goto('about:blank');
     await page.close(); release();
     const restored=await context.newPage(); await open(restored,context);
     await expect.poll(async ()=>(await pending(restored)).length).toBe(0);
