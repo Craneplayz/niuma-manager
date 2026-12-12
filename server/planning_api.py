@@ -53,6 +53,20 @@ def _unavailable(values, Error):
     return result
 
 
+def _planning_deadline(due, Error):
+    """Normalize legacy workspace dates on the planning copy only."""
+    if not isinstance(due, str) or not due:
+        return due
+    try:
+        if len(due) == 10 and date.fromisoformat(due).isoformat() == due:
+            return dict(date=due, precision='date')
+        stamp = _time(due)
+        return dict(date=stamp.date().isoformat(), precision='datetime',
+                    time=stamp.time().isoformat(timespec='auto' if stamp.second or stamp.microsecond else 'minutes'))
+    except (ValueError, OverflowError):
+        raise Error(409, '已有任务的截止时间异常，请核对后再规划') from None
+
+
 def _eligible(task, replan, selected):
     if task.get('recycleBin') or task.get('status') in ('completed', 'cancelled') or task.get('content_type') == 'notice':
         return False
@@ -121,8 +135,13 @@ def _snapshot(db, uid, body, Error):
     now = datetime.now(TZ)
     replaceable = {t['id'] for t in pending if replan and t.get('due')}
     existing, candidates = _bookings(tasks, replaceable, now, Error)
-    movable = {(p['taskId'], p['id']) for p in candidates}
-    pending = [dict(t, plans=[p for p in t['plans'] if (t['id'], p['id']) not in movable]) for t in pending]
+    # The calendar and the work credited to locks must use identical intervals,
+    # including the one-hour default for older bookings without an end time.
+    fixed = {}
+    for booking in existing:
+        fixed.setdefault(booking['taskId'], []).append(booking)
+    pending = [dict(t, due=_planning_deadline(t.get('due'), Error), plans=fixed.get(t['id'], []))
+               for t in pending]
     for task in pending:
         if task['subtasks']:
             task.pop('estimatedMinutes', None)  # Only the unfinished steps are authoritative.

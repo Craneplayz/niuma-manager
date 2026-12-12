@@ -5,7 +5,7 @@ import hmac
 import json
 import math
 import os
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -92,7 +92,7 @@ def _estimation_task(task):
     if isinstance(due, dict) and due.get("date"):
         deadline = {"date": date.fromisoformat(due["date"]).isoformat(), "precision": "date"}
         if due.get("time"):
-            deadline.update(time=datetime.strptime(due["time"], "%H:%M").strftime("%H:%M"), precision="datetime")
+            deadline.update(time=time.fromisoformat(due["time"]).strftime("%H:%M"), precision="datetime")
         item["due"] = deadline
     steps = []
     for step in task.get("subtasks") or []:

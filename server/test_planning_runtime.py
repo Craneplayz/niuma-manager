@@ -114,6 +114,29 @@ class PlanningRuntimeTests(unittest.TestCase):
                 validate('proposalResponse', dict(examples['partialResponse'], shortfalls=[
                     dict(taskId='b', reason=reason, missingMinutes=minutes)]))
 
+    def test_stored_string_deadlines_are_scheduled_in_beijing_without_rewriting_tasks(self):
+        day = self.task['due']['date']
+        dated = dict(self.task, id='date', due=day, estimatedMinutes=20)
+        timed = dict(self.task, id='time', due=day+'T11:25:00Z', estimatedMinutes=25)
+        self.replace_tasks(dated, timed)
+        status, preview = self.propose()
+        self.assertEqual(status, 200, preview)
+        validate('proposalResponse', preview)
+        self.assertEqual(preview['shortfalls'], [])
+        self.assertEqual({b['taskId'] for b in preview['blocks']}, {'date', 'time'})
+        self.assertEqual(preview['blocks'][0]['endAt'], day+'T19:25:00+08:00')
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [dated, timed])
+
+    def test_old_lock_without_end_counts_the_same_hour_as_the_calendar(self):
+        day = self.task['due']['date']
+        lock = dict(id='keep', startAt=day+'T19:00:00+08:00', isLocked=True)
+        self.replace_tasks(dict(self.task, estimatedMinutes=80, plans=[lock]))
+        status, preview = self.call(self.client, '/planning/proposals', dict(self.guard(), replan=True))
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview['priorityOrder'][0]['estimatedMinutes'], 20)
+        self.assertEqual(preview['blocks'][0]['endAt'], day+'T20:20:00+08:00')
+        self.assertEqual(preview['replannedTaskIds'], [])
+
     def test_explicit_event_only_returns_unknown_gap_without_estimation(self):
         event = dict(self.task, due=None, eventAt=dict(self.task['due'], time='19:00', precision='datetime'))
         self.replace_tasks(event)
