@@ -21,7 +21,15 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
     generation++;
     owner = next; jobs = []; checking = false;
     if (!owner) return;
-    try { jobs = JSON.parse(sessionStorage.getItem("quick-add:" + owner) || "[]"); } catch {}
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("quick-add:" + owner) || "[]");
+      // A reload can abort an in-flight poll. Only a terminal receipt may
+      // require a manual retry. Resume reads without re-submitting the import.
+      jobs = saved.filter(job => job?.id).map(job => {
+        if (!job.failed) delete job.message;
+        return job;
+      });
+    } catch {}
     schedule(0);
   }
   function track(job) {
