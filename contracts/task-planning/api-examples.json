@@ -129,6 +129,29 @@
       "自动估时暂不可用，已跳过 2 项任务。请先拆解或填写预计用时。"
     ]
   },
+  "eventOnlyRequest": {
+    "taskIds": ["event-only"]
+  },
+  "eventOnlyResponse": {
+    "requestId": "synthetic-event",
+    "owner": "synthetic-user",
+    "generation": 0,
+    "version": 3,
+    "timetableVersion": 1,
+    "availabilityVersion": 0,
+    "estimates": {},
+    "blocks": [],
+    "priorityOrder": [],
+    "replannedTaskIds": [],
+    "shortfalls": [
+      {
+        "taskId": "event-only",
+        "missingMinutes": null,
+        "reason": "no_deadline"
+      }
+    ],
+    "warnings": []
+  },
   "applyRequest": {
     "requestId": "synthetic-replan"
   },

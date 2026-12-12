@@ -56,8 +56,12 @@ def _unavailable(values, Error):
 def _eligible(task, replan, selected):
     if task.get('recycleBin') or task.get('status') in ('completed', 'cancelled') or task.get('content_type') == 'notice':
         return False
-    if selected is not None and (task['id'] not in selected or not task.get('due')):
-        return False
+    if selected is not None:
+        if task['id'] not in selected:
+            return False
+        if not task.get('due'):
+            # Report an explicitly chosen event without releasing its bookings.
+            return bool(task.get('eventAt'))
     if task.get('planningExcluded') and not (replan and selected is not None):
         return False
     steps = task['subtasks']
@@ -111,6 +115,9 @@ def _snapshot(db, uid, body, Error):
     pending = [t for t in tasks if _eligible(t, replan, selected)]
     if not pending:
         raise Error(400, '没有需要规划的任务')
+    events = [t for t in pending if selected is not None and not t.get('due')]
+    if events:
+        pending = [t for t in pending if t.get('due')]
     now = datetime.now(TZ)
     replaceable = {t['id'] for t in pending if replan and t.get('due')}
     existing, candidates = _bookings(tasks, replaceable, now, Error)
@@ -141,7 +148,7 @@ def _snapshot(db, uid, body, Error):
                    timezone='Asia/Shanghai', tasks=pending, existingPlans=existing + unavailable,
                    availability=availability,
                    completionHistory=planning_harness.completion_history(entries, targets) if targets else [])
-    return payload, candidates, guard
+    return payload, candidates, guard, events
 
 
 def _check_settings(db, uid, guard, Error):
@@ -265,9 +272,19 @@ def _generate(db, uid, payload, candidates, Error):
 
 
 def _preview(db, uid, body, Error):
-    payload, candidates, guard = _snapshot(db, uid, body, Error)
+    payload, candidates, guard, events = _snapshot(db, uid, body, Error)
     try:
-        response, replacements, exposure = _generate(db, uid, payload, candidates, Error)
+        if payload['tasks']:
+            response, replacements, exposure = _generate(db, uid, payload, candidates, Error)
+        else:
+            empty = dict(estimates={}, blocks=[], warnings=[])
+            response, replacements = _finalize(payload, empty, candidates, Error)
+            exposure = None
+        known = planning_harness.confirmed_estimates(events)
+        response['estimates'].update(known)
+        for task in events:
+            response['shortfalls'].append(dict(taskId=task['id'], reason='no_deadline',
+                                               missingMinutes=known.get(task['id'])))
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
         raise Error(502, '规划结果无效，任务未修改') from None
     response.update(guard, requestId=payload['requestId'])

@@ -78,7 +78,10 @@
           },
           "if": {"properties": {"reason": {"const": "no_estimate"}}},
           "then": {"properties": {"missingMinutes": {"type": "null"}}},
-          "else": {"properties": {"missingMinutes": {"type": "integer"}}},
+          "else": {
+            "if": {"properties": {"reason": {"const": "insufficient_time"}}},
+            "then": {"properties": {"missingMinutes": {"type": "integer"}}}
+          },
           "additionalProperties": false
         }},
         "warnings": {"$ref": "#/$defs/warnings"}

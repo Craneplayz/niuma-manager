@@ -104,14 +104,51 @@ class PlanningRuntimeTests(unittest.TestCase):
         examples = json.loads((CONTRACT / 'api-examples.json').read_text(encoding='utf-8'))
         for key, value in examples.items():
             name = {'replanResponse': 'proposalResponse', 'partialResponse': 'proposalResponse',
-                    'guardedApplyRequest': 'applyRequest',
+                    'eventOnlyResponse': 'proposalResponse', 'guardedApplyRequest': 'applyRequest',
                     'applyRequest': 'applyRequest', 'blocksQuery': 'blocksQuery', 'blocksResponse': 'blocksResponse',
                     'lockRequest': 'lockRequest', 'conflictResponse': 'errorResponse'}.get(key, 'proposalRequest')
             validate(name, value)
-        for reason, minutes in [('no_estimate', 1), ('no_deadline', None), ('insufficient_time', None)]:
+        for reason, minutes in [('no_estimate', 1), ('no_deadline', 0), ('no_deadline', -1), ('insufficient_time', None)]:
             with self.subTest(reason=reason), self.assertRaises(ValidationError):
                 validate('proposalResponse', dict(examples['partialResponse'], shortfalls=[
                     dict(taskId='b', reason=reason, missingMinutes=minutes)]))
+
+    def test_explicit_event_only_returns_unknown_gap_without_estimation(self):
+        event = dict(self.task, due=None, eventAt=dict(self.task['due'], time='19:00', precision='datetime'))
+        self.replace_tasks(event)
+        with patch.object(planning, 'plan') as estimate:
+            status, preview = self.call(self.client, '/planning/proposals', dict(self.guard(), taskIds=[event['id']]))
+        self.assertEqual(status, 200, preview)
+        validate('proposalResponse', preview)
+        estimate.assert_not_called()
+        self.assertEqual(preview['shortfalls'], [dict(taskId=event['id'], reason='no_deadline', missingMinutes=None)])
+        self.assertEqual(preview['estimates'], {})
+        for field in ('blocks', 'priorityOrder', 'replannedTaskIds'):
+            self.assertEqual(preview[field], [])
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [event])
+
+    def test_selected_event_preserves_booking_and_other_tasks_still_schedule(self):
+        day = self.task['due']['date']
+        booking = dict(id='old', startAt=day+'T19:00:00+08:00', endAt=day+'T20:00:00+08:00', isLocked=False)
+        event = dict(self.task, id='event', due=None, eventAt=self.task['due'], plans=[booking],
+                     estimatedMinutes=100, subtasks=[dict(id='step', status='pending', estimatedMinutes=35)])
+        report = dict(self.task, estimatedMinutes=25)
+        self.replace_tasks(event, report)
+        guard = self.guard()
+        with patch.object(planning, '_ACTIVE') as queue:
+            status, preview = self.call(self.client, '/planning/proposals',
+                                        dict(guard, taskIds=[event['id'], report['id']], replan=True))
+            queue.acquire.assert_not_called()
+        self.assertEqual(status, 200, preview)
+        validate('proposalResponse', preview)
+        self.assertEqual(preview['shortfalls'], [dict(taskId='event', reason='no_deadline', missingMinutes=35)])
+        self.assertEqual(preview['estimates'], {'event': 35, report['id']: 25})
+        self.assertEqual(preview['replannedTaskIds'], [])
+        self.assertEqual({b['taskId'] for b in preview['blocks']}, {report['id']})
+        self.assertTrue(all(b['startAt'] >= booking['endAt'] for b in preview['blocks']))
+        code, applied = self.call(self.client, '/planning/apply', dict(guard, requestId=preview['requestId']))
+        self.assertEqual(code, 200, applied)
+        self.assertEqual(applied['value'][0], event)
 
     def test_selected_known_steps_bypass_model_even_with_unestimated_sibling(self):
         due = (app.datetime.now(app.TZ) + app.timedelta(days=8)).date().isoformat()

@@ -40,10 +40,10 @@ task-planning/
 | reason | missingMinutes | 展示含义 |
 | --- | --- | --- |
 | no_estimate | null | 还不知道要多久，先拆解或填写预计用时。该任务不会出现在 estimates、priorityOrder、blocks 或 replannedTaskIds |
-| no_deadline | 正整数 | 已知工时但没有截止日期，未排程 |
+| no_deadline | 正整数或 null | 没有截止日期，未排程。仅有活动时间且工时未知时为 null |
 | insufficient_time | 正整数 | 截止前还缺多少分钟 |
 
-工时与截止日期同时缺失时只返回 `no_estimate`。按 taskId 从工作区取任务名，先判断 reason 再格式化分钟。修改预计用时后须等保存成功再重新生成。
+显式选中只有 `eventAt`、没有 `due` 的任务时，返回 `no_deadline`，仅使用已知工时，不调用模型估算该任务。单选也返回 200，混选时其他任务照常排程。活动时间不充当截止日期，已有安排仍占用日历。其他范围中工时与截止日期同时缺失且估时不可用时返回 `no_estimate`。按 taskId 从工作区取任务名，先判断 reason 再格式化分钟。修改预计用时后须等保存成功再重新生成。
 
 本地排程至少预留一分钟确认时间，向上取到五分钟刻度。排队或估时过程中原安排已开始，或新安排距开始不足一分钟时，复用估时重新排程。已开始和锁定的安排不会被替换。自动排程最多查看未来 366 天。
 
