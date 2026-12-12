@@ -1,0 +1,107 @@
+// "How long did it take?" — an optional prompt after finishing a single task.
+// Off by default; the answer feeds the weekly review and nothing else.
+import { userErrorMarkup } from "./user-errors.js";
+
+export function completionCardMarkup({ title, draft = "", saving = false, error = null, esc }) {
+  return `<form class="completion-card" data-completion-form aria-labelledby="completion-title"><p id="completion-title" class="completion-title">完成了！「${esc(title)}」大概用了多久？</p><div class="completion-row"><label><span class="sr-only">实际用时（分钟）</span><input name="minutes" type="number" min="0.1" max="100000" step="any" inputmode="decimal" placeholder="分钟" value="${esc(draft)}"${saving ? " disabled" : ""}></label><span class="completion-unit">分钟</span><button type="submit" class="btn primary small"${saving ? " disabled" : ""}>${saving ? "保存中…" : "记下"}</button><button type="button" class="btn quiet small" data-completion-skip${saving ? " disabled" : ""}>跳过</button></div>${error ? userErrorMarkup(error, "tasks_save") : ""}<p class="completion-hint">只用于周回顾，可在设置里关闭。</p></form>`;
+}
+
+export function createCompletionMinutes({ api, esc, owner }) {
+  let prefs = null, prefsLoading = null, prefsBusy = false, prefsError = null;
+  let current = null; // { taskId, title, record, draft, saving, error }
+  let host = null, token = 0;
+
+  function mount() {
+    if (host?.isConnected) return host;
+    host = document.createElement("div");
+    host.className = "completion-host";
+    host.setAttribute("role", "region");
+    host.setAttribute("aria-label", "记录用时");
+    document.body.append(host);
+    host.addEventListener("submit", event => { event.preventDefault(); event.stopPropagation(); void save(); });
+    host.addEventListener("click", event => { if (event.target.closest("[data-completion-skip]")) dismiss(); });
+    host.addEventListener("input", event => { if (current && event.target.name === "minutes") current.draft = event.target.value; });
+    host.addEventListener("keydown", event => { if (event.key === "Escape" && current && !current.saving) dismiss(); });
+    return host;
+  }
+  function paint(focus = false) {
+    const target = mount();
+    target.innerHTML = current ? completionCardMarkup({ title: current.title, draft: current.draft, saving: current.saving, error: current.error, esc }) : "";
+    if (focus) target.querySelector("input")?.focus();
+  }
+  function dismiss() {
+    token++; current = null; paint();
+  }
+  async function loadPrefs(force = false) {
+    if (prefs && !force) return prefs;
+    prefsLoading ||= api("/api/workspace?panel=preferences").then(result => {
+      prefs = { version: result.preferences?.version ?? 0, value: result.preferences?.value ?? {}, owner: result.taskWriteOwner };
+      prefsError = null;
+      return prefs;
+    }).catch(error => { prefsError = error; throw error; }).finally(() => { prefsLoading = null; });
+    return prefsLoading;
+  }
+  async function setAsk(enabled, rerender) {
+    if (prefsBusy) return;
+    prefsBusy = true; prefsError = null; rerender();
+    try {
+      const base = await loadPrefs(true);
+      const value = { ...base.value, askCompletionMinutes: enabled };
+      const result = await api("/api/data/preferences", { owner: owner(), version: base.version, value }, "PUT");
+      prefs = { ...base, value, version: result.version };
+    } catch (error) {
+      prefsError = error;
+      prefs = null;
+    } finally {
+      prefsBusy = false; rerender();
+    }
+  }
+  // Called once a single task's completion has been saved. Failures stay quiet: the task is already done.
+  async function afterComplete(task) {
+    const mine = ++token;
+    try {
+      const settings = await loadPrefs();
+      if (mine !== token || !settings.value.askCompletionMinutes) return;
+      const record = await api(`/api/completion-minutes?taskId=${encodeURIComponent(task.id)}`);
+      if (mine !== token || record.actualMinutes != null) return;
+      current = { taskId: task.id, title: task.title, record, draft: "", saving: false, error: null };
+      paint(true);
+    } catch {
+      // The prompt is optional; never block or alarm after a successful completion.
+    }
+  }
+  async function save() {
+    if (!current || current.saving) return;
+    const minutes = Number(current.draft);
+    if (!current.draft || !Number.isFinite(minutes) || minutes <= 0 || minutes > 100000) {
+      current.error = Object.assign(new Error("请填写大于 0 的分钟数"), { status: 400 });
+      current.error.message = "请填写大于 0 的分钟数";
+      paint(true); return;
+    }
+    const mine = token, entry = current;
+    entry.saving = true; entry.error = null; paint();
+    try {
+      await api("/api/completion-minutes", { ...entry.record, actualMinutes: minutes }, "PUT");
+      if (mine === token) dismiss();
+    } catch (error) {
+      if (mine !== token) return;
+      entry.saving = false; entry.error = error;
+      if (error.status === 409) {
+        try { entry.record = await api(`/api/completion-minutes?taskId=${encodeURIComponent(entry.taskId)}`); } catch { /* keep the error shown */ }
+      }
+      paint(true);
+    }
+  }
+  function settingsState() {
+    return { enabled: prefs?.value?.askCompletionMinutes === true, loaded: prefs !== null, busy: prefsBusy, error: prefsError };
+  }
+  function reset() {
+    token++; current = null; prefs = null; prefsLoading = null; prefsBusy = false; prefsError = null;
+    if (host) host.innerHTML = "";
+  }
+  // Leaving the task (reopening it, switching account) drops a pending prompt.
+  function forget(taskId) {
+    if (current?.taskId === taskId) dismiss();
+  }
+  return { afterComplete, loadPrefs, setAsk, settingsState, reset, forget, dismiss };
+}

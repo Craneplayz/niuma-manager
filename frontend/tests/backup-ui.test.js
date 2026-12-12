@@ -26,3 +26,12 @@ test("applied result reports what was restored", () => {
 test("file name uses the date the user sees", () => {
   assert.equal(backupFileName(new Date(2026, 11, 11, 23, 30)), "牛马管理器备份-2026-12-11.json");
 });
+
+test("completion prompt asks once with skip and a settings hint", async () => {
+  const { completionCardMarkup } = await import("../src/completion-minutes.js");
+  const html = completionCardMarkup({ title: "<报告>", esc });
+  assert.match(html, /「&#60;报告&#62;」大概用了多久/);
+  assert.match(html, /data-completion-skip/);
+  assert.match(html, /可在设置里关闭/);
+  assert.match(completionCardMarkup({ title: "x", saving: true, esc }), /保存中…/);
+});
