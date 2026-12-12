@@ -41,6 +41,7 @@ async function fixture(page, { calendar = false, holdReviews = false, updates = 
     else if (path === '/api/usage/guest-visit') value = {};
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/mail/accounts') value = { accounts: [], limit: 3 };
+    else if (path === '/api/sources/public/imports') value = { contract_version: 'import-history/0.1', imports: [] };
     else if (path === '/api/tasks/duplicates/summary') value = { items: [] };
     else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else throw new Error('Unexpected API: ' + path);

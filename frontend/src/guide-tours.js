@@ -7,7 +7,7 @@ const settingsRow = control => `.settings-page .settings-row:has(${control})`;
 
 function openSettings(mobile, title, body) {
   return {
-    target: () => settingsEntry(mobile), kind: "click", title,
+    target: () => settingsEntry(mobile), kind: "click", responsive: true, title,
     body: `${body}${mobile ? "点一下右下角的「我的」试试。" : "点一下左下角你的头像试试。"}`,
   };
 }
@@ -38,7 +38,7 @@ export function guideTour(key, { mobile = false, setup = null } = {}) {
       body: "在这里查看每个邮箱的检查状态、调整识别偏好、更新授权码或解绑。邮件里 AI 拿不准的事项会带「待核对」标签，有用就点一下标签保留，没用直接删除。" },
   ];
   if (key === "task") return [
-    { target: () => (mobile ? ".tab-bar .tab-add" : ".sidebar .sidebar-add"), kind: "click", title: "以后从这里添加任务",
+    { target: () => (mobile ? ".tab-bar .tab-add" : ".sidebar .sidebar-add"), kind: "click", responsive: true, title: "以后从这里添加任务",
       body: `${mobile ? "底部中间的加号" : "左上角的「添加任务」"}随时都在。写一句话就行，也可以粘贴通知或拖入文件，日期会自动识别。`,
       hint: "点一下试试" },
   ];

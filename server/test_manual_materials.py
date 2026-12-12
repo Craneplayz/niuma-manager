@@ -158,7 +158,9 @@ class ManualMaterialTests(unittest.TestCase):
             self.assertEqual(model.call_count,1)
         task, = self.call('/workspace')[1]['tasks']['value']
         self.assertEqual(task['title'], result['tasks'][0]['title'])
-        self.assertEqual(self.call('/recognition/batches')[1][0]['items'][0]['state'], 'applied')
+        batch = self.call('/recognition/batches')[1][0]
+        self.assertEqual((batch['importKind'], batch['items'][0]['state']), ('text', 'applied'))
+        self.assertNotIn('importMail', batch)
 
     def test_png_and_docx_keep_real_mime_types(self):
         buffer=io.BytesIO()

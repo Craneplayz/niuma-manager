@@ -45,6 +45,7 @@ async function openApp(page, { anonymous = false, workspaceFailure = false, fail
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/sources/credentials") value = { configured: true, username: "synthetic" };
     else if (path === "/api/mail/accounts") value = { accounts: [], limit: 3 };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
     else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else throw new Error("Unmocked API: " + path);
@@ -178,7 +179,9 @@ test("retrying the same import history row reports the new diagnosis and retains
   } };
   const reports = await openApp(page, { history });
   await openNav(page, "history");
-  await expect(page.locator("[data-source-sync-history]")).toHaveAttribute("open", "");
+  const teachingGroup = page.locator('[data-history-group="teaching"]');
+  if (!(await teachingGroup.evaluate(element => element.open))) await teachingGroup.locator(":scope > summary").click();
+  await expect(teachingGroup).toHaveJSProperty("open", true);
   const row = page.locator('[data-import-history-batch-entry="synthetic:retry-feedback"]');
   await row.getByRole('button', { name: '错误 1 条', exact: true }).click();
   await row.locator('[data-import-history-item="0"]').click();

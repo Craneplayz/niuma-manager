@@ -90,8 +90,9 @@ test('real XLS upload, editable clocks, receipt, calendar, reload and deletion',
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('timetable-calendar.png'), fullPage: true });
   await page.getByRole('button', { name: '导入课表', exact: true }).click();
-  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '删除课表' }).click();
+  await page.locator('[data-confirm-answer="yes"]').click();
+  await expect(page.locator('[data-timetable-panel]')).toBeVisible();
   await expect(page.locator('.timetable-saved article')).toHaveCount(0);
   await page.getByRole('button', { name: '关闭课表' }).click();
   await expect(page.locator('.timetable-day')).toHaveCount(0);
