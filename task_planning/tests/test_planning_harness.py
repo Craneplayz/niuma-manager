@@ -69,6 +69,26 @@ class PlanningHarnessTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 planning_harness.generate(request, self.server.options)
 
+    def test_model_history_is_bounded_and_contains_no_task_or_feedback_metadata(self):
+        history = [dict(taskId=f"private-{i}", recordedAt=f"2026-01-{i:02d}T00:00:00Z", notes="private",
+                        task=dict(id="private", title="课" * 60 + "private", course="数算" if i < 3 else "英语",
+                                  subtasks=[dict(title="private")], recognitionHistory=["private"]),
+                        actualMinutes=i) for i in range(1, 26)]
+        history += [dict(course="数算", title="补录", actualMinutes=1.5, recordedAt="2026-01-02T01:00:00+08:00",
+                         stepCount=2, notes="private"), dict(title="错误值", actualMinutes=True)]
+        request = dict(requestedAt="2026-10-01T18:00:00+08:00", completionHistory=history,
+                       tasks=[dict(id="item", course="数算"), dict(id="known", course="英语", estimatedMinutes=10)],
+                       availability=dict(startTime="19:00", endTime="22:00", weekdays=list(range(7))))
+        with patch.object(planning_harness.ChatClient, "complete_json", return_value='{"estimates":{"item":20}}') as call:
+            planning_harness.generate(request, self.server.options)
+        prompt = call.call_args.args[1]
+        self.assertNotIn("private", prompt)
+        rows = json.loads(prompt)["completionHistory"]
+        self.assertEqual([r["actualMinutes"] for r in rows], [2, 1.5, 1, *range(25, 8, -1)])
+        self.assertEqual(rows[0], dict(course="数算", title="课" * 60, stepCount=1, actualMinutes=2))
+        self.assertEqual(rows[1], dict(course="数算", title="补录", stepCount=2, actualMinutes=1.5))
+        self.assertEqual(len(history), 27)
+
     def test_model_failure_never_leaks_details(self):
         with patch.object(planning_harness, "generate", side_effect=RuntimeError("secret provider body")):
             status, response = self.post({"schemaVersion": "2.0", "tasks": []})

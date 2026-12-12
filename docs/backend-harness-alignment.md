@@ -71,7 +71,7 @@ HTTP POST，Content-Type: application/json；HARNESS_TOKEN 若配置则通过 Au
     {"id":"p1","taskId":"t2","title":"讨论","startAt":"2026-09-24T19:00:00+08:00","endAt":"2026-09-24T20:00:00+08:00","origin":"manual","isLocked":true}
   ],
   "completionHistory": [
-    {"taskId":"done1","actualMinutes":85,"recordedAt":"2026-09-23T06:00:00Z","task":{"id":"done1","title":"上次报告","description":"类似任务","status":"completed"}}
+    {"course":"软件工程","title":"上次报告","stepCount":3,"actualMinutes":85}
   ]
 }
 ```
@@ -104,7 +104,7 @@ Harness 成功时须为每个输入任务返回正数分钟 estimates。blocks �
 
 设置页每次随机最多抽取三个已完成主任务。用户输入实际分钟数，数据库按 taskId 保存最新一条反馈；服务端拒绝未完成或不属于当前用户的任务 ID。再次反馈同一任务会替换旧值，未填表单不会保存。删除任务后的孤立反馈不会发送给模型。
 
-每次规划附带已完成任务的标题、说明等上下文和实际用时，由模型判断相关性与不确定性。不是训练/微调，也不承诺反馈一定提升模型效果。后续团队可扩展预测误差、任务类别校准和反馈质量评估，不在前端伪造用户画像。
+估时请求的 completionHistory 最多 20 条。优先选与本次待估时任务同课程的记录，组内按 recordedAt 从新到旧排列，缺失或无效时间排在组尾。每条仅含 course（可空）、title（前 60 字）、stepCount（步骤总数）和 actualMinutes。仅采纳仍在清单中的已完成任务，排除通知、回收站和无效用时。任务 ID、记录时间、说明、备注、原文和来源均不进入该数组。旧格式的嵌套 task 在模型入口也按同一规则裁剪。工作区的原始记录保持不变。
 
 ## 本地验收
 

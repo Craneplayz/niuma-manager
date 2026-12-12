@@ -436,10 +436,10 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         self.assertEqual(status,200)
         self.assertEqual([t['id'] for t in captured[0]['tasks']],['plan'])
         self.assertEqual([p['id'] for p in captured[0]['existingPlans']],['done-started','done-past'])
-        self.assertEqual(captured[0]['completionHistory'][0]['task']['plans'],completed_plans)
+        self.assertEqual(captured[0]['completionHistory'],
+                         [dict(course=None,title='报告',stepCount=0,actualMinutes=80)])
         self.assertNotIn('startDate',captured[0]['availability'])
         self.assertNotIn('estimatedMinutes',captured[0]['tasks'][0])
-        self.assertEqual(captured[0]['completionHistory'][0]['task']['title'],'报告')
         self.assertEqual(self.call(a,'/workspace')[1]['tasks']['value'][0]['plans'],[])
         self.assertEqual(self.call(a,'/workspace')[1]['tasks']['value'][2]['plans'],completed_plans)
         status,applied=self.call(a,'/planning/apply','POST',dict(requestId=result['requestId']))

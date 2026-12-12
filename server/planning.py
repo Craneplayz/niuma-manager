@@ -74,7 +74,7 @@ def plan(request, ApiError):
                 headers['Authorization'] = 'Bearer ' + os.environ['HARNESS_TOKEN']
             # Older HTTP harnesses cannot be trusted to preserve confirmed estimates.
             unknown = [t for t in request['tasks'] if t['id'] not in confirmed]
-            remote = dict(request, tasks=unknown)
+            remote = planning_harness.estimation_request(request, unknown)
             try:
                 req = Request(endpoint, json.dumps(remote).encode(), headers)
                 with operations.span('model_call', 'planning.harness'), urlopen(req, timeout=25) as response:

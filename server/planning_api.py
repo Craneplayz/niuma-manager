@@ -131,10 +131,16 @@ def _snapshot(db, uid, body, Error):
                  availabilityVersion=rows['availability']['version'] if 'availability' in rows else 0)
     existing.extend(timetable.occupied(db, uid))
     db.commit()  # No read/write lock during model admission or execution.
+    confirmed = planning_harness.confirmed_estimates(pending)
+    targets = [t for t in pending if t['id'] not in confirmed]
+    entries = (dict(task=task, recordedAt=f.get('recordedAt'), actualMinutes=f.get('actualMinutes'))
+               for f in history if isinstance(f, dict) and isinstance(f.get('taskId'), str)
+               and (task := by_id.get(f['taskId'])) and task.get('status') == 'completed'
+               and not task.get('recycleBin') and task.get('content_type') != 'notice')
     payload = dict(schemaVersion='2.0', requestId=secrets.token_hex(16), requestedAt=now.isoformat(),
                    timezone='Asia/Shanghai', tasks=pending, existingPlans=existing + unavailable,
-                   availability=availability, completionHistory=[dict(f, task=by_id[f['taskId']])
-                       for f in history if f['taskId'] in by_id and not by_id[f['taskId']].get('recycleBin')])
+                   availability=availability,
+                   completionHistory=planning_harness.completion_history(entries, targets) if targets else [])
     return payload, candidates, guard
 
 

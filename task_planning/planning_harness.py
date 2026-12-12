@@ -5,6 +5,7 @@ import hmac
 import json
 import math
 import os
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -48,6 +49,42 @@ def validate_estimates(result, tasks):
     return predicted
 
 
+def completion_history(entries, targets):
+    """Allow-list historical effort data for either transport, including legacy 2.0 inputs."""
+    courses = {t["course"].strip() for t in targets if isinstance(t.get("course"), str) and t["course"].strip()}
+    rows = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        minutes = entry.get("actualMinutes")
+        task = entry.get("task", entry)
+        if (not isinstance(task, dict) or not isinstance(task.get("title"), str)
+                or type(minutes) not in (int, float) or not 0 < minutes <= 100000):
+            continue
+        course = task.get("course")
+        course = course.strip() or None if isinstance(course, str) else None
+        steps = task.get("subtasks")
+        count = len(steps) if isinstance(steps, list) else task.get("stepCount", 0)
+        if type(count) is not int or count < 0:
+            count = 0
+        try:
+            at = datetime.fromisoformat(entry["recordedAt"].replace("Z", "+00:00"))
+            stamp = at.astimezone(timezone.utc) if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            stamp = datetime.min.replace(tzinfo=timezone.utc)
+        rows.append(((course in courses, stamp),
+                     dict(course=course, title=task["title"][:60], stepCount=count, actualMinutes=minutes)))
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return [item for _, item in rows[:20]]
+
+
+def estimation_request(request, unknown):
+    payload = dict(request, tasks=unknown)
+    if "completionHistory" in request:
+        payload["completionHistory"] = completion_history(request["completionHistory"], unknown)
+    return payload
+
+
 def generate(request, options, *, client=None):
     estimates = confirmed_estimates(request["tasks"])
     unknown = [task for task in request["tasks"] if task["id"] not in estimates]
@@ -55,7 +92,7 @@ def generate(request, options, *, client=None):
         settings = Settings(mode="real", model=options["model"], endpoint=options["endpoint"],
                             timeout_seconds=20, max_retries=0,
                             thinking_mode="disabled" if options["model"].startswith("deepseek/") else None)
-        payload = dict(request, tasks=unknown)
+        payload = estimation_request(request, unknown)
         client = client if client is not None else ChatClient(options["key"])
         raw = client.complete_json(INSTRUCTIONS, json.dumps(payload, ensure_ascii=False), settings)
         estimates.update(validate_estimates(json.loads(raw), unknown))
