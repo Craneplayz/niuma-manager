@@ -216,3 +216,19 @@ class EventContractTests(unittest.TestCase):
         checked = evaluation.check_forms(cases)
         self.assertGreater(checked['variants'], len(cases))
         self.assertEqual(checked['mismatched_ids'], [])
+
+    def test_forwarding_and_number_markers_are_not_delivery_requirements(self):
+        from server.same_event import compare
+        item = dict(title='第九次实验', course='仪器分析', due='2030-01-07', source='teaching_web', native_id='a')
+        for title in ('Lab No. 9', '9th Lab', '实验〇九', 'Lab 9 — 还剩1天到期',
+                      '转发：实验九的提交说明', 'Fw: Lab9 instructions', '提醒：第九次实验的截止时间为明晚'):
+            other = dict(item, title=title, source='email', native_id='b', due='2030-01-07T11:30:00Z')
+            self.assertEqual(compare(item, other)[0], 'same', title)
+            self.assertEqual(compare(item, other), compare(other, item))
+        for title in ('Fw: Lab 9 原理说明', 'Fwd: 实验九说明书', 'Fw: 提交实验九的说明',
+                      '实验九说明', '实验九设计说明', 'Fw: 实验十说明', '实验九答辩说明'):
+            self.assertNotEqual(compare(item, dict(item, title=title, source='email'))[0], 'same', title)
+        other = dict(item, title='Fw: Lab9 说明', source='email')
+        for candidate in (dict(other, due='2030-01-08'), dict(other, course='定量分析'),
+                          dict(other, source='teaching_web', native_id='b'), dict(other, content_type='notice')):
+            self.assertNotEqual(compare(item, candidate)[0], 'same')
