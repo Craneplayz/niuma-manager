@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.cookiejar import CookieJar
 from urllib.request import build_opener, HTTPCookieProcessor, Request
 from urllib.error import HTTPError
@@ -44,6 +45,27 @@ class TaskOperationTests(unittest.TestCase):
     def write(self, version=0, operation=None, tasks=None, user='alice'):
         return self.call('/data/tasks', dict(value=tasks if tasks is not None else [self.task], version=version,
                         operation=operation or self.operation), user, 'PUT')
+
+    def test_workspace_and_generation_are_one_snapshot_during_reset(self):
+        self.assertEqual(self.write()[0], 200)
+        with app.connection() as db:
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+        generation = task_operations.generation
+
+        def reset_before_generation(reader, uid):
+            with app.connection() as writer:
+                writer.execute("DELETE FROM workspace WHERE user_id=?", (uid,))
+                task_operations.invalidate_pending(writer, uid)
+            return generation(reader, uid)
+
+        with patch.object(task_operations, 'generation', reset_before_generation):
+            status, snapshot = self.call('/workspace')
+        self.assertEqual(status, 200)
+        self.assertEqual(snapshot['tasks']['value'], [self.task])
+        self.assertEqual(snapshot['taskWriteGeneration'], 0)
+        fresh = self.call('/workspace')[1]
+        self.assertNotIn('tasks', fresh)
+        self.assertEqual(fresh['taskWriteGeneration'], 1)
 
     def test_conditional_task_read_is_account_and_generation_scoped(self):
         self.assertTrue(self.call('/workspace')[1]['taskUpdates'])
