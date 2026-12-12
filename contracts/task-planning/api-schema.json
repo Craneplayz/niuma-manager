@@ -71,8 +71,15 @@
         }},
         "shortfalls": {"type": "array", "items": {
           "type": "object", "required": ["taskId", "missingMinutes", "reason"],
-          "properties": {"taskId": {"$ref": "#/$defs/id"}, "missingMinutes": {"type": "integer", "minimum": 1},
-                         "reason": {"enum": ["no_deadline", "insufficient_time"]}}, "additionalProperties": false
+          "properties": {
+            "taskId": {"$ref": "#/$defs/id"},
+            "missingMinutes": {"type": ["integer", "null"], "minimum": 1},
+            "reason": {"enum": ["no_deadline", "insufficient_time", "no_estimate"]}
+          },
+          "if": {"properties": {"reason": {"const": "no_estimate"}}},
+          "then": {"properties": {"missingMinutes": {"type": "null"}}},
+          "else": {"properties": {"missingMinutes": {"type": "integer"}}},
+          "additionalProperties": false
         }},
         "warnings": {"$ref": "#/$defs/warnings"}
       },

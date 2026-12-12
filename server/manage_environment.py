@@ -264,7 +264,7 @@ def local_api_command(dev_inbox):
     return [sys.executable, '-u', str(ROOT / 'server' / entry)]
 
 
-def local_servers(name, folder, config, *, dev_inbox=False):
+def local_servers(name, folder, config, *, dev_inbox=False, stub_model=False):
     env = local_environment(name, folder, config, dev_inbox=dev_inbox)
     node, vite = shutil.which('node'), ROOT / 'frontend' / 'node_modules' / 'vite' / 'bin' / 'vite.js'
     if not node or not vite.is_file():
@@ -274,7 +274,8 @@ def local_servers(name, folder, config, *, dev_inbox=False):
             probe.bind(('127.0.0.1', value))
     children = []
     try:
-        children.append(subprocess.Popen(local_api_command(dev_inbox), cwd=ROOT, env=env))
+        api_env = dict(env, NIUMA_STUB_MODEL='1') if stub_model else env
+        children.append(subprocess.Popen(local_api_command(dev_inbox), cwd=ROOT, env=api_env))
         children.append(subprocess.Popen([node, str(vite), '--host', '127.0.0.1'], cwd=ROOT / 'frontend', env=env))
         print(f'{name}: {config["origin"]} (Ctrl+C stops both local services)', flush=True)
         while all(child.poll() is None for child in children):
@@ -356,6 +357,7 @@ def main(argv=None):
     parser.add_argument('--evidence', help='Acceptance result/link; required for accept test')
     parser.add_argument('--acceptance', type=Path, help='Saved acceptance record for up production (including rollback)')
     parser.add_argument('--dev-inbox', action='store_true', help='Use a private .test inbox with local/api development')
+    parser.add_argument('--stub-model', action='store_true', help='Local synthetic drafts for development/test api or local')
     parser.add_argument('--email', help='Reserved .test address for test-account; random when omitted')
     parser.add_argument('--name', help='Display name for test-account')
     parser.add_argument('--container', action='store_true', help='Create test-account in the running environment API container')
@@ -368,6 +370,8 @@ def main(argv=None):
         parser.error('--dev-inbox requires local development or api development')
     if args.dev_inbox and (os.name != 'posix' or not hasattr(socket, 'AF_UNIX')):
         parser.error('--dev-inbox requires a private Unix socket on macOS or Linux')
+    if args.stub_model and (args.command not in ('local','api') or name not in ('development','test')):
+        parser.error('--stub-model is only available for local/api development or test')
     if args.command != 'test-account' and (args.email is not None or args.name is not None
             or args.container or args.generate_password or args.password_stdin):
         parser.error('Account options are only valid with test-account')
@@ -395,7 +399,7 @@ def main(argv=None):
                                    container=args.container, generate_password=args.generate_password,
                                    password_stdin=args.password_stdin)
     if args.command == 'local':
-        return local_servers(name, folder, config, dev_inbox=args.dev_inbox)
+        return local_servers(name, folder, config, dev_inbox=args.dev_inbox, stub_model=args.stub_model)
     if args.command == 'check':
         print(json.dumps({'environment': name, 'project': f'niuma-{name}', 'origin': config['origin'],
                           'data_volume': config['data_volume'], 'background_recovery': config['background_recovery'],
@@ -405,6 +409,8 @@ def main(argv=None):
     if args.command in ('api', 'web'):
         child_env = local_environment(name, folder, config, dev_inbox=args.dev_inbox)
         command = local_api_command(args.dev_inbox)
+        if args.stub_model:
+            child_env['NIUMA_STUB_MODEL'] = '1'
         cwd = ROOT
         if args.command == 'web':
             node = shutil.which('node')

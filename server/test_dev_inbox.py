@@ -70,9 +70,17 @@ class GuardTests(unittest.TestCase):
             env = launch.call_args.kwargs['env']
             self.assertFalse(manager.MAIL_KEYS.intersection(env))
             self.assertEqual((env['NIUMA_HOST'], env['NIUMA_ENVIRONMENT']), ('127.0.0.1', 'development'))
+            self.assertNotIn('NIUMA_STUB_MODEL', env)
+            self.assertEqual(manager.main(['api', 'development', '--dev-inbox', '--stub-model']), 0)
+            self.assertEqual(Path(launch.call_args.args[0][-1]).name, 'dev_inbox.py')
+            combined = launch.call_args.kwargs['env']
+            self.assertEqual(combined['NIUMA_STUB_MODEL'], '1')
+            self.assertFalse(manager.MAIL_KEYS.intersection(combined))
             with patch.object(manager, 'local_servers', return_value=0) as both:
                 self.assertEqual(manager.main(['local', 'development', '--dev-inbox']), 0)
                 self.assertTrue(both.call_args.kwargs['dev_inbox'])
+                self.assertEqual(manager.main(['local', 'development', '--stub-model', '--dev-inbox']), 0)
+                self.assertEqual(both.call_args.kwargs, dict(dev_inbox=True, stub_model=True))
 
     def test_source_only_modules_are_filtered_from_the_image(self):
         rules = (Path(__file__).parent / 'deploy/Dockerfile.dockerignore').read_text().splitlines()

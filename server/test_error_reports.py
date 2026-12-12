@@ -80,7 +80,7 @@ class ErrorReportTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM error_reports').fetchone()[0], 0)
 
     def test_task_drawer_and_planning_feedback_use_only_declared_actions(self):
-        for action in ('task_duplicates', 'task_decompose', 'task_steps', 'study_plan'):
+        for action in ('task_duplicates', 'task_decompose', 'task_steps', 'study_plan', 'weekly_review'):
             with self.subTest(action=action):
                 payload = next(case for case in CASES if case['action'] == action)
                 status, result = self.call('/error-reports', payload)

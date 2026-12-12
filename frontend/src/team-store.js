@@ -169,7 +169,7 @@ function toView(task) {
   };
 }
 function toCanonical(task, previous = {}) {
-  return {
+  const next = {
     ...previous,
     id: task.id,
     title: task.title,
@@ -196,6 +196,14 @@ function toCanonical(task, previous = {}) {
     plans: previous.plans || [],
     subtasks: previous.subtasks || [],
   };
+  delete next.estimatedMinutesInput;
+  // A task-level estimate only applies while the task has no steps; steps own their own minutes.
+  if (Object.hasOwn(task, "estimatedMinutesInput") && !(previous.subtasks || []).length) {
+    const minutes = Number(task.estimatedMinutesInput);
+    if (Number.isInteger(minutes) && minutes >= 1 && minutes <= 100000) next.estimatedMinutes = minutes;
+    else delete next.estimatedMinutes;
+  }
+  return next;
 }
 function view() {
   return readProjectedStore();
@@ -817,6 +825,8 @@ export function resolveStoredCandidate(item, body) {
 export function saveStoredTask(task, expected) {
   const draft = Object.fromEntries(['id', 'title', 'notes', 'course', 'content_type', 'due', 'dueTime'].map(key => [key, task[key] ?? '']));
   draft.content_type ||= 'task';
+  // Only the edit form sends this; older drafts leave the saved estimate alone.
+  if (Object.hasOwn(task, 'estimatedMinutesInput')) draft.estimatedMinutesInput = String(task.estimatedMinutesInput ?? '');
   return changeStoredTasks({ kind: 'save', draft, expected: expected ?? null, createdAt: new Date().toISOString() }, { reloadOnStale: true });
 }
 export function setStoredTaskStatus(id, next, expected) {

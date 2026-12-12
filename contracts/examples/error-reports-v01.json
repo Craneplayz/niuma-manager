@@ -5,6 +5,7 @@
     {"contract_version":"error-report/0.1","incident_id":"10000000-0000-4000-8000-000000000003","code":"service_connection","action":"task_duplicates","occurred_at":"2026-10-15T06:31:00Z","frontend_revision":"unknown","backend_revision":"unknown","status":null},
     {"contract_version":"error-report/0.1","incident_id":"10000000-0000-4000-8000-000000000004","code":"service_connection","action":"task_decompose","occurred_at":"2026-10-15T06:31:00Z","frontend_revision":"unknown","backend_revision":"unknown","status":null},
     {"contract_version":"error-report/0.1","incident_id":"10000000-0000-4000-8000-000000000005","code":"service_connection","action":"task_steps","occurred_at":"2026-10-15T06:31:00Z","frontend_revision":"unknown","backend_revision":"unknown","status":null},
-    {"contract_version":"error-report/0.1","incident_id":"10000000-0000-4000-8000-000000000006","code":"service_connection","action":"study_plan","occurred_at":"2026-10-15T06:31:00Z","frontend_revision":"unknown","backend_revision":"unknown","status":null}
+    {"contract_version":"error-report/0.1","incident_id":"10000000-0000-4000-8000-000000000006","code":"service_connection","action":"study_plan","occurred_at":"2026-10-15T06:31:00Z","frontend_revision":"unknown","backend_revision":"unknown","status":null},
+    {"contract_version":"error-report/0.1","incident_id":"10000000-0000-4000-8000-000000000007","code":"service_connection","action":"weekly_review","occurred_at":"2026-10-15T06:31:00Z","frontend_revision":"unknown","backend_revision":"unknown","status":null}
   ]
 }

@@ -93,6 +93,7 @@
         "task_steps",
         "task_decompose",
         "study_plan",
+        "weekly_review",
         "account",
         "feedback",
         "general"

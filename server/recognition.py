@@ -5,12 +5,12 @@ import json
 import os
 if __package__:
     from . import task_operations, usage
-    from .runtime_environment import model_env_path
+    from .runtime_environment import model_env_path, stub_model
     from .text_contract import validate_request, validate_result
 else:
     import task_operations
     import usage
-    from runtime_environment import model_env_path
+    from runtime_environment import model_env_path, stub_model
     from text_contract import validate_request, validate_result
 import secrets
 import re
@@ -53,6 +53,11 @@ def recognize(request, ApiError, *, on_admitted=None):
         raise error
     try:
         if on_admitted is not None: on_admitted()
+        local = stub_model()
+        if local:
+            settings = Settings(mode='real', timeout_seconds=90, max_retries=0, **local.options)
+            return process_request(request, ExtractionAdapter(local), settings, budget_seconds=90,
+                                   diagnostic_event=diagnostics.event)
         endpoint = os.environ.get('TEXT_HARNESS_URL')
         if endpoint:
             headers = {'Content-Type': 'application/json'}

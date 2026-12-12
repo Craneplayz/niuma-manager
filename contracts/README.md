@@ -4,6 +4,8 @@
 
 识别结果直接保存、历史数据迁移及旧客户端回执见 [识别结果与旧操作](docs/review-task-actions.md)。
 
+[个人回顾](personal-review/README.md) 定义完成提示设置和单任务实际用时的读取、写入与版本校验。
+
 专注计时工作区数据见 [Schema](schemas/focus-timer-v0.1.schema.json) 和 [样例](examples/focus-timer-v01.json)。服务端校验剩余秒数不超过计划时长，提前结束时已用秒数小于计划时长。`settledSecondsByTask` 可选，按任务存储此前各轮的累计秒数。本轮计时单独保存。旧客户端省略此字段时，服务端保留已有累计值。
 
 账号头像上传、恢复默认、用户返回字段及图片边界见 [账号头像](docs/account-avatar.md)。

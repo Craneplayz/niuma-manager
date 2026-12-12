@@ -113,7 +113,8 @@ def persist(path, entry, status, started):
 
 
 def run(db, uid, module, function, *args, **kwargs):
-    entry = assignment(uid)
+    # Synthetic results must not be attributed to an experiment arm.
+    entry = None if os.environ.get('NIUMA_STUB_MODEL') == '1' else assignment(uid)
     path = path_for(db) if entry and module in MODULES else None
     if not path:
         return function(*args, **kwargs), None

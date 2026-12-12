@@ -39,7 +39,7 @@ export function studyBlocks(tasks = []) {
 }
 
 export function studyChip(block, esc) {
-  return `<button type="button" class="calendar-study${block.done ? " is-done" : ""}" data-task-open="${esc(block.taskId)}" aria-label="${esc(`学习安排：${block.start}–${block.end} ${block.title}`)}"><span class="calendar-study-time">${esc(block.start)}–${esc(block.end)}</span><span class="calendar-study-title">${esc(block.title)}</span></button>`;
+  return `<button type="button" class="calendar-study${block.done ? " is-done" : ""}" data-task-open="${esc(block.taskId)}" aria-label="${esc(`学习安排：${block.start}–${block.end} ${block.title}`)}"><span class="calendar-study-time">${esc(block.start)}</span><span class="calendar-study-title">${esc(block.title)}</span></button>`;
 }
 
 export function studyDayMarkup(blocks, day, esc, icon = () => "") {
@@ -63,11 +63,11 @@ function previewMarkup(proposal, tasks, esc) {
   const days = [...byDay].map(([day, list]) => `<li><h4>${esc(dayLabel(day))}</h4><ul>${list.map(block => `<li><span class="plan-time">${esc(block.start)}–${esc(block.end)}</span><span>${esc(block.title)}${block.title !== titleOf(block.taskId) ? `<small>${esc(titleOf(block.taskId))}</small>` : ""}</span></li>`).join("")}</ul></li>`).join("");
   const total = Object.values(proposal.estimates || {}).reduce((sum, value) => sum + (Number(value) || 0), 0);
   const priorities = (proposal.priorityOrder || []).map(item => `<li><strong>${esc(titleOf(item.taskId))}</strong><span>${esc(item.reason || "")}</span></li>`).join("");
-  const shortfalls = (proposal.shortfalls || []).map(item => `<li>${esc(titleOf(item.taskId))}：${item.reason === "no_deadline" ? "没有截止日期，未安排" : `截止前还差 ${esc(minutesText(item.missingMinutes))}`}</li>`).join("");
+  const shortfalls = (proposal.shortfalls || []).map(item => `<li>${esc(titleOf(item.taskId))}：${item.reason === "no_deadline" ? "没有截止日期，未安排" : item.reason === "no_estimate" ? "还不知道要多久，先拆解或在编辑里填写预计用时" : `截止前还差 ${esc(minutesText(item.missingMinutes))}`}</li>`).join("");
   const warnings = (proposal.warnings || []).map(text => `<li>${esc(text)}</li>`).join("");
   const replaced = proposal.replannedTaskIds?.length ? `<p class="planner-note">采纳后会替换 ${proposal.replannedTaskIds.map(id => `「${esc(titleOf(id))}」`).join("")}原有未锁定、尚未开始的安排。</p>` : "";
   return `${(proposal.blocks || []).length ? `<p class="planner-summary">共 ${(proposal.blocks || []).length} 段，约 ${esc(minutesText(total))}</p><ol class="planner-days">${days}</ol>` : '<p class="planner-summary">没有可以安排的时间段</p>'}
-    ${shortfalls ? `<div class="planner-shortfall"><strong>时间不够</strong><ul>${shortfalls}</ul></div>` : ""}
+    ${shortfalls ? `<div class="planner-shortfall"><strong>没能安排</strong><ul>${shortfalls}</ul></div>` : ""}
     ${warnings ? `<ul class="planner-warnings">${warnings}</ul>` : ""}${replaced}
     ${priorities ? `<details class="planner-priority"><summary>为什么这样排</summary><ol>${priorities}</ol></details>` : ""}`;
 }

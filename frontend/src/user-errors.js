@@ -5,7 +5,7 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;
 const incidents = new Map();
 let errorIdentities = new WeakMap();
 const normalized = new WeakSet();
-const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "task_duplicates", "task_steps", "task_decompose", "study_plan", "account", "feedback", "general"]);
+const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "task_duplicates", "task_steps", "task_decompose", "study_plan", "weekly_review", "account", "feedback", "general"]);
 
 export function describeUserError(error, action = "general") {
   if (error && typeof error === "object" && normalized.has(error)) return error;
@@ -114,6 +114,7 @@ export function describeUserError(error, action = "general") {
     tasks_restore: "暂时无法恢复任务，请稍后重试。",
     task_evidence: "暂时无法显示通知原文，请稍后重试。",
     task_steps: "步骤没有更新，请稍后重试。",
+    weekly_review: "暂时无法读取周回顾，请稍后重试。",
     study_plan: "暂时无法生成学习安排，请稍后重试；已有安排没有变化。",
     task_decompose: "暂时无法生成拆解建议，请稍后重试；任务本身没有变化。",
     task_duplicates: "暂时无法处理重复项，请稍后重试。",

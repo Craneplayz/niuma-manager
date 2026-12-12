@@ -102,6 +102,14 @@ class AccountResetTests(unittest.TestCase):
     def reset(self, client=None):
         return self.call(client or self.clients['alice'], tools.RESET_URL, {'confirm':True,'accountId':'alice'})
 
+    def test_reset_removes_only_own_focus_intervals(self):
+        for uid in ('alice','bob'):
+            timer = dict(duration=120,remaining=120,running=True,endsAt=time.time()*1000+120000,taskId=uid)
+            self.assertEqual(self.call(self.clients[uid],'/api/data/focus',dict(owner=uid,version=0,value=timer),'PUT')[0],200)
+        self.assertEqual(self.reset()[0],200)
+        with app.connection() as db:
+            self.assertEqual([r[0] for r in db.execute('SELECT user_id FROM focus_segments')], ['bob'])
+
     def test_clears_account_records_preserves_identity_connection_and_other_account(self):
         with app.connection() as db:
             identity = tuple(db.execute('SELECT * FROM users WHERE id="alice"').fetchone())

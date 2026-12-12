@@ -214,6 +214,7 @@ def manual_write(db, uid, before, after, ApiError):
     previous = {t['id']: t for t in before}
     current = {t['id']: t for t in after}
     removed = previous.keys() - current.keys()
+    deleted = set()
     added = current.keys() - previous.keys()
     if removed or added:
         registry = Registry(db, uid, before)
@@ -234,3 +235,5 @@ def manual_write(db, uid, before, after, ApiError):
         old = previous.get(tid)
         if not old or any(old.get(key) != task.get(key) for key in ('title', 'course', 'due')):
             remember(db, uid, task, projection(old or task))
+    # Permanent removal also retires IDs held by reversible merges.
+    return deleted

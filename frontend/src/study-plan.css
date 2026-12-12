@@ -1,13 +1,14 @@
 /* Study blocks on the calendar and the planner dialog. */
 .calendar-study {
-  display: grid; gap: 1px; width: 100%; text-align: left; padding: 5px 8px; margin-bottom: 5px; min-width: 0;
+  display: flex; align-items: baseline; gap: 5px; width: 100%; text-align: left; padding: 2px 6px; margin-bottom: 3px; min-width: 0; line-height: 1.5;
   border: 0; border-left: 3px solid var(--action); border-radius: 5px; font: inherit; font-size: 12px; color: var(--ink); cursor: pointer;
   background: repeating-linear-gradient(135deg, var(--action-soft) 0 6px, #fff7f3 6px 12px);
 }
 .calendar-study:hover { background: var(--action-soft-active); }
 .calendar-study.is-done { opacity: .55; }
 .calendar-study-time { font-size: 11px; color: var(--action-text); font-variant-numeric: tabular-nums; }
-.calendar-study-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.calendar-study-time { flex: none; }
+.calendar-study-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-month .calendar-day-tasks .calendar-study:not(:first-child) { margin-top: 0; }
 .day-panel-study { margin: 10px 0 4px; }
 .day-panel-study h3 { display: flex; gap: 6px; align-items: center; font-size: 12.5px; font-weight: 600; margin: 0 0 6px; color: var(--ink); }

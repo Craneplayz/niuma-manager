@@ -35,6 +35,11 @@ server/
 ├── README.md                 本目录的文件说明与启动命令。
 ├── .gitignore               排除本地凭据加密密钥。
 ├── app.py                    账号、工作区与业务路由注册。
+├── weekly_review.py         个人周回顾的北京周界、完成和逾期判定、用时与课程聚合。
+├── test_weekly_review.py    周回顾契约、日期精度、账号和跨周统计回归。
+├── focus_history.py         与计时保存同事务的轮次分段、按周切分及删除解绑。
+├── test_focus_history.py    跨周、重复保存、提前结束、重启和账号隔离回归。
+├── completion_minutes.py    完成提示偏好与单任务实际用时的读取、并发校验和写入。
 ├── account_avatar.py         当前账号头像的 PNG 校验、去除元数据与 SQLite 保存。
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
 ├── dev_inbox.py              本机 development 的 .test 验证码内存投递与私有查询入口。
@@ -50,7 +55,9 @@ server/
 ├── auth_test_support.py      仅用于测试和合成验收的验证码投递替身与旧账号夹具。
 ├── environment_tools/       仅 development/test 从源码加载，正式镜像排除整个目录。
 │   ├── __init__.py           当前账号清空、环境保护、会话轮换和附件清理。
+│   ├── stub_model.py         仅显式开启时提供本地文字、拆解和估时合成草稿。
 │   └── account-tools.js      账号面板中的测试入口、确认弹窗与完成刷新。
+├── test_stub_model.py        从快捷录入到规划采纳的本地桩回归、环境及构建边界。
 ├── test_account_reset.py     真实 HTTP 清空、账号隔离、并发和正式环境拒绝回归。
 ├── dev_accounts.py           仅为 development/test 创建空白、已验证的普通测试账号。
 ├── test_dev_accounts.py      测试账号登录、空数据、重复保护与生产环境拒绝回归。
@@ -198,6 +205,30 @@ python server/manage_environment.py test-account development
 
 该工具直接标记测试账号的邮箱状态，便于业务联调，不证明邮箱归属，也不能替代真实验证码注册、补验证和找回密码邮件的验收。本机 development 可用 `python server/manage_environment.py local development --dev-inbox` 开启[私有收件箱](deploy/ENVIRONMENTS.md#本地验证码收件箱)，沿用登录页验证三个流程。回归命令：`python -m unittest discover -s server -p 'test_dev_account*.py' -v`。
 
+## 本地桩模型
+
+已初始化的 development 或 test 可从仓库根启动。使用空白测试账号，提交的合成任务、用时和日历安排会正常保存。
+
+```bash
+python server/manage_environment.py local development --stub-model
+# 已有前端时只启动 API
+python server/manage_environment.py api development --stub-model
+# 本机 development 同时启用私有 .test 收件箱和桩模型
+python server/manage_environment.py api development --dev-inbox --stub-model
+```
+
+`GET /api/version` 只有启用时才包含 `stubModel: true`。重启时去掉参数即可关闭。直接启动 `server/app.py` 时需同时显式设置 `NIUMA_ENVIRONMENT=development` 或 `test` 和 `NIUMA_STUB_MODEL=1`。统一入口隔离终端变量，只认命令行参数。production、环境未指定、开关非法或缺少工具源码时拒绝带桩启动。桩实现在正式构建排除的 `server/environment_tools/`，无新增公开模型接口。
+
+1. 在「添加任务」输入「追问 明天提交项目。单步 后天交表。多步 后天完成练习 35分钟。」。中文句号或换行可分条，每条取当前记录的证据片段，最多五段。快捷录入支持 YYYY-MM-DD 和今天、明天、后天、大后天的日期级截止。首段含「无任务」返回空结果。
+2. 拆解含「追问」的任务，回答「已有初稿」得到两个步骤，回答「尚未开始」得到三个步骤。「单步」「无需拆分」「不需拆分」「不拆分」返回一个行动。其他任务默认生成三个有依赖的步骤。
+3. 规划时复用已确认的剩余分钟。未知工时优先取标题中的 1–999 分钟，其次单步 10 分钟、论文或报告或项目 90 分钟，其余 45 分钟。当前时间、截止、锁定、课表、可用时间、提案编号和采纳由原业务处理。
+
+桩只提供固定草稿，不评估识别质量，不接入在线模型实验。启用后跳过文字与规划远程服务，图片、文件和教学网模型路径不回退到真实模型。只用合成材料测试。回归命令为 `python -m unittest discover -s server -p 'test_stub_model.py' -v`。
+
+## 实际用时与个人周回顾
+
+见[接口契约、统计口径和样例](../contracts/personal-review/README.md)。启动自动新增 focus_segments 表和时间索引，不回填旧累计值。偏好写入须带 owner。计时保存和历史同事务提交，周回顾只读。旧版应用不写运行段，回退期间的计时无法还原，升级前按部署流程备份数据库。
+
 ## 错误报告
 
 `POST /api/error-reports` 接收用户点击提交的受限报告，沿用 [error-report/0.1](../contracts/docs/error-reports-v0.1.md)；允许未登录反馈登录故障，限制请求大小和频率、按问题编号去重，不收集原始异常或私人正文。现有管理员后台按收到日期展示最近 100 条报告，保留 90 天，普通用户无列表读取权限。
@@ -267,7 +298,7 @@ PDF 证据只采用通过可见性校验的本地文字或视觉转录；超过�
 在启动业务 API 的终端设置 `TEXT_HARNESS_URL`（及可选 `TEXT_HARNESS_TOKEN`）时，识别改走原 HTTP 服务；连接失败不会自动切换模型或重复调用。
 同一后端进程的文本、教学网、附件识别、重识别、规划及 AI 拆解合计最多 20 个模型请求执行，共享模型队列另有 100 个等待位。普通请求最多等待 180 秒，队满或等待超时返回 503。已持久化的文本通知在后台等候空位，可随时停止。
 同步请求排队时客户端断连会撤销等待；已经开始的模型调用不因浏览器取消而保证中止，生成预览仍不写入任务或日程；该限制为单进程共享，多进程部署须另行提供跨进程控制。
-规划优先使用已确认的剩余工时，全部已知时跳过模型队列和配置。仅未知工时默认交给 `task_planning.planning_harness.generate` 估算，需要有效的七牛配置，缺失时返回 503。
+规划优先使用未完成步骤的合计工时，无步骤时读取任务级 `estimatedMinutes`（1–100000 整数分钟）。全部已知时跳过模型队列和配置。未知工时默认交给 `task_planning.planning_harness.generate` 估算。未配置、超时、限流、队列满或服务不可用时，有已知工时就返回 200 和部分预览，未知任务标记 `no_estimate` 并保留原时段。全部工时未知时返回 503。估时结果校验失败仍返回 502。
 显式导出 `HARNESS_URL` 时走原 HTTP 通道，仍支持 `HARNESS_TOKEN`；HTTP 失败不会转而再调用本地模型。恢复直调需清除此环境变量并重启，`.env` 中的路由变量不生效。
 规划使用同一模型队列，异常后释放名额；排队不占模型执行预算，模型网络超时保持 20 秒、HTTP 等待保持 25 秒，无自动重试。
 任务拆解同样读取当前环境的模型配置并进入共享队列。普通和实验模型共用材料编号和步骤校验，在 20 秒预算内最多纠正一次无效草稿，网络与配置失败不重试。`POST /api/decomposition/proposals` 只生成追问或预览，复杂任务的方案须通过 `POST /api/decomposition/apply` 确认后才替换任务步骤；任务版本变化时旧方案拒绝写入；回应携带任务 ID，确认时必须提交同一任务 ID，公开格式见 [拆解契约](../contracts/task-decomposition/README.md)。
