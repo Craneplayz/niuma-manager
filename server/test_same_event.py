@@ -377,3 +377,34 @@ class EventContractTests(unittest.TestCase):
         self.assertEqual(compare(a, b)[0], 'review')
         for title in ('实验四第二次', '实验四答题卡', 'Lab4 report', 'Lab 4 source files'):
             self.assertNotEqual(compare(base, dict(base, title=title))[0], 'same', title)
+
+    def test_confirmed_inline_date_without_courses_requires_review(self):
+        from server import event_advice, same_event
+        base = dict(title='归还借用的探测仪', course=None, due='2031-08-17', source='wechat')
+        for title in ('归还借用的探测仪 8月17日前交', '温馨提示：归还借用的探测仪（８ 月 １７ 日前提交）',
+                      '请于八月十七日之前归还借用的探测仪', '归还借用的探测仪，截止日：2031-08-17',
+                      '归还借用的探测仪（截止时间为8月17日 00:15）', 'Fwd: 归还借用的探测仪 8/17 截止'):
+            other = dict(base, title=title, course='', due='2031-08-16T16:15:00Z', source='email')
+            result = same_event.compare(base, other)
+            self.assertEqual(result, ('review', 'dated_reminder'), title)
+            self.assertEqual(same_event.compare(other, base), result)
+            self.assertFalse(event_advice.eligible(result))
+        for title in ('归还借用的探测仪 8月18日前交', '归还借用的探测仪 2030年8月17日前交',
+                      '归还借用的探测仪 8月17日和8月18日截止', '8月17日归还借用的探测仪',
+                      '归还借用的探测仪附件 8月17日截止', '归还借用的探测仪 8月17日 09:00前提交'):
+            other = dict(base, title=title, course='', due='2031-08-16T16:15:00Z')
+            result = same_event.compare(base, other)
+            self.assertNotEqual(result[0], 'same', title)
+            self.assertNotEqual(result[1], 'dated_reminder', title)
+
+    def test_dated_reminders_do_not_invent_a_date_or_turn_a_day_into_a_number(self):
+        from server import same_event
+        old = dict(title='采样授权书', due=dict(date='2034-12-03', precision='date'))
+        new = dict(title='采样授权书，12月3日前交')
+        self.assertEqual(same_event.compare(old, new), ('review', 'dated_reminder'))
+        self.assertNotEqual(same_event.compare(dict(old, due=None), new)[1], 'dated_reminder')
+        self.assertEqual(same_event.features(new).day, '')
+        a = dict(title='实验六', course='遥感实习', due='2034-12-03')
+        b = dict(a, title='Lab 6: Cloud Masking 12月3日前提交')
+        self.assertEqual(same_event.compare(a, b), ('same', 'numbered_topic'))
+        self.assertNotEqual(same_event.compare(a, dict(b, title='Lab 6: Cloud Masking 12月2日前提交'))[0], 'same')

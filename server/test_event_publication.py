@@ -97,6 +97,17 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(code, 200, data)
         self.assertEqual([v['task_id'] for v in self.view(new['id'])['items']], [b['id']])
 
+    def test_no_course_deadline_prefix_stays_visible_in_summary_and_details(self):
+        self.offer('short', title='采样授权书', course=None, platform='wechat')
+        self.offer('dated', title='采样授权书，9月30日前交', course=None, platform='email')
+        a, b = self.state()['value']
+        summary = self.call('/tasks/duplicates/summary')[1]
+        self.assertEqual({row['task_id']:row['possible_duplicate'] for row in summary['items']},
+                         {a['id']:1, b['id']:1})
+        for task in (a, b):
+            item, = self.view(task['id'])['items']
+            self.assertEqual((item['decision'], item['reason']), ('review', 'dated_reminder'))
+
     def test_three_channels_one_task_and_original_matching_after_user_edits(self):
         self.offer('teaching:one', platform='teaching_web', course='数据结构与算法')
         task, = self.state()['value']
