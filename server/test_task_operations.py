@@ -1,6 +1,7 @@
 """Real HTTP/SQLite checks for replay, CAS, account boundaries and atomic receipts."""
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import threading
@@ -235,6 +236,41 @@ class TaskOperationTests(AccountHttpFixture, unittest.TestCase):
 
     def delta(self, operation, version, changes, user='alice'):
         return self.call('/tasks/delta', dict(version=version, operation=operation, changes=changes), user, 'PUT')
+
+    def test_one_delta_decodes_only_the_target_and_bulk_delta_preserves_order(self):
+        tasks = [dict(self.task, id=key, extra=[None, False, '中文📅', {'keep': 1.25}])
+                 for key in ('prefix', '编号.$[3]"', 'last')]
+        # Legacy snapshots escape non-ASCII IDs. A path must come from the matched array index.
+        with app.connection() as db:
+            db.execute('INSERT INTO workspace VALUES(?,?,?,?)', ('alice', 'tasks', json.dumps(tasks), 1))
+            task_operations.write_tasks(db, 'bob', tasks, 1)
+        original = self.call('/workspace', user='bob')[1]['tasks']
+        change = dict(tasks[1], title='新的标题', due=dict(date='2026-12-12', precision='date'))
+        op = dict(id='delta-middle-task', owner='alice', intent=dict(kind='deadline', id=change['id']))
+        with patch.object(task_operations, 'workspace', side_effect=AssertionError('decoded full array')):
+            self.assertEqual(self.delta(op, 1, [change])[0], 200)
+        self.assertEqual(self.call('/workspace', user='bob')[1]['tasks'], original)
+        tasks[1] = change
+        self.assertEqual(self.call('/workspace')[1]['tasks'], dict(version=2, value=tasks))
+        for index in (2, 0):
+            tasks[index] = dict(tasks[index], status='cancelled', recycleBin={'status': 'not_started'})
+        multi = dict(id='delta-several-tasks', owner='alice', intent=dict(kind='trash', ids=['last','prefix']))
+        self.assertEqual(self.delta(multi, 2, [tasks[2], tasks[0]])[0], 200)
+        self.assertEqual(self.call('/workspace')[1]['tasks'], dict(version=3, value=tasks))
+
+    def test_two_concurrent_deltas_have_one_winner_and_one_replayable_receipt(self):
+        self.assertEqual(self.write()[0], 200)
+        changes = [dict(self.task, status=status) for status in ('in_progress', 'completed')]
+        ops = [dict(id=f'concurrent-delta-{i}', owner='alice', intent=dict(kind='status', id='a',
+                    next=change['status'])) for i, change in enumerate(changes)]
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            statuses = list(workers.map(lambda i: self.delta(ops[i], 1, [changes[i]])[0], range(2)))
+        self.assertEqual(sorted(statuses), [200, 409])
+        winner = statuses.index(200)
+        expected = dict(value=[changes[winner]], version=2)
+        self.assertEqual(self.call('/workspace')[1]['tasks'], expected)
+        self.assertEqual(self.delta(ops[winner], 1, [changes[winner]])[1],
+                         dict(expected, operationId=ops[winner]['id'], replayed=True))
 
     def test_delta_preserves_other_rows_and_shares_legacy_receipts(self):
         original = [self.task, dict(self.task, id='other', serverMetadata={'keep': True})]

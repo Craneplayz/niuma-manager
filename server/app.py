@@ -476,17 +476,11 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/tasks/reconcile' and self.command=='POST':
                 return task_operations.reconcile(self,db,uid,body,ApiError)
             if path=='/api/tasks/delta' and self.command=='PUT':
-                current, updated, previous = task_operations.prepare_delta(db,uid,body,ApiError)
-                operation = body['operation']
-                if updated is None:
-                    return self.reply(200,dict(current,replayed=True,operationId=operation['id']))
-                version = current['version'] + 1
-                submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
-                event_store.manual_write(db,uid,previous,body['changes'],ApiError)
-                task_operations.write_tasks(db,uid,updated,version)
-                task_operations.record(db,uid,operation,version,ApiError)
-                usage.workspace_changes(db,uid,previous,body['changes'])
-                return self.reply(200,dict(version=version,operationId=operation['id']))
+                with task_operations.delta_write(db,uid,body,ApiError) as (result, previous):
+                    if previous is not None:
+                        submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
+                        event_store.manual_write(db,uid,previous,body['changes'],ApiError)
+                return self.reply(200,result)
             if path=='/api/tasks/bulk' and self.command=='POST':
                 result=task_bulk.apply(db,uid,body,ApiError,
                                        include_history=self.headers.get('Prefer') != 'return=minimal')

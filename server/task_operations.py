@@ -275,7 +275,25 @@ def delta_targets(intent, ApiError):
     return set(targets)
 
 
-def prepare_delta(db, uid, body, ApiError):
+def _single_target(db, uid, tid):
+    """Locate one existing row under the write lock. Fall back on ambiguous or legacy data."""
+    matches = db.execute("""
+        SELECT item.key, item.value FROM workspace AS w,
+            json_each(CASE WHEN json_valid(w.value) THEN w.value END) AS item
+        WHERE w.user_id=? AND w.name='tasks' AND json_extract(item.value,'$.id')=?
+        LIMIT 2
+    """, (uid, tid)).fetchall()
+    if len(matches) == 1:
+        index, raw = matches[0]
+        task = json.loads(raw)
+        if type(index) is int and task['id'] == tid:
+            return index, task
+    return None
+
+
+@contextmanager
+def delta_write(db, uid, body, ApiError):
+    """Keep submission controls, event evidence, task data and the receipt in one transaction."""
     if set(body) != {'version', 'operation', 'changes'} or type(body['version']) is not int or body['version'] < 0:
         raise ApiError(400, '任务变更请求格式不正确')
     changes, operation = body['changes'], body['operation']
@@ -286,25 +304,42 @@ def prepare_delta(db, uid, body, ApiError):
         raise ApiError(400, '修改的任务与操作范围不一致')
 
     db.execute('BEGIN IMMEDIATE')
-    replayed = acknowledged(db, uid, operation, ApiError)
-    current = workspace(db, uid)
-    if replayed:
-        return current, None, None
-    if body['version'] != current['version']:
+    if acknowledged(db, uid, operation, ApiError):
+        yield dict(workspace(db, uid), replayed=True, operationId=operation['id']), None
+        return
+    row = db.execute("SELECT version FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
+    version = row['version'] if row else 0
+    if body['version'] != version:
         raise ApiError(409, '数据已在其他窗口修改，请刷新后重试')
 
-    previous = [task for task in current['value'] if task['id'] in targets]
     creating = intent['kind'] == 'save' and intent['expected'] is None
-    if creating:
-        if previous:
-            raise ApiError(409, '任务已存在，请重新读取后核对')
-        updated = current['value'] + changes
+    target = _single_target(db, uid, changes[0]['id']) if not creating and len(changes) == 1 else None
+    if target:
+        previous = [target[1]]
     else:
-        if len(previous) != len(targets):
+        tasks = workspace(db, uid)['value']
+        previous = [task for task in tasks if task['id'] in targets]
+        if creating and previous:
+            raise ApiError(409, '任务已存在，请重新读取后核对')
+        if not creating and len(previous) != len(targets):
             raise ApiError(409, '任务不存在，请重新读取后核对')
+
+    yield dict(version=version + 1, operationId=operation['id']), previous
+    if target:
+        # SQLite still rewrites the document, but only the changed task crosses the Python boundary.
+        replacement = json.dumps(changes[0], ensure_ascii=False, allow_nan=False, separators=(',', ':'))
+        saved = db.execute("""
+            UPDATE workspace SET value=json_replace(value, ?, json(?)), version=version+1
+            WHERE user_id=? AND name='tasks' AND version=?
+        """, (f'$[{target[0]}]', replacement, uid, version))
+        if saved.rowcount != 1:
+            raise ApiError(409, '数据已在其他窗口修改，请刷新后重试')
+    else:
         by_id = {task['id']: task for task in changes}
-        updated = [by_id.get(task['id'], task) for task in current['value']]
-    return current, updated, previous
+        updated = tasks + changes if creating else [by_id.get(task['id'], task) for task in tasks]
+        write_tasks(db, uid, updated, version + 1)
+    record(db, uid, operation, version + 1, ApiError)
+    usage.workspace_changes(db, uid, previous, changes)
 
 
 def candidate_states(db, uid, operations, tasks):
