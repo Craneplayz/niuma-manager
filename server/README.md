@@ -44,6 +44,19 @@ server/
 ├── mail_history.py           邮箱试跑与定时检查的导入回执、整组归档和旧批次归并。
 ├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
 ├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
+├── same_event.py             比较课程、行动、时间和来源证据。
+├── event_store.py            按账号记录证据、重复项决定和撤销信息。
+├── event_api.py              清单摘要、重复项详情、合并与撤销接口。
+├── event_advice.py           按配置为待核对事项提供只读建议。
+├── event_suites.py           生成合成任务对和工作区样例。
+├── eval_same_event.py        离线评估任务对及等价表述。
+├── eval_publisher.py         在内存数据库重放真实的入库与核对流程。
+├── eval_workspaces.py        检查多目标歧义和导入顺序的影响。
+├── test_event_advice.py      建议的读取边界和降级测试。
+├── test_event_publication.py 导入、人工决定、重放和撤销回归。
+├── test_event_workspaces.py  工作区样例和入库评估回归。
+├── test_mail_changes.py      邮件变更和目标关联回归。
+├── test_same_event.py        行动证据和冲突判断回归。
 ├── mail_reuse.py             查找和补加已忽略的邮件识别项，解绑时按任务来源移入回收站。
 ├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
 ├── mail_trial.py             首次试跑、基于原文的重跑、决定和确认入库。
@@ -343,6 +356,8 @@ Windows 不支持 POSIX 0600 权限；请将 `credential.key` 所在目录设为
 任务清单的批量完成、重新打开、改期、回收和恢复使用原子接口 `POST /api/tasks/bulk`。用户可撤销整批操作，遇到冲突时保留原操作。详见[批量操作契约](../contracts/docs/task-bulk-v0.1.md)。
 
 识别事务直接把新事项写入工作区。旧版确认接口用于重放已有写入；升级时，同账号的未处理事项转成任务或通知。详见[识别结果与旧操作](../contracts/docs/review-task-actions.md)。
+
+一次导入有多个候选时，仅在该账号的本批写入中复用未变的来源解析和标题特征。每个候选仍按最新来源分组核对，只有证据充分且目标唯一才自动合并。运行 `PYTHONPATH=.:server python scripts/benchmark_event_publication.py --count 500 --batch-size 10 --span 60` 可用本地内存数据库测量入库耗时。
 
 ## 教学网导入排障
 
