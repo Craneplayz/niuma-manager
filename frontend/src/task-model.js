@@ -4,10 +4,24 @@ export const isNotice = (task) => task.content_type === "notice";
 
 export const taskEditSnapshot = (task) => JSON.stringify([
   task.title || "", task.course || "", task.due || "", task.dueTime || "", task.notes || "", task.content_type || "task",
+  // The editable estimate only exists while a task has no steps; both are part of what the form saw.
+  Number.isInteger(task.estimatedMinutes) ? task.estimatedMinutes : "", (task.subtasks || []).length > 0,
 ]);
 
+function sameEditSnapshot(task, snapshot) {
+  const current = taskEditSnapshot(task);
+  if (current === snapshot) return true;
+  // Drafts saved before the estimate joined the snapshot still compare on the fields they knew.
+  try {
+    const saved = JSON.parse(snapshot);
+    return Array.isArray(saved) && saved.length === 6 && JSON.stringify(JSON.parse(current).slice(0, 6)) === snapshot;
+  } catch {
+    return false;
+  }
+}
+
 export function assertCurrentTaskEdit(task, snapshot) {
-  if (!task || taskEditSnapshot(task) !== snapshot)
+  if (!task || !sameEditSnapshot(task, snapshot))
     throw new Error("任务内容已变化，请取消编辑后重新打开；当前草稿仍保留。");
 }
 

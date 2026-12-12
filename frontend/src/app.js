@@ -9,6 +9,7 @@ import {
   readCancelledTasks,
   initSession,
   reconnectStore,
+  revalidateSession,
   dismissRecoveredDraft,
   reloadStore,
   refreshStore,
@@ -1988,6 +1989,9 @@ document.addEventListener("submit", async (e) => {
       return;
     }
     const existing = editableTask(form.dataset.id);
+    // Send the estimate only when it was actually changed, so an untouched field never overwrites another window.
+    if (existing && String(values.estimatedMinutesInput ?? "").trim() === String(Number.isInteger(existing.estimatedMinutes) ? existing.estimatedMinutes : ""))
+      delete values.estimatedMinutesInput;
     if (form.dataset.id) {
       try {
         assertCurrentTaskEdit(existing, form.dataset.taskEditSnapshot);
@@ -2252,6 +2256,16 @@ async function initialize() {
   }
 }
 void initialize();
+// Another tab switched or signed out the shared account: start over with whoever is signed in now.
+window.addEventListener("niuma:session-changed", () => {
+  if (demo) return;
+  loading = true;
+  loadError = "";
+  render();
+  void initialize();
+});
+// Coming back to the tab is a cheap moment to notice a switch made elsewhere.
+window.addEventListener("focus", () => { if (!demo && session.user) void revalidateSession(); });
 api("/api/version")
   .then(async (version) => {
     backendRevision = version.revision;

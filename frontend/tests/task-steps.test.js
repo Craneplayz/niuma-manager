@@ -67,3 +67,13 @@ test("edit form offers a task-level estimate only without steps", async () => {
   assert.doesNotMatch(render({ ...base, subtasks: [{ id: "s" }] }), /estimatedMinutesInput/);
   assert.doesNotMatch(render({ ...base, content_type: "notice" }), /estimatedMinutesInput/);
 });
+
+test("the edit snapshot covers the estimate and still accepts older drafts", async () => {
+  const { taskEditSnapshot, assertCurrentTaskEdit } = await import("../src/task-model.js");
+  const before = { title: "x", estimatedMinutes: 30 };
+  const snap = taskEditSnapshot(before);
+  assert.throws(() => assertCurrentTaskEdit({ ...before, estimatedMinutes: 90 }, snap), /任务内容已变化/);
+  assert.doesNotThrow(() => assertCurrentTaskEdit(before, snap));
+  const legacy = JSON.stringify(["x", "", "", "", "", "task"]);
+  assert.doesNotThrow(() => assertCurrentTaskEdit({ ...before, estimatedMinutes: 90 }, legacy));
+});
