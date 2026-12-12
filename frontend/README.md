@@ -156,6 +156,9 @@ frontend/
 │   ├── browser/course-identity.spec.js 课程跨视图、刷新、筛选与窄屏显示
 │   ├── task-model.test.js    筛选、截止分组、月周日历和安全渲染
 │   ├── browser/text-import-jobs.spec.js 快捷文本识别的真实前后端刷新与重试验收
+│   ├── browser/import-target.spec.js 导入状态与失败提示跳转到对应记录
+│   ├── import-target-fixtures.js     模拟导入记录与邮箱回执
+│   ├── quick-add-resume.test.js      区分刷新中断与识别失败
 │   ├── import-flow.test.js   通知时间、候选确认、教学网和账号隔离
 │   ├── import-auto.test.js   后台导入、幂等恢复、停止与账号隔离
 │   ├── import-evidence.test.js 原文、来源身份与安全渲染
