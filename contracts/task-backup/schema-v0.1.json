@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://niuma.invalid/contracts/task-backup/schema-v0.1.json",
+  "$ref": "#/$defs/backup",
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 100, "not": {"pattern": "[^A-Za-z0-9_.:-]"}},
+    "title": {"type": "string", "maxLength": 20000, "pattern": "\\S"},
+    "time": {"type": "string", "format": "date-time", "maxLength": 40},
+    "date": {"type": "string", "format": "date"},
+    "status": {"enum": ["not_started", "in_progress", "completed", "cancelled"]},
+    "due": {
+      "type": ["object", "null"], "additionalProperties": false,
+      "required": ["date", "precision"],
+      "properties": {
+        "date": {"$ref": "#/$defs/date"}, "precision": {"enum": ["date", "datetime"]},
+        "time": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$", "maxLength": 5}
+      },
+      "if": {"type": "object", "properties": {"precision": {"const": "datetime"}}},
+      "then": {"required": ["time"]}, "else": {"not": {"type": "object", "required": ["time"]}}
+    },
+    "recycleBin": {
+      "type": "object", "additionalProperties": false, "required": ["status"],
+      "properties": {
+        "deletedAt": {"$ref": "#/$defs/time"}, "status": {"enum": ["not_started", "in_progress", "completed"]}
+      }
+    },
+    "step": {
+      "type": "object", "additionalProperties": false, "required": ["id", "title", "status"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "title": {"$ref": "#/$defs/title"},
+        "status": {"enum": ["pending", "not_started", "in_progress", "completed"]},
+        "outcome": {"type": "string", "maxLength": 20000}, "assumption": {"type": "boolean"},
+        "estimatedMinutes": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "completedAt": {"$ref": "#/$defs/time"},
+        "dependsOn": {"type": "array", "maxItems": 500, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+      }
+    },
+    "plan": {
+      "type": "object", "additionalProperties": false, "required": ["id", "startAt"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "title": {"type": "string", "maxLength": 20000},
+        "startAt": {"$ref": "#/$defs/time"}, "endAt": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
+        "origin": {"enum": ["ai", "manual", null]}, "isLocked": {"type": "boolean"},
+        "stepId": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "retiredStepId": {"$ref": "#/$defs/id"}
+      },
+      "not": {"required": ["stepId", "retiredStepId"]}
+    },
+    "task": {
+      "type": "object", "additionalProperties": false, "required": ["id", "title", "status", "subtasks", "plans"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"}, "title": {"$ref": "#/$defs/title"},
+        "description": {"type": "string", "maxLength": 100000}, "course": {"type": ["string", "null"], "maxLength": 20000},
+        "category": {"type": "string", "maxLength": 200}, "priority": {"enum": ["low", "medium", "high"]},
+        "content_type": {"enum": ["task", "notice"]}, "planningExcluded": {"type": "boolean"},
+        "due": {"$ref": "#/$defs/due"}, "eventAt": {"$ref": "#/$defs/due"},
+        "status": {"$ref": "#/$defs/status"}, "createdAt": {"$ref": "#/$defs/time"},
+        "completedAt": {"anyOf": [{"$ref": "#/$defs/date"}, {"const": ""}]},
+        "recycleBin": {"$ref": "#/$defs/recycleBin"},
+        "dependsOn": {"anyOf": [{"$ref": "#/$defs/id"}, {"const": ""}]},
+        "estimatedMinutes": {"type": "integer", "minimum": 0, "maximum": 100000},
+        "subtasks": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/step"}},
+        "plans": {"type": "array", "maxItems": 2000, "items": {"$ref": "#/$defs/plan"}}
+      }
+    },
+    "backup": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version", "exportedAt", "tasks", "timetables", "warnings"],
+      "properties": {
+        "contract_version": {"const": "task-backup/0.1"}, "exportedAt": {"$ref": "#/$defs/time"},
+        "tasks": {"type": "array", "maxItems": 5000, "items": {"$ref": "#/$defs/task"}},
+        "timetables": {"type": "array", "maxItems": 8, "items": {"$ref": "../timetable/schema.json#/$defs/table"}},
+        "warnings": {"const": ["source_evidence_excluded"]}
+      }
+    },
+    "exportRequest": {
+      "type": "object", "required": ["owner"], "additionalProperties": false,
+      "properties": {"owner": {"$ref": "#/$defs/id"}}
+    },
+    "fileRequest": {
+      "type": "object", "required": ["owner", "file"],
+      "properties": {"owner": {"$ref": "#/$defs/id"}, "file": {"type": "string", "minLength": 1, "maxLength": 2000000}}
+    },
+    "token": {"type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64},
+    "previewRequest": {"$ref": "#/$defs/fileRequest", "unevaluatedProperties": false},
+    "applyRequest": {
+      "$ref": "#/$defs/fileRequest", "required": ["previewToken"],
+      "properties": {"previewToken": {"$ref": "#/$defs/token"}}, "unevaluatedProperties": false
+    },
+    "number": {"type": "integer", "minimum": 0},
+    "summary": {
+      "type": "object", "required": ["owner", "version", "generation", "timetableVersion", "counts", "items", "warnings"],
+      "properties": {
+        "owner": {"$ref": "#/$defs/id"}, "version": {"$ref": "#/$defs/number"},
+        "generation": {"$ref": "#/$defs/number"}, "timetableVersion": {"$ref": "#/$defs/number"},
+        "counts": {
+          "type": "object", "additionalProperties": false, "required": ["new", "duplicate", "conflict"],
+          "properties": {"new": {"$ref": "#/$defs/number"}, "duplicate": {"$ref": "#/$defs/number"}, "conflict": {"$ref": "#/$defs/number"}}
+        },
+        "items": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "id", "title", "status", "reason"],
+          "properties": {
+            "kind": {"enum": ["task", "timetable"]}, "id": {"$ref": "#/$defs/id"},
+            "title": {"$ref": "#/$defs/title"}, "status": {"enum": ["new", "duplicate", "conflict"]},
+            "reason": {"type": "string", "minLength": 1}, "localId": {"$ref": "#/$defs/id"}
+          }
+        }},
+        "warnings": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "previewResponse": {
+      "$ref": "#/$defs/summary", "required": ["previewToken"],
+      "properties": {"previewToken": {"$ref": "#/$defs/token"}}, "unevaluatedProperties": false
+    },
+    "applyResponse": {
+      "$ref": "#/$defs/summary", "required": ["imported"], "unevaluatedProperties": false,
+      "properties": {"imported": {
+        "type": "object", "additionalProperties": false, "required": ["tasks", "timetables"],
+        "properties": {"tasks": {"$ref": "#/$defs/number"}, "timetables": {"$ref": "#/$defs/number"}}
+      }}
+    },
+    "errorResponse": {
+      "type": "object", "required": ["error"], "additionalProperties": false,
+      "properties": {"error": {"type": "string", "minLength": 1}}
+    }
+  }
+}
