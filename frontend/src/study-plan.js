@@ -3,11 +3,14 @@
 import { userErrorMarkup } from "./user-errors.js";
 
 const ZONE = "Asia/Shanghai";
+// One shared formatter: creating Intl formatters per block was the calendar's main cost.
+const BEIJING = new Intl.DateTimeFormat("en-CA", { timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const partsOf = value => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date).map(part => [part.type, part.value]));
+  const parts = {};
+  for (const part of BEIJING.formatToParts(date)) parts[part.type] = part.value;
   return { day: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 };
 const WEEKDAYS = ["日", "一", "二", "三", "四", "五", "六"];
@@ -22,7 +25,15 @@ export const minutesText = minutes => {
 };
 
 // Adopted study time lives in each task's plans.
+// The calendar and the day panel ask for the same list in one render; reuse it while the task list is unchanged.
+let lastTasks = null, lastBlocks = [];
 export function studyBlocks(tasks = []) {
+  if (tasks === lastTasks) return lastBlocks;
+  lastBlocks = buildStudyBlocks(tasks);
+  lastTasks = tasks;
+  return lastBlocks;
+}
+function buildStudyBlocks(tasks) {
   const blocks = [];
   for (const task of tasks) {
     if (task.recycleBin || task.status === "cancelled" || task.content_type === "notice") continue;
