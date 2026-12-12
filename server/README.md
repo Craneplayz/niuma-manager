@@ -189,6 +189,8 @@ server/
 
 邮件变更关联的离线评测与模型识别分开。用 `python -m server.eval_same_event` 评估结构化行动对，追加 `--id-prefix s4- --check-forms --details` 查看编号、转发、课程和缺日期活动在等价输入下的结果与依据。用 `PYTHONPATH=.:server python -m pytest -q server/test_mail_changes.py` 复跑[普通新建和多目标变更验收](../docs/mail-import/change-targets.md)。
 
+`python -m server.eval_same_event --isolated` 按组统计隔离单对集。`python -m server.eval_same_event --workspace` 使用邮件目标选择逻辑回放已有任务和新来源。可追加工作区 JSON 文件路径，见[输入格式、分母与结果](../contracts/docs/same-event-workspace-v0.1.md)。本线的待确认数只表示规则候选数量。
+
 在仓库根目录使用七牛配置运行 `python server/mail_eval.py --dataset server/mail_eval_data/dev-v1.json`。评测使用数据集的画像和参考时间，只输出汇总，零分母为 `null`。合成集可加 `--details` 查看配对；真实集使用 `source: "real"`，脚本拒绝输出详情。`by_reason.failed` 大于零时退出码为 1。
 
 加 `--failure-summary` 可按公开错误类别和校验字段统计整封失败数，适用于真实或合成评测。邮箱识别保留有正文证据的事项及有效时间，所有候选均无有效依据时走原有的纠错与失败流程。
