@@ -31,6 +31,7 @@ server/
 ├── test_event_advice.py      模型桩、回放、超时、冲突保护与限额回归。
 ├── eval_same_event.py        本地校验与评分外部同一事件 JSON 样本。
 ├── eval_workspaces.py       工作区场景校验、到达顺序回放和分组统计。
+├── event_suites.py          按规则独立生成单对与工作区合成评测集。
 ├── eval_publisher.py        在隔离数据中调用本分支的实际发布判定。
 ├── test_event_workspaces.py 工作区评测、分母与冲突回归。
 ├── test_same_event.py        判定、反例和评测分母回归。
