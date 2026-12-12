@@ -64,6 +64,7 @@ class PlanningRuntimeTests(unittest.TestCase):
         day = (app.datetime.now(app.TZ) + app.timedelta(days=1)).date().isoformat()
         self.task = dict(id='synthetic', title='报告', description='合成测试，不是私人作业',
                          status='not_started', plans=[], subtasks=[], due=dict(date=day, precision='date'))
+        self.estimate_input = dict(id='synthetic', title='报告', status='not_started', due=self.task['due'])
         self.proposal = dict(estimates={'synthetic': 60}, blocks=[dict(taskId='synthetic', title='写报告',
             startAt=day+'T19:00:00+08:00', endAt=day+'T20:00:00+08:00')], warnings=[])
         self.client = self.new_client(self.id())
@@ -232,7 +233,7 @@ class PlanningRuntimeTests(unittest.TestCase):
                                                             side_effect=error) as model:
                     check_partial()
                     model.assert_called_once()
-                    self.assertEqual(json.loads(model.call_args.args[1])['tasks'], [self.task])
+                    self.assertEqual(json.loads(model.call_args.args[1])['tasks'], [self.estimate_input])
                     self.assertEqual(self.call(self.client, '/planning/proposals', dict(taskIds=[self.task['id']]))[0], 503)
         with patch.dict(planning.os.environ, HARNESS_URL='http://synthetic.invalid/planning'), \
                 patch.object(planning.planning_harness, 'generate') as direct:
@@ -381,7 +382,7 @@ class PlanningRuntimeTests(unittest.TestCase):
             code, preview = self.propose()
             self.assertEqual(code, 200, preview)
             self.assertEqual(preview['estimates'], {'known': 25, 'synthetic': 60})
-            self.assertEqual(json.loads(transport.call_args.args[0].data)['tasks'], [self.task])
+            self.assertEqual(json.loads(transport.call_args.args[0].data)['tasks'], [self.estimate_input])
             extra = dict(self.proposal, estimates={'known': 999, 'synthetic': 60})
             transport.return_value = io.BytesIO(json.dumps(extra).encode())
             self.assertEqual(self.propose()[0], 502)
@@ -390,6 +391,66 @@ class PlanningRuntimeTests(unittest.TestCase):
             self.assertEqual(code, 200, preview)
             transport.assert_not_called()
         self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [known, self.task])
+
+    def test_both_transports_send_only_effort_fields_and_schedule_with_private_bookings(self):
+        from ddl_text import chat_client
+        bridge = app.ThreadingHTTPServer(('127.0.0.1', 0), planning.planning_harness.Handler)
+        bridge.options = dict(key='synthetic', endpoint='https://example.test', model='stub')
+        bridge.token = 'local'
+        thread = threading.Thread(target=bridge.serve_forever, kwargs=dict(poll_interval=.01))
+        thread.start()
+        self.addCleanup(bridge.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(bridge.shutdown)
+        day = self.task['due']['date']
+        def stamp(clock):
+            return f'{day}T{clock}:00+08:00'
+        target = dict(self.task, course='数算', description='private-mail-body',
+                      mailOrigin=dict(senderAddress='private@example.test', subject='private-subject'),
+                      recognitionHistory=[dict(storageId='private-source')], sourceRequirements=['private-quote'],
+                      due=dict(self.task['due'], raw='private-deadline'),
+                      subtasks=[dict(id='done', title='private-completed', status='completed'),
+                                dict(id='a', title='整理', outcome='private-outcome', estimatedMinutes=10),
+                                dict(id='b', title='校对', estimatedMinutes=False, notes='private-note')],
+                      plans=[dict(id='locked', title='private-plan', startAt=stamp('20:00'),
+                                  endAt=stamp('20:10'), isLocked=True)])
+        other = dict(self.task, id='private-other', title='private-other-task',
+                     plans=[dict(id='other', title='private-other-plan', startAt=stamp('19:00'), endAt=stamp('19:30'))])
+        done = dict(self.task, id='private-history', title='上次报告', status='completed', course='数算',
+                    plans=[dict(id='old', title='private-past', startAt='2020-01-01T10:00:00+08:00')])
+        self.replace_tasks(target, other, done)
+        feedback = dict(taskId=done['id'], actualMinutes=35, notes='private-feedback')
+        self.assertEqual(self.call(self.client, '/data/feedback', dict(value=[feedback], version=0), 'PUT')[0], 200)
+        body = dict(self.guard(), taskIds=[target['id']], replan=True,
+                    unavailable=[dict(startAt=stamp('19:30'), endAt=stamp('20:00'))],
+                    availability=dict(startTime='19:00', endTime='22:00',
+                                      weekdays=[app.datetime.fromisoformat(day).isoweekday() % 7]))
+        expected = dict(tasks=[dict(self.estimate_input, course='数算',
+                                    subtasks=[dict(title='整理', estimatedMinutes=10), dict(title='校对')])],
+                        completionHistory=[dict(title='上次报告', course='数算', stepCount=0, actualMinutes=35)])
+        answer = dict(choices=[dict(finish_reason='stop', message=dict(content='{"estimates":{"synthetic":30}}'))])
+        for endpoint in ('', f'http://127.0.0.1:{bridge.server_port}/planning'):
+            with self.subTest(bridge=bool(endpoint)), \
+                    patch.dict(planning.os.environ, HARNESS_URL=endpoint, HARNESS_TOKEN='local',
+                               QINIU_API_KEY='synthetic-key'), \
+                    patch.object(planning, 'urlopen', wraps=planning.urlopen) as http, \
+                    patch.object(chat_client, 'build_opener') as provider:
+                provider.return_value.open.return_value = io.BytesIO(json.dumps(answer).encode())
+                code, preview = self.call(self.client, '/planning/proposals', body)
+                self.assertEqual(code, 200, preview)
+                provider.return_value.open.assert_called_once()
+                sent = json.loads(provider.return_value.open.call_args.args[0].data)
+                self.assertNotIn('private-', json.dumps(sent))
+                self.assertEqual(json.loads(sent['messages'][1]['content']), expected)
+                if endpoint:
+                    http.assert_called_once()
+                    self.assertEqual(json.loads(http.call_args.args[0].data),
+                                     dict(expected, schemaVersion='2.0', estimatesOnly=True))
+                else:
+                    http.assert_not_called()
+                self.assertEqual([(b['startAt'], b['endAt']) for b in preview['blocks']],
+                                 [(stamp('20:10'), stamp('20:30'))])
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [target, other, done])
 
     def test_inflight_edits_and_bad_overrides(self):
         with patch.object(planning, 'plan') as model:
@@ -489,10 +550,10 @@ class PlanningRuntimeTests(unittest.TestCase):
             clock.now.return_value = dispatch_clock.now.return_value = started
             def slow_model(req, timeout):
                 payload = json.loads(req.data)
-                preview = planning.build_proposal(payload, {task['id']: 30})
-                self.assertEqual(preview['blocks'][0]['startAt'], old['startAt'])
+                self.assertTrue(payload['estimatesOnly'])
+                self.assertNotIn('existingPlans', payload)
                 clock.now.return_value = ready
-                return io.BytesIO(json.dumps(preview).encode())
+                return io.BytesIO(json.dumps(dict(estimates={task['id']: 30})).encode())
             with patch.object(planning, 'urlopen', side_effect=slow_model) as model:
                 status, result = self.call(self.client, '/planning/proposals', dict(taskIds=[task['id']], replan=True))
                 model.assert_called_once()
@@ -516,8 +577,7 @@ class PlanningRuntimeTests(unittest.TestCase):
         self.assertEqual(status, 200, result)
         instructions, payload, settings = model.call_args.args
         self.assertEqual(instructions, planning.planning_harness.INSTRUCTIONS)
-        self.assertEqual(json.loads(payload)['tasks'], [self.task])
-        self.assertGreater(app.datetime.fromisoformat(json.loads(payload)['requestedAt']),app.datetime.now(app.TZ)-app.timedelta(seconds=10))
+        self.assertEqual(json.loads(payload), dict(tasks=[self.estimate_input], completionHistory=[]))
         self.assertEqual((settings.model, settings.timeout_seconds, settings.max_retries), ('synthetic-model', 20, 0))
         self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [self.task])
         self.assertEqual(self.call(other, '/planning/apply', dict(requestId=result['requestId']))[0], 404)
@@ -543,7 +603,7 @@ class PlanningRuntimeTests(unittest.TestCase):
             self.assertEqual(req.full_url, 'http://synthetic.invalid/planning')
             self.assertEqual(req.get_header('Authorization'), 'Bearer synthetic-token')
             self.assertEqual(timeout, 25)
-            self.assertEqual(json.loads(req.data)['tasks'], [self.task])
+            self.assertEqual(json.loads(req.data)['tasks'], [self.estimate_input])
             return io.BytesIO(json.dumps(self.proposal).encode())
         with patch.dict(planning.os.environ, {'HARNESS_URL': 'http://synthetic.invalid/planning',
                                               'HARNESS_TOKEN': 'synthetic-token'}), \

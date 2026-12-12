@@ -53,22 +53,17 @@ workspace 数据名：tasks、candidates、availability、feedback、courses、m
 
 工作区保存先写数据库再更新前端。应用计划在同一事务中完成，旧任务版本、重复应用均 409。v0.2 候选确认也在同一事务更新任务和候选状态；完全相同的确认重试返回 200，不重复新增，变更操作则 409。旧 workspace.candidates 不冒充 v0.2，仅保留数据库历史；新前端只处理 v0.2 批次及候选。
 
-## 规划输入：服务端发送至 HARNESS_URL
+## 规划 2.0 的估时输入
 
 HTTP POST，Content-Type: application/json；HARNESS_TOKEN 若配置则通过 Authorization: Bearer 发送。密钥只能放服务端环境变量，不放 VITE_*。环境变量由启动命令/部署注入，Python 不自动加载 .env 文件。
 
 ```json
 {
   "schemaVersion": "2.0",
-  "requestId": "server-generated-id",
-  "requestedAt": "2026-09-23T15:00:00+08:00",
-  "timezone": "Asia/Shanghai",
-  "availability": {"startTime":"19:00","endTime":"22:00","weekdays":[1,2,3,4,5]},
+  "estimatesOnly": true,
   "tasks": [
-    {"id":"t1","title":"需求报告","description":"完成小组需求分析","status":"not_started","priority":"high","due":{"date":"2026-09-25","precision":"date"},"subtasks":[],"plans":[]}
-  ],
-  "existingPlans": [
-    {"id":"p1","taskId":"t2","title":"讨论","startAt":"2026-09-24T19:00:00+08:00","endAt":"2026-09-24T20:00:00+08:00","origin":"manual","isLocked":true}
+    {"id":"t1","title":"需求报告","course":"软件工程","status":"in_progress","due":{"date":"2026-09-25","precision":"date"},
+     "subtasks":[{"title":"整理提纲","estimatedMinutes":15},{"title":"撰写报告"}]}
   ],
   "completionHistory": [
     {"course":"软件工程","title":"上次报告","stepCount":3,"actualMinutes":85}
@@ -76,25 +71,21 @@ HTTP POST，Content-Type: application/json；HARNESS_TOKEN 若配置则通过 Au
 }
 ```
 
-tasks 自动选择所有未完成、未取消、没有现有执行计划且 planningExcluded 不为 true 的任务。不允许客户端额外传其他用户任务。规划时优先读取剩余步骤的工时，只有没有步骤时才复用有效的主任务 estimatedMinutes。旧 HTTP 通道只接收未知工时任务，业务后端合并已知估时并确定性排程。weekdays 使用 JavaScript 0=周日。时区只在接口内部保留，不反复展示。
+业务后端只发送需要模型估时的任务。优先读取剩余步骤的工时，只有没有步骤时才复用有效的主任务 estimatedMinutes。任务选择和重排范围见[当前规划接口](../contracts/task-planning/README.md)。
 
-Harness 必须自行评估工时、规划跨度、合理分块和休息；所有无 DDL 任务也要评估，不得静默丢弃。安排不下时提供明确 warnings，不延后真实 DDL。未取消任务的已有安排视为不可重叠占用；无 endAt 的旧计划暂按 1 小时占用（正式数据应要求 endAt）。临时可用时间、锁定时段、重排和日历查询按[当前规划接口](../contracts/task-planning/README.md)执行。
+直连和 HTTP 桥均在最终模型调用前重新构造输入。顶层仅 tasks 和可选的 completionHistory。任务保留 id、标题、课程、进度状态、结构化截止日期与未完成步骤。每个步骤只保留标题及有效的整数预计分钟。邮件来源、描述、识别历史、步骤交付物、计划和课表均不发送。schemaVersion 和 estimatesOnly 只用于 HTTP 桥。
 
 ## Harness 返回
 
-同步 200 JSON（暂不支持异步 job/202、流式输出、Markdown code fence）：
+使用 `HARNESS_URL` 时先升级独立桥，再升级业务后端。新版业务后端发送 `estimatesOnly: true`，桥同步返回 HTTP 200 和以下 JSON。
 
 ```json
 {
-  "estimates":{"t1":90},
-  "blocks":[
-    {"taskId":"t1","title":"撰写需求报告","startAt":"2026-09-23T19:00:00+08:00","endAt":"2026-09-23T20:30:00+08:00"}
-  ],
-  "warnings":[]
+  "estimates":{"t1":90}
 }
 ```
 
-Harness 成功时须为每个输入任务返回正数分钟 estimates。blocks 可以为空，但要解释无法安排原因。后端补充 requestId。浏览器不能改写提案中的工时，用户可在无步骤的任务上保存 estimatedMinutes 后重新生成。估时不可用时，业务后端只排已知工时的任务，按[规划接口约定](../contracts/task-planning/README.md)报告缺少工时的任务。
+成功时 estimates 须恰好覆盖收到的任务，每项为正数分钟。业务后端合并已知工时，使用本地完整占用信息排程，忽略远端返回的时段。旧客户端不带 estimatesOnly 的完整 2.0 请求仍可在新桥获得 estimates、blocks 和 warnings。没有 endAt 的旧计划按一小时占用。估时不可用时，业务后端只排已知工时的任务，按[规划接口约定](../contracts/task-planning/README.md)报告缺少工时的任务。
 
 服务端检查：任务归属、工时数值、起止有效性、可用星期/时段、不得安排过去、不得跨日或超过 DDL、不得与已有或新增安排冲突、每任务计划分钟不超过模型估时。不足工时自动补 warning。前端必须预览后确认，不可自动应用。前端 30 秒超时/取消，后端 Harness 25 秒超时；取消不代表远端推理一定终止，但未确认结果不会进入日历。
 

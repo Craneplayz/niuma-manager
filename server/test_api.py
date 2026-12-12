@@ -431,14 +431,19 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         def harness(request,timeout):
             captured.append(json.loads(request.data))
             return io.BytesIO(json.dumps(dict(estimates={'plan':60},blocks=[dict(taskId='plan',title='写报告',startAt=day+'T19:00:00+08:00',endAt=day+'T20:00:00+08:00')],warnings=[])).encode())
-        with patch.dict(app.os.environ,{'HARNESS_URL':'http://test-harness/planning'}),patch.object(app.planning,'urlopen',harness):
+        with patch.dict(app.os.environ,{'HARNESS_URL':'http://test-harness/planning'}), \
+                patch.object(app.planning,'urlopen',harness), \
+                patch.object(app.planning,'build_proposal',wraps=app.planning.build_proposal) as schedule:
             status,result=self.call(a,'/planning/proposals','POST',{})
         self.assertEqual(status,200)
         self.assertEqual([t['id'] for t in captured[0]['tasks']],['plan'])
-        self.assertEqual([p['id'] for p in captured[0]['existingPlans']],['done-started','done-past'])
+        local = schedule.call_args.args[0]
+        self.assertEqual([p['id'] for p in local['existingPlans']],['done-started','done-past'])
+        self.assertNotIn('existingPlans', captured[0])
         self.assertEqual(captured[0]['completionHistory'],
                          [dict(course=None,title='报告',stepCount=0,actualMinutes=80)])
-        self.assertNotIn('startDate',captured[0]['availability'])
+        self.assertNotIn('startDate',local['availability'])
+        self.assertNotIn('availability',captured[0])
         self.assertNotIn('estimatedMinutes',captured[0]['tasks'][0])
         self.assertEqual(self.call(a,'/workspace')[1]['tasks']['value'][0]['plans'],[])
         self.assertEqual(self.call(a,'/workspace')[1]['tasks']['value'][2]['plans'],completed_plans)

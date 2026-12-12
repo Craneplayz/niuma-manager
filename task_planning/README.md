@@ -44,6 +44,6 @@ task_planning/
 python -m unittest discover -s task_planning/tests -t . -q
 ```
 
-离线测试不会调用模型。规划 2.0 由业务后端默认直接调用 `planning_harness.generate(request, options)`，读取根目录 `.env` 中的七牛配置；显式设置 `HARNESS_URL` 时仍可用 `npm run dev:planning` 提供独立 HTTP 服务，详见 [后端启动说明](../server/README.md)。两种通道共用本模块的生成逻辑，不改变模型指令、20 秒网络超时和零自动重试；模型结果由业务后端统一校验，确认后才写日历。
+离线测试不会调用真实模型。规划 2.0 由业务后端默认直接调用 `planning_harness.generate(request, options)`。显式设置 `HARNESS_URL` 时可用 `npm run dev:planning` 提供独立 HTTP 服务，详见[后端启动说明](../server/README.md)。两种通道共用[估时字段白名单](../docs/backend-harness-alignment.md#规划-20-的估时输入)，模型网络超时 20 秒，无自动重试。业务后端使用完整课表和占用信息统一排程，确认后才写日历。
 
 任务拆解与规划共享模型队列及任务写入事务。拆解只更新步骤，规划采纳只更新学习安排。临时学习时间、不可用时段和日历回读见[规划 API](../contracts/task-planning/README.md)。

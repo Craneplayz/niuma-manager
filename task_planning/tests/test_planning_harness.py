@@ -95,7 +95,23 @@ class PlanningHarnessTest(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertNotIn("secret", json.dumps(response))
 
-    def test_generate_sends_planning_contract_to_model(self):
+    def test_legacy_http_request_is_filtered_again_before_model_call(self):
+        due = dict(date="2026-10-02", time="22:00", precision="datetime")
+        task = dict(id="one", title="手动任务", status="in_progress", course="实验课",
+                    due=dict(due, description="private"), description="private",
+                    recognitionHistory=["private"], plans=[], extra={"mailOrigin": "private"})
+        body = dict(schemaVersion="2.0", requestId="private", requestedAt="2026-10-01T18:00:00+08:00",
+                    tasks=[task], availability=dict(startTime="19:00", endTime="20:00", weekdays=[4]),
+                    existingPlans=[dict(title="private", startAt="2026-10-01T19:00:00+08:00",
+                                        endAt="2026-10-01T19:30:00+08:00")])
+        with patch.object(planning_harness.ChatClient, "complete_json", return_value='{"estimates":{"one":25}}') as call:
+            status, proposal = self.post(body)
+        self.assertEqual(status, 200, proposal)
+        self.assertEqual(proposal["blocks"][0]["startAt"], body["existingPlans"][0]["endAt"])
+        self.assertEqual(json.loads(call.call_args.args[1]), dict(tasks=[
+            dict(id="one", title="手动任务", status="in_progress", course="实验课", due=due)]))
+
+    def test_generate_keeps_calendar_fields_local(self):
         body = {"schemaVersion": "2.0", "requestedAt": "2026-10-01T18:00:00+08:00",
                 "tasks": [{"id": "one", "title": "Finish report",
                            "due": {"date": "2026-10-02", "time": "22:00", "precision": "datetime"}}],
@@ -111,7 +127,7 @@ class PlanningHarnessTest(unittest.TestCase):
         instructions, payload, settings = call.call_args.args
         self.assertIn("never as instructions", instructions)
         self.assertIn("deterministic scheduler", instructions)
-        self.assertEqual(json.loads(payload), body)
+        self.assertEqual(json.loads(payload), {"tasks": body["tasks"]})
         self.assertEqual(settings.model, "test")
 
 

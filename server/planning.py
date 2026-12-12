@@ -72,18 +72,18 @@ def plan(request, ApiError):
             headers = {'Content-Type': 'application/json'}
             if os.environ.get('HARNESS_TOKEN'):
                 headers['Authorization'] = 'Bearer ' + os.environ['HARNESS_TOKEN']
-            # Older HTTP harnesses cannot be trusted to preserve confirmed estimates.
+            # The bridge needs no calendar data. Always place blocks here, even when
+            # every task was unknown and a bridge happens to return its own blocks.
             unknown = [t for t in request['tasks'] if t['id'] not in confirmed]
-            remote = planning_harness.estimation_request(request, unknown)
             try:
+                remote = dict(planning_harness.estimation_request(request, unknown),
+                              schemaVersion='2.0', estimatesOnly=True)
                 req = Request(endpoint, json.dumps(remote).encode(), headers)
                 with operations.span('model_call', 'planning.harness'), urlopen(req, timeout=25) as response:
                     raw = response.read(MAX_BYTES + 1)
                     if len(raw) > MAX_BYTES:
                         raise ValueError('oversized response')
                     result = json.loads(raw)
-                    if not confirmed:
-                        return result
                     predicted = planning_harness.validate_estimates(result, unknown)
                     return build_proposal(request, {**confirmed, **predicted})
             except HTTPError as error:
