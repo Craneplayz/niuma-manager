@@ -12,6 +12,13 @@ function failedRun(id, count, recovered) {
   return run;
 }
 
+async function openTeachingHistory(page) {
+  const group = page.locator('[data-history-group="teaching"]');
+  await expect(group).toBeVisible();
+  if (!(await group.evaluate(element => element.open))) await group.locator(":scope > summary").click();
+  await expect(group).toHaveJSProperty("open", true);
+}
+
 async function openHistory(page, runs, linked = null, { batches = [], tasks = [] } = {}) {
   const writes = [];
   const version = 1;
@@ -34,12 +41,16 @@ async function openHistory(page, runs, linked = null, { batches = [], tasks = []
     }
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/sources/credentials") value = { configured: true, username: "synthetic" };
+    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 3 };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
+    else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
   });
   await page.goto("/");
   await openNav(page, "history");
-  await expect(page.locator("[data-source-sync-history]")).toHaveAttribute("open", "");
+  await openTeachingHistory(page);
   return writes;
 }
 
@@ -247,7 +258,7 @@ test("whole connection recovery highlights every related category across several
   unrelated.records[0].added_items = [{ candidate_id: "other", task_id: "other", label: "无关任务", course: null }];
   const writes = await openHistory(page, [unrelated, target, old], [target, later], { batches: [{
     sourceSyncManaged: true, request: { contract_version: "0.2", request_id: "whole:reviews", records: [] },
-    result: { status: "success" }, items: ["initial-review", "retried-review"].map(id => ({ id, state: "pending", candidate: { title: "合成待核对内容" } })),
+    result: { status: "success" }, items: ["initial-review", "retried-review"].map(id => ({ id, version: 1, state: "pending", candidate: { title: "合成待核对内容" } })),
   }], tasks: [
     { id: "initial", title: "首次恢复后保存的任务", status: "not_started" },
     { id: "retried", title: "后续批次新增的任务", status: "not_started" },

@@ -9,7 +9,8 @@ async function openApp(page, { anonymous = false, onRequest } = {}) {
   await page.route("**/api/**", async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     const body = request.postData() ? request.postDataJSON() : undefined;
-    calls.push({ path, body });
+    // Lightweight panel reads (?panel=...) are not workspace reloads.
+    calls.push({ path, body, panel: new URL(request.url()).searchParams.get("panel") });
     if (await onRequest?.({ path, body, route }) === true) return;
     let value = {}, status = 200;
     if (path === "/api/auth/me") {
@@ -31,6 +32,10 @@ async function openApp(page, { anonymous = false, onRequest } = {}) {
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/sources/credentials") value = { configured: false };
     else if (path === "/api/error-reports") value = { contract_version: "error-report/0.1", saved: true, report_id: "abc123".repeat(4) };
+    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 3 };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
+    else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
   });
@@ -158,7 +163,7 @@ test("legacy users verify without resetting tasks or pending writes", async ({ p
   } });
   await page.getByRole("button", { name: "完成任务：合成任务", exact: true }).click();
   await entered;
-  const initialReads = calls.filter(call => call.path === "/api/workspace").length, settings = await openAccount(page), dialog = page.locator("#dialog");
+  const initialReads = calls.filter(call => call.path === "/api/workspace" && !call.panel).length, settings = await openAccount(page), dialog = page.locator("#dialog");
   await expect(settings.getByText(/邮箱未验证，现有功能可正常使用/)).toBeVisible();
   await settings.getByRole("button", { name: "验证邮箱", exact: true }).click();
   await expect(dialog.getByText("验证当前账号邮箱：synthetic@example.test")).toBeVisible();
@@ -168,7 +173,7 @@ test("legacy users verify without resetting tasks or pending writes", async ({ p
   await dialog.getByLabel("邮箱验证码").fill("123456");
   await dialog.getByRole("button", { name: "确认验证", exact: true }).click();
   await expect(dialog).not.toBeVisible();
-  expect(calls.filter(call => call.path === "/api/workspace")).toHaveLength(initialReads);
+  expect(calls.filter(call => call.path === "/api/workspace" && !call.panel)).toHaveLength(initialReads);
   expect(calls.filter(call => call.path === "/api/auth/me")).toHaveLength(1);
   releaseSave();
   await openNav(page, "done");

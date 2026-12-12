@@ -195,21 +195,16 @@ test('archiving task-page imports keeps saved tasks and evidence across reload',
   const row = page.locator(`[data-import-history-batch-entry="${job.request_id}"]`);
   await expect(row).toContainText('识别完成');
   await expect(page.locator('#import-text')).toHaveCount(0);
-  const history = page.locator('[data-source-sync-history]');
-  await history.evaluate(element => {
-    element.open = true;
-    window.dispatchEvent(new CustomEvent('niuma:review-store'));
-  });
+  const history = page.locator('[data-history-group="text"]');
+  if (!(await history.evaluate(element => element.open))) await history.locator(':scope > summary').click();
   await expect(history).toHaveJSProperty('open', true);
   const archive = row.getByRole('button',{name:'归档本次导入'});
-  page.once('dialog',dialog => dialog.dismiss());
   await archive.click();
+  await page.locator('[data-confirm-answer="no"]').click();
   await expect(row).toBeVisible();
-  page.once('dialog',async dialog => {
-    expect(dialog.message()).toContain('待核对的结果将标记为已忽略');
-    await dialog.accept();
-  });
   await archive.click();
+  await expect(page.locator('.confirm-dialog')).toContainText('待核对的结果将标记为已忽略');
+  await page.locator('[data-confirm-answer="yes"]').click();
   await expect(row).toHaveCount(0);
   await page.reload();
   await expect(page.getByRole('heading', { name: '导入记录', exact: true })).toBeVisible();
