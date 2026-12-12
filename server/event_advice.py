@@ -42,21 +42,22 @@ def supported(a, b):
     """Even an always-same model needs corroboration outside the titles."""
     if not a.text or not b.text or a.change or b.change:
         return False
-    course = a.course.name and a.course.name == b.course.name
-    same_day = a.day and a.day == b.day
-    if same_day and course:
-        return (min(len(a.text), len(b.text)) >= 4
-                and not any(same_event.GENERIC.fullmatch(t) for t in (a.text, b.text))
-                and same_event.similarity(a.text, b.text) >= .35)
-    if same_day and a.course.name and b.course.name:
-        return a.text == b.text and bool(a.numbers)
-    return (course and a.text == b.text and a.numbers and (a.day or b.day)
-            and not same_event.RECURRING.search(a.text))
+    a, b = same_event.with_course_hint(a, b), same_event.with_course_hint(b, a)
+    if a.day and b.day:
+        evidence = same_event.overlap_evidence(a, b)
+        # Advice may relax the score, never the object/qualifier checks.
+        return bool(evidence and evidence['supported'] and evidence['score'] >= 70)
+    return bool(a.day or b.day) and bool(
+        a.course.name and a.course.name == b.course.name and a.text == b.text
+        and a.numbers and a.numbers == b.numbers and not same_event.RECURRING.search(a.text))
 
 
 def advise(left, right, rule, predict):
     """Same guard for local inference and replay. None leaves the rule unchanged."""
     if not eligible(rule):
+        return None
+    if (left.get('source') in ('teaching_web', 'public') and left['source'] == right.get('source')
+            and left.get('native_id') and right.get('native_id') and left['native_id'] != right['native_id']):
         return None
     a, b = same_event.features(left), same_event.features(right)
     try:

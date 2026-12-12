@@ -126,3 +126,24 @@ class AdviceTests(unittest.TestCase):
                 advice.local_prediction({}, 'stub', 1234, .03)
             client.close.assert_called_once()
             response.close.assert_called_once()
+
+    def test_same_suggestion_cannot_erase_an_unexplained_qualifier_or_distinct_record(self):
+        cases = evaluation.parse(evaluation.DEFAULT.read_text(encoding='utf-8'))
+        report = evaluation.score(cases, model=evaluation.load_model('stub', cases), details=True)
+        self.assertGreater(report['assisted'], 0)
+        self.assertEqual(report['false_merges'], 0, [r for r in report['details']
+                         if r['decision'] == 'same' and r['expected'] == 'different'])
+        original = dict(title='城市地貌勘探清单', course='城市科学', due='2029-04-09')
+        other = dict(original, title='城市地貌勘探清单的译文')
+        rule = same_event.compare(original, other)
+        self.assertEqual(rule, ('review', 'similar_title'))
+        stub = Mock(return_value=YES)
+        self.assertEqual(advice.advise(original, other, rule, stub)['decision'], 'review')
+        for value in ('different', 'review'):
+            stub.return_value = dict(YES, decision=value)
+            self.assertEqual(advice.advise(original, other, rule, stub), stub.return_value)
+        one = dict(original, source='teaching_web', native_id='1')
+        two = dict(other, source='teaching_web', native_id='2')
+        stub.reset_mock()
+        self.assertIsNone(advice.advise(one, two, same_event.compare(one, two), stub))
+        stub.assert_not_called()
