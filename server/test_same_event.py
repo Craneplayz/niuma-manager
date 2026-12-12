@@ -33,3 +33,131 @@ class EventContractTests(unittest.TestCase):
         self.assertGreaterEqual(report['confusion']['different']['different'], 22)
         self.assertEqual(report['review'] + report['missed'] + report['false_merges']
                          + sum(report['confusion'][s][s] for s in ('same', 'different')), len(cases))
+
+    def test_new_variants_recall_and_pair_symmetry(self):
+        from server.same_event import compare
+        cases = evaluation.parse(evaluation.DEFAULT.read_text(encoding='utf-8'))
+        for row in cases:
+            with self.subTest(row=row['id']):
+                self.assertEqual(compare(row['left'], row['right']), compare(row['right'], row['left']))
+        new = evaluation.score([row for row in cases if row['id'].startswith('s2-')])
+        self.assertGreaterEqual(min(new['positives'], new['negatives']), 50)
+        self.assertLessEqual(new['missed_rate'], .05)
+        self.assertGreaterEqual(new['auto_matched_rate'], .75)
+        self.assertEqual(new['false_merges'], 0)
+
+    def test_reminder_object_needs_compatible_clock_and_artifact(self):
+        from server.same_event import compare
+        left = dict(title='提交小组调研方案', course='社会实践', due='2027-03-16T18:30:00+08:00')
+        right = dict(left, title='温馨提示：请各组按要求提交调研方案，今天下午截止', due='2027-03-16T10:30:00Z')
+        self.assertEqual(compare(left, right), ('same', 'reminder_object'))
+        for other in (dict(right, due='2027-03-16'), dict(right, due='2027-03-16T11:30:00Z'),
+                      dict(right, title='提醒：交个人调研方案'), dict(right, title='提醒：交小组调研方案初稿')):
+            self.assertNotEqual(compare(left, other)[0], 'same')
+
+    def test_explicit_conflicts_outweigh_verified_evidence(self):
+        from server.same_event import compare
+        origin = dict(title='第三次实验代码', course='2027春 OS 1班', due='2027-05-07',
+                      source='teaching_web', native_id='item', attachment_sha256='a'*64)
+        for other in (dict(origin, title='Lab 4 code'), dict(origin, title='Lab 3 report'),
+                      dict(origin, course='2027秋 OS'), dict(origin, course='操作系统 2班'),
+                      dict(origin, course='DSA'), dict(origin, content_type='notice')):
+            self.assertEqual(compare(origin, other)[0], 'different', other)
+        self.assertEqual(compare(origin, dict(origin, course='Systems Foundations'))[0], 'review')
+
+    def test_typed_ordinals_keep_units_and_literal_topic(self):
+        from server.same_event import compare, features
+        event = dict(title='课程作业第九题', course='海洋学', due='2027-03-16')
+        self.assertEqual(features(event).numbers, (('题', '9'),))
+        self.assertEqual(compare(event, dict(event, title='第九次作业'))[0], 'different')
+        for chinese, english in [('第十二章第三题', 'Chapter XII Question Three'),
+                                 ('第八次实验', 'Eighth Lab'), ('网络代理大作业', 'Project: 网络代理')]:
+            self.assertEqual(compare(dict(event, title=chinese), dict(event, title=english))[0], 'same')
+
+    def test_class_labels_in_title_and_distinct_named_projects_remain_separate(self):
+        from server.same_event import compare
+        evidence = dict(due='2027-11-06T08:50:00+08:00', attachment_sha256='c'*64)
+        for a, b in [('OS 2班 第五次实验', 'OS 3班 第五次实验'),
+                     ('A班交第2次作业', 'B班交第2次作业'), ('Project: Parser', 'Crawler 大作业')]:
+            self.assertEqual(compare(dict(evidence, title=a, course='OS'),
+                                     dict(evidence, title=b, course='OS'))[0], 'different')
+        for x, y in [('第三次课堂小测', 'Quiz 3'), ('提交检索系统说明书', '转发：检索系统说明书今天上午8:50前交')]:
+            self.assertEqual(compare(dict(title=x, course='量子信息', due=evidence['due']),
+                                     dict(title=y, course='量子信息', due=evidence['due']))[0], 'same')
+
+    def test_conversational_pairs_and_only_numeric_diagnostics(self):
+        from server.same_event import compare, MIN_OVERLAP
+        cases = [row for row in evaluation.parse(evaluation.DEFAULT.read_text(encoding='utf-8'))
+                 if row['id'].startswith('s3-')]
+        report = evaluation.score(cases, details=True)
+        self.assertGreaterEqual(min(report['positives'], report['negatives']), 50)
+        self.assertGreaterEqual(report['auto_matched_rate'], .60)
+        self.assertLessEqual(report['missed_rate'], .05)
+        self.assertEqual(report['false_merges'], 0)
+        for row, result in zip(cases, report['details']):
+            evidence = {}
+            reverse = compare(row['right'], row['left'], diagnostics=evidence)
+            self.assertEqual(reverse, (result['decision'], result['reason']))
+            self.assertEqual(evidence, result.get('overlap', {}), row['id'])
+            self.assertTrue(all(type(v) in (bool, int) for v in evidence.values()))
+            if result['reason'] == 'action_overlap':
+                self.assertTrue(evidence['supported'] and evidence['covered'])
+                self.assertTrue(MIN_OVERLAP <= evidence['score'] <= 100)
+
+    def test_new_object_and_deadline_confirm_each_other_but_never_override_a_conflict(self):
+        from server.same_event import compare, features
+        orig = dict(title='香气盲测分组记录', course='嗅觉感知', due='2028-03-23T01:05:00Z')
+        nudge = dict(orig, title='各位～香气盲测分组记录记得发呀！', due='2028-03-23T09:05:00+08:00')
+        self.assertEqual(compare(orig, nudge), ('same', 'action_overlap'))
+        self.assertEqual(compare(orig, dict(nudge, due='2028-03-23'))[0], 'same')
+        self.assertEqual(compare(orig, dict(orig, title='香气盲测分组记录 DDL ９：０５'))[0], 'same')
+        self.assertEqual(features(dict(orig, title='练习五 / 三角测距')).numbers, (('练习', '5'),))
+        for other in (dict(nudge, due=None), dict(nudge, course=None),
+                      dict(nudge, due='2028-03-23T09:06:00+08:00'),
+                      dict(nudge, course='艺术感知'), dict(nudge, content_type='notice'),
+                      dict(nudge, title='香气盲测分组记录 DDL 09:50'),
+                      dict(nudge, title='香气盲测分组记录，请另交扫描件哦'),
+                      dict(nudge, title='香气盲测分组记录别交了'),
+                      dict(nudge, title='香气盲测分组记录（上午场）'),
+                      dict(nudge, title='香气盲测分组记录，记得交附件呀')):
+            self.assertNotEqual(compare(orig, other)[0], 'same', other)
+        for source in ('teaching_web', 'public'):
+            self.assertNotEqual(compare(dict(orig, source=source, native_id='x'),
+                                        dict(nudge, source=source, native_id='y'))[0], 'same')
+        for suffix in ('签字页', '示例图', '补写心得'):
+            common = dict(orig, attachment_sha256='0'*64)
+            self.assertNotEqual(compare(common, dict(common, title=orig['title']+suffix))[0], 'same')
+
+    def test_abbreviations_require_more_than_generic_numbers_or_date_alone(self):
+        from server.same_event import compare
+        left = dict(title='露天测绘用地边界图', course='Urban Land Planning', due='2028-03-23T15:35:00Z')
+        right = dict(left, course='ULP')
+        self.assertEqual(compare(left, right), ('same', 'action_overlap'))
+        for other in (dict(right, due='2028-03-23'), dict(right, course='UL'),
+                      dict(right, course='UPL'), dict(right, course='Urban Land')):
+            self.assertNotEqual(compare(left, other)[0], 'same')
+        self.assertNotEqual(compare(dict(left, title='Lab 4'), dict(right, title='实验四'))[0], 'same')
+
+    def test_long_and_nearly_equal_but_distinct_objects_do_not_get_absorbed(self):
+        from server.same_event import compare, MAX_OVERLAP_LENGTH
+        raw = dict(title='Lab 2 橙色滤光片透射谱', course='光电实践', due='2028-03-23T12:30:00Z')
+        self.assertEqual(compare(raw, dict(raw, title='橙色滤光片透射谱 / 实验二'))[0], 'same')
+        for obj in ('橙色滤光片反射谱', '蓝色滤光片透射谱', '橙色滤光片透射谱翻译'):
+            self.assertNotEqual(compare(raw, dict(raw, title=obj + ' 实验二记得交！'))[0], 'same')
+        large = dict(raw, title='长' * MAX_OVERLAP_LENGTH + '测量汇总')
+        diagnostics = {}
+        self.assertNotEqual(compare(large, dict(large, title=large['title']+'呀'),
+                                    diagnostics=diagnostics)[0], 'same')
+        self.assertEqual(diagnostics, {})
+
+    def test_spaced_ordinals_do_not_lose_digits_or_swap_subjects(self):
+        from server.same_event import compare, features
+        base = dict(title='第 十 一 章 随堂反馈', course='材料化学', due='2028-12-01')
+        for zh, en in (('第 十 一 章 随堂反馈', 'Chapter 11 随堂反馈'),
+                       ('第 十 一 次 作 业', 'HW 11'), ('实验 十 一', 'Lab 11')):
+            self.assertEqual(compare(dict(base, title=zh), dict(base, title=en))[0], 'same')
+        self.assertEqual(features(dict(base, title='实验八 百叶窗结构')).numbers, (('实验', '8'),))
+        a = dict(base, title='实验一 气体扩散，实验二 反应动力学')
+        b = dict(base, title='实验二 气体扩散，实验一 反应动力学')
+        self.assertNotEqual(compare(a, b)[0], 'same')
+        self.assertNotEqual(compare(b, a)[0], 'same')

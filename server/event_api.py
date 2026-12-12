@@ -1,27 +1,55 @@
 """Duplicate review, affirmative user choices and undo under the workspace CAS."""
+from collections import OrderedDict
 import json
 import re
+import threading
 from urllib.parse import unquote
 
 import submission_runtime
 import task_operations
-from server import event_store
+from server import event_advice, event_store
 
 PATH = re.compile(r'/api/tasks/([^/]+)/duplicates(?:/(merge|different|undo))?')
 VERSION = 'same-event/0.1'
+_summaries = OrderedDict()
+_summary_lock = threading.Lock()
 
 
-def view(db, uid, tid, current, generation, ApiError):
+def summary(db, uid):
+    generation = task_operations.generation(db, uid)
+    row = db.execute("SELECT version FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
+    version = row[0] if row else 0
+    path = db.execute('PRAGMA database_list').fetchone()[2]
+    key = (path, uid, generation, version)
+    with _summary_lock:
+        if path and key in _summaries:
+            _summaries.move_to_end(key)
+            return _summaries[key]
+    registry = event_store.Registry(db, uid, task_operations.workspace(db, uid)['value'])
+    result = dict(contract_version=VERSION, owner=uid, generation=generation,
+                  tasks_version=version, items=registry.summary())
+    if path:
+        with _summary_lock:
+            _summaries[key] = result
+            if len(_summaries) > 32:
+                _summaries.popitem(last=False)
+    return result
+
+
+def view(db, uid, tid, current, generation, ApiError, *, pairs=None):
     registry = event_store.Registry(db, uid, current['value'])
     if tid not in registry.tasks:
         raise ApiError(404, '任务不存在')
     items = []
     if registry.available(tid):
-        for item in registry.matches(tid, registry.facts[tid]):
+        for item in registry.matches(tid, registry.facts[tid], pairs=pairs):
             other = registry.tasks[item['task_id']]
             items.append(dict(item, title=other['title'], course=other.get('course'), due=other.get('due'),
                               status=other.get('status'), content_type=other.get('content_type', 'task')))
     decisions = []
+    snapshots = {r[0]: dict(title=r[1], source=r[2]) for r in db.execute("""
+        SELECT other,json_extract(backup,'$.task.title'),json_extract(backup,'$.task.source')
+        FROM event_decisions WHERE user_id=? AND keeper=? AND action IN ('merge','auto')""", (uid, tid))}
     for row in registry.decisions:
         if row['action'] == 'different':
             pair = [registry.root(row['keeper']), registry.root(row['other'])]
@@ -32,7 +60,9 @@ def view(db, uid, tid, current, generation, ApiError):
             other_id = row['other']
         else:
             continue
-        decisions.append(dict(decision_id=row['id'], action=row['action'], other_id=other_id))
+        other = registry.tasks.get(other_id) or snapshots.get(other_id, {})
+        decisions.append(dict(decision_id=row['id'], action=row['action'], other_id=other_id,
+                              other_title=other.get('title'), other_source=other.get('source')))
     sources = [{key: fact[key] for key in ('title', 'source', 'course', 'due', 'storage_id', 'url') if key in fact}
                for fact in registry.facts[tid]]
     return dict(contract_version=VERSION, owner=uid, task_id=tid, tasks_version=current['version'],
@@ -118,14 +148,27 @@ def decide(db, uid, tid, action, body, tasks, ApiError):
 
 
 def route(handler, db, uid, path, body, ApiError):
+    if path == '/api/tasks/duplicates/summary' and handler.command == 'GET':
+        db.execute('BEGIN')
+        handler.reply(200, summary(db, uid))
+        return True
     match = PATH.fullmatch(path)
     if not match:
         return False
     tid, action = unquote(match[1]), match[2]
     if handler.command == 'GET' and not action:
         db.execute('BEGIN')
-        handler.reply(200, view(db, uid, tid, task_operations.workspace(db, uid),
-                                task_operations.generation(db, uid), ApiError))
+        pairs = {}
+        result = view(db, uid, tid, task_operations.workspace(db, uid),
+                      task_operations.generation(db, uid), ApiError, pairs=pairs)
+        db.commit()
+        if event_advice.annotate(result['items'], pairs):
+            db.execute('BEGIN')
+            current = task_operations.workspace(db, uid)
+            generation = task_operations.generation(db, uid)
+            if (current['version'], generation) != (result['tasks_version'], result['generation']):
+                result = view(db, uid, tid, current, generation, ApiError)
+        handler.reply(200, result)
         return True
     if handler.command != 'POST' or not action:
         raise ApiError(404, '重复项接口不存在')

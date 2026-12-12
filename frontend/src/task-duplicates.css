@@ -41,3 +41,7 @@
 @media (max-width: 520px) {
   .duplicate-compare { grid-template-columns: 1fr; }
 }
+.duplicate-suggestion { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.task-flag { font-size: 11px; padding: 0 7px; border-radius: 999px; line-height: 18px; }
+.task-flag.is-duplicate { background: #fcf1dc; color: #8a5a0b; }
+.task-flag.is-change { background: var(--sidebar); color: var(--muted); }

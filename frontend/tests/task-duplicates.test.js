@@ -106,3 +106,49 @@ test("switching tasks while pending saves flush cannot submit a decision for the
   await pending;
   assert.deepEqual(writes, []);
 });
+
+test("list rows flag possible duplicates and AI suggestions are advisory text", async () => {
+  const { renderTaskRow } = await import("../src/task-views.js");
+  const { duplicatesMarkup } = await import("../src/task-duplicates.js");
+  const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  const row = renderTaskRow({ id: "a", title: "实验", status: "todo" }, { escapeHtml: esc, flags: new Map([["a", { possible_duplicate: 1, change: 0 }]]) });
+  assert.match(row, /task-flag is-duplicate">可能重复/);
+  assert.doesNotMatch(renderTaskRow({ id: "b", title: "x", status: "todo" }, { escapeHtml: esc, flags: new Map() }), /task-flag/);
+  const html = duplicatesMarkup({ items: [{ task_id: "b", relation: "possible_duplicate", decision: "review", reason: "action_overlap", title: "第三次实验", due: "2026-12-18", status: "not_started", suggestion: { decision: "same", reason: "<同一门课>" } }], sources: [], decisions: [{ decision_id: "d1", action: "auto", other_id: "gone", other_title: "照度图", other_source: "email" }] }, { current: { id: "a", title: "实验" }, esc, tasks: [] });
+  assert.match(html, /AI 也认为是同一件事：&#60;同一门课&#62;/);
+  assert.match(html, /行动对象或编号吻合/);
+  assert.match(html, /已自动合并「照度图」/);
+  assert.match(html, /data-dup-merge="b"/);
+});
+
+test("list flags expire on task or generation changes and ignore late responses", async () => {
+  const { createDuplicateSummary } = await import("../src/task-duplicates.js");
+  const waiting = [];
+  const snapshot = { owner: "u1", version: 2, generation: 0 };
+  const flags = createDuplicateSummary({
+    api: () => new Promise((resolve, reject) => waiting.push({ resolve, reject })),
+    guard: () => ({ ...snapshot }), onChange() {},
+  });
+  const response = { owner: "u1", tasks_version: 2, generation: 0, items: [{ task_id: "a", possible_duplicate: 1, change: 0 }] };
+  flags.ensure(); flags.ensure();
+  assert.equal(waiting.length, 1);
+  waiting.shift().resolve(response);
+  await Promise.resolve();
+  assert.ok(flags.ensure().has("a"));
+  snapshot.generation++;
+  assert.equal(flags.ensure().size, 0);
+  waiting.shift().resolve(response);
+  await Promise.resolve();
+  assert.equal(flags.ensure().size, 0);
+  snapshot.version++;
+  flags.ensure();
+  waiting.shift().resolve({ ...response, generation: 1 });
+  waiting.shift().reject(new Error("offline"));
+  await Promise.resolve();
+  assert.equal(flags.ensure().size, 0);
+  assert.equal(waiting.length, 1);
+  flags.reset();
+  waiting.shift().resolve({ ...response, generation: 1, tasks_version: 3 });
+  await Promise.resolve();
+  assert.equal(flags.get().size, 0);
+});

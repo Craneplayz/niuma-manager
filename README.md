@@ -171,7 +171,7 @@
 
 ### 后端 `server/`（Python 标准库 + SQLite）
 
-- 同一行动跨来源识别后，确定匹配时保留一个任务及多条证据，可能重复或变更待核对。见[判定规则](docs/dedup/design.md)与[离线评测和操作接口](contracts/docs/same-event-v0.1.md)。
+- 跨来源提醒按课程、截止时间、编号与行动对象判定。确认相同时保留一个任务和多条证据，清单可按任务版本读取可能重复与关联变更的数量。见[判定规则](docs/dedup/design.md)与[离线评测和操作接口](contracts/docs/same-event-v0.1.md)。
 
 - 账号注册 / 登录；每个账号的任务、候选、设置各自存在本机 SQLite。
 - 业务后端默认直接调用 `ddl_text`（不用另开识别服务）。新结果与来源证据按账号保存，历史候选兼容与恢复规则见[识别结果与旧操作](contracts/docs/review-task-actions.md)。

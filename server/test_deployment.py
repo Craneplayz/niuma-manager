@@ -118,6 +118,8 @@ class DeploymentTests(unittest.TestCase):
         self.db_patch.start()
         app.initialize(recover=False)
         self.server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+        # server_close must wait for post-response metrics writes before SQLite cleanup.
+        self.server.daemon_threads=False
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True)
         self.thread.start()
         self.base='http://127.0.0.1:'+str(self.server.server_port)
