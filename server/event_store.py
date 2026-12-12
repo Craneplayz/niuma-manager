@@ -7,7 +7,8 @@ import secrets
 from server import same_event
 
 
-CONTEXTUAL_MATCHES = frozenset(('action_overlap', 'forwarded_action', 'numbered_reminder', 'named_event'))
+CONTEXTUAL_MATCHES = frozenset(('action_overlap', 'forwarded_action', 'numbered_reminder', 'named_event',
+                                'numbered_topic'))
 
 
 def initialize(db):

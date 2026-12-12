@@ -68,6 +68,35 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(status, 200, output)
         return output
 
+    def test_topic_cannot_bridge_two_subjects_and_the_result_is_reversible(self):
+        self.offer('bare', title='实验五', course='操作系统')
+        self.offer('topic', platform='email', title='Fwd: Lab 5 - Process Isolation', course='OS')
+        original, = self.state()['value']
+        self.assertEqual(len(self.view(original['id'])['sources']), 2)
+        self.offer('unrelated', platform='wechat', title='Lab 5: Paging', course='OS')
+        self.assertEqual(len(self.state()['value']), 2)
+        match, = self.view(original['id'])['items']
+        self.assertEqual((match['decision'], match['reason']), ('review', 'conflicting_evidence'))
+        decision, = self.view(original['id'])['decisions']
+        code, result = self.call('/tasks/'+original['id']+'/duplicates/undo',
+                                 dict(owner='alice', generation=0, tasks_version=3, operation_id='restore-topic',
+                                      decision_id=decision['decision_id']))
+        self.assertEqual(code, 200, result)
+        self.assertEqual(len(self.state()['value']), 3)
+
+    def test_numbered_topic_respects_a_split_input_and_user_separation(self):
+        self.offer('same-record', title='实验五', course='操作系统', copies=2)
+        a, b = self.state()['value']
+        self.assertEqual(self.view(a['id'])['items'][0]['reason'], 'same_record')
+        self.offer('nudge', title='Lab 5: File Systems', course='OS', platform='email')
+        _, _, new = self.state()['value']
+        self.assertEqual(len(self.view(new['id'])['items']), 2)
+        code, data = self.call('/tasks/'+a['id']+'/duplicates/different',
+                               dict(owner='alice', generation=0, tasks_version=self.state()['version'], operation_id='keep-both',
+                                    other_id=new['id']))
+        self.assertEqual(code, 200, data)
+        self.assertEqual([v['task_id'] for v in self.view(new['id'])['items']], [b['id']])
+
     def test_three_channels_one_task_and_original_matching_after_user_edits(self):
         self.offer('teaching:one', platform='teaching_web', course='数据结构与算法')
         task, = self.state()['value']
