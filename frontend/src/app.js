@@ -1691,18 +1691,25 @@ const actions = {
     const id = drawerId, task = editableTask(id);
     if (demo || !task || !Number.isInteger(task.calendarActivityHidden) || taskBusy(id)) return;
     const epoch = accountVersion();
+    const refreshActivity = async () => {
+      await refresh();
+      if (epoch !== accountVersion() || !drawer.open || drawerId !== id || drawerEditing) return;
+      if (editableTask(id)) updateDrawer();
+      else closeDrawer();
+    };
     try {
       await flushStore();
+      if (epoch !== accountVersion()) return;
       const guard = taskWriteGuard();
       await api(`/api/phone-calendar/restore-activity?owner=${encodeURIComponent(guard.owner)}`,
         { taskId: id, expectedHidden: task.calendarActivityHidden, version: guard.version, generation: guard.generation });
       if (epoch !== accountVersion()) return;
-      await refresh();
-      toast("活动时段会在设备下次同步时恢复");
+      await refreshActivity();
+      if (epoch === accountVersion()) toast("活动时段会在设备下次同步时恢复");
     } catch (error) {
       if (epoch !== accountVersion()) return;
       toastError(error, "tasks_save");
-      if (error.status === 409 || error.status === 404) await refresh().catch(() => {});
+      if (error.status === 409 || error.status === 404) await refreshActivity().catch(() => {});
     }
   },
   "drawer-edit": () => {

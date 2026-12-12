@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadApp } from "./harness/app.js";
-import { createServer } from "./harness/fetch.js";
+import { createServer, guard } from "./harness/fetch.js";
 import { example, makeWorkspace } from "./harness/workspace.js";
 
 const calendar = "/?view=calendar&anchor=2026-12-15&date=";
@@ -81,4 +81,80 @@ test("r3 #21 study-only day has a mobile indicator outside the hidden preview li
   const count = button.querySelector(".calendar-day-mobile-count");
   assert.ok(count && !count.classList.contains("calendar-day-mobile-empty") && count.textContent.includes("2")
     || button.querySelector('[data-study-count],.calendar-day-study-count'), "mobile date still has only an empty dot");
+});
+
+test("the phone calendar download follows new scope selections and keeps them after subscription", async t => {
+  const server = createServer();
+  server.on("GET /api/phone-calendar", { secure: true, connections: [] });
+  server.on("POST /api/phone-calendar", ({ body }) => ({
+    ...body, id: "fixture", created: 1796980800, url: "https://synthetic.test/calendar.ics",
+  }));
+  const f = await loadApp(t, { server });
+  await f.click('[data-nav="settings"]');
+  await f.click('[data-account-action="phone-open"]');
+  await f.click('[data-mode="feed"]');
+  function checkScope(study, activities) {
+    const link = f.get("[data-phone-export]");
+    const url = new URL(link.href || link.getAttribute("href"), location);
+    assert.equal(url.pathname, "/api/phone-calendar/export.ics");
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+      owner: "synthetic-1", includeStudyPlans: String(study), includeActivities: String(activities),
+    });
+  }
+  checkScope(0, 0);
+  await f.change('[name="phone-create-scope-study"]', true);
+  checkScope(1, 0);
+  await f.change('[name="phone-create-scope-activities"]', true);
+  checkScope(1, 1);
+  await f.change('[name="phone-create-scope-study"]', false);
+  checkScope(0, 1);
+  await f.click('[data-account-action="phone-feed"]');
+  assert.deepEqual(server.calls("POST /api/phone-calendar")[0].body,
+    { kind: "feed", includeStudyPlans: false, includeActivities: true });
+  checkScope(0, 1);
+});
+
+const restore = "POST /api/phone-calendar/restore-activity";
+const restoreButton = '[data-action="restore-calendar-activity"]';
+
+async function openHiddenActivity(t) {
+  const ws = makeWorkspace({ tasks: 0, notices: 1 });
+  Object.assign(ws.tasks.value[0], {
+    eventAt: { date: "2026-12-21", precision: "datetime", time: "10:00" }, calendarActivityHidden: 123,
+  });
+  const f = await loadApp(t, { server: createServer(ws), url: "/?page=tasks&scope=notices&view=list" });
+  await f.click('[data-task-open="notice-1"]');
+  return f;
+}
+
+test("restoring a calendar activity rereads the notice and removes the stale drawer action", async t => {
+  const f = await openHiddenActivity(t);
+  const { owner, version, generation } = guard(f.server.workspace);
+  f.server.on(restore, ({ workspace }) => {
+    delete workspace.tasks.value[0].calendarActivityHidden;
+    workspace.tasks.version++;
+    return { restored: true, ...guard(workspace) };
+  });
+  await f.click(restoreButton);
+  const [request] = f.server.calls(restore);
+  assert.equal(request.query.get("owner"), owner);
+  assert.deepEqual(request.body, { taskId: "notice-1", expectedHidden: 123, version, generation });
+  assert.ok(f.drawer.open && !f.drawer.querySelector(restoreButton));
+});
+
+test("a changed activity stays hidden until the user retries against the new version", async t => {
+  const f = await openHiddenActivity(t);
+  const ws = f.server.workspace;
+  ws.tasks.value[0].calendarActivityHidden = 456;
+  ws.tasks.version++;
+  f.server.fail(restore, 409, "活动已变化");
+  await f.click(restoreButton);
+  assert.equal(f.server.calls(restore).length, 1);
+  assert.ok(f.drawer.querySelector(restoreButton));
+  ws.tasks.value = [];
+  ws.tasks.version++;
+  f.server.fail(restore, 404, "通知已移除");
+  await f.click(restoreButton);
+  assert.equal(f.server.calls(restore)[1].body.expectedHidden, 456);
+  assert.equal(f.drawer.open, false);
 });
