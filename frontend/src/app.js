@@ -829,8 +829,8 @@ function syncAlert() {
     ? `<div class="connection-alert">${userErrorMarkup(loadError, "tasks_load")}<button type="button" class="btn quiet" data-action="reconnect">重新连接</button></div>`
     : session.sync === "error" && !demo
       ? `<div class="connection-alert task-save-alert"><div class="sync-error-message">${userErrorMarkup(session.failure || session.error, "tasks_save")}<p>${taskWritesAreOnlineOnly() ? '待保存操作仅保留在当前页面，刷新或关闭后无法自动恢复。' : '待保存操作保留在当前浏览器。'}${session.conflict ? '重新读取将放弃本页待保存的修改。' : '重试前会先核对服务器是否已经保存。'}</p></div><button type="button" class="btn quiet" data-action="${session.conflict ? "reload" : "retry-save"}">${session.conflict ? "重新读取" : "重试保存"}</button></div>`
-      : !demo && session.user && taskWritesAreOnlineOnly()
-        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : teachingAlert();
+      : (!demo && session.user && taskWritesAreOnlineOnly()
+        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : '') + teachingAlert();
 }
 function focusToken(el) {
   if (el?.id) return { id: el.id };
@@ -1155,7 +1155,11 @@ async function saveTaskDeadline(id, next, expected) {
     if (epoch !== accountVersion()) throw new Error("账号已切换");
     const current = state.tasks.find(task => task.id === id);
     const updated = saved.tasks.find(task => task.id === id);
-    if (current && updated) Object.assign(current, taskDate(updated));
+    if (current && updated) {
+      Object.assign(current, taskDate(updated));
+      // A drag or undo can move a row across a date filter without replacing the task array.
+      lastFilter = null;
+    }
   }
 }
 async function dropTaskOnDate(id, date) {
@@ -1560,6 +1564,7 @@ const actions = {
     writeGuide(session.user.id, { ...readGuide(session.user.id), dismissed: false });
     guideReminderRead = guideReminder = null;
     ui.guideOpen = true;
+    if (isFirstRun()) ui.view = "list";
     navigatePage("tasks", "all");
   },
   "guide-task": () => {

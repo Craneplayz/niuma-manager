@@ -484,8 +484,9 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/workspace' and self.command=='GET':
                 query = parse_qs(urlsplit(self.path).query)
                 panel = query.get('panel', [None])[0]
+                # A reset must not pair old task rows with a new write generation.
+                db.execute('BEGIN')
                 if panel in ('focus', 'availability'):
-                    db.execute('BEGIN')
                     names = ('focus', 'feedback') if panel == 'focus' else ('availability',)
                     rows = db.execute('SELECT name,value,version FROM workspace WHERE user_id=? AND name IN (' +
                                       ','.join('?' for _ in names) + ')', (uid, *names))

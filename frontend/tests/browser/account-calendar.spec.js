@@ -131,3 +131,20 @@ for (const mode of ["month", "week"]) test(`${mode} calendar and day panel resch
   await expect(page.locator("#task-drawer")).toBeVisible();
   await expect(page.locator("#task-drawer")).toContainText("18:30");
 });
+
+test("a calendar drag invalidates the cached result of the same list filter", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "Date dragging uses the existing mouse gesture.");
+  await openApp(page);
+  await page.locator('[data-action="filter-toggle"]').click();
+  await page.locator("#date-to").fill("2026-10-16");
+  await page.locator('[data-action="filter-toggle"]').click();
+  await expect(page.locator('[data-task-open="dated"]')).toBeVisible();
+  await page.locator('[data-task-view="calendar"]').click();
+  await page.locator("#calendar-jump").fill("2026-10-16");
+  await dragToDate(page, page.locator('.calendar-view [data-calendar-drag-task="dated"]'), "2026-10-17");
+  await expect(page.locator("#toast")).toContainText("任务日期已改为");
+  await page.locator('[data-task-view="list"]').click();
+  await expect(page.locator('[data-task-open="dated"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(page.locator('[data-task-open="dated"]')).toBeVisible();
+});
