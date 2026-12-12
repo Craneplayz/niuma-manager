@@ -61,6 +61,12 @@ import { createCoach } from "./coach.js";
 import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
+const emptyEvidence = new Set();
+async function readEvidence(taskId, container) {
+  const count = await loadTaskEvidence(taskId, container, api);
+  if (count === 0) emptyEvidence.add(taskId);
+  else if (count > 0) emptyEvidence.delete(taskId);
+}
 import { createStepsController } from "./task-steps.js";
 import { createStudyPlanner, studyBlocks, studyDayMarkup } from "./study-plan.js";
 import { createDuplicateReview } from "./task-duplicates.js";
@@ -556,7 +562,7 @@ function sidebar(counts) {
 function tabBar() {
   const active = activeNav();
   const tab = (key, label, markup, isActive) => `<button type="button" class="tab-item${isActive ? " active" : ""}" data-nav="${key}"${isActive ? ' aria-current="page"' : ""}>${markup}<span>${label}</span></button>`;
-  return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), ui.page === "tasks")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务">${icon("plus")}</button>${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), active === "settings")}</nav>`;
+  return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), ui.page === "tasks")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务">${icon("plus")}</button>${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), active === "settings" || active === "review")}</nav>`;
 }
 function scopeChips(counts) {
   const active = activeNav();
@@ -1212,7 +1218,12 @@ function updateDrawer() {
     const evidence = drawer.querySelector("#task-evidence");
     if (demo)
       evidence.innerHTML = `<p>${esc(task.notes || "这项任务由手动添加。")}</p>`;
-    else void loadTaskEvidence(task.id, evidence, api);
+    else void readEvidence(task.id, evidence);
+  }
+  // Keep a section that turned out empty hidden when the drawer redraws.
+  if (emptyEvidence.has(task.id)) {
+    const section = drawer.querySelector(".drawer-evidence");
+    if (section) section.hidden = true;
   }
   const duplicates = drawer.querySelector("#task-duplicates");
   if (duplicates && !demo) void duplicateReview.load(task.id, duplicates, reuse ? taskWriteGuard() : null);
@@ -1820,7 +1831,11 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (button.dataset.taskEvidence) {
-      updateDrawer();
+      const evidence = drawer.querySelector("#task-evidence");
+      if (evidence) {
+        evidence.innerHTML = '<p class="evidence-loading" role="status">正在读取…</p>';
+        void readEvidence(button.dataset.taskEvidence, evidence);
+      }
       return;
     }
     if (button.dataset.taskOpen) {
@@ -2121,6 +2136,7 @@ window.addEventListener("niuma:account-reset", () => {
   weeklyReview.reset();
   completionMinutes.reset();
   backup.close();
+  emptyEvidence.clear();
   studyPlanner.reset();
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;

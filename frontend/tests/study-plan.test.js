@@ -33,3 +33,12 @@ test("calendar chips open the task", () => {
   assert.match(studyChip(studyBlocks(tasks)[0], esc), /data-task-open="a"/);
   assert.equal(minutesText(95), "1 小时 35 分钟");
 });
+
+test("study blocks survive missing ends, midnight and damaged steps", async () => {
+  const { studyBlocks } = await import("../src/study-plan.js");
+  const blocks = studyBlocks([{ id: "t", title: "T", status: "todo", subtasks: [null, { id: "s" }],
+    plans: [{ id: "a", startAt: "2026-12-10T14:00:00Z" }, { id: "b", startAt: "2026-12-10T15:30:00Z", endAt: "2026-12-10T17:00:00Z" }] }]);
+  const a = blocks.filter(block => block.id === "a"), b = blocks.filter(block => block.id === "b");
+  assert.deepEqual(a.map(block => [block.day, block.start, block.end]), [["2026-12-10", "22:00", "23:00"]]);
+  assert.deepEqual(b.map(block => [block.day, block.start, block.end]), [["2026-12-10", "23:30", "24:00"], ["2026-12-11", "00:00", "01:00"]]);
+});

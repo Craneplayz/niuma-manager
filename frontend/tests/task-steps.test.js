@@ -77,3 +77,11 @@ test("the edit snapshot covers the estimate and still accepts older drafts", asy
   const legacy = JSON.stringify(["x", "", "", "", "", "task"]);
   assert.doesNotThrow(() => assertCurrentTaskEdit({ ...before, estimatedMinutes: 90 }, legacy));
 });
+
+test("damaged step data renders instead of crashing", async () => {
+  const { stepsMarkup } = await import("../src/task-steps.js");
+  const esc = value => String(value).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
+  const html = stepsMarkup({ id: "t", title: "T", status: "todo", subtasks: [null, 3, { id: "a", title: "A", dependsOn: null, estimatedMinutes: "<b>" }, { id: "b", title: "B", dependsOn: "a" }] }, esc);
+  assert.match(html, /已完成 0\/2/);
+  assert.doesNotMatch(html, /<b>/);
+});

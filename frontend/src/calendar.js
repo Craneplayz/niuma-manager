@@ -140,15 +140,15 @@ export function renderCalendar({
     const unit = members.some(isNotice) ? "条内容" : "项任务";
     const dayCourses = [...new Map(members.map(task => [courseIdentity(task.course).key, task.course])).values()];
     const courseNames = dayCourses.map(course => courseIdentity(course).label || "未分类");
-    const label = `${accessibleDate(date)}${isToday ? "，今天" : ""}，${members.length ? `${members.length} ${unit}` : "无截止内容"}，${activityText}${lessons.length ? `，${lessons.length}节课程` : ""}${courseNames.length ? `，课程：${courseNames.join("、")}` : ""}`;
+    const label = `${accessibleDate(date)}${isToday ? "，今天" : ""}，${members.length ? `${members.length} ${unit}` : "无截止内容"}，${activityText}${lessons.length ? `，${lessons.length}节课程` : ""}${study.length ? `，${study.length}段学习安排` : ""}${courseNames.length ? `，课程：${courseNames.join("、")}` : ""}`;
     const courseDots = !isWeek && dayCourses.length
       ? `<span class="calendar-day-course-dots" aria-hidden="true">${dayCourses.slice(0, 3).map(renderCourseDot).join("")}</span>`
       : "";
     const weekday = isWeek
       ? `<span class="calendar-day-weekday">星期${WEEKDAYS[index]}</span>`
       : "";
-    const mobileCount = members.length + lessons.length
-      ? `<span class="calendar-day-mobile-count">${members.length + lessons.length} 项</span>`
+    const mobileCount = members.length + lessons.length + study.length
+      ? `<span class="calendar-day-mobile-count">${members.length + lessons.length + study.length} 项</span>`
       : '<span class="calendar-day-mobile-count calendar-day-mobile-empty" aria-hidden="true">·</span>';
     const count =
       isWeek && members.length

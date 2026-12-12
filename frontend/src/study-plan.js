@@ -32,18 +32,18 @@ export function studyBlocks(tasks = []) {
       // Older plans without an end take one hour, as the planner itself assumes.
       const endAt = partsOf(plan.endAt) ? plan.endAt : new Date(new Date(plan.startAt).getTime() + 3_600_000).toISOString();
       const end = partsOf(endAt);
-      const step = plan.stepId && (task.subtasks || []).find(item => item.id === plan.stepId);
+      const step = plan.stepId && (Array.isArray(task.subtasks) ? task.subtasks : []).find(item => item?.id === plan.stepId);
       const base = { id: plan.id, taskId: task.id, title: step?.title || task.title, taskTitle: task.title, course: task.course,
         startAt: plan.startAt, isLocked: Boolean(plan.isLocked), done: ["done", "completed"].includes(task.status) || step?.status === "completed" };
       if (end.day === start.day) blocks.push({ ...base, day: start.day, start: start.time, end: end.time });
       else {
         // A block that runs past midnight shows on both days.
         blocks.push({ ...base, day: start.day, start: start.time, end: "24:00" });
-        if (end.time !== "00:00") blocks.push({ ...base, day: end.day, start: "00:00", end: end.time, continued: true, startAt: endAt.replace(/T.*/, "T00:00") });
+        if (end.time !== "00:00") blocks.push({ ...base, day: end.day, start: "00:00", end: end.time, continued: true });
       }
     }
   }
-  return blocks.sort((a, b) => String(a.startAt).localeCompare(String(b.startAt)));
+  return blocks.sort((a, b) => `${a.day} ${a.start}`.localeCompare(`${b.day} ${b.start}`));
 }
 
 export function studyChip(block, esc) {

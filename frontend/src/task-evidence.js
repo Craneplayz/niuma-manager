@@ -24,7 +24,7 @@ export function supportMarkup(entry){
  const context=refs.filter(ref=>ref.kind==='course_context'&&ref.text);
  const files=refs.filter(ref=>ref.kind!=='course_context');
  const omitted=support.course_context?.omitted_documents||0;
- const contextHtml=context.length?`<section class="task-evidence-context"><h4>课程资料旁证</h4><p class="evidence-hint">识别时参考了同一课程的其他资料，用来补充日期或要求。</p>${context.map(ref=>{const doc=docs.get(ref.ref_id);const label=ref.label||doc?.source_label||'课程资料';return `<blockquote><small>${esc(label)}${doc?.source_url?' '+sourceLink(doc.source_url,'打开资料'):''}</small>${esc(ref.text)}</blockquote>`;}).join('')}${omitted?`<p class="evidence-hint">另有 ${omitted} 份课程资料因篇幅未纳入。</p>`:''}</section>`:omitted?`<p class="evidence-hint">有 ${omitted} 份课程资料因篇幅未纳入识别。</p>`:'';
+ const contextHtml=context.length?`<section class="task-evidence-context"><h4>课程资料旁证</h4><p class="evidence-hint">识别时参考了同一课程的其他资料，用来补充日期或要求。</p>${context.map(ref=>{const doc=docs.get(ref.ref_id);const label=ref.label||doc?.source_label||'课程资料';return `<blockquote><small>${esc(label)}${doc?.source_url?' '+sourceLink(doc.source_url,'打开资料'):''}</small>${esc(ref.text)}</blockquote>`;}).join('')}${omitted?`<p class="evidence-hint">另有 ${Number(omitted)||0} 份课程资料因篇幅未纳入。</p>`:''}</section>`:omitted?`<p class="evidence-hint">有 ${Number(omitted)||0} 份课程资料因篇幅未纳入识别。</p>`:'';
  const fileHtml=files.length?`<section class="task-evidence-files"><h4>附件读取情况</h4><ul>${files.map(ref=>{const tags=[ref.read_state&&READ_STATES[ref.read_state],ref.excluded&&'未纳入本次识别'].filter(Boolean);return `<li><span class="evidence-file-kind">${esc(KIND_LABELS[ref.kind]||'材料')}</span><span class="evidence-file-name">${esc(ref.label||ref.ref_id)}</span>${tags.map(tag=>`<span class="evidence-file-state${tag==='已读取'?'':' is-warn'}">${esc(tag)}</span>`).join('')}</li>`;}).join('')}</ul>${files.some(ref=>ref.excluded||['partial','unread','failed','unsupported'].includes(ref.read_state))?'<p class="evidence-hint">没读到的内容可能包含要求或日期，必要时请打开原页面核对。</p>':''}</section>`:'';
  return contextHtml+fileHtml;
 }
@@ -45,6 +45,9 @@ export function evidenceMarkup(entries){
  }).join('');
 }
 export async function loadTaskEvidence(taskId,container,request){
- try{const result=await request('/api/recognition/task-evidence',{task_id:taskId});if(!container.isConnected)return;const evidence=result.evidence||[];const section=container.closest('.drawer-evidence');if(!evidence.length&&section){section.hidden=true;return;}container.innerHTML=evidenceMarkup(evidence);}
- catch(error){if(container.isConnected)container.innerHTML=`${userErrorMarkup(error,'task_evidence')}<button type="button" class="btn" data-task-evidence="${esc(taskId)}">重试查看原文</button>`;}
+ // Returns how many entries were found, or null when reading failed or the drawer moved on.
+ container.dataset.evidenceTask=taskId;
+ const current=()=>container.isConnected&&container.dataset.evidenceTask===taskId;
+ try{const result=await request('/api/recognition/task-evidence',{task_id:taskId});if(!current())return null;const evidence=Array.isArray(result.evidence)?result.evidence:[];const section=container.closest('.drawer-evidence');if(!evidence.length&&section){section.hidden=true;return 0;}container.innerHTML=evidenceMarkup(evidence);return evidence.length;}
+ catch(error){if(current())container.innerHTML=`${userErrorMarkup(error,'task_evidence')}<button type="button" class="btn" data-task-evidence="${esc(taskId)}">重试查看原文</button>`;return null;}
 }

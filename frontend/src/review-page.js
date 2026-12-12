@@ -67,8 +67,12 @@ function stat(value, label, extra = "") {
   return `<div class="review-stat"><strong>${value}</strong><span>${label}</span>${extra ? `<small>${extra}</small>` : ""}</div>`;
 }
 
+// Counts come from the server; anything that is not a plain number is shown as zero, never as markup.
+const count = value => Number.isFinite(Number(value)) && Number(value) > 0 ? Math.floor(Number(value)) : 0;
+
 export function reviewMarkup(data, { esc, editing = "", draft = "", saving = false, editError = "" }) {
-  const t = data.totals;
+  const raw = data.totals || {};
+  const t = { ...raw, completed: count(raw.completed), lateCompleted: count(raw.lateCompleted), stillOverdue: count(raw.stillOverdue), actualCount: count(raw.actualCount) };
   const coverage = data.focusCoverage === "none"
     ? "暂无计时记录"
     : data.focusCoverage === "partial" ? `从 ${historyStart(data.focusHistoryStart)} 开始记录` : "";
@@ -79,7 +83,7 @@ export function reviewMarkup(data, { esc, editing = "", draft = "", saving = fal
     stat(data.focusCoverage === "none" ? "—" : focusText(t.focusSeconds, true), "专注计时", coverage),
   ].join("")}</div><p class="review-note">实际用时是完成后自己填写的，专注计时来自计时器，两者分开统计，不相加。</p>`;
 
-  const courseRows = data.courses.map(row => `<tr><th scope="row">${esc(row.course ?? "未填写课程")}</th><td>${row.completed}${row.lateCompleted ? `<small>迟 ${row.lateCompleted}</small>` : ""}</td><td>${row.stillOverdue || "—"}</td><td>${row.actualCount ? esc(minutesText(row.actualMinutes)) : "—"}</td><td>${row.focusSeconds ? esc(focusText(row.focusSeconds)) : "—"}</td></tr>`).join("");
+  const courseRows = data.courses.map(row => `<tr><th scope="row">${esc(row.course ?? "未填写课程")}</th><td>${count(row.completed)}${count(row.lateCompleted) ? `<small>迟 ${count(row.lateCompleted)}</small>` : ""}</td><td>${count(row.stillOverdue) || "—"}</td><td>${row.actualCount ? esc(minutesText(row.actualMinutes)) : "—"}</td><td>${row.focusSeconds ? esc(focusText(row.focusSeconds)) : "—"}</td></tr>`).join("");
   const unlinked = data.unlinkedFocusSeconds ? `<tr class="is-unlinked"><th scope="row">未关联任务的专注</th><td>—</td><td>—</td><td>—</td><td>${esc(focusText(data.unlinkedFocusSeconds))}</td></tr>` : "";
   const courses = courseRows || unlinked ? `<section class="review-section"><h2>按课程</h2><div class="review-table-wrap"><table class="review-table"><thead><tr><th scope="col">课程</th><th scope="col">完成</th><th scope="col">仍逾期</th><th scope="col">实际用时</th><th scope="col">专注</th></tr></thead><tbody>${courseRows}${unlinked}</tbody></table></div></section>` : "";
 
@@ -96,7 +100,7 @@ export function reviewMarkup(data, { esc, editing = "", draft = "", saving = fal
   const overdue = data.stillOverdue.length
     ? `<section class="review-section"><h2>本周到期、仍未完成 <span>${data.stillOverdue.length}</span></h2><ul class="review-list">${data.stillOverdue.map(item => `<li><button type="button" class="review-item" data-task-open="${esc(item.taskId)}"><span class="review-item-title">${esc(item.title)}</span><span class="review-item-meta">${[item.course, `截止 ${dueText(item.due)}`].filter(Boolean).map(esc).join(" · ")}</span></button></li>`).join("")}</ul></section>`
     : "";
-  const undated = data.undatedCompleted ? `<p class="review-note">另有 ${data.undatedCompleted} 项已完成的任务没有完成日期，无法归到某一周。</p>` : "";
+  const undated = count(data.undatedCompleted) ? `<p class="review-note">另有 ${count(data.undatedCompleted)} 项已完成的任务没有完成日期，无法归到某一周。</p>` : "";
   return `${stats}${overdue}<section class="review-section"><h2>完成的任务 <span>${data.completed.length}</span></h2>${completed}${undated}</section>${courses}`;
 }
 
