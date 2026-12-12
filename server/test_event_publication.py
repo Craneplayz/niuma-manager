@@ -89,6 +89,68 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(tasks), 3)
         self.assertEqual(len(self.view(tasks[2]['id'])['items']), 2)
 
+    def test_scored_reminder_keeps_edits_and_exposes_the_hidden_source_until_undo(self):
+        summary = '/tasks/duplicates/summary'
+        self.assertEqual(self.call(summary, user='unknown')[0], 401)
+        self.assertEqual(self.call(summary)[1]['items'], [])
+        self.offer('orig', title='街区夜间照度分布图', course='建筑照明')
+        task, = self.state()['value']
+        task.update(title='发给导师', status='completed', due='2026-10-09')
+        self.put([task], 1)
+        other = '各位，街区夜间照度分布图记得传呀'
+        self.offer('later', platform='wechat', title=other, course='建筑照明')
+        saved, = self.state()['value']
+        for key in ('id', 'title', 'due', 'status'):
+            self.assertEqual(task[key], saved[key])
+        self.assertEqual(self.call(summary)[1]['items'], [])
+        view = self.view(task['id'])
+        choice, = view['decisions']
+        self.assertEqual((choice['action'], choice['other_title'], choice['other_source']), ('auto', other, '微信'))
+        self.assertEqual(len(view['sources']), 2)
+        url = '/tasks/'+task['id']+'/duplicates/undo'
+        code, receipt = self.call(url, dict(operation_id='undo-score', owner=view['owner'],
+                                  generation=view['generation'], tasks_version=view['tasks_version'],
+                                  decision_id=choice['decision_id']))
+        self.assertEqual(code, 200)
+        first, restored = receipt['tasks']['value']
+        self.assertEqual(first, task)
+        self.assertEqual((restored['title'], restored['id']), (other, choice['other_id']))
+        self.assertEqual(len(self.call(summary)[1]['items']), 2)
+        self.assertEqual(self.view(first['id'])['items'][0]['reason'], 'action_overlap')
+        self.offer('third', platform='email', title='大家，街区夜间照度分布图记得交呀', course='建筑照明')
+        self.assertEqual(len(self.state()['value']), 3)
+
+    def test_scoring_does_not_bridge_an_unconfirmed_object_through_a_merged_group(self):
+        base = dict(self.task, title='街区夜间照度分布图', course='建筑照明', due='2026-09-30')
+        self.put([base, dict(base, id='b', title=base['title']+'原始素材')])
+        self.assertEqual(self.view('a')['items'][0]['decision'], 'review')
+        code, _ = self.call('/tasks/a/duplicates/merge', dict(operation_id='choice', owner='alice',
+                             tasks_version=1, generation=0, other_id='b'))
+        self.assertEqual(code, 200)
+        self.offer('later', title='街区夜间照度分布图，麻烦交一下呀', course='建筑照明')
+        first, second = self.state()['value']
+        for task in (first, second):
+            item, = self.view(task['id'])['items']
+            self.assertEqual((item['decision'], item['reason']), ('review', 'conflicting_evidence'))
+
+    def test_qualifiers_remain_visible_and_suggestions_never_change_summary_or_tasks(self):
+        from server import event_advice
+        self.offer('outline', title='乡村儿童成长档案', course='社会调研')
+        self.offer('form', title='乡村儿童成长档案授权表', course='社会调研')
+        state = self.state()
+        first, _ = state['value']
+        with patch.dict(os.environ, NIUMA_DEDUP_MODEL='local-stub'), patch.object(
+                event_advice, 'local_prediction') as predict:
+            for suggested in ('different', 'review', 'same'):
+                predict.return_value = dict(decision=suggested, reason='合成建议')
+                item, = self.view(first['id'])['items']
+                self.assertEqual(item['decision'], 'review')
+                self.assertEqual(item['suggestion']['decision'], 'different' if suggested == 'different' else 'review')
+                self.assertEqual(self.call('/tasks/duplicates/summary')[1]['items'],
+                                 [dict(task_id=t['id'], possible_duplicate=1, change=0) for t in state['value']])
+                self.assertEqual(self.state(), state)
+            self.assertEqual(predict.call_count, 3)
+
     def test_change_links_without_overwrite(self):
         self.offer('one', title='提交需求报告', course='软件工程')
         task, = self.state()['value']

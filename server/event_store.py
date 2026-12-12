@@ -131,11 +131,15 @@ class Registry:
                 continue
             best = None
             conflict = False
+            scored = False
+            incomplete = False
             same_record = False
             replay = False
             for fact, existing in self.prepared(other):
                 for new, proposed in inputs:
                     decision, reason = same_event.compare_actions(existing, proposed, fact, new)
+                    scored |= reason == 'action_overlap'
+                    incomplete |= decision != 'same'
                     if new.get('request_id') and new['request_id'] == fact.get('request_id') and (
                             new.get('input_id') == fact.get('input_id')):
                         same_record = True
@@ -157,7 +161,9 @@ class Registry:
                     best.update(decision='review', reason='same_record')
                 elif replay:
                     best.update(decision='same', reason='repeated_evidence')
-                elif conflict and best['decision'] == 'same':
+                # A score linking one variant cannot bridge a second
+                # unconfirmed object in either group, in either direction.
+                elif (conflict or (scored and incomplete)) and best['decision'] == 'same':
                     best.update(decision='review', reason='conflicting_evidence')
                 # Only unambiguous single-source reviews may be sent for advice.
                 if (pairs is not None and best['decision'] == 'review' and
