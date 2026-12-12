@@ -7,6 +7,9 @@ import secrets
 from server import same_event
 
 
+CONTEXTUAL_MATCHES = frozenset(('action_overlap', 'forwarded_action', 'numbered_reminder', 'named_event'))
+
+
 def initialize(db):
     db.executescript('''
     CREATE TABLE IF NOT EXISTS event_sources(
@@ -131,15 +134,17 @@ class Registry:
                 continue
             best = None
             conflict = False
-            scored = False
+            contextual = False
             incomplete = False
             same_record = False
             replay = False
             for fact, existing in self.prepared(other):
                 for new, proposed in inputs:
                     decision, reason = same_event.compare_actions(existing, proposed, fact, new)
-                    scored |= reason == 'action_overlap'
-                    incomplete |= decision != 'same'
+                    contextual |= reason in CONTEXTUAL_MATCHES
+                    # Two undated copies may agree exactly but need a
+                    # dated member of this group to identify the occurrence.
+                    incomplete |= decision != 'same' and reason != 'insufficient_context'
                     if new.get('request_id') and new['request_id'] == fact.get('request_id') and (
                             new.get('input_id') == fact.get('input_id')):
                         same_record = True
@@ -161,9 +166,9 @@ class Registry:
                     best.update(decision='review', reason='same_record')
                 elif replay:
                     best.update(decision='same', reason='repeated_evidence')
-                # A score linking one variant cannot bridge a second
-                # unconfirmed object in either group, in either direction.
-                elif (conflict or (scored and incomplete)) and best['decision'] == 'same':
+                # A contextual link cannot bridge a second unconfirmed
+                # object in either group, in either direction.
+                elif (conflict or (contextual and incomplete)) and best['decision'] == 'same':
                     best.update(decision='review', reason='conflicting_evidence')
                 # Only unambiguous single-source reviews may be sent for advice.
                 if (pairs is not None and best['decision'] == 'review' and
@@ -248,6 +253,11 @@ def publish(db, uid, tasks, incoming, fact, *, automatic=True):
         return incoming
     existing = registry.tasks[targets[0]['task_id']]
     if existing.get('content_type', 'task') != incoming.get('content_type', 'task'):
+        return incoming
+    if (targets[0]['reason'] == 'named_event' and incoming.get('content_type', 'task') == 'task'
+            and incoming.get('due') and not existing.get('due')):
+        # A dated task would lose its only reminder. Leave the pair visible
+        # so the user can keep the dated one without editing the old task.
         return incoming
     merge(db, uid, tasks, existing, incoming, automatic=True)
     return existing
