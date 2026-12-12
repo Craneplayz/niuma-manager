@@ -66,7 +66,7 @@ def projection(task):
     return fact
 
 
-def recognized(db, uid, task, card, entry, record):
+def recognized(db, uid, task, card, entry, record, *, request_version=None):
     """Use only server-owned source bindings and hashes for strong evidence."""
     fact = projection(task)
     rid = entry['requestId']
@@ -74,8 +74,15 @@ def recognized(db, uid, task, card, entry, record):
                 request_id=rid, input_id=card['input_id'], notice_type=card['notice_type'],
                 target_reference=card.get('target_reference'), role=card['deadline'].get('role', 'unknown'))
     if fact['source'] == 'teaching_web':
+        # Text inputs can carry a teaching source label. Only a native capture
+        # can have a campus binding. Manual reviews lack the publication context.
+        if request_version is None:
+            batch = db.execute('''SELECT json_extract(request,'$.contract_version')
+                FROM recognition_batches WHERE user_id=? AND request_id=?''', (uid, rid)).fetchone()
+            request_version = batch[0] if batch else None
         row = db.execute('''SELECT account FROM teaching_submission_requests
-            WHERE user_id=? AND request_id=? AND input_id=?''', (uid, rid, card['input_id'])).fetchone()
+            WHERE user_id=? AND request_id=? AND input_id=?''',
+            (uid, rid, card['input_id'])).fetchone() if request_version == '0.4' else None
         if row:
             fact['native_id'] = digest([row[0], card['input_id']])
             fields = {e.get('field') for e in card['evidence'] if e.get('input_id') == card['input_id']}
