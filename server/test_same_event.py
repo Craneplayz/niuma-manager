@@ -408,3 +408,19 @@ class EventContractTests(unittest.TestCase):
         b = dict(a, title='Lab 6: Cloud Masking 12月3日前提交')
         self.assertEqual(same_event.compare(a, b), ('same', 'numbered_topic'))
         self.assertNotEqual(same_event.compare(a, dict(b, title='Lab 6: Cloud Masking 12月2日前提交'))[0], 'same')
+
+    def test_inline_clock_with_only_the_day_verified_still_surfaces_review(self):
+        from server import same_event
+        old = dict(title='返还桌牌', due='2038-06-07', course=None)
+        for suffix in ('6月7日17:00前交', '6月7日上午八点前交', '6月7日下午三点半截止'):
+            new = dict(old, title=old['title'] + suffix, course='')
+            self.assertEqual(same_event.compare(old, new), ('review', 'dated_reminder'))
+            self.assertEqual(same_event.compare(old, new), same_event.compare(new, old))
+            self.assertEqual(same_event.features(new).clock, '')
+            self.assertNotEqual(same_event.compare(dict(old, course='会务实习'),
+                                                    dict(new, course='会务实习'))[0], 'same')
+        a = dict(old, title='实验六', course='会务实习', due='2038-06-07T17:00:00+08:00')
+        b = dict(old, title='实验六 接待流程 6月7日17:00前交', course='会务实习')
+        self.assertEqual(same_event.compare(a, b)[0], 'same')
+        self.assertEqual(same_event.compare(dict(a, due='2038-06-07T17:01:00+08:00'), b),
+                         ('review', 'time_conflict'))
