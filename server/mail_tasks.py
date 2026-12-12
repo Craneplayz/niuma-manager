@@ -75,7 +75,30 @@ def saved_action(task):
     return dict(task, source="email" if task.get("mailOrigin") else source)
 
 
-def match(db, user, draft, hashes, change=False, extra=(), thread=(), exclude=(), request_id=None, account_id=None):
+def prior_actions(db, user, task):
+    """Original titles may contain a topic missing from the surviving short title."""
+    ids = {h["storageId"] for h in task.get("recognitionHistory") or []
+           if isinstance(h, dict) and isinstance(h.get("storageId"), str)}
+    if not ids:
+        return []
+    rows = db.execute("""SELECT candidate FROM recognition_candidates
+        WHERE user_id=? AND state='applied' AND id IN (SELECT value FROM json_each(?))""",
+                      (user, json.dumps(sorted(ids)))).fetchall()
+    if len(rows) != len(ids):
+        return None
+    actions = []
+    for row in rows:
+        card = json.loads(row[0])
+        deadline = card.get("deadline") or {}
+        actions.append(dict(title=card.get("title"), course=card.get("course_or_project"),
+                            due=deadline.get("value"), role=deadline.get("role"),
+                            content_type=card.get("content_type", "task"),
+                            notice_type=card.get("notice_type", "create")))
+    return actions
+
+
+def match(db, user, draft, hashes, change=False, extra=(), thread=(), exclude=(), request_id=None, account_id=None,
+          preview=False):
     thread = set(thread)
     legacy = set()
     for key in hashes:
@@ -90,7 +113,8 @@ def match(db, user, draft, hashes, change=False, extra=(), thread=(), exclude=()
                   isinstance(t.get("mailOrigin"), dict) and t["mailOrigin"].get("accountId") == account_id)
     eligible = (saved_action(t) for t in tasks if t["id"] not in exclude and not (request_id and any(
         h.get("requestId") == request_id for h in (t.get("recognitionHistory") or []) if isinstance(h, dict))))
-    return best_match(eligible, draft, change, thread)
+    return best_match(eligible, draft, change, thread, preview=preview,
+                      history=lambda task: prior_actions(db, user, task))
 
 
 # The new deadline is never a tie breaker. Only an explicitly labelled
@@ -173,7 +197,7 @@ def activity_time(item):
             return same_event.when(value)
 
 
-def best_match(tasks, draft, change, thread):
+def best_match(tasks, draft, change, thread, *, history=None, preview=False):
     active = (task for task in tasks if not task.get("recycleBin") and task.get("status") != "cancelled")
     if change:
         return change_target(active, draft, thread)
@@ -183,6 +207,7 @@ def best_match(tasks, draft, change, thread):
     incoming = same_event.features(draft)
     activity = activity_time(draft)
     candidates = []
+    contextual = False
     for task in active:
         if previous_change(task) or activity_time(task) != activity:
             continue
@@ -190,6 +215,15 @@ def best_match(tasks, draft, change, thread):
         if existing.day and incoming.day and existing.day != incoming.day:
             continue
         decision, reason = same_event.compare_actions(existing, incoming, task, draft)
+        if reason == "numbered_topic":
+            # Skipped trial items have no durable history. Keep the only
+            # detailed subject until confirmation can save its evidence.
+            if preview and same_event.numbered_subject(incoming, draft) == "topic":
+                return None
+            prior = history(task) if history else []
+            if prior is None or any(same_event.compare(fact, draft)[0] != "same" for fact in prior):
+                continue
+            contextual = True
         if existing.day != incoming.day:
             # A unique named event can absorb an undated reminder, never
             # discard the only deadline when the saved task has none.
@@ -211,6 +245,8 @@ def best_match(tasks, draft, change, thread):
                  and not existing.course.name and not incoming.course.name)
         if decision == "same" or replay or reply:
             candidates.append(((decision == "same", same_thread, 0 if decision == "same" else score), task["id"]))
+    if contextual and sum(rank[0] for rank, _ in candidates) > 1:
+        return None
     return unique_best(candidates)
 
 

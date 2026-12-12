@@ -322,3 +322,58 @@ class EventContractTests(unittest.TestCase):
         self.assertGreaterEqual(report['auto_matched_rate'], .80)
         self.assertEqual(report['false_merges'], 0)
         self.assertEqual(report['missed'], 0)
+
+    def test_only_one_side_supplies_a_topic_for_an_identified_action(self):
+        from server.same_event import compare
+        base = dict(source='teaching_web', course='操作系统', due='2033-08-21')
+        for short, long in [
+            ('第三次实验', 'Lab 3: Memory Mapping'),
+            ('温馨提示：实验三明晚截止', 'Fwd: LAB03 — 进程调度'),
+            ('Fw: Quiz #8', '设备中断 第八次测验'),
+            ('HW 11', '请大家提交第十一次作业：数据一致性'),
+            ('第十次实验', 'Fwd: Lab 10 - Thread Scheduling 提交说明'),
+            ('实验二', 'Lab 2：内存分页，明天中午前交'),
+            ('练习五', 'Problem Set 5 (Deadlock Detection)'),
+        ]:
+            a = dict(base, title=short)
+            b = dict(base, title=long, source='email', course='OS', due='2033-08-20T16:40:00Z')
+            self.assertEqual(compare(a, b), ('same', 'numbered_topic'), long)
+            self.assertEqual(compare(b, a), compare(a, b))
+
+    def test_topic_identity_does_not_replace_independent_work_or_a_conflict(self):
+        from server.same_event import compare
+        a = dict(title='第三次实验', course='操作系统', due='2033-08-21T12:00:00Z', source='email')
+        b = dict(a, title='Lab 3: Virtual Memory', course='OS', source='manual')
+        for key, value in [('course', None), ('course', '数据库'), ('course', 'OSX'),
+                           ('due', None), ('due', '2033-08-22'), ('due', '2033-08-21T12:01:00Z'),
+                           ('role', 'registration'), ('role', 'event_start'), ('content_type', 'notice'),
+                           ('notice_type', 'cancel')]:
+            self.assertNotEqual(compare(a, dict(b, **{key: value}))[0], 'same', key)
+        for x, y in [('OS 1班', 'OS 2班'), ('2033春 OS', '2033秋 OS'), ('2032秋 OS', '2033秋 OS')]:
+            self.assertEqual(compare(dict(a, course=x), dict(b, course=y))[0], 'different')
+        for title in ('实验三 第2次', '实验三第二次提交', '实验三第3题', 'Lab 3B', 'Lab 3 Part II',
+                      'Lab 3 (Section B)', '实验三 线上场', '实验三晚场', 'Lab 3 Group A',
+                      '实验三预习', '实验三代码', '实验三 配套数据文件', '实验三 调度接线图', 'Lab 3 report',
+                      'Lab3 slides', 'Lab 3 peer feedback', 'Lab3 Answer Sheet', 'Lab3 Final Version',
+                      'Lab 3 initial draft', 'Lab 3 source files', '实验三附件', '实验三的原理说明',
+                      '实验三说明书', '实验三成绩', '实验三 互评表', '实验三 个人提交', '实验三 小组提交',
+                      '实验三 请另交截图', '实验三 英文版', '实验三 补充要求', '实验三取消',
+                      '实验三下半部分', 'Lab3 second attempt', '第4次实验 内存分页', 'Homework3 进程调度'):
+            other = dict(b, title=title)
+            self.assertNotEqual(compare(a, other)[0], 'same', title)
+            self.assertEqual(compare(a, other), compare(other, a))
+        self.assertNotEqual(compare(dict(a, title='实验三 文件调度'), b)[0], 'same')
+        self.assertNotEqual(compare(dict(a, title='第三周'), dict(b, title='第三周 存储管理'))[0], 'same')
+        self.assertNotEqual(compare(dict(a, source='teaching_web', native_id='r1'),
+                                    dict(b, source='teaching_web', native_id='r2'))[0], 'same')
+
+    def test_shared_handout_never_glues_two_numbered_topics_or_attempts(self):
+        from server.same_event import compare
+        base = dict(title='第四次实验', course='操作系统', due='2035-12-01', attachment_sha256='e'*64)
+        a = dict(base, title='Lab 4: Resource Allocation')
+        b = dict(base, title='Lab 4: Memory Protection')
+        self.assertEqual(compare(base, a), ('same', 'numbered_topic'))
+        self.assertEqual(compare(base, b), ('same', 'numbered_topic'))
+        self.assertEqual(compare(a, b)[0], 'review')
+        for title in ('实验四第二次', '实验四答题卡', 'Lab4 report', 'Lab 4 source files'):
+            self.assertNotEqual(compare(base, dict(base, title=title))[0], 'same', title)

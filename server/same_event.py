@@ -11,7 +11,7 @@ CHANGES = ('postpone', 'update', 'cancel')
 CONFLICTS = frozenset((
     'section', 'course', 'term', 'level', 'ordinal', 'action_role', 'deliverable', 'session',
     'date', 'recurrence', 'date_conflict', 'time_conflict', 'distinct_records', 'content_type',
-    'unknown_course_alias',
+    'unknown_course_alias', 'action_scope',
 ))
 ALIASES = (
     ('数据结构与算法', '数算', '数据结构和算法', 'data structures and algorithms', 'data structures & algorithms', 'dsa'),
@@ -452,6 +452,50 @@ def framed_number(action):
     return bool(marker) and framing(before, after)
 
 
+# A chapter, week or group identifies context, not an individual submission.
+ACTION_UNITS = frozenset(('作业', '实验', '练习', '测验', '项目', '任务', '报告'))
+# Reject evidence of another artifact, audience, occurrence or instruction.
+# Topic names themselves are open vocabulary, in either language.
+QUALIFIER = re.compile(
+    rf'[0-9]|第|[{HAN_NUMERALS}]+(?:次|份|题|组|轮|期|班|场)|场次|班|分组|组别|个人|小组|团队'
+    r'|稿|课前|课后|复习|复核|更正|补充|重交|另|提交|上交|上传|截止|到期|要求|说明|反馈|互评'
+    r'|附件|文件|材料|文档|清单|记录|图样|答题卡|作品|演讲|演示|答案|成绩|评分|结果|翻译|部分|版|签到'
+    r'|源(?:程序|码)|程序包|可执行|测试用例|截图|签字|签名|扫描|证明|附录|样例|样本|模板|组队|加分|选做'
+    r'|[件表图稿书单包卷篇册集上下场组]$|(?:签字|封面|确认|附加)页|^(?:上半|下半|上午|下午|晚上|线上|线下)')
+SCOPE_WORD = re.compile(
+    r'(?<![a-z])(?:part|section|version|attempt|session|group|individual|team|phase|stage|draft|feedback|review'
+    r'|solution|answer|sheet|document|appendix|attachment|poster|video|deliverable|summary|deadline|source'
+    r'|readme|script|archive|proof|slide|chart|diagram|screenshot|rubric|presentation|resubmit|revision'
+    r'|supplement|outline|result|bonus|optional|extra|variant|copy|first|second|third|repeat|ddl|due'
+    r'|pdf|zip|docx|xlsx|png|jpg)s?(?![a-z])')
+
+
+def numbered_subject(action, event):
+    """Classify the material around one typed number, without translating the topic."""
+    text = forwarded_subject(action, event) or action.text
+    before, marker, after = text.partition(''.join(action.numbers[0]))
+    if not marker:
+        return 'unknown'
+    if framing(before, after):
+        return 'bare'
+    # Only one side of the marker can introduce a topic. The other has
+    # to be empty or entirely explained by address / reminder framing.
+    if framing(before, ''):
+        topic = after.removeprefix('的')
+    elif framing('', after):
+        topic = before
+    else:
+        return 'unknown'
+    if (not 2 <= len(topic) <= MAX_OVERLAP_LENGTH or not topic.isalpha()
+            or (topic.isascii() and len(topic) < 3)
+            or SCOPE_WORD.search(fold(event.get('title'))) or topic.endswith(('file', 'files', 'instructions'))
+            or QUALIFIER.search(topic) or PHASE.search(topic) or CHANGES_TEXT.search(topic)
+            or RECURRING.search(topic) or SERIES.search(topic) or GENERIC.fullmatch(topic)
+            or any(pattern.search(topic) for pattern in DISTINCTIONS)):
+        return 'unknown'
+    return 'topic'
+
+
 def overlap_evidence(a, b):
     """Symmetric, bounded comparison after hard gates. Returns an auditable score."""
     if (max(len(a.text), len(b.text)) > MAX_OVERLAP_LENGTH or a.numbers != b.numbers
@@ -574,9 +618,25 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
             return 'review', 'time_conflict'
         return 'different', 'date'
     distinct = ids and not native and left['source'] in ('teaching_web', 'public')
+    if (same_day and not change and same_number and a.course.section != b.course.section
+            and any(TITLE_SECTION.search(fold(e.get('title'))) for e in (left, right))):
+        return 'review', 'section'
     if (not exact and course and same_day and not distinct and not change and a.numbers == b.numbers
             and (forwarded_subject(a, left) == core(b.text) or forwarded_subject(b, right) == core(a.text))):
         return 'same', 'forwarded_action'
+    numbered_action = (not exact and same_day and not change and same_number and len(a.numbers) == 1
+                       and a.numbers[0][0] in ACTION_UNITS and a.numbers[0][1].isdigit())
+    if numbered_action:
+        shape = {numbered_subject(a, left), numbered_subject(b, right)}
+        if 'bare' in shape and 'topic' in shape:
+            if distinct:
+                return 'review', 'distinct_records'
+            if (course and not recurring and a.role == 'deadline'
+                    and left.get('content_type', 'task') == 'task'):
+                return 'same', 'numbered_topic'
+            return 'review', conflict or 'course_number'
+        if 'bare' in shape and 'unknown' in shape:
+            return 'review', 'action_scope'
     if not exact and course and same_day and a.clock and a.clock == b.clock and (a.reminder or b.reminder):
         obj = reminder_object(a.text)
         if (len(obj) >= 4 and not GENERIC.fullmatch(obj) and obj == reminder_object(b.text)
@@ -600,7 +660,7 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
         if attachment:
             # A single handout may list variants with a shared name. Avoid
             # overriding an unmatched qualifier on a near-identical subject.
-            if evidence and not evidence['covered'] and similar >= .60:
+            if numbered_action or (evidence and not evidence['covered'] and similar >= .60):
                 return 'review', 'shared_source'
             if (course and same_day and a.numbers == b.numbers and not recurring
                     and not (ids and not native) and not change):

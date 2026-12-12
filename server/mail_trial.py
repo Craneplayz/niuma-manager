@@ -143,7 +143,7 @@ def preview_items(db, acc, row, req, result, now):
         draft["content_type"] = candidate["content_type"]
         if not change:
             target = match(db, acc["user_id"], matching_action(draft, candidate), thread_keys(mail), extra=extra,
-                           thread=thread, exclude=matched, account_id=acc["account_id"])
+                           thread=thread, exclude=matched, account_id=acc["account_id"], preview=True)
             if target:
                 matched.add(target)
                 continue

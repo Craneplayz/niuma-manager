@@ -229,3 +229,33 @@ class MailChangePublicationTests(MailCase):
         self.assertEqual(kept, original)
         self.assertEqual(notification['content_type'], 'notice')
         self.assertNotIn('relatedTaskId', notification)
+
+    def test_previous_subject_blocks_a_second_topic_even_after_the_mail_is_imported(self):
+        aid = self.bind()
+        now = time.time()
+
+        def fake(request, error, **kwargs):
+            out = model_result(request, error, **kwargs)
+            card, = out['tasks']
+            card.update(course_or_project='OS', course_basis='inferred', valid_until='2038-04-09T15:59:00Z')
+            card['deadline'].update(value='2038-04-09', precision='date', kind='deadline',
+                                    status='explicit', raw=card['description'])
+            card['evidence'][0]['supports'].extend(['course_or_project', 'deadline'])
+            return out
+
+        self.model.side_effect = fake
+        for uid, title in enumerate(('实验五', 'Fwd: Lab 5: Process Isolation', 'Lab 5: Paging'), 100):
+            self.box.put(uid, now, title)
+            self.check(aid, now)
+        a, b = self.tasks()
+        self.assertEqual((a['title'], len(a['recognitionHistory'])), ('实验五', 2))
+        self.assertEqual(b['title'], 'Lab 5: Paging')
+
+    def test_topics_need_an_unambiguous_target_even_with_a_thread(self):
+        a = dict(task('Lab 3: File Systems'), id='a')
+        b = dict(task('Lab 3: Page Tables'), id='b')
+        for candidates in ([a, b], [b, a]):
+            self.assertIsNone(mail_tasks.best_match(candidates, LAB, False, {'a'}))
+        self.assertEqual(mail_tasks.best_match([a], LAB, False, set(), preview=True), 'a')
+        self.assertIsNone(mail_tasks.best_match([dict(LAB, id='c')], a, False, set(), preview=True))
+        self.assertIsNone(mail_tasks.best_match([a], LAB, False, set(), history=lambda _: None))
