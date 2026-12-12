@@ -10,6 +10,7 @@
 
 ```text
 contracts/
+├── docs/same-event-criteria.md      同一行动判据与评测隔离
 ├── docs/system-push.md             作业系统通知、设备绑定和接收回执约定
 ├── schemas/system-push.schema.json # 账号提醒规则、设备列表与当前测试状态结构
 ├── examples/system-push.json       # 服务已接收且浏览器尚未回执的设置示例
