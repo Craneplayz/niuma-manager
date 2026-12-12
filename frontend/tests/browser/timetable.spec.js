@@ -51,7 +51,10 @@ server.serve_forever()
   await expect(page.locator('.loading-state')).toHaveCount(0);
   await login(page, 'owner');
 });
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
+  // Let in-flight workspace and usage reads finish before stopping their isolated server.
+  await page.goto('about:blank');
+  await page.unrouteAll({ behavior: 'wait' });
   if (child && child.exitCode === null) { const exited = once(child, 'exit'); child.kill('SIGTERM'); await exited; }
   if (folder) await fs.rm(folder, { recursive: true, force: true });
 });
