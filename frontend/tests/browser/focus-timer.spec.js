@@ -208,6 +208,10 @@ test("starts, pauses, resumes and reconciles completion and feedback from anothe
   await otherTab.goto("/");
   await expect(otherTab.locator(".account-name")).toContainText("owner");
   await otherTab.locator('[data-task-complete="' + task.id + '"]').click();
+  // The paused browser clock also applies to the new tab. A mailbox or
+  // teaching status refresh may interrupt the strike-through animation.
+  // Let its 600 ms fallback elapse while keeping the focus round running.
+  await page.clock.fastForward(700);
   await expect.poll(async () => (await request(otherTab, "workspace")).value.tasks.value[0].status)
     .toBe("completed");
   await expect(panel.locator(".focus-status")).toHaveText("专注中");
