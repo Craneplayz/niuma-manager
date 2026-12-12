@@ -96,6 +96,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   }
   const scopeLabel = key => ["截止日期", key.includeStudyPlans && "学习安排", key.includeActivities && "活动"].filter(Boolean).join(" · ");
   const scopeBody = () => ({ includeStudyPlans, includeActivities });
+  const exportUrl = () => owned(base + "/export.ics") + `&includeStudyPlans=${includeStudyPlans ? 1 : 0}&includeActivities=${includeActivities ? 1 : 0}`;
   function connectionForm() {
     const apple = platform !== "android";
     let body = button("dav", "生成日历专用密码", "primary", state?.secure ? "" : "disabled");
@@ -135,7 +136,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     return `<section class="phone-section" aria-label="只读订阅或一次导入">
       <p>订阅后，任务和通知会随本站更新。刷新间隔由日历应用决定。</p>
       ${macGuide()}${feedKey ? "" : scopeOptions("phone-create-scope", scopeBody(), !state?.secure)}<div class="phone-subscribe-actions">${feed}</div>${feedback("feed")}
-      <div class="phone-download"><strong>无法添加网址订阅？</strong><a class="btn" href="${esc(owned(base + "/export.ics") + `&includeStudyPlans=${includeStudyPlans ? 1 : 0}&includeActivities=${includeActivities ? 1 : 0}`)}" download="assignments.ics">下载 .ics 文件</a><small>按上面勾选的范围导入当前内容。可导入到一个单独的日历，以后需要时可整组移除。重复导入可能产生副本。</small></div></section>`;
+      <div class="phone-download"><strong>无法添加网址订阅？</strong><a class="btn" data-phone-export href="${esc(exportUrl())}" download="assignments.ics">下载 .ics 文件</a><small>按上面勾选的范围导入当前内容。可导入到一个单独的日历，以后需要时可整组移除。重复导入可能产生副本。</small></div></section>`;
   }
   function connections() {
     if (!state?.connections.length) return "";
@@ -198,6 +199,11 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
       if (target.name === "phone-edit-deletion") editedSyncDeletions = target.value === "trash";
       if (target.name === "phone-create-scope-study") includeStudyPlans = target.checked;
       if (target.name === "phone-create-scope-activities") includeActivities = target.checked;
+      // The download link follows the boxes as they are ticked, without a redraw.
+      if (target.name?.startsWith("phone-create-scope-")) {
+        const link = panel.querySelector("[data-phone-export]");
+        if (link) link.href = exportUrl();
+      }
       if (target.name === "phone-edit-scope-study") editedScope = { ...editedScope, includeStudyPlans: target.checked };
       if (target.name === "phone-edit-scope-activities") editedScope = { ...editedScope, includeActivities: target.checked };
     });
@@ -277,7 +283,6 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           else feedKey = result;
           state.connections.unshift(result);
           if (action === "dav") syncDeletions = false;
-          includeStudyPlans = includeActivities = false;
         }
       }
     } catch (e) {

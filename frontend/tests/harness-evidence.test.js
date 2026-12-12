@@ -38,7 +38,7 @@ test("r3 #2 identical task IDs must not expose a different owner's duplicate com
     "the original drawer shows another owner's comparison");
 });
 
-test("r3 #14 a 409 on keep-other leaves the current drawer and a visible conflict", { todo: true }, async t => {
+test("r3 #14 a 409 on keep-other leaves the current drawer and a visible conflict", async t => {
   const f = await loadApp(t, { server: duplicateServer() });
   await f.click(open);
   f.server.fail(merge, 409, "当前任务仍有关联专注");
@@ -50,7 +50,7 @@ test("r3 #14 a 409 on keep-other leaves the current drawer and a visible conflic
   }, { heading: "合成任务 1", alert: true });
 });
 
-test("r3 #14 after a lost receipt retry reconciles the same operation instead of hiding a 404", { todo: true }, async t => {
+test("r3 #14 after a lost receipt retry reconciles the same operation instead of hiding a 404", async t => {
   const f = await loadApp(t, { server: duplicateServer() });
   await f.click(open);
   f.server.fail(merge, "network");
@@ -72,7 +72,7 @@ test("r3 #14 after a lost receipt retry reconciles the same operation instead of
   }
 });
 
-test("r3 #15 compare both deadline times even when their dates match", { todo: true }, async t => {
+test("r3 #15 compare both deadline times even when their dates match", async t => {
   const f = await loadApp(t, { server: duplicateServer() });
   await f.click(open);
   const comparison = f.get(".duplicate-compare").textContent;
