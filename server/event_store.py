@@ -93,7 +93,7 @@ class Registry:
     def __init__(self, db, uid, tasks):
         self.tasks = {t['id']: t for t in tasks}
         self.decisions = db.execute('''SELECT id,keeper,other,action FROM event_decisions
-            WHERE user_id=? ORDER BY rowid''', (uid,)).fetchall()
+            WHERE user_id=? ORDER BY rowid''', (uid,)).fetchall() if db is not None else []
         self.parents = {d['other']: d['keeper'] for d in self.decisions if d['action'] != 'different'}
         self.decided = {self.root(d[k]) for d in self.decisions if d['action'] != 'auto'
                         for k in ('keeper', 'other')}
@@ -102,9 +102,10 @@ class Registry:
         self.facts = defaultdict(list)
         self._prepared = {}
         originals = {row[0]: json.loads(row[1]) for row in db.execute(
-            'SELECT task_id,fact FROM event_sources WHERE user_id=? ORDER BY rowid', (uid,))}
+            'SELECT task_id,fact FROM event_sources WHERE user_id=? ORDER BY rowid', (uid,))} if db is not None else {}
         for tid, task in self.tasks.items():
-            self.facts[tid].append(originals.get(tid) or projection(task))
+            # Offline evaluations supply original facts directly.
+            self.facts[tid].append((originals.get(tid) or projection(task)) if db is not None else task)
         for tid in self.parents:
             if tid in originals:
                 self.facts[self.root(tid)].append(originals[tid])
@@ -122,7 +123,7 @@ class Registry:
             self._prepared[tid] = [(fact, same_event.features(fact)) for fact in self.facts[tid]]
         return self._prepared[tid]
 
-    def matches(self, tid, incoming, *, pairs=None, others=None):
+    def matches(self, tid, incoming, *, pairs=None, others=None, compare=None):
         """Expose the strongest evidence for each other task, never hidden children."""
         inputs = (self.prepared(tid) if self.facts.get(tid) is incoming else
                   [(fact, same_event.features(fact)) for fact in incoming])
@@ -137,7 +138,10 @@ class Registry:
             replay = False
             for fact, existing in self.prepared(other):
                 for new, proposed in inputs:
-                    decision, reason = same_event.compare_actions(existing, proposed, fact, new)
+                    if compare is None:
+                        decision, reason = same_event.compare_actions(existing, proposed, fact, new)
+                    else:
+                        decision, reason = compare(other, existing, proposed, fact, new)
                     scored |= reason == 'action_overlap'
                     incomplete |= decision != 'same'
                     if new.get('request_id') and new['request_id'] == fact.get('request_id') and (
@@ -148,7 +152,8 @@ class Registry:
                     if decision == 'different':
                         continue
                     if (new.get('proof') and new['proof'] == fact.get('proof') and
-                            ((other in self.decided and (proposed.day or new.get('native_id') or new.get('attachment_sha256')))
+                            ((other in self.decided and (proposed.day or new.get('native_id') or new.get('attachment_sha256')
+                                                       or new.get('source') == 'email'))
                              or new.get('notice_type') in same_event.CHANGES)):
                         replay = True
                     if existing.change and proposed.change and not replay:
@@ -156,6 +161,13 @@ class Registry:
                     relation = 'change' if existing.change or proposed.change else 'possible_duplicate'
                     if best is None or decision == 'same':
                         best = dict(task_id=other, decision=decision, reason=reason, relation=relation)
+            # Thread-only replies may have no comparable title. The persisted
+            # link must still be reviewable from either end, including undo.
+            if tid in self.tasks and (self.tasks[tid].get('relatedTaskId') == other or
+                                      self.tasks[other].get('relatedTaskId') == tid):
+                if not best:
+                    best = dict(task_id=other, decision='review', reason='shared_source', relation='change')
+                best['relation'] = 'change'
             if best:
                 if same_record:
                     best.update(decision='review', reason='same_record')
@@ -234,11 +246,14 @@ def merge(db, uid, tasks, keeper, other, *, automatic=False):
     return add_decision(db, uid, 'auto' if automatic else 'merge', keeper['id'], other['id'], backup)
 
 
-def publish(db, uid, tasks, incoming, fact, *, automatic=True):
+def publish(db, uid, tasks, incoming, fact, *, automatic=True, select=None):
     """The new ID is provisional until a unique match has been established."""
     registry = Registry(db, uid, tasks)
     remember(db, uid, incoming, fact)
-    matches = list(registry.matches(incoming['id'], [fact])) if automatic else []
+    matches = []
+    if automatic:
+        matches = (select(registry, incoming['id'], fact) if select else
+                   list(registry.matches(incoming['id'], [fact])))
     tasks.append(incoming)
     strong = [item for item in matches if item['decision'] == 'same']
     replay = [item for item in strong if item['reason'] == 'repeated_evidence']
@@ -274,6 +289,8 @@ def manual_write(db, uid, before, after, ApiError):
         if removed:
             deleted = removed | {tid for tid in registry.parents if registry.root(tid) in removed}
             ids = json.dumps(sorted(deleted))
+            db.execute('DELETE FROM mail_threads WHERE user_id=? AND task_id IN (SELECT value FROM json_each(?))',
+                       (uid, ids))
             db.execute('DELETE FROM event_sources WHERE user_id=? AND task_id IN (SELECT value FROM json_each(?))',
                        (uid, ids))
             db.execute('''DELETE FROM event_decisions WHERE user_id=? AND

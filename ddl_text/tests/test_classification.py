@@ -77,7 +77,9 @@ class ClassificationTests(unittest.TestCase):
             db.execute("""CREATE TABLE workspace(user_id TEXT NOT NULL, name TEXT NOT NULL,
                 value TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(user_id,name))""")
             recognition.initialize(db)
-            submission_runtime.initialize(db)
+            with patch.dict(sys.modules, {"submission_runtime": submission_runtime}):
+                from server import teaching_submission
+                teaching_submission.initialize(db)
             body = io.BytesIO(json.dumps(fixture["expected"]).encode())
             with patch.dict("os.environ", {"TEXT_HARNESS_URL": "http://synthetic.invalid/recognize"}), \
                     patch.object(recognition, "urlopen", return_value=body), \
@@ -95,7 +97,9 @@ class ClassificationTests(unittest.TestCase):
             items = batches[0]["items"]
             self.assertEqual({i["state"] for i in items}, {"applied"})
             self.assertCountEqual(
-                [(t["title"], t["recognitionHistory"][0]["candidateId"]) for t in json.loads(stored[0])],
+                # Equal actions on the same date may share a task. All kept
+                # inputs still need their own evidence, exactly once.
+                [(t["title"], h["candidateId"]) for t in json.loads(stored[0]) for h in t["recognitionHistory"]],
                 [(i["candidate"]["title"], i["candidate"]["candidate_id"]) for i in items],
             )
         finally:

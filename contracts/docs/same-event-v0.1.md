@@ -1,5 +1,7 @@
 # 同一事件判定 same-event/0.1
 
+邮件试跑、确认和定时导入与教学网、一句话添加共用同一套重复项决定及撤销接口。仅服务端使用按邮箱隔离的线程依据，详情和摘要均不返回线程键。短回复的变更关联同样可以标记不同和撤销。详见[邮件变更和重放边界](../../docs/mail-import/change-targets.md)。
+
 ## 离线评测输入
 
 在仓库根目录使用 Python 3.11+ 与 server/requirements.txt 中的 jsonschema 和格式校验依赖。无需启动 API、数据库或模型。开发集见 [JSON 样例](../examples/same-event-v01.json)，字段见 [Schema](../schemas/same-event-v0.1.schema.json)。

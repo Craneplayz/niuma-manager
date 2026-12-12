@@ -12,6 +12,7 @@ import {
 import { renderPageHeading } from "./page-layout.js";
 import { failureSources } from "./import-evidence.js";
 import { createPublicSourcesUI } from "./public-sources-ui.js";
+import { createMailUI } from "./mail-ui.js";
 import { createSourceSyncUI } from "./source-sync-ui.js";
 import { createSyncScheduleUI } from "./source-schedule-ui.js";
 import { importResultStatus, importStatusMarkup, importTypeMarkup, importCategorySummaries } from "./import-result-status.js";
@@ -109,6 +110,9 @@ export function createImportUI(host) {
   const publicSources = createPublicSourcesUI({
     ...host, isDemo: demo, isVisible: () => source() === "public" && (host.isImportVisible?.() ?? true),
   });
+  const mail = createMailUI({
+    ...host, isDemo: demo, isVisible: () => source() === "mail" && (host.isImportVisible?.() ?? true),
+  });
   const sourceSync = createSourceSyncUI({
     ...host, api, flushStore, accountVersion, isDemo: demo,
     describeError: describeImportError,
@@ -179,7 +183,7 @@ export function createImportUI(host) {
     error = "";
     notice = "";
     progress = "";
-    sourceSync.reset(); schedule.reset(); publicSources.reset();
+    sourceSync.reset(); schedule.reset(); publicSources.reset(); mail.reset();
     historyCategories.clear(); historyProblems.clear();
   }
   globalThis.window?.addEventListener("niuma:account-reset", reset);
@@ -264,6 +268,7 @@ export function createImportUI(host) {
   async function load() {
     if (busy || !session.user || session.changing || demo()) return;
     if (source() === "public") return publicSources.load();
+    if (source() === "mail") return mail.load();
     if (source() === "teaching") {
       void loadCredentials();
       return schedule.load();
@@ -366,10 +371,11 @@ export function createImportUI(host) {
     return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>
       ${historyError ? errorMarkup(historyError) + '<button type="button" class="btn quiet" data-import-action="retry-history">重试读取导入历史</button>' : ""}`;
   }
-  const TITLES = { teaching: "教学网", public: "公开活动", history: "导入记录" };
+  const TITLES = { teaching: "教学网", public: "公开活动", mail: "邮箱", history: "导入记录" };
   const INTROS = {
     teaching: "连接教学网账号后，课程作业与通知会自动整理进任务清单。",
     public: "获取学校公开讲座与活动，识别后的活动会加入任务清单。",
+    mail: "绑定邮箱后，每小时自动从新邮件中提取任务与通知，无关邮件会被过滤。",
     history: "教学网同步、公开活动和粘贴识别的每次导入结果。",
   };
   function render() {
@@ -381,7 +387,7 @@ export function createImportUI(host) {
     const navigation = `<button type="button" class="btn quiet page-back" data-nav="settings">${host.icon("chevron", "flip")}设置</button>`;
     return `${(host.renderPageHeading || renderPageHeading)({ title: TITLES[view], actions, navigation, escapeHtml: esc })}<div class="page-reading">
       <p class="page-intro">${INTROS[view]}</p>
-      ${view === "public" ? publicSources.render() : view === "history" ? renderHistoryPage() : renderTeaching()}
+      ${view === "public" ? publicSources.render() : view === "mail" ? mail.render() : view === "history" ? renderHistoryPage() : renderTeaching()}
     </div>`;
   }
   function dialogHeader(title) {
@@ -484,6 +490,7 @@ export function createImportUI(host) {
       return true;
     }
     if (d.publicAction) { if (allowed()) await publicSources.click(button); return true; }
+    if (d.mailAction) { if (allowed() || d.mailAction === "close") await mail.click(button); return true; }
     if (d.sourceSyncAction) {
       if (allowed()) await sourceSync.click(button);
       return true;
@@ -633,6 +640,7 @@ export function createImportUI(host) {
     return false;
   }
   async function submit(form) {
+    if (form.dataset.mailForm) return allowed() ? mail.submit(form) : true;
     if (form.dataset.importForm !== "credentials") return false;
     if (credentialsBlocked() || !allowed()) return true;
     const values = Object.fromEntries(new FormData(form));
@@ -667,10 +675,11 @@ export function createImportUI(host) {
     return true;
   }
   function setVisible(visible) {
-    sourceSync.setVisible(visible && source() !== "public");
+    sourceSync.setVisible(visible && !["public", "mail"].includes(source()));
     publicSources.schedule();
+    mail.schedule();
   }
-  const input = event => publicSources.input(event.target) || schedule.input(event);
+  const input = event => publicSources.input(event.target) || mail.input(event.target) || schedule.input(event);
   // Onboarding asks whether the teaching account is connected and can open the connect form directly.
   const teachingConnected = () => credentialsLoaded ? Boolean(credentials?.configured) : null;
   async function connectTeaching() {
@@ -680,5 +689,7 @@ export function createImportUI(host) {
   }
   return { render, click, submit, input, reset, load, credentialsBusy: () => credentialsLoading,
     teachingConnected, teachingStarts: () => teachingStarts, ensureCredentials: () => loadCredentials(), connectTeaching,
+    mailGuideDone: () => mail.guideDone(), mailPauseAlert: dismissed => mail.pauseAlert(dismissed), mailAccounts: () => mail.boundAccounts(),
+    mailTypeChoice: id => mail.typeChoice(id), disableMailType: id => mail.disableType(id), ensureMail: () => mail.ensureAccounts(), connectMail: () => mail.connect(),
     setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
 }

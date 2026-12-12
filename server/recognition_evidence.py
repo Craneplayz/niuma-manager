@@ -1,6 +1,8 @@
 """Read-only teaching evidence, bound to the batch that produced the result."""
 import json
 
+from contracts.mail_import import is_import as is_mail_import
+
 
 def omissions(captured, executed, read_states=None):
     """Legacy snapshots prove exclusion, but not the final reader status."""
@@ -99,8 +101,9 @@ def task_entries(db, uid, task):
             import teaching
             request = teaching.request_view(request)
         record = next((r for r in request.get('records', []) if r.get('input_id') == item.get('input_id')), {})
+        original = request.get('mail_original', record.get('text', '')) if is_mail_import(record) else record.get('text', '')
         entry = dict(quotes=item.get('evidence', []), basis=(item.get('deadline') or {}).get('basis'),
-                     sources=item.get('sources', []), original=record.get('text', ''),
+                     sources=item.get('sources', []), original=original,
                      sourceUrl=record.get('source_url'), sourceLabel=record.get('source_label'),
                      platform=record.get('platform'))
         if native and record:
