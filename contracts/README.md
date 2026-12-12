@@ -10,6 +10,7 @@
 
 ```text
 contracts/
+├── docs/same-event-criteria.md      同一行动判据与评测隔离
 ├── docs/same-event-v0.1.md         行动判定、离线评测口径与重复项操作
 ├── schemas/same-event-api-v0.1.schema.json  重复项查询、决定与撤销协议
 ├── schemas/same-event-v0.1.schema.json  外部评测集格式
