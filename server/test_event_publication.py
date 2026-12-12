@@ -1,5 +1,6 @@
 """Synthetic source publication and durable user choices through the real HTTP API."""
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import unittest
@@ -88,6 +89,68 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(tasks), 3)
         self.assertEqual(len(self.view(tasks[2]['id'])['items']), 2)
 
+    def test_scored_reminder_keeps_edits_and_exposes_the_hidden_source_until_undo(self):
+        summary = '/tasks/duplicates/summary'
+        self.assertEqual(self.call(summary, user='unknown')[0], 401)
+        self.assertEqual(self.call(summary)[1]['items'], [])
+        self.offer('orig', title='街区夜间照度分布图', course='建筑照明')
+        task, = self.state()['value']
+        task.update(title='发给导师', status='completed', due='2026-10-09')
+        self.put([task], 1)
+        other = '各位，街区夜间照度分布图记得传呀'
+        self.offer('later', platform='wechat', title=other, course='建筑照明')
+        saved, = self.state()['value']
+        for key in ('id', 'title', 'due', 'status'):
+            self.assertEqual(task[key], saved[key])
+        self.assertEqual(self.call(summary)[1]['items'], [])
+        view = self.view(task['id'])
+        choice, = view['decisions']
+        self.assertEqual((choice['action'], choice['other_title'], choice['other_source']), ('auto', other, '微信'))
+        self.assertEqual(len(view['sources']), 2)
+        url = '/tasks/'+task['id']+'/duplicates/undo'
+        code, receipt = self.call(url, dict(operation_id='undo-score', owner=view['owner'],
+                                  generation=view['generation'], tasks_version=view['tasks_version'],
+                                  decision_id=choice['decision_id']))
+        self.assertEqual(code, 200)
+        first, restored = receipt['tasks']['value']
+        self.assertEqual(first, task)
+        self.assertEqual((restored['title'], restored['id']), (other, choice['other_id']))
+        self.assertEqual(len(self.call(summary)[1]['items']), 2)
+        self.assertEqual(self.view(first['id'])['items'][0]['reason'], 'action_overlap')
+        self.offer('third', platform='email', title='大家，街区夜间照度分布图记得交呀', course='建筑照明')
+        self.assertEqual(len(self.state()['value']), 3)
+
+    def test_scoring_does_not_bridge_an_unconfirmed_object_through_a_merged_group(self):
+        base = dict(self.task, title='街区夜间照度分布图', course='建筑照明', due='2026-09-30')
+        self.put([base, dict(base, id='b', title=base['title']+'原始素材')])
+        self.assertEqual(self.view('a')['items'][0]['decision'], 'review')
+        code, _ = self.call('/tasks/a/duplicates/merge', dict(operation_id='choice', owner='alice',
+                             tasks_version=1, generation=0, other_id='b'))
+        self.assertEqual(code, 200)
+        self.offer('later', title='街区夜间照度分布图，麻烦交一下呀', course='建筑照明')
+        first, second = self.state()['value']
+        for task in (first, second):
+            item, = self.view(task['id'])['items']
+            self.assertEqual((item['decision'], item['reason']), ('review', 'conflicting_evidence'))
+
+    def test_qualifiers_remain_visible_and_suggestions_never_change_summary_or_tasks(self):
+        from server import event_advice
+        self.offer('outline', title='乡村儿童成长档案', course='社会调研')
+        self.offer('form', title='乡村儿童成长档案授权表', course='社会调研')
+        state = self.state()
+        first, _ = state['value']
+        with patch.dict(os.environ, NIUMA_DEDUP_MODEL='local-stub'), patch.object(
+                event_advice, 'local_prediction') as predict:
+            for suggested in ('different', 'review', 'same'):
+                predict.return_value = dict(decision=suggested, reason='合成建议')
+                item, = self.view(first['id'])['items']
+                self.assertEqual(item['decision'], 'review')
+                self.assertEqual(item['suggestion']['decision'], 'different' if suggested == 'different' else 'review')
+                self.assertEqual(self.call('/tasks/duplicates/summary')[1]['items'],
+                                 [dict(task_id=t['id'], possible_duplicate=1, change=0) for t in state['value']])
+                self.assertEqual(self.state(), state)
+            self.assertEqual(predict.call_count, 3)
+
     def test_change_links_without_overwrite(self):
         self.offer('one', title='提交需求报告', course='软件工程')
         task, = self.state()['value']
@@ -151,10 +214,75 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(sorted(r[0] for r in results), [200, 409])
         self.assertEqual(self.state()['value'], [left])
         choice, = self.view('a')['decisions']
+        self.assertEqual(choice['other_title'], right['title'])
         self.put([dict(left, title='我改过的标题')], 4)
         self.assertEqual(self.call(root+'undo', dict(undo, operation_id='undo-2', tasks_version=5,
                                                      decision_id=choice['decision_id']))[0], 200)
         self.assertEqual(self.state()['value'], [dict(left, title='我改过的标题'), right])
+
+    def test_summary_uses_account_version_cache_and_never_calls_model(self):
+        from server import event_advice
+        url = '/tasks/duplicates/summary'
+        left = dict(self.task, title='语音识别实验报告', course='人工智能', due='2027-09-01')
+        right = dict(left, id='b', title='提交语音识别实验报告', due=None)
+        self.put([left, right, dict(left, id='c', status='cancelled')])
+        with patch.object(event_advice, 'annotate', side_effect=AssertionError('no model')):
+            code, result = self.call(url)
+            self.assertEqual(code, 200)
+            self.assertEqual(result['items'], [dict(task_id=key, possible_duplicate=1, change=0)
+                                               for key in ('a', 'b')])
+            with patch.object(event_store.Registry, 'summary', side_effect=AssertionError('cache miss')):
+                self.assertEqual(self.call(url), (200, result))
+            self.assertEqual(self.call(url, user='bob')[1]['items'], [])
+        self.assertEqual(self.view('b')['items'][0]['due'], '2027-09-01')
+        body = dict(owner='alice', generation=0, tasks_version=1, operation_id='exclude', other_id='b')
+        code, receipt = self.call('/tasks/a/duplicates/different', body)
+        self.assertEqual(code, 200, receipt)
+        self.assertEqual(self.call(url)[1]['items'], [])
+        self.assertEqual(self.view('b')['decisions'][0]['other_title'], left['title'])
+        undo = dict(owner='alice', generation=0, tasks_version=2, operation_id='restore',
+                    decision_id=receipt['decision_id'])
+        self.assertEqual(self.call('/tasks/a/duplicates/undo', undo)[0], 200)
+        self.assertEqual(self.call(url)[1]['items'], result['items'])
+
+    def test_summary_matches_details_for_cross_day_reviews_and_changes(self):
+        self.offer('one', title='提交需求报告', course='软件工程')
+        self.offer('two', title='需求报告延期', course='软件工程', day='2026-10-01', kind='postpone')
+        self.offer('three', title='实验三', course='物理')
+        self.offer('four', title='Lab 3', course='物理', day='2026-10-11')
+        summary = self.call('/tasks/duplicates/summary')[1]
+        self.assertEqual(len(summary['items']), 4)
+        for row in summary['items']:
+            item, = self.view(row['task_id'])['items']
+            self.assertEqual(row[item['relation']], 1)
+            self.assertEqual(row['change'] + row['possible_duplicate'], 1)
+
+    def test_advice_is_read_only_and_discarded_when_version_changes(self):
+        from server import event_advice
+        left = dict(self.task, title='第三次作业', course='离散数学', due=dict(date='2027-05-09', precision='date'))
+        right = dict(left, id='b', title='作业三', due=None)
+        self.put([left, right])
+        answer = dict(decision='same', reason='同一门课作业编号一致')
+        with patch.object(event_advice, 'local_prediction', return_value=answer) as predict:
+            with patch.dict(os.environ, NIUMA_DEDUP_MODEL=''):
+                self.assertNotIn('suggestion', self.view('a')['items'][0])
+                predict.assert_not_called()
+            with patch.dict(os.environ, NIUMA_DEDUP_MODEL='local-stub'):
+                item, = self.view('a')['items']
+                self.assertEqual((item['decision'], item['suggestion']), ('review', answer))
+                self.assertEqual(self.state(), dict(version=1, value=[left, right]))
+
+                def edit_during_call(*args):
+                    # A second connection must be able to commit during the model call.
+                    self.put([left, dict(right, title='用户改过')], version=1)
+                    return answer
+
+                predict.side_effect = edit_during_call
+                result = self.view('a')
+                self.assertEqual(result['tasks_version'], 2)
+                self.assertNotIn('suggestion', result['items'][0])
+                self.assertEqual(result['items'][0]['title'], '用户改过')
+                self.assertEqual(predict.call_count, 2)
 
     def test_competing_requests_publish_once(self):
         def run(i):

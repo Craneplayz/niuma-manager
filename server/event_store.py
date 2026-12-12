@@ -100,6 +100,7 @@ class Registry:
         self.separate = {frozenset((self.root(d['keeper']), self.root(d['other']))) for d in self.decisions
                          if d['action'] == 'different'}
         self.facts = defaultdict(list)
+        self._prepared = {}
         originals = {row[0]: json.loads(row[1]) for row in db.execute(
             'SELECT task_id,fact FROM event_sources WHERE user_id=? ORDER BY rowid', (uid,))}
         for tid, task in self.tasks.items():
@@ -116,25 +117,33 @@ class Registry:
     def available(self, tid):
         return tid in self.tasks and active(self.tasks[tid])
 
-    def matches(self, tid, incoming):
+    def prepared(self, tid):
+        if tid not in self._prepared:
+            self._prepared[tid] = [(fact, same_event.features(fact)) for fact in self.facts[tid]]
+        return self._prepared[tid]
+
+    def matches(self, tid, incoming, *, pairs=None, others=None):
         """Expose the strongest evidence for each other task, never hidden children."""
-        inputs = [(fact, same_event.features(fact)) for fact in incoming]
-        for other, task in self.tasks.items():
-            if tid == other or not active(task) or frozenset((tid, other)) in self.separate:
+        inputs = (self.prepared(tid) if self.facts.get(tid) is incoming else
+                  [(fact, same_event.features(fact)) for fact in incoming])
+        for other in self.tasks if others is None else others:
+            if tid == other or not self.available(other) or frozenset((tid, other)) in self.separate:
                 continue
             best = None
             conflict = False
+            scored = False
+            incomplete = False
             same_record = False
             replay = False
-            for fact in self.facts[other]:
-                existing = same_event.features(fact)
+            for fact, existing in self.prepared(other):
                 for new, proposed in inputs:
                     decision, reason = same_event.compare_actions(existing, proposed, fact, new)
+                    scored |= reason == 'action_overlap'
+                    incomplete |= decision != 'same'
                     if new.get('request_id') and new['request_id'] == fact.get('request_id') and (
                             new.get('input_id') == fact.get('input_id')):
                         same_record = True
-                    if reason in ('section', 'course', 'ordinal', 'action_role', 'deliverable', 'session',
-                                  'date', 'recurrence', 'date_conflict', 'time_conflict', 'distinct_records'):
+                    if reason in same_event.CONFLICTS:
                         conflict = True
                     if decision == 'different':
                         continue
@@ -152,9 +161,44 @@ class Registry:
                     best.update(decision='review', reason='same_record')
                 elif replay:
                     best.update(decision='same', reason='repeated_evidence')
-                elif conflict and best['decision'] == 'same':
+                # A score linking one variant cannot bridge a second
+                # unconfirmed object in either group, in either direction.
+                elif (conflict or (scored and incomplete)) and best['decision'] == 'same':
                     best.update(decision='review', reason='conflicting_evidence')
+                # Only unambiguous single-source reviews may be sent for advice.
+                if (pairs is not None and best['decision'] == 'review' and
+                        len(inputs) == len(self.facts[other]) == 1):
+                    pairs[other] = (inputs[0][0], self.facts[other][0])
                 yield best
+
+    def summary(self):
+        """Compare each possible pair once. Changes and undated facts cannot be date-blocked."""
+        seen, unrestricted = set(), set()
+        index, counts = defaultdict(set), defaultdict(lambda: dict(possible_duplicate=0, change=0))
+        for tid in self.tasks:
+            if not self.available(tid):
+                continue
+            keys = set()
+            free = False
+            for fact, action in self.prepared(tid):
+                free |= action.change or not action.day
+                keys.add(('day', action.day))
+                # Cross-day reviews require an attachment, native record,
+                # thread or matching numbered action (see compare_actions).
+                keys.update(('number', slot) for slot in action.numbers)
+                keys.update((name, fact[name]) for name in ('native_id', 'thread_id', 'attachment_sha256')
+                            if fact.get(name))
+            others = seen if free else unrestricted.union(*(index[key] for key in keys))
+            for item in self.matches(tid, self.facts[tid], others=others):
+                counts[tid][item['relation']] += 1
+                counts[item['task_id']][item['relation']] += 1
+            if free:
+                unrestricted.add(tid)
+            else:
+                for key in keys:
+                    index[key].add(tid)
+            seen.add(tid)
+        return [dict(task_id=key, **counts[key]) for key in self.tasks if key in counts]
 
 
 def add_decision(db, uid, action, keeper, other, backup=None):
