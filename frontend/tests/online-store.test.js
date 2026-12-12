@@ -355,3 +355,20 @@ test('a secure context with available WebCrypto and blocked IndexedDB still fail
   assert.equal(accesses.localStorage, 0); assert.equal(accesses.sessionStorage, 0);
   assert.equal(store.readProjectedStore().tasks[0].title, '合成任务 existing');
 });
+
+test('a response for another account is refused and the store switches to whoever is signed in now', async t => {
+  const f = await fixture(t);
+  const inner = globalThis.fetch;
+  let signedIn = f.store.session.user.id;
+  globalThis.fetch = async (path, request) => path.startsWith('/api/review/weekly') ? reply({ owner: signedIn, totals: {} }) : inner(path, request);
+  const same = await f.store.api('/api/review/weekly?week=2026-12-07');
+  assert.equal(same.owner, f.store.session.user.id);
+  // Another tab signs in as someone else with the shared cookie.
+  await inner('/api/auth/login', { body: JSON.stringify({ email: 'other-tab-account' }) });
+  signedIn = 'other-tab-account';
+  const changed = new Promise(resolve => window.addEventListener('niuma:session-changed', resolve, { once: true }));
+  await assert.rejects(f.store.api('/api/review/weekly?week=2026-12-07'), error => error.code === 'account_changed');
+  await changed;
+  assert.equal(f.store.session.user, null);
+  assert.equal(await f.store.revalidateSession(), 'same');
+});

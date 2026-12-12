@@ -19,9 +19,11 @@ export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, dem
     row({ icon, name: "tasks", title: "导入记录", copy: "教学网同步、公开活动和粘贴识别的每次导入结果", action: 'data-nav="history"', label: "查看" }),
   ].join("");
   const study = [
+    row({ icon, name: "chart", title: "周回顾", copy: "看看每周完成了什么、哪些还逾期，以及各门课花了多少时间", action: 'data-nav="review"', label: "查看" }),
     row({ icon, name: "bell", title: "作业提醒", copy: "截止前通过系统通知提醒，关闭网页也能收到", action: 'data-account-action="system-push" aria-haspopup="dialog"', label: "设置提醒" }),
     row({ icon, name: "clock", title: "学习时间", copy: "设置你通常可以学习的日子和时段，「安排学习」只会在这些时间里排", action: 'data-action="open-study-availability" aria-haspopup="dialog"', label: "设置时间" }),
-    completionPrompt ? row({ icon, name: "timer", title: "完成后记录用时", copy: completionPrompt.error && !completionPrompt.loaded ? "暂时无法读取这项设置，请稍后重试" : completionPrompt.enabled ? "已开启：完成一项任务后问一句大概用了多久，结果显示在周回顾" : "完成一项任务后问一句大概用了多久，结果显示在周回顾", action: `data-action="completion-ask-toggle" aria-pressed="${completionPrompt.enabled}"${completionPrompt.busy || (!completionPrompt.loaded && !completionPrompt.error) ? " disabled" : ""}`, label: completionPrompt.busy ? "保存中…" : !completionPrompt.loaded && !completionPrompt.error ? "读取中…" : completionPrompt.enabled ? "关闭" : "开启" }) : "",
+    completionPrompt ? row({ icon, name: "timer", title: "完成后记录用时", copy: completionPrompt.error && !completionPrompt.loaded ? "暂时无法读取这项设置，请稍后重试" : completionPrompt.enabled ? "已开启：完成任务后问一句大概用了多久，用于周回顾和以后的用时估算" : "完成任务后问一句大概用了多久，用于周回顾和以后的用时估算", action: `data-action="completion-ask-toggle" aria-pressed="${completionPrompt.enabled}"${completionPrompt.busy || (!completionPrompt.loaded && !completionPrompt.error) ? " disabled" : ""}`, label: completionPrompt.busy ? "保存中…" : !completionPrompt.loaded && !completionPrompt.error ? "读取中…" : completionPrompt.enabled ? "关闭" : "开启" }) : "",
+    row({ icon, name: "calendar", title: "手机日历", copy: "把截止日期同步到手机或电脑的系统日历；学习安排可另外选择", action: 'data-account-action="phone-open" aria-haspopup="dialog"', label: "连接" }),
     row({ icon, name: "grid", title: "课表", copy: "上传教务系统导出的 XLS，课程与考试显示在日历中", action: 'data-timetable-open aria-haspopup="dialog"', label: "导入课表" }),
   ].join("");
   const data = [

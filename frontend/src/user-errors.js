@@ -73,6 +73,8 @@ export function describeUserError(error, action = "general") {
     return report("service_connection", "暂时无法读取导入进度，导入可能仍在进行。请刷新进度以确认结果。");
   if (/^停止导入未完成/.test(text))
     return report("service_connection", "暂时无法确认导入已停止，请刷新进度后重试。");
+  if (code === "account_changed")
+    return report("session", "登录账号已在其他页面切换，正在重新读取。");
   if (error?.status === 409 || /内容.*(?:已变化|发生变化)|数据已被其他页面修改|任务内容已变化/.test(text))
     return report("conflict", /当前草稿仍保留/.test(text) ? "内容已更新，请取消编辑后重新打开。当前草稿仍保留。" : "内容已更新，请重新读取后再操作。");
   if (code === "credential_dependency" || /凭据加密依赖.*未安装/.test(text))

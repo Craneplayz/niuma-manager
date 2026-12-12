@@ -82,6 +82,36 @@ function resetAccount() {
   session.conflict = false;
   window.dispatchEvent(new CustomEvent("niuma:account-reset"));
 }
+// Checks who the shared login cookie belongs to now, without waiting for the save queue.
+let revalidating = null;
+export function revalidateSession() {
+  if (revalidating) return revalidating;
+  const epoch = accountEpoch, user = session.user?.id;
+  revalidating = (async () => {
+    try {
+      const response = await fetch("/api/auth/me", { credentials: "same-origin" });
+      if (epoch !== accountEpoch) return "changed";
+      if (response.status === 401) {
+        if (user) { resetAccount(); window.dispatchEvent(new CustomEvent("niuma:session-changed")); }
+        return "signed_out";
+      }
+      if (!response.ok) return "unknown";
+      const data = await response.json();
+      if (epoch !== accountEpoch) return "changed";
+      if (user && data.user?.id !== user) {
+        resetAccount();
+        window.dispatchEvent(new CustomEvent("niuma:session-changed"));
+        return "changed";
+      }
+      return "same";
+    } catch {
+      return "unknown";
+    } finally {
+      revalidating = null;
+    }
+  })();
+  return revalidating;
+}
 function report(sync, error = "") {
   session.sync = sync;
   session.error = typeof error === "string" ? error : error.message;
@@ -107,6 +137,14 @@ export async function api(path, body, method = "POST", options = {}) {
     });
     const data = await response.json();
     if (epoch !== accountEpoch) throw new Error("账号已切换，请重新操作");
+    // Another tab may have signed in as someone else: the shared cookie then answers for that account.
+    const owner = response.ok && data && typeof data === "object"
+      ? typeof data.owner === "string" ? data.owner : typeof data.taskWriteOwner === "string" ? data.taskWriteOwner : null
+      : null;
+    if (owner && session.user?.id && owner !== session.user.id) {
+      void revalidateSession();
+      throw Object.assign(new Error("账号已切换，正在重新读取。"), { status: 409, code: "account_changed" });
+    }
     if (!response.ok) {
       const error = new Error(
         data.error && typeof data.error === "object"
@@ -162,6 +200,8 @@ function toView(task) {
       entry => entry.action === "create" && entry.requestId?.startsWith("material:"),
     ) ? "图片与文件" : task.source,
     due: (task.due || task.eventAt)?.date || "",
+    // An event time alone is not a deadline: planning needs a real due date.
+    ...(task.eventAt && !task.due ? { eventOnly: true } : {}),
     dueTime: (task.due || task.eventAt)?.time || "",
     course: task.course || "",
     notes: task.description || "",
@@ -197,6 +237,7 @@ function toCanonical(task, previous = {}) {
     subtasks: previous.subtasks || [],
   };
   delete next.estimatedMinutesInput;
+  delete next.eventOnly;
   // A task-level estimate only applies while the task has no steps; steps own their own minutes.
   if (Object.hasOwn(task, "estimatedMinutesInput") && !(previous.subtasks || []).length) {
     const minutes = Number(task.estimatedMinutesInput);
