@@ -1,5 +1,5 @@
 // Maps the task UI to the account workspace API.
-import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit } from "./task-model.js";
+import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit, dueParts } from "./task-model.js";
 import { appendOperation, readOperations, removeOperations, archiveQuickDrafts, readQuickDrafts, removeQuickDraft, clearJournal } from './task-journal.js';
 export const session = {
   user: null,
@@ -199,10 +199,10 @@ function toView(task) {
     source: task.source === "微信" && task.recognitionHistory?.some(
       entry => entry.action === "create" && entry.requestId?.startsWith("material:"),
     ) ? "图片与文件" : task.source,
-    due: (task.due || task.eventAt)?.date || "",
+    due: dueParts(task.due || task.eventAt).date,
     // An event time alone is not a deadline: planning needs a real due date.
     ...(task.eventAt && !task.due ? { eventOnly: true } : {}),
-    dueTime: (task.due || task.eventAt)?.time || "",
+    dueTime: dueParts(task.due || task.eventAt).time,
     course: task.course || "",
     notes: task.description || "",
     status: status[task.status] || "todo",
@@ -224,13 +224,19 @@ function toCanonical(task, previous = {}) {
         ? task.completedAt ||
           (previous.status === "completed" ? previous.completedAt || "" : dayKey())
         : "",
-    [Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due"]: task.due
+    [Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due"]: (() => {
+      // An unchanged deadline keeps its stored form, so editing something else never rewrites or drops it.
+      const key = Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due";
+      const before = dueParts(previous[key]);
+      if (previous[key] && before.date === (task.due || "") && before.time === (task.dueTime || "")) return previous[key];
+      return undefined;
+    })() ?? (task.due
       ? {
           date: task.due,
           precision: task.dueTime ? "datetime" : "date",
           ...(task.dueTime ? { time: task.dueTime } : {}),
         }
-      : null,
+      : null),
     source: previous.source || task.source || "手动添加",
     createdAt: previous.createdAt || new Date().toISOString(),
     // The task API requires these arrays; existing metadata passes through untouched.

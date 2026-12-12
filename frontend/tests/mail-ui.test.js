@@ -1,4 +1,5 @@
 import test from "node:test";
+const seenPaths = [];
 import assert from "node:assert/strict";
 
 globalThis.window = new EventTarget();
@@ -42,7 +43,7 @@ function fixture(t, overrides = {}) {
   session.changing = false;
   const calls = [];
   let html = "", refreshes = 0;
-  t.mock.method(globalThis, "fetch", async (path, options = {}) => {
+  t.mock.method(globalThis, "fetch", async (rawPath, options = {}) => { const path = String(rawPath).replace(/[?&]owner=[^&]*/, ""); seenPaths.push(String(rawPath));
     calls.push({ path, method: options.method || "GET", body: options.body ? JSON.parse(options.body) : undefined });
     const routes = {
       "/api/mail/providers": { providers: [{ id: "pku_stu", label: "北大学生邮箱", domains: ["stu.pku.edu.cn"], password_label: "客户端授权密码", help_url: "" }], consent_version: "mail-2026-12b" },
@@ -179,7 +180,7 @@ test("binding sends the typed fields even though the form is locked while it wai
   };
   // Browser FormData skips disabled controls.
   t.mock.property(globalThis, "FormData", class { constructor(target) { this.map = new Map(target.querySelectorAll().filter(item => item.name && !item.disabled).map(item => [item.name, item.value])); } get(name) { return this.map.get(name) ?? null; } });
-  t.mock.method(globalThis, "fetch", async (path, options = {}) => {
+  t.mock.method(globalThis, "fetch", async (rawPath, options = {}) => { const path = String(rawPath).replace(/[?&]owner=[^&]*/, ""); seenPaths.push(String(rawPath));
     if (path === "/api/mail/accounts" && options.method === "POST") {
       const body = JSON.parse(options.body);
       assert.equal(body.address, "s@stu.pku.edu.cn");
@@ -202,7 +203,7 @@ test("the trial labels each item's type and offers a limited rerun", async t => 
   assert.match(f.html, /今天还能重跑 2 次/);
   assert.doesNotMatch(f.html, /data-mail-action="rerun"[^>]*disabled/);
   assert.doesNotMatch(f.html, /识别类别/);
-  t.mock.method(globalThis, "fetch", async (path, options = {}) => {
+  t.mock.method(globalThis, "fetch", async (rawPath, options = {}) => { const path = String(rawPath).replace(/[?&]owner=[^&]*/, ""); seenPaths.push(String(rawPath));
     assert.equal(path, "/api/mail/accounts/ma_1/trial/rerun");
     assert.equal(options.method, "POST");
     return { ok: true, status: 202, json: async () => ({ ...trial, state: "running", run: 2, items: [], reruns_left: 1, progress: { total: 30, done: 4 } }) };
@@ -251,7 +252,7 @@ test("saving the profile sends identity, types, notes and the current consent", 
     field("type:course_work", "on", { checked: true }), field("type:talk", "on", { checked: false }), field("type:survey", "on", { checked: true }),
     field("notes", "不要讲座"), field("consent", "on", { checked: true })]);
   let sent;
-  t.mock.method(globalThis, "fetch", async (path, options = {}) => {
+  t.mock.method(globalThis, "fetch", async (rawPath, options = {}) => { const path = String(rawPath).replace(/[?&]owner=[^&]*/, ""); seenPaths.push(String(rawPath));
     assert.equal(path, "/api/mail/profile");
     assert.equal(options.method, "PUT");
     sent = JSON.parse(options.body);
@@ -318,7 +319,7 @@ test("deleting a flagged mail task can turn its type off with the saved preferen
   assert.equal(await f.ui.typeChoice("other"), null, "a fixed type is not offered");
   assert.equal(await f.ui.typeChoice(undefined), null);
   let sent;
-  t.mock.method(globalThis, "fetch", async (path, options = {}) => {
+  t.mock.method(globalThis, "fetch", async (rawPath, options = {}) => { const path = String(rawPath).replace(/[?&]owner=[^&]*/, ""); seenPaths.push(String(rawPath));
     assert.equal(path, "/api/mail/profile"); assert.equal(options.method, "PUT");
     sent = JSON.parse(options.body);
     return { ok: true, status: 200, json: async () => ({ ...saved, ...sent }) };
@@ -416,4 +417,10 @@ test("a failed trial with no reruns left says so and disables the button", async
   const html = f.ui.render();
   assert.match(html, /今天的重跑次数已用完/);
   assert.match(html, /data-mail-action="rerun"[^>]*disabled[^>]*>重新试跑/);
+});
+
+test("every mail request names the account this page belongs to", () => {
+  const mail = seenPaths.filter(path => path.startsWith("/api/mail"));
+  assert.ok(mail.length > 0);
+  assert.ok(mail.every(path => /[?&]owner=/.test(path)), mail.find(path => !/[?&]owner=/.test(path)));
 });
