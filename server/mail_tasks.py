@@ -197,13 +197,13 @@ def activity_time(item):
             return same_event.when(value)
 
 
-def best_match(tasks, draft, change, thread, *, history=None, preview=False):
+def best_match(tasks, draft, change, thread, *, history=None, preview=False, minimum=None):
     active = (task for task in tasks if not task.get("recycleBin") and task.get("status") != "cancelled")
     if change:
         return change_target(active, draft, thread)
     # A raw Dice score can be highest for two distinct objects. Only
     # consider legacy replay for the same normalized action or a short reply.
-    minimum = threshold()
+    minimum = threshold() if minimum is None else minimum
     incoming = same_event.features(draft)
     activity = activity_time(draft)
     candidates = []

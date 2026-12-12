@@ -1,4 +1,4 @@
-"""Validate and score structured action pairs without a database, network or model."""
+"""Score action pairs or replay workspaces without real data, network or model."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -139,7 +139,8 @@ def score(cases, *, details=False, model=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('path', nargs='?', default=str(DEFAULT))
+    parser.add_argument('path', nargs='?')
+    parser.add_argument('--workspace', action='store_true', help='Replay a workspace scenario file')
     parser.add_argument('--validate-only', action='store_true')
     parser.add_argument('--details', action='store_true')
     parser.add_argument('--check-forms', action='store_true', help='Check rule invariance across equivalent JSON forms')
@@ -148,14 +149,30 @@ def main():
     args = parser.parse_args()
     if args.validate_only and args.check_forms:
         parser.error('--check-forms requires scoring')
+    if args.workspace and (args.model or args.details or args.check_forms):
+        parser.error('--workspace accepts aggregate rule evaluation only')
+    if args.workspace and not args.path:
+        parser.error('--workspace requires a scenario file')
     try:
-        cases = parse(sys.stdin.read() if args.path == '-' else Path(args.path).read_text(encoding='utf-8'))
+        data = sys.stdin.read() if args.path == '-' else Path(args.path or DEFAULT).read_text(encoding='utf-8')
+        if args.workspace:
+            if not __package__:
+                sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+            from server import eval_workspaces
+            cases = eval_workspaces.parse(data, unique_object)
+        else:
+            cases = parse(data)
         model = load_model(args.model, cases) if args.model is not None else None
         if args.id_prefix:
             cases = [case for case in cases if case['id'].startswith(args.id_prefix)]
             if not cases:
                 raise ValueError('no cases match --id-prefix')
-        result = dict(valid=True, total=len(cases)) if args.validate_only else score(cases, details=args.details, model=model)
+        if args.validate_only:
+            result = dict(valid=True, total=len(cases))
+        elif args.workspace:
+            result = eval_workspaces.score(cases)
+        else:
+            result = score(cases, details=args.details, model=model)
         if args.check_forms:
             result['forms'] = check_forms(cases)
     except (ValueError, OSError, OverflowError, RecursionError) as exc:

@@ -44,6 +44,9 @@ server/
 ├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
 ├── same_event.py             邮件变更与跨来源复用的行动判定。
 ├── eval_same_event.py        结构化行动对的离线校验、评测和回放。
+├── eval_workspaces.py       工作区场景校验、到达顺序回放和分组统计。
+├── eval_publisher.py        在隔离数据中调用本分支的实际发布判定。
+├── test_event_workspaces.py 工作区评测、分母与冲突回归。
 ├── event_advice.py           与去重分支共用的建议保护，邮件仅使用离线回放。
 ├── test_same_event.py        双语、编号和冲突保护回归。
 ├── test_event_advice.py      建议预算、降级和回放回归。
