@@ -29,6 +29,9 @@ import manual_materials
 import task_decomposition
 import task_operations
 import task_bulk
+import completion_minutes
+import focus_history
+import weekly_review
 import reprocessing
 import runtime_environment
 import usage
@@ -96,6 +99,7 @@ def initialize_accounts(db):
     task_bulk.initialize(db)
 
 def initialize(recover=True):
+    runtime_environment.stub_model()  # Reject unsafe or missing tools before opening storage.
     runtime_environment.validate_storage(DB)
     DB.parent.mkdir(parents=True, exist_ok=True)
     try:operations.initialize(DB)
@@ -118,6 +122,7 @@ def initialize(recover=True):
             wechat_media.initialize(db,recover=recover and wechat_enabled())
         if manual_materials.enabled():
             manual_materials.initialize(db,recover=recover and not wechat_enabled())
+        focus_history.initialize(db)
         task_decomposition.initialize(db)
         recognition.publish_legacy_pending(db, ApiError)
     if text_waiting:
@@ -274,6 +279,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/version' and self.command=='GET':
                 version = runtime_environment.public_version()
                 if tools: version['accountTools'] = tools.MODULE_URL
+                if runtime_environment.stub_model() is not None: version['stubModel'] = True
                 return self.reply(200,version)
             if path=='/api/usage/guest-visit' and self.command=='POST':
                 if body: raise ApiError(400,'访问统计不接受额外字段')
@@ -427,6 +433,9 @@ class Handler(BaseHTTPRequestHandler):
             if reprocessing.route(self,db,uid,path,body,ApiError): return
             if text_jobs.route(self,db,uid,path,body,ApiError,DB): return
             if recognition.route(self,db,uid,path,body,ApiError): return
+            if path=='/api/review/weekly' and self.command=='GET':
+                return self.reply(200, weekly_review.weekly(db,uid,self.path,ApiError))
+            if completion_minutes.route(self,db,uid,path,body,ApiError): return
             if task_decomposition.route(self,db,uid,path,body,ApiError): return
             if path=='/api/auth/me' and self.command=='GET': return self.reply(200,dict(user=user))
             if path=='/api/auth/profile' and self.command=='POST':
@@ -484,6 +493,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/workspace' and self.command=='GET':
                 query = parse_qs(urlsplit(self.path).query)
                 panel = query.get('panel', [None])[0]
+                if panel == 'preferences':
+                    return self.reply(200, completion_minutes.preferences(db, uid))
                 if panel in ('focus', 'availability'):
                     db.execute('BEGIN')
                     names = ('focus', 'feedback') if panel == 'focus' else ('availability',)
@@ -518,6 +529,7 @@ class Handler(BaseHTTPRequestHandler):
                     if task.get('dependsOn') in selected: task['dependsOn']=''
                 next_version=version+1
                 db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),next_version))
+                focus_history.detach(db, uid, selected)
                 feedback_row=db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
                 feedback_version=None;feedback=None
                 if feedback_row:
@@ -530,7 +542,10 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api/data/') and self.command=='PUT':
                 name=path.rsplit('/',1)[1]
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
-                if name in ('availability','focus','feedback') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
+                if name=='preferences' and (not isinstance(body.get('owner'),str) or not body['owner']
+                                             or type(body.get('version')) is not int or body['version']<0):
+                    raise ApiError(400,'缺少设置账号或版本')
+                if name in ('availability','focus','feedback','preferences') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')
@@ -555,7 +570,7 @@ class Handler(BaseHTTPRequestHandler):
                             or type(running) is not bool or type(ends_at) not in (int,float)
                             or not 0<=ends_at<=sys.float_info.max or not isinstance(value.get('taskId'),str)):
                         raise ApiError(400,'专注计时格式不正确')
-                    if running and not 0<ends_at<=time.time()*1000+duration*1000+60000:
+                    if running and not 0<ends_at<=focus_history.now_ms()+duration*1000+60000:
                         raise ApiError(400,'计时结束时间无效')
                     if 'elapsedSeconds' in value:
                         elapsed=value['elapsedSeconds']
@@ -591,16 +606,18 @@ class Handler(BaseHTTPRequestHandler):
                     linked=value['taskId']
                     changed_totals={task_id for task_id,seconds in value.get('settledSecondsByTask',{}).items()
                                     if stored_totals.get(task_id)!=seconds}
+                    owned={}
                     if linked or changed_totals:
                         taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                        owned={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]')}
+                        owned={task['id']:task for task in json.loads(taskrow['value'] if taskrow else '[]')}
                         if linked and linked not in owned:
                             raise ApiError(400,'关联任务不存在或不属于当前账号')
                         if not changed_totals.issubset(owned):
                             raise ApiError(400,'累计用时的任务不存在或不属于当前账号')
+                    focus_history.record(db,uid,version+1,stored_focus,value,owned.get(linked) if linked else None)
                 if name=='feedback':
                     taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                    completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if task.get('status')=='completed'}
+                    completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if completion_minutes.can_record(task)}
                     history=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
                     by_task={}
                     for saved in json.loads(history['value'] if history else '[]'):
@@ -610,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not isinstance(task_id,str):
                             raise ApiError(400,'只能记录已完成任务的有效用时')
                         minutes=entry.get('actualMinutes')
-                        if task_id in completed and type(minutes) in (int,float) and 0<minutes<=100000:
+                        if task_id in completed and completion_minutes.valid_minutes(minutes):
                             continue
                         # Reopening a task preserves past feedback. Each stored row can be carried forward once.
                         saved=by_task.get(task_id, [])
@@ -620,6 +637,8 @@ class Handler(BaseHTTPRequestHandler):
                 if name=='tasks':
                     old=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     self.usage_tasks=json.loads(old['value']) if old else []
+                    removed={task['id'] for task in self.usage_tasks}-{task['id'] for task in value}
+                    if removed: focus_history.detach(db,uid,removed)
                     submission_runtime.manual_task_write(db,uid,value,previous=self.usage_tasks)
                     task_operations.write_tasks(db,uid,value,version+1)
                 else:
@@ -724,6 +743,8 @@ if __name__=='__main__':
         port=runtime_environment.port()
         with ThreadingHTTPServer((host,port),Handler) as server:
             initialize()
+            if runtime_environment.stub_model() is not None:
+                print('本地桩模型已开启，合成任务会写入当前测试账号。',flush=True)
             scheduler_stop=source_schedule.start_worker(DB,ApiError)
             push_stop=push_reminders.start_worker(DB)
             print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)

@@ -9,11 +9,11 @@ from jsonschema import Draft202012Validator, ValidationError
 
 if __package__:
     from . import task_operations, task_steps
-    from .runtime_environment import model_env_path
+    from .runtime_environment import model_env_path, stub_model
 else:
     import task_operations
     import task_steps
-    from runtime_environment import model_env_path
+    from runtime_environment import model_env_path, stub_model
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -97,13 +97,14 @@ def generate(task, conversation, ApiError):
         raise ApiError(503, WAIT_ERROR)
     try:
         try:
-            options = model_experiment.options(live_options(model_env_path(ROOT)))
-            if not options['key'].strip():
+            local = stub_model()
+            options = local.options if local else model_experiment.options(live_options(model_env_path(ROOT)))
+            if not local and not options['key'].strip():
                 raise ValueError('missing credential')
         except (OSError, ValueError, TypeError, KeyError):
             raise ApiError(503, 'AI 拆解配置不可用，请检查模型配置与密钥') from None
         try:
-            client = model_experiment.direct_client(options)
+            client = local or model_experiment.direct_client(options)
             request = _request(task, conversation)
             if client is not None:
                 return generate_decomposition(request, options, client=client)

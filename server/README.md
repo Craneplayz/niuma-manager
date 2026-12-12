@@ -29,6 +29,11 @@ server/
 ├── README.md                 本目录的文件说明与启动命令。
 ├── .gitignore               排除本地凭据加密密钥。
 ├── app.py                    账号、工作区与业务路由注册。
+├── weekly_review.py         个人周回顾的北京周界、完成和逾期判定、用时与课程聚合。
+├── test_weekly_review.py    周回顾契约、日期精度、账号和跨周统计回归。
+├── focus_history.py         与计时保存同事务的轮次分段、按周切分及删除解绑。
+├── test_focus_history.py    跨周、重复保存、提前结束、重启和账号隔离回归。
+├── completion_minutes.py    完成提示偏好与单任务实际用时的读取、并发校验和写入。
 ├── account_avatar.py         当前账号头像的 PNG 校验、去除元数据与 SQLite 保存。
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
 ├── email_verification.py     邮箱验证码、密码版本绑定、一次性消费、持久限流及验证状态。
@@ -42,7 +47,9 @@ server/
 ├── auth_test_support.py      仅用于测试和合成验收的验证码投递替身与旧账号夹具。
 ├── environment_tools/       仅 development/test 从源码加载，正式镜像排除整个目录。
 │   ├── __init__.py           当前账号清空、环境保护、会话轮换和附件清理。
+│   ├── stub_model.py         仅显式开启时提供本地文字、拆解和估时合成草稿。
 │   └── account-tools.js      账号面板中的测试入口、确认弹窗与完成刷新。
+├── test_stub_model.py        从快捷录入到规划采纳的本地桩回归、环境及构建边界。
 ├── test_account_reset.py     真实 HTTP 清空、账号隔离、并发和正式环境拒绝回归。
 ├── dev_accounts.py           仅为 development/test 创建空白、已验证的普通测试账号。
 ├── test_dev_accounts.py      测试账号登录、空数据、重复保护与生产环境拒绝回归。
@@ -188,6 +195,28 @@ python server/manage_environment.py test-account development
 本机命令只操作当前工作树的 `server/data/<环境>/`，不继承终端遗留的生产数据库与配置。服务器容器方式、环境校验与限制见 [空白测试账号操作](deploy/ENVIRONMENTS.md#空白测试账号)。production、未受管或环境标记不匹配的数据目录均拒绝创建；没有网页开发者登录入口。
 
 该工具直接标记测试账号的邮箱状态，便于业务联调，不证明邮箱归属，也不能替代真实验证码注册、补验证和找回密码邮件的验收。本地验证码收件箱尚未实现，分别跟踪 [#173](https://github.com/Craneplayz/niuma-manager/issues/173) / [#176](https://github.com/Craneplayz/niuma-manager/issues/176)。回归命令：`python -m unittest discover -s server -p 'test_dev_account*.py' -v`。
+
+## 本地桩模型
+
+已初始化的 development 或 test 可从仓库根启动。使用空白测试账号，提交的合成任务、用时和日历安排会正常保存。
+
+```bash
+python server/manage_environment.py local development --stub-model
+# 已有前端时只启动 API
+python server/manage_environment.py api development --stub-model
+```
+
+`GET /api/version` 只有启用时才包含 `stubModel: true`。重启时去掉参数即可关闭。直接启动 `server/app.py` 时需同时显式设置 `NIUMA_ENVIRONMENT=development` 或 `test` 和 `NIUMA_STUB_MODEL=1`。统一入口隔离终端变量，只认命令行参数。production、环境未指定、开关非法或缺少工具源码时拒绝带桩启动。桩实现在正式构建排除的 `server/environment_tools/`，无新增公开模型接口。
+
+1. 在「添加任务」输入「追问 明天提交项目。单步 后天交表。多步 后天完成练习 35分钟。」。中文句号或换行可分条，每条取当前记录的证据片段，最多五段。快捷录入支持 YYYY-MM-DD 和今天、明天、后天、大后天的日期级截止。首段含「无任务」返回空结果。
+2. 拆解含「追问」的任务，回答「已有初稿」得到两个步骤，回答「尚未开始」得到三个步骤。「单步」「无需拆分」「不需拆分」「不拆分」返回一个行动。其他任务默认生成三个有依赖的步骤。
+3. 规划时复用已确认的剩余分钟。未知工时优先取标题中的 1–999 分钟，其次单步 10 分钟、论文或报告或项目 90 分钟，其余 45 分钟。当前时间、截止、锁定、课表、可用时间、提案编号和采纳由原业务处理。
+
+桩只提供固定草稿，不评估识别质量，不接入在线模型实验。启用后跳过文字与规划远程服务，图片、文件和教学网模型路径不回退到真实模型。只用合成材料测试。回归命令为 `python -m unittest discover -s server -p 'test_stub_model.py' -v`。
+
+## 实际用时与个人周回顾
+
+见[接口契约、统计口径和样例](../contracts/personal-review/README.md)。启动自动新增 focus_segments 表和时间索引，不回填旧累计值。偏好写入须带 owner。计时保存和历史同事务提交，周回顾只读。旧版应用不写运行段，回退期间的计时无法还原，升级前按部署流程备份数据库。
 
 ## 错误报告
 
