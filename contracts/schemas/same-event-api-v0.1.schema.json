@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "same-event/0.1 HTTP",
+  "oneOf": [
+    {"$ref": "#/$defs/list"}, {"$ref": "#/$defs/request"},
+    {"$ref": "#/$defs/receipt"}, {"$ref": "#/$defs/error"}
+  ],
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 512},
+    "version": {"type": "integer", "minimum": 0},
+    "op": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{1,128}$"},
+    "decisionId": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+    "request": {
+      "type": "object", "additionalProperties": false,
+      "required": ["owner","generation","tasks_version","operation_id"],
+      "properties": {
+        "owner": {"$ref": "#/$defs/id"}, "generation": {"$ref": "#/$defs/version"},
+        "tasks_version": {"$ref": "#/$defs/version"}, "operation_id": {"$ref": "#/$defs/op"},
+        "other_id": {"$ref": "#/$defs/id"}, "decision_id": {"$ref": "#/$defs/decisionId"}
+      },
+      "oneOf": [{"required": ["other_id"]}, {"required": ["decision_id"]}]
+    },
+    "item": {
+      "type": "object", "additionalProperties": false,
+      "required": ["task_id","decision","reason","relation","title","course","due","status","content_type"],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/id"}, "decision": {"enum": ["same","review"]},
+        "reason": {"type": "string"}, "relation": {"enum": ["possible_duplicate","change"]},
+        "title": {"type": "string"}, "course": {"type": ["string","null"]},
+        "due": {"type": ["object","string","null"]}, "status": {"type": ["string","null"]},
+        "content_type": {"enum": ["task","notice"]}
+      }
+    },
+    "source": {
+      "type": "object", "additionalProperties": false, "required": ["source","title","course","due"],
+      "properties": {
+        "source": {"type": "string"}, "title": {"type": "string"}, "course": {"type": ["string","null"]},
+        "due": {"type": ["object","string","null"]}, "storage_id": {"type": "string"}, "url": {"type": "string"}
+      }
+    },
+    "decision": {
+      "type": "object", "additionalProperties": false, "required": ["decision_id","action","other_id"],
+      "properties": {
+        "decision_id": {"$ref": "#/$defs/decisionId"}, "action": {"enum": ["merge","auto","different"]},
+        "other_id": {"$ref": "#/$defs/id"}
+      }
+    },
+    "list": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version","owner","generation","task_id","tasks_version","items","sources","decisions"],
+      "properties": {
+        "contract_version": {"const": "same-event/0.1"}, "owner": {"$ref": "#/$defs/id"},
+        "generation": {"$ref": "#/$defs/version"}, "task_id": {"$ref": "#/$defs/id"},
+        "tasks_version": {"$ref": "#/$defs/version"},
+        "items": {"type": "array","items":{"$ref":"#/$defs/item"}},
+        "sources": {"type": "array","items":{"$ref":"#/$defs/source"}},
+        "decisions": {"type": "array","items":{"$ref":"#/$defs/decision"}}
+      }
+    },
+    "receipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version","owner","generation","task_id","operation_id","decision_id","replayed","tasks"],
+      "properties": {
+        "contract_version": {"const": "same-event/0.1"}, "owner": {"$ref": "#/$defs/id"},
+        "generation": {"$ref": "#/$defs/version"}, "task_id": {"$ref": "#/$defs/id"},
+        "operation_id": {"$ref": "#/$defs/op"}, "decision_id": {"$ref": "#/$defs/decisionId"},
+        "replayed": {"type": "boolean"},
+        "tasks": {"type":"object","additionalProperties":false,"required":["version","value"],
+                  "properties":{"version":{"$ref":"#/$defs/version"},"value":{"type":"array","items":{"type":"object"}}}}
+      }
+    },
+    "error": {
+      "type": "object", "required": ["error"], "properties": {"error":{"type":"string"}}
+    }
+  }
+}

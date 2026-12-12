@@ -79,6 +79,14 @@ class ErrorReportTests(unittest.TestCase):
         with app.connection() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM error_reports').fetchone()[0], 0)
 
+    def test_task_drawer_and_planning_feedback_use_only_declared_actions(self):
+        for action in ('task_duplicates', 'task_decompose', 'task_steps', 'study_plan'):
+            with self.subTest(action=action):
+                payload = next(case for case in CASES if case['action'] == action)
+                status, result = self.call('/error-reports', payload)
+                self.assertEqual(status, 200, result)
+                self.assertTrue(result['saved'])
+
     def test_changed_payload_cannot_reuse_an_incident(self):
         self.assertEqual(self.call('/error-reports', CASES[0])[0], 200)
         self.assertEqual(self.call('/error-reports', {**CASES[0], 'code': 'unknown'})[0], 409)

@@ -66,6 +66,7 @@ def _account_barrier(database, uid):
 
 OWNER_TABLES = (
     'push_devices', 'push_expirations', 'task_bulk_undo',
+    'event_sources', 'event_decisions', 'event_receipts',
     'proposals', 'decomposition_proposals', 'recognition_candidates',
     'recognition_batches', 'recognition_attachment_omissions', 'recognition_import_records', 'recognition_record_policies', 'text_import_jobs',
     'recognition_attempt_diagnostics', 'source_versions', 'teaching_sources',

@@ -7,6 +7,11 @@ from contextlib import contextmanager
 from copy import deepcopy
 from datetime import date, datetime
 
+if __package__:
+    from . import usage
+else:
+    import usage
+
 
 REVIEW_ACTIONS = ('create', 'update', 'postpone', 'cancel', 'ignore', 'reopen')
 TARGET_FIELDS = ('title', 'description', 'course', 'content_type', 'due', 'status', 'completedAt')
@@ -160,19 +165,25 @@ def check_snapshot(db, uid, expected, version, ApiError):
 
 
 @contextmanager
-def task_write(handler, db, uid, ApiError, *, expected=None, advance_on_noop=False):
-    """Serialize read/check/change and proposal consumption. Handler.reply commits with usage."""
-    db.execute('BEGIN IMMEDIATE')
+def task_write(db, uid, ApiError, *, expected=None, advance_on_noop=False, record_usage=True):
+    """Edit one task snapshot under the caller's write lock, taking it here if needed.
+
+    The caller commits or rolls back tasks together with proposals, evidence,
+    decisions and receipts. A metadata-only change can also invalidate previews.
+    """
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     snapshot = workspace(db, uid)
     if expected is not None:
         check_snapshot(db, uid, expected, snapshot['version'], ApiError)
     original = deepcopy(snapshot['value'])
-    yield snapshot
+    yield snapshot, original
     if advance_on_noop or snapshot['value'] != original:
         validate_task_rows(snapshot['value'], ApiError)
         snapshot['version'] += 1
         write_tasks(db, uid, snapshot['value'], snapshot['version'])
-        handler.usage_tasks = original
+        if record_usage:
+            usage.workspace_changes(db, uid, original, snapshot['value'])
 
 
 def claim_proposal(db, uid, request_id, version, ApiError, *, task_id=None):

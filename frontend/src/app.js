@@ -62,6 +62,7 @@ import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { createStepsController } from "./task-steps.js";
 import { createStudyPlanner, studyBlocks, studyDayMarkup } from "./study-plan.js";
+import { createDuplicateReview } from "./task-duplicates.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
@@ -1119,9 +1120,27 @@ const taskSteps = createStepsController({
   refresh: async () => {
     state = await refreshStore();
     render();
-    if (drawer.open && editableTask(drawerId)) taskSteps.repaint();
+    if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
   },
   currentTask: () => editableTask(drawerId),
+});
+const duplicateReview = createDuplicateReview({
+  api,
+  esc,
+  flush: flushStore,
+  refresh: async nextId => {
+    state = await refreshStore();
+    render();
+    if (!drawer.open || drawerEditing) return;
+    if (nextId !== drawerId && editableTask(nextId)) openTask(nextId);
+    else if (editableTask(drawerId)) {
+      renderedDrawer = null;
+      updateDrawer();
+    } else closeDrawer();
+  },
+  openTask: id => { if (editableTask(id)) openTask(id); },
+  currentTask: () => editableTask(drawerId),
+  tasks: () => state.tasks,
 });
 function updateDrawer() {
   syncCourseIdentity();
@@ -1157,6 +1176,8 @@ function updateDrawer() {
       evidence.innerHTML = `<p>${esc(task.notes || "这项任务由手动添加。")}</p>`;
     else void loadTaskEvidence(task.id, evidence, api);
   }
+  const duplicates = drawer.querySelector("#task-duplicates");
+  if (duplicates && !demo) void duplicateReview.load(task.id, duplicates, reuse ? taskWriteGuard() : null);
   if (taskBusy(drawerId))
     drawer.querySelectorAll("button,input,textarea,select").forEach(el => {
       if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action)) el.disabled = true;
@@ -1164,6 +1185,7 @@ function updateDrawer() {
 }
 function closeDrawer() {
   taskSteps.reset();
+  duplicateReview.cancel();
   if (readQuickDraft?.isImporting()) return;
   drawerVisit++;
   drawer.close();
@@ -1742,6 +1764,10 @@ document.addEventListener("click", async (e) => {
     }
     if (Object.keys(button.dataset).some(key => key.startsWith("steps"))) {
       await taskSteps.handle(button);
+      return;
+    }
+    if (Object.keys(button.dataset).some(key => key.startsWith("dup"))) {
+      await duplicateReview.handle(button, drawer.querySelector("#task-duplicates"));
       return;
     }
     if (button.dataset.taskEvidence) {

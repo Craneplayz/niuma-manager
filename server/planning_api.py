@@ -250,12 +250,12 @@ def _preview(db, uid, body, Error):
     return response
 
 
-def _apply(handler, db, uid, body, Error):
+def _apply(db, uid, body, Error):
     if set(body) - GUARD - {'requestId'}:
         raise Error(400, '请仅提交确认编号和任务版本')
     expected = body if GUARD.intersection(body) else None
     # Preserve legacy apply receipts, including an empty preview advancing its version once.
-    with task_operations.task_write(handler, db, uid, Error, expected=expected, advance_on_noop=True) as snapshot:
+    with task_operations.task_write(db, uid, Error, expected=expected, advance_on_noop=True) as (snapshot, _):
         result = task_operations.claim_proposal(db, uid, body.get('requestId'), snapshot['version'], Error)
         _check_settings(db, uid, result, Error)
         timetable.assert_no_conflicts(result['blocks'], db, uid, Error)
@@ -316,11 +316,11 @@ def _blocks(db, uid, url, Error):
     return dict(owner=uid, version=snapshot['version'], generation=generation, blocks=blocks, warnings=warnings)
 
 
-def _lock(handler, db, uid, body, Error):
+def _lock(db, uid, body, Error):
     if (set(body) != GUARD | {'taskId', 'blockId', 'isLocked'} or type(body['isLocked']) is not bool
             or any(not isinstance(body[k], str) or not body[k] for k in ('taskId', 'blockId'))):
         raise Error(400, '请提供任务、学习时段和锁定状态')
-    with task_operations.task_write(handler, db, uid, Error, expected=body) as snapshot:
+    with task_operations.task_write(db, uid, Error, expected=body) as (snapshot, _):
         task = next((t for t in snapshot['value'] if t['id'] == body['taskId'] and not t.get('recycleBin')
                      and t.get('status') != 'cancelled'), None)
         plans = [p for p in task['plans'] if isinstance(p, dict) and p.get('id') == body['blockId']] if task else []
@@ -337,11 +337,11 @@ def route(handler, db, uid, path, body, Error):
     if path == '/api/planning/blocks' and handler.command == 'GET':
         result = _blocks(db, uid, handler.path, Error)
     elif path == '/api/planning/blocks/lock' and handler.command == 'POST':
-        result = _lock(handler, db, uid, body, Error)
+        result = _lock(db, uid, body, Error)
     elif path == '/api/planning/proposals' and handler.command == 'POST':
         result = _preview(db, uid, body, Error)
     elif path == '/api/planning/apply' and handler.command == 'POST':
-        result = _apply(handler, db, uid, body, Error)
+        result = _apply(db, uid, body, Error)
     else:
         return False
     handler.reply(200, result)

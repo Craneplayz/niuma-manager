@@ -23,7 +23,13 @@ server/
 ├── run_course_context_smoke.py 真实合成DOCX、真实模型、HTTP入库及重复同步验收。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。
 ├── test_timetable.py        合成二进制XLS、真实HTTP/SQLite及课程排程冲突回归。
-├── task_operations.py        账号任务写入事务、提案消费、幂等回执和清空代次。
+├── event_api.py              当前账号可能重复项、合并、标记不同与撤销。
+├── event_store.py            入库时归集来源、保留人工决定和撤销依据。
+├── test_event_publication.py 合成来源、并发入库和人工操作的 HTTP 与 SQLite 回归。
+├── same_event.py             跨来源行动归一、冲突保护和三档判定。
+├── eval_same_event.py        本地校验与评分外部同一事件 JSON 样本。
+├── test_same_event.py        判定、反例和评测分母回归。
+├── task_operations.py        拆解、规划、识别、公开活动及重复项的共享任务写入事务、提案消费、幂等回执和清空代次。
 ├── test_review_operations.py  候选稳定任务身份、混合队列、回执及目标冲突的真实 HTTP/SQLite 回归。
 ├── test_task_operations.py   真实 HTTP/SQLite 的回执丢失、原子性、账号及契约回归。
 ├── README.md                 本目录的文件说明与启动命令。
@@ -270,7 +276,7 @@ PDF 证据只采用通过可见性校验的本地文字或视觉转录；超过�
 `POST /api/planning/proposals` 可带 `taskIds` 限定本账号有 DDL、未完成且未安排的新增任务；无匹配任务返回 400，提案仍须通过 `/api/planning/apply` 确认。
 同一接口可带 `replan: true` 纳入已有安排的任务，格式见 [规划接口约定](../contracts/task-planning/README.md)；使用 `taskIds` 时只重新规划选中任务。支持仅本次使用的 availability 和 unavailable。避开课表及已有占用，保留确认时间，仅替换选中且有新时段的任务未锁定的未来安排。任务、课表或学习时间变更返回 409。
 `GET /api/planning/blocks?from=2026-12-01&to=2027-01-01` 按北京时间左闭右开区间回读已采纳时段和来源，`POST /api/planning/blocks/lock` 在同一任务写入事务内锁定或解锁。
-在 `frontend/` 运行 `npm test` 执行前端测试；业务 API 在仓库根运行 `python -m unittest discover -s server -p 'test_*.py' -q`；规划模块另运行 `python -m unittest discover -s task_planning/tests -t . -q`。本分支提供规划 API，页面入口需前端接入。
+在 `frontend/` 运行 `npm test` 执行前端测试；业务 API 在仓库根运行 `python -m unittest discover -s server -p 'test_*.py' -q`；规划模块另运行 `python -m unittest discover -s task_planning/tests -t . -q`。拆解和规划分别从任务详情和日历进入。
 完整业务测试需 Python 3.10+，先安装 `python -m pip install -r server/requirements-test.txt`。前端的 `npm test` 不安装这些依赖。当前 GitHub Actions 仅手动触发，仓库工作流执行 Linux 检查。
 已完成任务的未来安排不占用新规划的可用时间，原计划保留在任务历史中；任务完成更新版本后拒绝应用此前生成的旧提案。
 直调识别保留 90 秒整批预算，HTTP 传输保持 95 秒；前端识别、规划和拆解最多等待 280 秒，包含最长 180 秒排队，代理 330 秒等待保持不变；独立 Harness 和模型供应商的并发/额度限制仍由对应服务决定。
@@ -420,3 +426,9 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 本轮覆盖直接调用七牛的文本识别、教学网识别（含其课程旁证流程）、任务拆解和工时估计。外部桥接、附件导入、缓存、确定性流程和未观察到模型调用的结果不进入实验。打开「账号与数据 → 使用反馈 → 评价已有模型结果」可评价最近 30 天的参与结果；每第二条生成结果至多自动弹窗一次，跳过后可手动补评。管理员在使用数据中展开「在线模型实验」查看模型、组、尝试、生成结果、可用数、耗时、已知 Token 小计、观测调用覆盖和 1–5 分评分分布（每条以最后一次评分为准）；无评分与缺测分别保留。只存聚合所需元数据和数值评分，不复制任务原文或响应。
 
 系统通知由 API 内置工作线程处理；配置与验证步骤见 [Web Push 部署](deploy/PUSH.md)。
+
+## 跨来源同一事件判定
+
+从仓库根目录运行 `python -m server.eval_same_event`，追加外部 JSON 路径和 `--details` 查看逐对结果，`--validate-only` 只校验输入。按 [输入与 HTTP 契约](../contracts/docs/same-event-v0.1.md) 接入重复项列表、保留指定任务、标记不同和撤销。
+
+回归可用 `PYTHONPATH=.:server python -m unittest server.test_same_event server.test_event_publication server.test_push_reminders -q`，使用临时数据库和合成识别、推送替身。入库前的各层键见[现状](../docs/dedup/current-state.md)，三张新增表和保护条件见[设计](../docs/dedup/design.md)。

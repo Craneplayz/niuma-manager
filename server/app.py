@@ -39,7 +39,7 @@ import email_verification
 import ipaddress
 from server import model_queue
 from server import operations
-from server import recognition_diagnostics
+from server import recognition_diagnostics, event_store, event_api
 
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
@@ -454,6 +454,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?',(uid,token))
                 email_verification.invalidate_account_codes(db, uid)
                 return self.reply(200,{})
+            if event_api.route(self,db,uid,path,body,ApiError): return
             if path=='/api/tasks/reconcile' and self.command=='POST':
                 return task_operations.reconcile(self,db,uid,body,ApiError)
             if path=='/api/tasks/delta' and self.command=='PUT':
@@ -463,6 +464,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,dict(current,replayed=True,operationId=operation['id']))
                 version = current['version'] + 1
                 submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
+                event_store.manual_write(db,uid,previous,body['changes'],ApiError)
                 task_operations.write_tasks(db,uid,updated,version)
                 task_operations.record(db,uid,operation,version,ApiError)
                 usage.workspace_changes(db,uid,previous,body['changes'])
@@ -514,11 +516,13 @@ class Handler(BaseHTTPRequestHandler):
                 tasks=json.loads(row['value']) if row else []
                 existing={task['id'] for task in tasks}
                 if any(item not in existing for item in ids): raise ApiError(404,'要删除的任务不存在')
-                selected=set(ids);tasks=[task for task in tasks if task['id'] not in selected]
+                selected=set(ids);previous=tasks
+                tasks=[task for task in tasks if task['id'] not in selected]
+                event_store.manual_write(db,uid,previous,tasks,ApiError)
                 for task in tasks:
                     if task.get('dependsOn') in selected: task['dependsOn']=''
                 next_version=version+1
-                db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),next_version))
+                task_operations.write_tasks(db,uid,tasks,next_version)
                 feedback_row=db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
                 feedback_version=None;feedback=None
                 if feedback_row:
@@ -622,6 +626,7 @@ class Handler(BaseHTTPRequestHandler):
                     old=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     self.usage_tasks=json.loads(old['value']) if old else []
                     submission_runtime.manual_task_write(db,uid,value,previous=self.usage_tasks)
+                    event_store.manual_write(db,uid,self.usage_tasks,value,ApiError)
                     task_operations.write_tasks(db,uid,value,version+1)
                 else:
                     db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,name,json.dumps(value),version+1))

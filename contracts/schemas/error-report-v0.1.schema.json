@@ -89,6 +89,10 @@
         "import_review",
         "notice_reprocessing",
         "task_evidence",
+        "task_duplicates",
+        "task_steps",
+        "task_decompose",
+        "study_plan",
         "account",
         "feedback",
         "general"
