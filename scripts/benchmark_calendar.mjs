@@ -13,11 +13,15 @@ const studies = studyBlocks(rows);
 const open = filterTasks(rows, { scope: "calendar", today });
 const calendar = { tasks: open, activityTasks: rows, studies, today, anchorDate: today, selectedDate: today };
 const round = n => Number(n.toFixed(3));
-function measure(fn) {
-  fn(); // warm up
+// Prepare a fresh array outside the timer when measuring a new workspace snapshot.
+// Reusing the warmed array would time only the reference check in studyBlocks.
+const fresh = () => rows.slice();
+function measure(fn, prepare = () => rows) {
+  fn(prepare()); // warm up
   const samplesMs = Array.from({ length: repeats }, () => {
+    const input = prepare();
     const start = performance.now();
-    fn();
+    fn(input);
     return round(performance.now() - start);
   });
   const sorted = [...samplesMs].sort((a, b) => a - b);
@@ -28,8 +32,10 @@ function measure(fn) {
 console.log(JSON.stringify({
   version: process.version, blocks: studies.length,
   filterAndSort: measure(() => filterTasks(rows, { query: "实验", today })),
-  studyBlocksOnce: measure(() => studyBlocks(rows)),
-  studyBlocksTwice: measure(() => { studyBlocks(rows); studyBlocks(rows); }),
+  studyBlocksOnce: measure(studyBlocks, fresh),
+  studyBlocksTwice: measure(tasks => { studyBlocks(tasks); studyBlocks(tasks); }, fresh),
+  studyBlocksRebuiltTwice: measure(([a, b]) => { studyBlocks(a); studyBlocks(b); }, () => [fresh(), fresh()]),
+  studyBlocksCached: measure(studyBlocks),
   calendarActivity: measure(() => buildCalendarActivity(rows, { today })),
   dayTasks: measure(() => calendarDayTasks(rows, today, { today })),
   monthWithPreparedBlocks: measure(() => renderCalendar(calendar)),

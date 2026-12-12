@@ -199,7 +199,7 @@ server/
 
 - 每轮读取工作区、轮询、修改单行、再次轮询、读取周回顾、为 10 项任务生成提案，并将备份恢复到独立空账号后回读核对。计时从发送请求至读完未压缩响应体，记录毫秒、请求及响应字节、中位数和最近秩 P95。样本少时 P95 可能等于最大值。
 - 有清单去重摘要接口时，先独立检查热读命中、账号隔离和清空代次，再于每轮写入新版本后连续查两次，分别记录冷、热读。缺少接口时明确标为 unavailable，加 `--require-summary` 可要求缺失即失败。
-- Node 仅测筛选排序、时段转换、活动统计、当日列表和月周历 HTML 生成。回归运行 `python -m unittest scripts.test_benchmark_workspace`。
+- Node 仅测筛选排序、时段转换、活动统计、当日列表和月周历 HTML 生成。每个样本在计时前准备新任务数组。`studyBlocksOnce` 测一次构建，`studyBlocksTwice` 模拟日历和详情共用同一份新数组，`studyBlocksRebuiltTwice` 测两个不同数组各构建一次，`studyBlocksCached` 单独测预热后的读取。回归运行 `python -m unittest scripts.test_benchmark_workspace`。
 
 ## 后台同步容量
 

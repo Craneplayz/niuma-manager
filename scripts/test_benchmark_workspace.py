@@ -3,6 +3,7 @@ from datetime import date
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,17 @@ class BenchmarkTests(unittest.TestCase):
                 slots = [p['startAt'] for t in tasks for p in t['plans']]
                 self.assertEqual((len(set(slots)), len(slots)), (size, size))
                 self.assertFalse(backup_format.exceeds_capacity(backup_format.portable_tasks(tasks), []))
+
+    @unittest.skipUnless(shutil.which('node'), 'Node is required for the optional calendar benchmark')
+    def test_calendar_reports_shared_and_independent_snapshots(self):
+        data = dict(tasks=bench.fixture(100, date(2026, 11, 30)), repeats=2, today='2026-12-11')
+        script = Path(bench.__file__).with_name('benchmark_calendar.mjs')
+        report = json.loads(subprocess.check_output(['node', str(script)], text=True,
+                                                    input=json.dumps(data), timeout=30))
+        self.assertEqual(report['blocks'], 100)
+        for key in ('studyBlocksOnce', 'studyBlocksTwice', 'studyBlocksRebuiltTwice', 'studyBlocksCached'):
+            self.assertEqual(len(report[key]['samplesMs']), 2)
+            self.assertGreaterEqual(report[key]['p95Ms'], report[key]['medianMs'])
 
     def test_report_is_json_and_never_uses_the_callers_database(self):
         with tempfile.TemporaryDirectory() as directory:
