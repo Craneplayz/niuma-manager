@@ -4,6 +4,7 @@ import time
 import unittest
 
 import mail_tasks
+from server import eval_same_event
 from test_mail_import import MailCase, model_result
 
 
@@ -73,6 +74,28 @@ class TargetTests(unittest.TestCase):
         self.assertIsNone(mail_tasks.best_match(rows, OTHER, False, {'a'}))
         self.assertIsNone(mail_tasks.best_match(rows, NEXT, False, {'b'}))
         self.assertEqual(mail_tasks.best_match(rows, LAB, False, {'a'}), 'a')
+        # The literal title gets a higher Dice score than an equivalent
+        # bilingual title. Both are still equally plausible targets.
+        rows[1]['title'] = 'Lab III'
+        self.assertIsNone(mail_tasks.best_match(rows, LAB, False, set()))
+
+    def test_dated_imports_never_skip_a_distinct_object_even_in_a_shared_thread(self):
+        rows = eval_same_event.parse(eval_same_event.DEFAULT.read_text(encoding='utf-8'))
+        for row in rows:
+            if not row['id'].startswith('s3-') or row['expected'] != 'different':
+                continue
+            for prior, new in ((row['left'], row['right']), (row['right'], row['left'])):
+                with self.subTest(case=row['id']):
+                    old = dict(prior, id='a')
+                    self.assertIsNone(mail_tasks.best_match([old], new, False, set()))
+                    if prior.get('due') and new.get('due'):
+                        self.assertIsNone(mail_tasks.best_match([old], new, False, {'a'}))
+        prior = dict(task('校内外树种分布表'), id='a')
+        nudge = task('各位！校内外树种分布表记得交呀')
+        self.assertEqual(mail_tasks.best_match([prior], nudge, False, set()), 'a')
+        self.assertIsNone(mail_tasks.best_match([prior], task('校内外树种分布表签名页'), False, {'a'}))
+        self.assertIsNone(mail_tasks.best_match([dict(prior, due=None)],
+                          task('校内外树种分布表签名页', day=None), False, {'a'}))
 
 
 class MailChangePublicationTests(MailCase):

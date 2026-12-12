@@ -155,18 +155,29 @@ def best_match(tasks, draft, change, thread):
     active = (task for task in tasks if not task.get("recycleBin") and task.get("status") != "cancelled")
     if change:
         return change_target(active, draft, thread)
-    # Keep the R29 create threshold. Never hide an explicit course, ordinal
-    # or deliverable conflict, or let an arbitrary task ID break ties.
+    # A raw Dice score can be highest for two distinct objects. Only
+    # consider legacy replay for the same normalized action or a short reply.
     minimum = threshold()
+    incoming = same_event.features(draft)
     candidates = []
     for task in active:
         if not same_date(task, draft) or previous_change(task):
             continue
         same_thread = task["id"] in thread
         score = title_score(draft["title"], task.get("title", ""))
-        decision, reason = same_event.compare(task, draft)
-        if reason not in same_event.CONFLICTS and (decision == "same" or same_thread or score >= minimum):
-            candidates.append(((decision == "same", same_thread, score), task["id"]))
+        existing = same_event.features(task)
+        decision, reason = same_event.compare_actions(existing, incoming, task, draft)
+        # R11 replay can lack Message-IDs. A dated short title that lacks
+        # a course also needs the same exact clock and a specific subject.
+        timed = (existing.clock and existing.clock == incoming.clock
+                 and len(existing.text) >= 4 and not same_event.GENERIC.fullmatch(existing.text))
+        replay = (reason == "insufficient_context" and (not incoming.day or timed)
+                  and (score >= minimum or same_thread))
+        reply = (not incoming.day and same_thread and reason == "title"
+                 and not existing.numbers and not incoming.numbers
+                 and not existing.course.name and not incoming.course.name)
+        if decision == "same" or replay or reply:
+            candidates.append(((decision == "same", same_thread, 0 if decision == "same" else score), task["id"]))
     return unique_best(candidates)
 
 
