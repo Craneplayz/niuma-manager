@@ -94,6 +94,8 @@
         "task_decompose",
         "study_plan",
         "weekly_review",
+        "backup_export",
+        "backup_restore",
         "account",
         "feedback",
         "general"

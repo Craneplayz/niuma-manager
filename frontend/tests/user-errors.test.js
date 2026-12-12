@@ -239,14 +239,14 @@ test("email errors use safe messages and service failures retain valid report co
   }
 });
 
-test("task review, steps and planning send reportable action codes without task content", async () => {
-  for (const action of ["task_duplicates", "task_decompose", "task_steps", "study_plan", "weekly_review"]) {
+test("all contract actions can be reported and displayed without private content", async () => {
+  for (const action of schema.properties.action.enum) {
     const f = fixture(new Error("PRIVATE"), action);
     let sent;
     await submitErrorFeedback(f.button, { send: async payload => { sent = payload; return receipt; } });
     assert.equal(sent.action, action);
     assert.ok(schema.properties.action.enum.includes(sent.action));
     assert.doesNotMatch(JSON.stringify(sent), /PRIVATE/);
-    assert.doesNotMatch(renderErrorReports([sent]), /其他操作/);
+    if (action !== "general") assert.doesNotMatch(renderErrorReports([sent]), /其他操作/);
   }
 });
