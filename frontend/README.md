@@ -83,6 +83,15 @@ frontend/
 │   │   └── mascot-peek.png   侧栏底部透明牛马探头点缀
 │   ├── study-availability.js 账号学习时间设置、版本冲突及恢复
 │   ├── app.js                页面组织、筛选、日历导航和任务交互
+│   ├── completion-minutes.js  完成提示中的可选用时表单
+│   ├── review-page.js         周回顾统计、切换周与补记用时
+│   ├── review-page.css        回顾页面与用时表单布局
+│   ├── study-plan.js          学习安排预览、采纳与日历展示
+│   ├── study-plan.css         安排弹窗和日历学习时段样式
+│   ├── task-steps.js          AI 步骤预览、确认和进度更新
+│   ├── task-steps.css         步骤列表与预览样式
+│   ├── task-duplicates.js     重复任务核对、合并与撤销
+│   ├── task-duplicates.css    重复任务对比样式
 │   ├── focus-timer.js        账号专注计时与确认实际用时
 │   ├── focus-timer.css       专注计时面板布局
 │   ├── focus-task-picker.js  专注任务筛选与键盘操作
@@ -130,6 +139,15 @@ frontend/
 ├── tests/
 │   ├── browser/brand-theme.spec.js 白底主题、主站与后台共用标识及三视口截图
 │   ├── timetable.test.js     共享样例、学期边界、单双周和日历显示
+│   ├── browser/completion-minutes.spec.js 完成提示、撤销、可选记录和保存
+│   ├── browser/task-steps.spec.js 步骤连续勾选与保存失败
+│   ├── harness/               离线页面、账号、接口与工作区测试夹具
+│   ├── harness-*.test.js      页面、日历、步骤、排程与周回顾交互
+│   ├── review-page.test.js    周统计和编辑状态
+│   ├── study-plan.test.js     学习安排与时段显示
+│   ├── task-steps.test.js     拆解交互和步骤摘要
+│   ├── task-duplicates.test.js 重复核对与撤销
+│   ├── due-parts.test.js      截止日期与活动时间转换
 │   ├── browser/focus-timer.spec.js 真实 HTTP/SQLite 的计时恢复、用时保存和账号隔离
 │   ├── browser/study-availability.spec.js 学习时间保存、冲突及账号隔离
 │   ├── browser/timetable.spec.js 真实XLS/HTTP/SQLite的三视口导入、刷新、去重及账号隔离

@@ -100,6 +100,12 @@ server/
 ├── reprocessing.py           已保存教学网通知的定向运行、停止与持久进度。
 ├── test_reprocessing.py      来源分页、幂等、账号隔离、停止与旧结果保留测试。
 ├── test_teaching_reprocessing.py  原生快照重识别、自动入库、停止及既有决定保护测试。
+├── planning_api.py           排程范围、历史估时输入、提案确认与锁定。
+├── completion_minutes.py     个人设置与单项任务用时读写。
+├── focus_history.py          保存计时段，按周裁切专注记录。
+├── weekly_review.py          按周汇总任务、课程和计时段。
+├── test_focus_history.py     计时段、暂停及跨周统计测试。
+├── test_weekly_review.py     用时与周回顾的接口回归。
 ├── planning.py               规划直调/HTTP 切换、配置读取及并发保护。
 ├── model_queue.py            所有模型入口共用的 20 并发与有界 FIFO 排队。
 ├── test_model_queue.py       验证并发上限、先来先服务、超时与断连取消。

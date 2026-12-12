@@ -1,4 +1,5 @@
-// Pure-function costs only. The Python driver supplies the same synthetic workspace as the API run.
+// Read {"tasks":[{"id":"t","title":"实验","due":{"date":"2026-12-12"},"plans":[]}],"today":"2026-12-12","repeats":31} on stdin.
+// Measure only local rendering work. Include startAt and endAt in plans for block timings.
 import { readFileSync } from "node:fs";
 import { studyBlocks } from "../frontend/src/study-plan.js";
 import { renderCalendar } from "../frontend/src/calendar.js";

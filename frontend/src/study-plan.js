@@ -7,6 +7,7 @@ const ZONE = "Asia/Shanghai";
 const BEIJING = new Intl.DateTimeFormat("en-CA", { timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const partsOf = value => {
+  if (value == null) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
   const parts = {};
@@ -41,8 +42,7 @@ function buildStudyBlocks(tasks) {
       const start = partsOf(plan?.startAt);
       if (!start) continue;
       // Older plans without an end take one hour, as the planner itself assumes.
-      const endAt = partsOf(plan.endAt) ? plan.endAt : new Date(new Date(plan.startAt).getTime() + 3_600_000).toISOString();
-      const end = partsOf(endAt);
+      const end = partsOf(plan.endAt) ?? partsOf(new Date(plan.startAt).getTime() + 3_600_000);
       const step = plan.stepId && (Array.isArray(task.subtasks) ? task.subtasks : []).find(item => item?.id === plan.stepId);
       const base = { id: plan.id, taskId: task.id, title: step?.title || task.title, taskTitle: task.title, course: task.course,
         startAt: plan.startAt, isLocked: Boolean(plan.isLocked), done: ["done", "completed"].includes(task.status) || step?.status === "completed" };
