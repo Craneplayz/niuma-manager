@@ -20,16 +20,14 @@ test("the real drawer edits a task through the save queue and background revisio
   assert.match(f.app.textContent, /另一处保存/);
 });
 
-test("switching the simulated server account leaves this page unchanged until a real session refresh", async t => {
+test("a response for another account is refused and the page reloads as the account now signed in", async t => {
   const f = await loadApp(t);
   const epoch = f.store.accountVersion();
   f.server.switchAccount(makeWorkspace({ owner: "synthetic-2" }));
-  const prefs = await f.store.api("/api/workspace?panel=preferences");
-  assert.equal(prefs.taskWriteOwner, "synthetic-2");
-  assert.equal(f.store.session.user.id, "synthetic-1");
-  assert.equal(f.store.accountVersion(), epoch);
-  await f.store.refreshStore();
-  assert.equal(f.store.session.user.id, "synthetic-2");
+  await assert.rejects(f.store.api("/api/workspace?panel=preferences"), error => error.code === "account_changed");
+  await f.settle?.();
+  for (let i = 0; i < 20 && f.store.session.user?.id !== "synthetic-2"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(f.store.session.user?.id, "synthetic-2");
   assert.ok(f.store.accountVersion() > epoch);
 });
 
