@@ -175,9 +175,12 @@ def best_match(tasks, draft, change, thread):
         # a course also needs the same exact clock and a specific subject.
         timed = (existing.clock and existing.clock == incoming.clock
                  and len(existing.text) >= 4 and not same_event.GENERIC.fullmatch(existing.text))
-        replay = (reason == "insufficient_context" and (not incoming.day or timed)
+        # Two undated registrations or appearances can be different sessions.
+        # An identical mail subject cannot supply the missing occurrence.
+        undated_task = not incoming.day and incoming.role == "deadline"
+        replay = (reason == "insufficient_context" and (undated_task or timed)
                   and (score >= minimum or same_thread))
-        reply = (not incoming.day and same_thread and reason == "title"
+        reply = (undated_task and same_thread and reason == "title"
                  and not existing.numbers and not incoming.numbers
                  and not existing.course.name and not incoming.course.name)
         if decision == "same" or replay or reply:

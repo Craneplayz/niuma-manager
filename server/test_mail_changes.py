@@ -82,7 +82,7 @@ class TargetTests(unittest.TestCase):
     def test_dated_imports_never_skip_a_distinct_object_even_in_a_shared_thread(self):
         rows = eval_same_event.parse(eval_same_event.DEFAULT.read_text(encoding='utf-8'))
         for row in rows:
-            if not row['id'].startswith('s3-') or row['expected'] != 'different':
+            if not row['id'].startswith(('s3-', 's4-')) or row['expected'] != 'different':
                 continue
             for prior, new in ((row['left'], row['right']), (row['right'], row['left'])):
                 with self.subTest(case=row['id']):
@@ -112,6 +112,9 @@ class TargetTests(unittest.TestCase):
         self.assertIsNone(mail_tasks.best_match([dated, second], reminder, False, set()))
         self.assertIsNone(mail_tasks.best_match([reminder], dated, False, set()))
         self.assertIsNone(mail_tasks.best_match([dated], dict(reminder, title='参加校园诗歌创作大赛'), False, {'dated'}))
+        for title in ('现场施工安全专题讲座', '报名创意写作工作坊'):
+            undated = dict(reminder, title=title)
+            self.assertIsNone(mail_tasks.best_match([undated], dict(undated, id='new'), False, {'unknown'}))
 
 
 class MailChangePublicationTests(MailCase):
