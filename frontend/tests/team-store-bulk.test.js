@@ -12,7 +12,7 @@ const reply = value => ({ ok: true, json: async () => clone(value) });
 let serial = 0;
 const fresh = () => import('../src/team-store.js?bulk-test=' + ++serial);
 const gate = () => { let release; const promise = new Promise(resolve => { release = resolve; }); return { promise, release }; };
-function fixture({ block, loseResponse = false, offline = false, taskWriteDelta = false } = {}) {
+function fixture({ block, undoBlock, rejectUndo, loseResponse = false, offline = false, taskWriteDelta = false } = {}) {
   const owner = 'bulk-owner-' + serial;
   let tasks = ['a', 'b'].map(id => ({ id, title: id, description: '', course: null, content_type: 'task',
     status: 'not_started', due: null, plans: [], subtasks: [] })), version = 1, first = true;
@@ -33,7 +33,14 @@ function fixture({ block, loseResponse = false, offline = false, taskWriteDelta 
       if (block) await block.promise;
       if (offline && first) { first = false; throw new TypeError('offline'); }
       assert.equal(body.version, version);
-      tasks[0].status = 'completed'; tasks[0].completedAt = body.operation.intent.completedAt;
+      if (body.operation.intent.action === "undo") {
+        undoBlock.entered();
+        await undoBlock.promise;
+        if (rejectUndo) return { ok: false, status: 409, json: async () => ({ error: "内容已变化" }) };
+        tasks[0].status = "not_started"; tasks[0].completedAt = "";
+      } else {
+        tasks[0].status = 'completed'; tasks[0].completedAt = body.operation.intent.completedAt;
+      }
       receipts.add(body.operation.id); version++;
       if (loseResponse && first) { first = false; throw new TypeError('response lost'); }
       return reply({ operationId: body.operation.id, value: tasks, version, candidates: [], batches: [],
@@ -117,4 +124,21 @@ test('bulk rejects change suggestions and oversized selections before staging an
   await assert.rejects(store.bulkStoredTasks('complete', Array.from({ length: 501 }, (_, i) => ({ id: String(i) }))), /500/);
   assert.equal(f.calls.length, 0);
   assert.equal(store.pendingBulkTaskIds().size, 0);
+});
+
+for (const rejectUndo of [false, true]) test(`bulk undo previews before a held receipt and follows its outcome (rejected=${rejectUndo})`, async t => {
+  const store = await fresh(), undoBlock = gate(), started = gate();
+  undoBlock.entered = started.release;
+  t.after(undoBlock.release);
+  const f = fixture({ undoBlock, rejectUndo }), state = await store.initSession();
+  const batch = await store.bulkStoredTasks("complete", [state.tasks[0]]);
+  const saving = store.bulkStoredTasks("undo", [batch.tasks[0]], { undo: batch.undo });
+  await started.promise;
+  assert.equal(store.readProjectedStore().tasks[0].status, "todo");
+  assert.equal(store.readSavedTasks()[0].status, "done");
+  assert.deepEqual(f.calls.at(-1).body.operation.intent, batch.undo);
+  undoBlock.release();
+  if (rejectUndo) await assert.rejects(saving);
+  else await saving;
+  assert.equal(store.readProjectedStore().tasks[0].status, rejectUndo ? "done" : "todo");
 });

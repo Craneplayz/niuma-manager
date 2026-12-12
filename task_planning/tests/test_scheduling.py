@@ -1,7 +1,8 @@
+import random
 import unittest
 from datetime import datetime
 
-from task_planning.scheduling import build_proposal, rank_tasks
+from task_planning.scheduling import _subtract, build_proposal, rank_tasks
 
 
 def request(tasks, *, requested="2026-10-01T18:00:00+08:00", existing=None,
@@ -21,6 +22,26 @@ def task(task_id, title, date=None, clock=None, priority="medium", subtasks=None
 
 
 class SchedulingTest(unittest.TestCase):
+    def test_bookings_carry_across_windows_and_keep_touching_boundaries_free(self):
+        windows = [(10, 20), (30, 40), (50, 60), (70, 80)]
+        busy = [(55, 59), (0, 10), (16, 52), (17, 18), (60, 70), (54, 55), (80, 90)]
+        self.assertEqual(_subtract(windows, busy), [(10, 16), (52, 54), (59, 60), (70, 80)])
+        self.assertEqual(_subtract([], busy), [])
+        self.assertEqual(_subtract(windows, []), windows)
+
+    def test_unsorted_overlapping_bookings_match_a_slot_by_slot_calendar(self):
+        rng = random.Random(42)
+        windows = [(day * 24 + 9, day * 24 + 18) for day in range(14)]
+        for _ in range(100):
+            busy = [(start, start + rng.randint(1, 36))
+                    for start in (rng.randrange(-24, 360) for _ in range(rng.randrange(50)))]
+            occupied = {hour for start, end in busy for hour in range(start, end)}
+            expected = [hour for start, end in windows for hour in range(start, end) if hour not in occupied]
+            actual = _subtract(windows, busy)
+            self.assertEqual([hour for start, end in actual for hour in range(start, end)], expected)
+            self.assertTrue(all(start < end for start, end in actual))
+            self.assertTrue(all(a[1] < b[0] for a, b in zip(actual, actual[1:])))
+
     def test_segments_are_numbered_chronologically_after_fallback(self):
         body = request([task("one", "Assignment", "2026-10-11", "23:59")],
                        requested="2026-10-04T10:00:00+08:00", weekdays=[1, 2, 3, 4, 5])
@@ -65,6 +86,34 @@ class SchedulingTest(unittest.TestCase):
         self.assertEqual(second_minutes, 60)
         self.assertTrue(any("Second：P" in warning and "60 分钟" in warning
                             for warning in proposal["warnings"]))
+
+    def test_plan_in_current_study_window_leaves_time_to_confirm(self):
+        body = request([task("now", "交报告", "2026-10-01", "22:00")],
+                       requested="2026-10-01T19:14:30+08:00")
+        proposal = build_proposal(body, {"now": 20})
+        self.assertEqual(proposal["blocks"][0]["startAt"], "2026-10-01T19:20:00+08:00")
+        self.assertEqual(self.minutes(proposal, "now"), 20)
+
+    def test_later_long_report_cannot_crowd_out_a_feasible_earlier_submission(self):
+        body = request([task("report", "项目报告", "2026-10-02", "21:00"),
+                        task("upload", "上传附件", "2026-10-01", "21:00")], end="21:00")
+        result = build_proposal(body, {"report": 190, "upload": 30})
+        self.assertEqual(result["warnings"], [])
+        self.assertEqual(self.minutes(result, "upload"), 30)
+        self.assertEqual(self.minutes(result, "report"), 190)
+        self.assertEqual(result["blocks"][0]["taskId"], "upload")
+
+    def test_retired_or_oversized_step_bookings_never_consume_other_steps(self):
+        work = task("work", "交作业", "2026-10-01", "22:00", subtasks=[
+            dict(id="done", status="completed", estimatedMinutes=10),
+            dict(id="a", status="pending", estimatedMinutes=10),
+            dict(id="b", status="pending", estimatedMinutes=40)])
+        bookings = [dict(stepId=key, isLocked=True, startAt=f"2026-10-01T{hour}:00:00+08:00",
+                         endAt=f"2026-10-01T{hour}:30:00+08:00")
+                    for hour, key in zip((19, 20, 21), ("removed", "done", "a"))]
+        work["plans"] = bookings
+        proposal = build_proposal(request([work], existing=bookings), {"work": 50})
+        self.assertEqual(self.minutes(proposal, "work"), 40)
 
     def test_existing_plan_is_never_overlapped(self):
         existing = [{"id": "busy", "taskId": "other", "title": "Class",

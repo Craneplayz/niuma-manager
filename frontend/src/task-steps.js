@@ -33,7 +33,7 @@ export function stepsMarkup(task, esc) {
   const damaged = damagedSteps(task.subtasks);
   if (!steps.length) {
     if (!canDecompose(task)) return "";
-    return `<div class="steps-empty"><div><strong>拆成小步骤</strong><span>AI 会根据任务要求列出步骤和预计用时，确认后才保存。</span></div><div class="steps-empty-actions"><button type="button" class="btn quiet" data-steps-start>AI 拆解</button></div></div>`;
+    return `<div class="steps-empty"><div><strong>拆成小步骤</strong><span>AI 会根据任务要求列出步骤和预计用时，确认后才保存。</span></div><div class="steps-empty-actions">${task.due && !task.eventOnly ? '<button type="button" class="btn quiet" data-planner-task>安排时间</button>' : ""}<button type="button" class="btn quiet" data-steps-start>AI 拆解</button></div></div>`;
   }
   const byId = new Map(steps.map(step => [step.id, step]));
   const done = steps.filter(isDone).length;
@@ -65,7 +65,7 @@ export function stepsMarkup(task, esc) {
   const summary = `已完成 ${done}/${steps.length}${remaining && done < steps.length ? ` · 剩余约 ${minutesText(remaining)}` : ""}`;
   return `<h3 class="steps-title">步骤</h3><div class="steps-head"><span class="steps-progress" role="progressbar" aria-valuemin="0" aria-valuemax="${steps.length}" aria-valuenow="${done}" aria-label="步骤进度"><span style="width:${Math.round(done / steps.length * 100)}%"></span></span><span class="steps-summary">${summary}</span></div>
     ${damagedNote}<ul class="step-list">${rows}</ul>
-    ${canDecompose(task) ? `<div class="steps-foot"><button type="button" class="btn quiet small" data-steps-start>重新拆解</button></div>` : ""}`;
+    ${canDecompose(task) ? `<div class="steps-foot">${task.due && !task.eventOnly && remaining ? '<button type="button" class="btn quiet small" data-planner-task>安排时间</button>' : ""}<button type="button" class="btn quiet small" data-steps-start>重新拆解</button></div>` : ""}`;
 }
 
 function sourceText(source, esc) {

@@ -1,5 +1,5 @@
 // Maps the task UI to the account workspace API.
-import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit } from "./task-model.js";
+import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit, dueParts } from "./task-model.js";
 import { appendOperation, readOperations, removeOperations, archiveQuickDrafts, readQuickDrafts, removeQuickDraft, clearJournal } from './task-journal.js';
 export const session = {
   user: null,
@@ -17,7 +17,7 @@ let canonicalTasks = [],
   latest = null,
   failed = false,
   pendingChanges = [];
-let canonicalCandidates = new Map();
+let canonicalCandidates = new Map(), batchUndoPreviews = new WeakMap();
 let canonicalTimetable = { value: [], version: 0 };
 export const readStoredTimetable = () => clone(canonicalTimetable);
 export function acceptStoredTimetable(value) {
@@ -67,6 +67,7 @@ function resetAccount() {
   session.recoveredDrafts = [];
   canonicalTasks = [];
   canonicalCandidates = new Map();
+  batchUndoPreviews = new WeakMap();
   canonicalTimetable = { value: [], version: 0 };
   taskVersion = 0;
   taskGeneration = 0;
@@ -82,6 +83,36 @@ function resetAccount() {
   retrying = null;
   session.conflict = false;
   window.dispatchEvent(new CustomEvent("niuma:account-reset"));
+}
+// Checks who the shared login cookie belongs to now, without waiting for the save queue.
+let revalidating = null;
+export function revalidateSession() {
+  if (revalidating) return revalidating;
+  const epoch = accountEpoch, user = session.user?.id;
+  revalidating = (async () => {
+    try {
+      const response = await fetch("/api/auth/me", { credentials: "same-origin" });
+      if (epoch !== accountEpoch) return "changed";
+      if (response.status === 401) {
+        if (user) { resetAccount(); window.dispatchEvent(new CustomEvent("niuma:session-changed")); }
+        return "signed_out";
+      }
+      if (!response.ok) return "unknown";
+      const data = await response.json();
+      if (epoch !== accountEpoch) return "changed";
+      if (user && data.user?.id !== user) {
+        resetAccount();
+        window.dispatchEvent(new CustomEvent("niuma:session-changed"));
+        return "changed";
+      }
+      return "same";
+    } catch {
+      return "unknown";
+    } finally {
+      revalidating = null;
+    }
+  })();
+  return revalidating;
 }
 function report(sync, error = "") {
   session.sync = sync;
@@ -108,6 +139,14 @@ export async function api(path, body, method = "POST", options = {}) {
     });
     const data = await response.json();
     if (epoch !== accountEpoch) throw new Error("账号已切换，请重新操作");
+    // Another tab may have signed in as someone else: the shared cookie then answers for that account.
+    const owner = response.ok && data && typeof data === "object"
+      ? typeof data.owner === "string" ? data.owner : typeof data.taskWriteOwner === "string" ? data.taskWriteOwner : null
+      : null;
+    if (owner && session.user?.id && owner !== session.user.id) {
+      void revalidateSession();
+      throw Object.assign(new Error("账号已切换，正在重新读取。"), { status: 409, code: "account_changed" });
+    }
     if (!response.ok) {
       const error = new Error(
         data.error && typeof data.error === "object"
@@ -162,16 +201,19 @@ function toView(task) {
     source: task.source === "微信" && task.recognitionHistory?.some(
       entry => entry.action === "create" && entry.requestId?.startsWith("material:"),
     ) ? "图片与文件" : task.source,
-    due: (task.due || task.eventAt)?.date || "",
-    dueTime: (task.due || task.eventAt)?.time || "",
+    due: dueParts(task.due || task.eventAt).date,
+    // An event time alone is not a deadline: planning needs a real due date.
+    ...(task.eventAt && !task.due ? { eventOnly: true } : {}),
+    dueTime: dueParts(task.due || task.eventAt).time,
     course: task.course || "",
     notes: task.description || "",
     status: status[task.status] || "todo",
   };
 }
 function toCanonical(task, previous = {}) {
-  return {
+  const next = {
     ...previous,
+    ...(!previous.id ? {timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone} : {}),
     id: task.id,
     title: task.title,
     description: task.notes || "",
@@ -184,19 +226,34 @@ function toCanonical(task, previous = {}) {
         ? task.completedAt ||
           (previous.status === "completed" ? previous.completedAt || "" : dayKey())
         : "",
-    [Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due"]: task.due
+    [Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due"]: (() => {
+      // An unchanged deadline keeps its stored form, so editing something else never rewrites or drops it.
+      const key = Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due";
+      const before = dueParts(previous[key]);
+      if (previous[key] && before.date === (task.due || "") && before.time === (task.dueTime || "")) return previous[key];
+      return undefined;
+    })() ?? (task.due
       ? {
           date: task.due,
           precision: task.dueTime ? "datetime" : "date",
           ...(task.dueTime ? { time: task.dueTime } : {}),
         }
-      : null,
+      : null),
     source: previous.source || task.source || "手动添加",
     createdAt: previous.createdAt || new Date().toISOString(),
     // The task API requires these arrays; existing metadata passes through untouched.
     plans: previous.plans || [],
     subtasks: previous.subtasks || [],
   };
+  delete next.estimatedMinutesInput;
+  delete next.eventOnly;
+  // A task-level estimate only applies while the task has no steps; steps own their own minutes.
+  if (Object.hasOwn(task, "estimatedMinutesInput") && !(previous.subtasks || []).length) {
+    const minutes = Number(task.estimatedMinutesInput);
+    if (Number.isInteger(minutes) && minutes >= 1 && minutes <= 100000) next.estimatedMinutes = minutes;
+    else delete next.estimatedMinutes;
+  }
+  return next;
 }
 function view() {
   return readProjectedStore();
@@ -296,14 +353,18 @@ function projectOperations(strict = true) {
   let tasks = clone(canonicalTasks);
   const candidates = new Map([...canonicalCandidates].map(([id, item]) => [id, clone(item)]));
   for (const change of pendingChanges) {
-    if (!change.durable || change.acknowledged || change.epoch !== accountEpoch) continue;
+    if (change.acknowledged || change.epoch !== accountEpoch) continue;
     const { intent } = change.operation;
+    // Failed checkmarks revert together. Keep every operation for reconcile.
+    const immediate = intent.kind === 'status' || previewsBulk(intent) || change.undoPreview;
+    if (failed && immediate || !change.durable && !(immediate && taskWritesAreOnlineOnly())) continue;
     try {
       if (intent.kind === 'review') {
         checkReviewCandidate(intent, candidates);
         tasks = applyReviewIntent(tasks, intent);
         candidates.set(intent.candidateId, nextCandidateState(intent));
-      } else tasks = transformIntent(intent, true)(tasks);
+      } else if (change.undoPreview) previewUndo(tasks, change.undoPreview);
+      else tasks = transformIntent(intent, true)(tasks);
     } catch (error) {
       if (strict) throw error;
       break;
@@ -329,14 +390,18 @@ async function loadSession(discardPending = false) {
       if (epoch !== accountEpoch) throw new Error("账号已切换");
       if (!discardPending && failed) throw new Error(session.error || "还有未保存的数据");
       let revision = editRevision;
-      const result = await api("/api/auth/me");
+      // Both endpoints authenticate independently. On cold start, overlap the
+      // reads and verify the workspace owner before installing either result.
+      const [result, initial] = await Promise.all([
+        api("/api/auth/me"), session.user ? null : api("/api/workspace"),
+      ]);
       if (epoch !== accountEpoch) throw new Error("账号已切换");
       if (session.user && session.user.id !== result.user.id) {
         resetAccount();
         epoch = accountEpoch;
         revision = editRevision;
       }
-      const next = await api("/api/workspace");
+      const next = initial ?? await api("/api/workspace");
       if (epoch !== accountEpoch) throw new Error("账号已切换");
       if (next.taskWriteOwner && next.taskWriteOwner !== result.user.id)
         throw new Error('账号已切换，请重新读取任务');
@@ -346,6 +411,9 @@ async function loadSession(discardPending = false) {
         continue;
       }
       session.user = result.user;
+      window.dispatchEvent(new CustomEvent("niuma:workspace-preferences", {
+        detail: { preferences: next.preferences, feedback: next.feedback }
+      }));
       workspaceFocus = { owner: result.user.id, record: next.focus ?? { value: null, version: 0 } };
       taskWriteDelta = next.taskWriteDelta === true;
       taskUpdates = next.taskUpdates === true;
@@ -600,6 +668,8 @@ function enqueueChange(change) {
       } else if (bulk) {
         if (!Array.isArray(result.value) || !Number.isInteger(result.version) || !Array.isArray(result.candidates))
           throw new Error('服务器未确认批量保存结果；本地操作仍保留');
+        if (result.undo && !result.replayed && previewsBulk(operation.intent))
+          rememberUndo(result.undo, operation.intent, result.value);
         taskVersion = result.version; canonicalTasks = clone(result.value);
         acceptStoredCandidates(result.candidates, { authoritative: true });
       } else {
@@ -739,7 +809,7 @@ function bulkAffectedIds(operation) {
     ...(operation.intent.candidates || []).flatMap(candidate => operation.intent.action === 'trash'
       ? ['review:' + candidate.id] : ['review:' + candidate.id, candidate.taskId])])];
 }
-function changeStoredTasks(intent, { retryOnFailure = true, reloadOnStale = false, affectedIds = [] } = {}) {
+function changeStoredTasks(intent, { retryOnFailure = true, reloadOnStale = false, affectedIds = [], undoPreview } = {}) {
   if (!session.user || session.changing) {
     const rejected = Promise.reject(new Error("请先登录账号，或等待账号切换完成"));
     rejected.staged = rejected; rejected.catch(() => {});
@@ -749,13 +819,15 @@ function changeStoredTasks(intent, { retryOnFailure = true, reloadOnStale = fals
   const operation = { format: 1, id: [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join(''), owner: session.user.id,
     order: order = Math.max(Date.now(), order + 1), intent: { ...clone(intent), workspaceGeneration: taskGeneration },
     ...(intent.kind === 'bulk' ? { affectedIds: [...affectedIds] } : {}) };
-  const change = { operation, retryOnFailure, reloadOnStale, epoch: accountEpoch };
+  const change = { operation, retryOnFailure, reloadOnStale, epoch: accountEpoch, undoPreview };
   pendingChanges.push(change);
   if (taskWritesAreOnlineOnly()) {
     change.ready = Promise.resolve();
     const update = enqueueChange(change);
-    // No optimistic projection or plaintext persistence on an insecure origin.
-    update.staged = update.then(() => readProjectedStore());
+    // Only reversible checkmarks and task-only batches preview in memory.
+    // Forms and candidate decisions still need the receipt before leaving the editor.
+    if (previewsBulk(intent) || undoPreview) reviewChanged();
+    update.staged = intent.kind === 'status' ? Promise.resolve(readProjectedStore()) : update.then(() => readProjectedStore());
     update.catch(() => {}); update.staged.catch(() => {});
     return update;
   }
@@ -764,7 +836,7 @@ function changeStoredTasks(intent, { retryOnFailure = true, reloadOnStale = fals
     await appendOperation(operation);
     if (change.epoch !== accountEpoch) throw new Error('账号已切换');
     change.durable = true;
-    if (intent.kind === 'review' || previewsBulkTrash(intent)) reviewChanged();
+    if (intent.kind === 'review' || previewsBulk(intent) || undoPreview) reviewChanged();
     return readProjectedStore();
   }).catch(error => { removeChange(change); throw error; });
   staging = change.staged.catch(() => {});
@@ -818,21 +890,70 @@ export function resolveStoredCandidate(item, body) {
 export function saveStoredTask(task, expected) {
   const draft = Object.fromEntries(['id', 'title', 'notes', 'course', 'content_type', 'due', 'dueTime'].map(key => [key, task[key] ?? '']));
   draft.content_type ||= 'task';
+  // Only the edit form sends this; older drafts leave the saved estimate alone.
+  if (Object.hasOwn(task, 'estimatedMinutesInput')) draft.estimatedMinutesInput = String(task.estimatedMinutesInput ?? '');
   return changeStoredTasks({ kind: 'save', draft, expected: expected ?? null, createdAt: new Date().toISOString() }, { reloadOnStale: true });
 }
 export function setStoredTaskStatus(id, next, expected) {
   return changeStoredTasks({ kind: 'status', id, next, expected }, { reloadOnStale: true });
 }
-function previewsBulkTrash(intent) {
-  return intent.kind === 'bulk' && intent.action === 'trash' && !intent.candidates.length;
+function previewsBulk(intent) {
+  return intent.kind === 'bulk' && !intent.candidates?.length && ['complete', 'reopen', 'trash', 'restore', 'deadline'].includes(intent.action);
+}
+
+// Bind a short-lived preview to the server's actual undo receipt. Only
+// reversible fields are retained in memory; no task contents enter the intent.
+function rememberUndo(receipt, intent, saved) {
+  const fields = intent.action === "deadline" ? ["due", "eventAt"]
+    : ["trash", "restore"].includes(intent.action) ? ["status", "recycleBin"] : ["status", "completedAt"];
+  const read = task => Object.fromEntries(fields.map(key => [key, task[key]]));
+  const before = new Map(canonicalTasks.map(task => [task.id, task]));
+  const after = new Map(saved.map(task => [task.id, task]));
+  const entries = [];
+  for (const { id } of intent.tasks) {
+    if (!before.has(id) || !after.has(id)) return;
+    const previous = read(before.get(id)), expected = read(after.get(id));
+    if (JSON.stringify(previous) !== JSON.stringify(expected)) entries.push({ id, previous, expected });
+  }
+  if (entries.length) batchUndoPreviews.set(receipt, clone(entries));
+}
+
+function previewUndo(tasks, entries) {
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  for (const { id, expected } of entries) {
+    const task = byId.get(id);
+    if (!task || Object.keys(expected).some(key => JSON.stringify(task[key]) !== JSON.stringify(expected[key]))) return;
+  }
+  for (const { id, previous } of entries) {
+    const task = byId.get(id);
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete task[key];
+      else task[key] = clone(value);
+    }
+  }
 }
 
 function transformIntent(intent, optimistic = false) {
   const { kind, id, next, expected, draft, createdAt } = intent;
   if (kind === 'bulk') {
-    if (optimistic && !failed && previewsBulkTrash(intent))
-      return transformIntent({ kind: 'trash', ids: intent.tasks.map(entry => entry.id), deletedAt: intent.deletedAt });
-    return tasks => tasks;
+    if (!optimistic || !previewsBulk(intent)) return tasks => tasks;
+    if (['trash', 'restore'].includes(intent.action))
+      return transformIntent({ kind: intent.action, ids: intent.tasks.map(entry => entry.id), deletedAt: intent.deletedAt });
+    return tasks => {
+      const selected = new Set(intent.tasks.map(entry => entry.id));
+      for (const task of tasks) {
+        if (!selected.has(task.id) || task.recycleBin || task.status === 'cancelled') continue;
+        if (intent.action === 'deadline') {
+          const key = task.eventAt && !task.due ? 'eventAt' : 'due';
+          const time = task[key]?.time;
+          task[key] = intent.date ? { date: intent.date, precision: time ? 'datetime' : 'date', ...(time ? { time } : {}) } : null;
+        } else if ((intent.action === 'complete') !== (task.status === 'completed')) {
+          task.status = intent.action === 'complete' ? 'completed' : 'not_started';
+          task.completedAt = intent.action === 'complete' ? intent.completedAt : '';
+        }
+      }
+      return tasks;
+    };
   }
   if (kind === 'save') return tasks => {
     const index = tasks.findIndex(item => item.id === draft.id);
@@ -957,7 +1078,8 @@ export async function bulkStoredTasks(action, selectedTasks = [], options = {}) 
     intent = { kind: 'bulk', action, tasks, candidates: [], date, completedAt: dayKey(), deletedAt: new Date().toISOString() };
   }
   if (new TextEncoder().encode(JSON.stringify(intent)).length > 99000) throw new Error('所选内容过多，请缩小选择范围后重试');
-  return changeStoredTasks(intent, { reloadOnStale: true, affectedIds: selectedTasks.map(task => task.id) });
+  return changeStoredTasks(intent, { reloadOnStale: true, affectedIds: selectedTasks.map(task => task.id),
+    undoPreview: action === "undo" ? batchUndoPreviews.get(options.undo) : undefined });
 }
 async function drainWrites() {
   let pending;

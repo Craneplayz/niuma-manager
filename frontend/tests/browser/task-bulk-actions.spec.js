@@ -138,6 +138,13 @@ const snapshot = page => page.evaluate(async () => {
   const batches = await (await fetch('/api/recognition/batches')).json();
   return { ...workspace, items: batches.flatMap(batch => batch.items) };
 });
+// Visible rows may already reflect a pending operation. Check durability
+// independently instead of using those rows as an acknowledgement.
+async function savedSnapshot(page, version) {
+  let result;
+  await expect.poll(async () => (result = await snapshot(page)).tasks.version).toBe(version);
+  return result;
+}
 const journal = page => page.evaluate(async owner => {
   const { readOperations } = await import('/src/task-journal.js');
   return readOperations(owner);
@@ -286,7 +293,7 @@ test('bulk completion and undo leave a separate change notice untouched', async 
   await action(page, 'complete').click();
   await expect(importedRow(page)).toHaveCount(0);
   await expect(row(page, 'a')).toHaveCount(0);
-  const saved = await snapshot(page), created = confirmedTask(saved);
+  const saved = await savedSnapshot(page, 2), created = confirmedTask(saved);
   expect(saved.tasks.version).toBe(2);
   expect(created.status).toBe('completed');
   expect(saved.tasks.value.find(task => task.id === 'a').status).toBe('completed');
@@ -296,7 +303,7 @@ test('bulk completion and undo leave a separate change notice untouched', async 
   await expect(row(page, 'a')).toBeVisible();
   await expect(row(page, created.id)).toBeVisible();
   await expect(row(page, created.id).locator('.review-label')).toHaveCount(0);
-  const undone = await snapshot(page);
+  const undone = await savedSnapshot(page, 3);
   expect(confirmedTask(undone).status).toBe('not_started');
   expect(undone.items.find(item => item.id === users[0] + '-new').state).toBe('applied');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -312,7 +319,7 @@ test('mixed batch receipts and undo retain course colors and update calendar act
   await expect(row(page, 'a').locator('.course-badge')).toHaveAttribute('data-course-tone', tone);
   await action(page, 'complete').click();
   await expect(importedRow(page)).toHaveCount(0);
-  const created = confirmedTask(await snapshot(page));
+  const created = confirmedTask(await savedSnapshot(page, 2));
   await openNav(page, "calendar");
   const today = page.locator('[data-calendar-drop-date="2026-10-20"]');
   // Completed work leaves the grid and is listed in the day panel instead.
@@ -329,7 +336,7 @@ test('mixed batch receipts and undo retain course colors and update calendar act
   for (const id of ['a', created.id]) {
     await expect(row(page, id).locator('.course-badge')).toHaveAttribute('data-course-tone', tone);
   }
-  expect((await snapshot(page)).tasks.version).toBe(3);
+  await savedSnapshot(page, 3);
 });
 
 test('mixed date changes preserve per-task times and can clear dates with an exact batch undo', async ({ page, context }) => {
@@ -337,7 +344,7 @@ test('mixed date changes preserve per-task times and can clear dates with an exa
   await choose(page, 'a', 'import-' + users[0] + '-new');
   await changeDate(page, '2026-10-28');
   await expect(importedRow(page)).toBeVisible();
-  const saved = await snapshot(page), created = confirmedTask(saved);
+  const saved = await savedSnapshot(page, 2), created = confirmedTask(saved);
   expect(saved.tasks.value.find(task => task.id === 'a').due).toEqual({ date: '2026-10-28', time: '18:00', precision: 'datetime' });
   expect(created.due).toEqual({ date: '2026-10-28', precision: 'date' });
   await page.getByRole('button', { name: '撤销', exact: true }).click();
@@ -376,7 +383,7 @@ test('bulk trash hides the journaled rows before the reply, and a rejected write
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await expect(row(page, 'a')).toBeVisible();
   await expect(row(page, 'b')).toBeVisible();
-  expect((await snapshot(page)).tasks.version).toBe(3);
+  await savedSnapshot(page, 3);
 });
 
 test('bulk deletion and undo restore both tasks with their original identities', async ({ page, context }) => {
@@ -393,7 +400,7 @@ test('bulk deletion and undo restore both tasks with their original identities',
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await expect(row(page, 'a')).toBeVisible();
   await expect(importedRow(page)).toBeVisible();
-  const restored = await snapshot(page);
+  const restored = await savedSnapshot(page, 3);
   expect(restored.tasks.value.find(task => task.id === 'a').recycleBin).toBeUndefined();
   expect(restored.items.find(item => item.id === users[0] + '-new')).toMatchObject({ state: 'applied', version: 2 });
   expect(confirmedTask(restored).recycleBin).toBeUndefined();
@@ -406,7 +413,7 @@ test('notifications use explicit read/unread states and completed tasks reopen t
   await action(page, 'complete').click();
   // Read notices leave the open list and join 已完成, like completed tasks.
   await expect(importedRow(page, 'notice')).toHaveCount(0);
-  const read = await snapshot(page), created = confirmedTask(read, 'notice');
+  const read = await savedSnapshot(page, 2), created = confirmedTask(read, 'notice');
   expect(read.tasks.value.find(task => task.id === 'notice').status).toBe('completed');
   expect(created.status).toBe('completed');
   await navigate(page, '已完成');
@@ -425,7 +432,7 @@ test('notifications use explicit read/unread states and completed tasks reopen t
   await choose(page, 'a', 'b');
   await action(page, 'reopen').click();
   await expect(row(page, 'a')).toHaveCount(0);
-  expect((await snapshot(page)).tasks.value.filter(task => ['a', 'b'].includes(task.id)).every(task => task.status === 'not_started')).toBe(true);
+  await expect.poll(async () => (await snapshot(page)).tasks.value.filter(task => ['a', 'b'].includes(task.id)).every(task => task.status === 'not_started')).toBe(true);
 });
 
 test('trash supports selecting and restoring an entire deleted group', async ({ page, context }) => {
@@ -465,8 +472,8 @@ test('a rejected mixed batch keeps the task state and retries the original journ
   await page.getByRole('button', { name: '重试保存', exact: true }).click();
   await expect(importedRow(page)).toHaveCount(0);
   await expect(row(page, 'a')).toHaveCount(0);
-  expect((await snapshot(page)).tasks.version).toBe(2);
-  expect(await journal(page)).toHaveLength(0);
+  await savedSnapshot(page, 2);
+  await expect.poll(() => journal(page)).toHaveLength(0);
 });
 
 test('lost mixed response reconciles on reload without duplicating a confirmed candidate or increasing the version twice', async ({ page, context }) => {
@@ -493,7 +500,7 @@ test('lost mixed response reconciles on reload without duplicating a confirmed c
   await page.getByRole('button', { name: '撤销', exact: true }).click();
   await expect(row(page, 'a')).toBeVisible();
   await expect(row(page, confirmedTask(saved).id)).toBeVisible();
-  const undone = await snapshot(page);
+  const undone = await savedSnapshot(page, 3);
   expect(undone.tasks.version).toBe(3);
   expect(undone.tasks.value.find(task => task.id === 'a').status).toBe('not_started');
   expect(confirmedTask(undone).status).toBe('not_started');
@@ -520,7 +527,7 @@ test('same-page retry recovers the receipt after a lost response and exposes a w
   await expect(importedRow(page)).toHaveCount(0);
   await expect(row(page, 'a')).toHaveCount(0);
   await expect(page.locator('#toast')).toContainText(/已保存|已完成/);
-  const saved = await snapshot(page), created = confirmedTask(saved);
+  const saved = await savedSnapshot(page, 2), created = confirmedTask(saved);
   expect(saved.tasks.version).toBe(2);
   expect(created.status).toBe('completed');
   expect(await journal(page)).toHaveLength(0);
@@ -529,7 +536,7 @@ test('same-page retry recovers the receipt after a lost response and exposes a w
   await expect(row(page, 'a')).toBeVisible();
   await expect(row(page, created.id)).toBeVisible();
   await expect(row(page, created.id).locator('.review-label')).toHaveCount(0);
-  const undone = await snapshot(page);
+  const undone = await savedSnapshot(page, 3);
   expect(undone.tasks.version).toBe(3);
   expect(undone.tasks.value.find(task => task.id === 'a').status).toBe('not_started');
   expect(confirmedTask(undone).status).toBe('not_started');
@@ -607,7 +614,7 @@ async function noPlainJournal(page) {
     .not.toMatch(/同组|其他任务|合成说明/);
 }
 
-test('plain HTTP mixed completion waits for receipt, queues an ordinary edit, and retains batch undo', async ({ page, context, baseURL }, info) => {
+test('plain HTTP previews completion before receipt, queues an ordinary edit, and retains batch undo', async ({ page, context, baseURL }, info) => {
   await openPlain(page, context, baseURL);
   let release, committed = false;
   const gate = new Promise(resolve => { release = resolve; });
@@ -620,8 +627,8 @@ test('plain HTTP mixed completion waits for receipt, queues an ordinary edit, an
     await choose(page, 'a', 'import-' + users[0] + '-new');
     await action(page, 'complete').click();
     await expect.poll(() => committed).toBe(true);
-    await expect(row(page, 'a')).toBeVisible();
-    await expect(importedRow(page)).toBeVisible();
+    await expect(row(page, 'a')).toHaveCount(0);
+    await expect(importedRow(page)).toHaveCount(0);
     await expect(page.locator('#toast')).not.toContainText('已完成 2');
     await row(page, 'c').locator('.task-open').click();
     const drawer = page.locator('#task-drawer');
@@ -640,7 +647,7 @@ test('plain HTTP mixed completion waits for receipt, queues an ordinary edit, an
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect(row(page, 'a')).toBeVisible();
     await expect(row(page, confirmedTask(saved).id)).toBeVisible();
-    const undone = await snapshot(page);
+    const undone = await savedSnapshot(page, 4);
     expect(undone.tasks.version).toBe(4);
     expect(undone.tasks.value.find(task => task.id === 'c').title).toBe('其他任务 C HTTP 排队编辑');
     await noPlainJournal(page);
@@ -672,7 +679,7 @@ for (const failure of ['before commit', 'lost receipt']) {
     await page.getByRole('button', { name: '重试保存', exact: true }).click();
     await expect(importedRow(page)).toHaveCount(0);
     await expect(row(page, 'a')).toHaveCount(0);
-    const saved = await snapshot(page), created = confirmedTask(saved);
+    const saved = await savedSnapshot(page, 2), created = confirmedTask(saved);
     expect(saved.tasks.version).toBe(2);
     expect(saved.tasks.value.filter(task => task.id === created.id)).toHaveLength(1);
     expect(attempts).toBe(failure === 'before commit' ? 2 : 1);
@@ -680,7 +687,7 @@ for (const failure of ['before commit', 'lost receipt']) {
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect(row(page, 'a')).toBeVisible();
     await expect(row(page, created.id)).toBeVisible();
-    expect((await snapshot(page)).tasks.version).toBe(3);
+    await savedSnapshot(page, 3);
     await noPlainJournal(page);
   });
 }

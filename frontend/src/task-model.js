@@ -4,10 +4,24 @@ export const isNotice = (task) => task.content_type === "notice";
 
 export const taskEditSnapshot = (task) => JSON.stringify([
   task.title || "", task.course || "", task.due || "", task.dueTime || "", task.notes || "", task.content_type || "task",
+  // The editable estimate only exists while a task has no steps; both are part of what the form saw.
+  Number.isInteger(task.estimatedMinutes) ? task.estimatedMinutes : "", (task.subtasks || []).length > 0,
 ]);
 
+function sameEditSnapshot(task, snapshot) {
+  const current = taskEditSnapshot(task);
+  if (current === snapshot) return true;
+  // Drafts saved before the estimate joined the snapshot still compare on the fields they knew.
+  try {
+    const saved = JSON.parse(snapshot);
+    return Array.isArray(saved) && saved.length === 6 && JSON.stringify(JSON.parse(current).slice(0, 6)) === snapshot;
+  } catch {
+    return false;
+  }
+}
+
 export function assertCurrentTaskEdit(task, snapshot) {
-  if (!task || taskEditSnapshot(task) !== snapshot)
+  if (!task || !sameEditSnapshot(task, snapshot))
     throw new Error("任务内容已变化，请取消编辑后重新打开；当前草稿仍保留。");
 }
 
@@ -205,4 +219,18 @@ export function deadlineSummary(tasks, today = todayKey(), now = new Date()) {
     if (due <= weekEnd) summary.week++;
   }
   return summary;
+}
+
+// Older records keep deadlines as ISO strings; read them without loss instead of treating them as empty.
+const BEIJING_PARTS = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit",
+  day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+export function dueParts(value) {
+  if (!value) return { date: "", time: "" };
+  if (typeof value === "object") return { date: value.date || "", time: value.time || "" };
+  if (typeof value !== "string") return { date: "", time: "" };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return { date: value, time: "" };
+  const instant = new Date(value);
+  if (!/T\d{2}:\d{2}/.test(value) || Number.isNaN(instant.getTime())) return { date: "", time: "" };
+  const parts = Object.fromEntries(BEIJING_PARTS.formatToParts(instant).map(part => [part.type, part.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }

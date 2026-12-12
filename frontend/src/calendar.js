@@ -1,5 +1,6 @@
 import { isNotice, sortTasks } from "./task-model.js";
 import { classMarkup } from "./timetable.js";
+import { studyChip } from "./study-plan.js";
 import { courseIdentity, renderCourseBadge, renderCourseDot } from "./course-identity.js";
 import { buildCalendarActivity, calendarDayAppearance, activitySummary } from "./calendar-activity.js";
 
@@ -79,6 +80,7 @@ function fallbackEscape(value) {
 export function renderCalendar({
   tasks = [],
   classes = [],
+  studies = [],
   activityTasks = tasks,
   anchorDate,
   mode = "month",
@@ -119,6 +121,7 @@ export function renderCalendar({
     const iso = isoDate(date);
     const members = byDate.get(iso) || [];
     const lessons = classes.filter(event => event.date === iso);
+    const study = studies.filter(block => block.day === iso);
     const counts = { pending: 0, overdue: 0, ...activity.get(iso), done: 0 };
     const activityText = activitySummary(counts);
     const appearance = calendarDayAppearance(counts);
@@ -137,15 +140,15 @@ export function renderCalendar({
     const unit = members.some(isNotice) ? "条内容" : "项任务";
     const dayCourses = [...new Map(members.map(task => [courseIdentity(task.course).key, task.course])).values()];
     const courseNames = dayCourses.map(course => courseIdentity(course).label || "未分类");
-    const label = `${accessibleDate(date)}${isToday ? "，今天" : ""}，${members.length ? `${members.length} ${unit}` : "无截止内容"}，${activityText}${lessons.length ? `，${lessons.length}节课程` : ""}${courseNames.length ? `，课程：${courseNames.join("、")}` : ""}`;
+    const label = `${accessibleDate(date)}${isToday ? "，今天" : ""}，${members.length ? `${members.length} ${unit}` : "无截止内容"}，${activityText}${lessons.length ? `，${lessons.length}节课程` : ""}${study.length ? `，${study.length}段学习安排` : ""}${courseNames.length ? `，课程：${courseNames.join("、")}` : ""}`;
     const courseDots = !isWeek && dayCourses.length
       ? `<span class="calendar-day-course-dots" aria-hidden="true">${dayCourses.slice(0, 3).map(renderCourseDot).join("")}</span>`
       : "";
     const weekday = isWeek
       ? `<span class="calendar-day-weekday">星期${WEEKDAYS[index]}</span>`
       : "";
-    const mobileCount = members.length + lessons.length
-      ? `<span class="calendar-day-mobile-count">${members.length + lessons.length} 项</span>`
+    const mobileCount = members.length + lessons.length + study.length
+      ? `<span class="calendar-day-mobile-count">${members.length + lessons.length + study.length} 项</span>`
       : '<span class="calendar-day-mobile-count calendar-day-mobile-empty" aria-hidden="true">·</span>';
     const count =
       isWeek && members.length
@@ -154,16 +157,18 @@ export function renderCalendar({
     const visible = isWeek ? members : members.slice(0, 2);
     // Deadline summaries keep the first slot used by compact-cell visibility rules.
     const visibleLessons = isWeek ? lessons : lessons.slice(0, 2 - visible.length);
-    const hidden = members.length + lessons.length - visible.length - visibleLessons.length;
+    const visibleStudy = isWeek ? study : study.slice(0, Math.max(0, 2 - visible.length - visibleLessons.length));
+    const hidden = members.length + lessons.length + study.length - visible.length - visibleLessons.length - visibleStudy.length;
     const overflow =
       !isWeek && hidden > 0
-        ? `<button type="button" class="calendar-more" data-calendar-day="${iso}" aria-label="查看 ${accessibleDate(date)}的全部 ${members.length + lessons.length} ${lessons.length ? '项内容' : unit}">+${hidden} 项</button>`
+        ? `<button type="button" class="calendar-more" data-calendar-day="${iso}" aria-label="查看 ${accessibleDate(date)}的全部 ${members.length + lessons.length + study.length} ${lessons.length || study.length ? '项内容' : unit}">+${hidden} 项</button>`
         : "";
     const taskPreviews = visible.map((task) => taskButton(task, date)).join('');
     const coursePreviews = visibleLessons.map(event => classMarkup(event, escapeHtml)).join('');
-    const previews = isWeek ? coursePreviews + taskPreviews : taskPreviews + coursePreviews;
+    const studyPreviews = visibleStudy.map(block => studyChip(block, escapeHtml)).join('');
+    const previews = isWeek ? coursePreviews + studyPreviews + taskPreviews : taskPreviews + coursePreviews + studyPreviews;
     const empty =
-      (isWeek && !members.length && !lessons.length
+      (isWeek && !members.length && !lessons.length && !study.length
         ? '<p class="calendar-day-empty">无截止内容</p>'
         : "");
     return `<section class="${dayClasses}" data-calendar-drop-date="${iso}"${appearanceAttrs} role="listitem" aria-label="${escapeHtml(accessibleDate(date))}"><button type="button" class="calendar-date-button" data-calendar-day="${iso}" aria-label="${escapeHtml(label)}" title="${escapeHtml(activityText)}" aria-pressed="${isSelected}">${weekday}<span class="calendar-day-number"${isToday ? ' aria-current="date"' : ""}>${date.getUTCDate()}</span>${count}${!isWeek ? mobileCount : ""}${courseDots}</button><div class="calendar-day-tasks">${previews}${overflow}${empty}</div></section>`;

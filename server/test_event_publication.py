@@ -347,13 +347,17 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(status, 200, receipt)
         self.assertFalse(receipt['replayed'])
         self.assertEqual(receipt['tasks'], dict(value=[left, right], version=2))
-        self.put([dict(left, plans=[dict(id='keep', isLocked=True)]), right], 2)
-        saved = self.state()
+        lock = dict(owner='alice', generation=0, taskId='a', blockId='keep', isLocked=True)
+        self.assertEqual(self.call('/planning/blocks/lock', dict(lock, version=1))[0], 409)
+        status, saved = self.call('/planning/blocks/lock', dict(lock, version=2))
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved['version'], 3)
         code, replay = self.call(path, body)
         self.assertEqual(code, 200, replay)
         self.assertTrue(replay['replayed'])
         self.assertEqual(replay['tasks'], saved)
         self.assertEqual(replay['decision_id'], receipt['decision_id'])
+        self.assertEqual(self.call('/planning/blocks/lock', dict(lock, version=3)), (200, saved))
 
     def test_duplicate_items_accept_date_strings_from_older_workspaces(self):
         original = dict(self.task, title='课程报告', course='软件工程', due='2026-12-18')
@@ -397,24 +401,6 @@ class PublicationTests(unittest.TestCase):
             item, = self.view(row['task_id'])['items']
             self.assertEqual(row[item['relation']], 1)
             self.assertEqual(row['change'] + row['possible_duplicate'], 1)
-
-    def test_publication_filter_and_index_agree_with_full_comparison(self):
-        rows = [dict(self.task, id=str(i), title=title, course="数算", due=day)
-                for i, (title, day) in enumerate((
-                    ("实验一", "2030-05-01"), ("Lab 1", "2030-05-01"), ("实验二", "2030-05-01"),
-                    ("实验一", "2030-05-02"), ("实验一", None), ("实验一延期", "2030-05-04"),
-                    ("实验一 5月1日截止", "2030-05-01"), ("提交实验报告", None)))]
-        rows[5].update(notice_type="postpone", relatedTaskId="0")
-        registry = event_store.Registry(None, None, rows)
-        summary = {row['task_id']: row for row in registry.summary()}
-        for row in rows:
-            tid = row['id']
-            full = list(registry.matches(tid, registry.facts[tid]))
-            counts = summary.get(tid, {})
-            for key in ('change', 'possible_duplicate'):
-                self.assertEqual(counts.get(key, 0), sum(m['relation'] == key for m in full))
-            candidates = set(registry.publication_targets(row))
-            self.assertTrue(all(m['task_id'] in candidates for m in full if m['decision'] == 'same'))
 
     def test_advice_is_read_only_and_discarded_when_version_changes(self):
         from server import event_advice

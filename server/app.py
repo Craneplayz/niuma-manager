@@ -1,9 +1,9 @@
 """Local development API. SQLite owns all account and workspace persistence."""
+import gzip
 import hashlib
 import hmac
 import json
 import os
-import math
 import re
 import secrets
 import sqlite3
@@ -18,6 +18,7 @@ from pathlib import Path
 import recognition
 import text_jobs
 import planning
+import planning_api
 import source_sync
 import source_jobs
 import submission_runtime
@@ -32,6 +33,9 @@ import manual_materials
 import task_decomposition
 import task_operations
 import task_bulk
+import completion_minutes
+import focus_history
+import weekly_review
 import reprocessing
 import runtime_environment
 import usage
@@ -123,6 +127,7 @@ def initialize(recover=True):
             wechat_media.initialize(db,recover=recover and wechat_enabled())
         if manual_materials.enabled():
             manual_materials.initialize(db,recover=recover and not wechat_enabled())
+        focus_history.initialize(db)
         task_decomposition.initialize(db)
         recognition.publish_legacy_pending(db, ApiError)
     if text_waiting:
@@ -170,6 +175,22 @@ def public_user(db, row):
     return dict(id=row['id'], name=row['name'], email=row['email'], avatar=account_avatar.read(db, row['id']),
                 emailVerified=email_verification.verified(db, row['id']))
 
+def accepts_gzip(headers):
+    """An explicit quality of zero overrides a wildcard."""
+    wildcard = False
+    for item in ','.join(headers.get_all('Accept-Encoding', [])).lower().split(','):
+        name, _, parameter = item.partition(';')
+        name = name.strip()
+        if name not in ('gzip', '*'):
+            continue
+        quality = re.fullmatch(r'\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)\s*', parameter)
+        allowed = not parameter or bool(quality and float(quality[1]) > 0)
+        if name == 'gzip':
+            return allowed
+        wildcard = allowed
+    return wildcard
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self,format,*args):
         pass  # Structured request logs never include raw URLs or query data.
@@ -201,7 +222,13 @@ class Handler(BaseHTTPRequestHandler):
             self.usage_tasks=None
         if status<400 and getattr(self,'db',None) is not None:
             self.db.commit()
+        compressed = len(data) >= 512 and accepts_gzip(self.headers)
+        if compressed:
+            data = gzip.compress(data, compresslevel=5, mtime=0)
         self.send_response(status)
+        self.send_header('Vary', 'Accept-Encoding')
+        if compressed:
+            self.send_header('Content-Encoding', 'gzip')
         self.send_header('Content-Type','application/json; charset=utf-8')
         self.send_header('Cache-Control','no-store')
         context=operations.captured()
@@ -438,6 +465,9 @@ class Handler(BaseHTTPRequestHandler):
             if reprocessing.route(self,db,uid,path,body,ApiError): return
             if text_jobs.route(self,db,uid,path,body,ApiError,DB): return
             if recognition.route(self,db,uid,path,body,ApiError): return
+            if path=='/api/review/weekly' and self.command=='GET':
+                return self.reply(200, weekly_review.weekly(db,uid,self.path,ApiError))
+            if completion_minutes.route(self,db,uid,path,body,ApiError): return
             if task_decomposition.route(self,db,uid,path,body,ApiError): return
             if path=='/api/auth/me' and self.command=='GET': return self.reply(200,dict(user=user))
             if path=='/api/auth/profile' and self.command=='POST':
@@ -490,6 +520,8 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/workspace' and self.command=='GET':
                 query = parse_qs(urlsplit(self.path).query)
                 panel = query.get('panel', [None])[0]
+                if panel == 'preferences':
+                    return self.reply(200, completion_minutes.preferences(db, uid))
                 if panel in ('focus', 'availability'):
                     db.execute('BEGIN')
                     names = ('focus', 'feedback') if panel == 'focus' else ('availability',)
@@ -521,12 +553,16 @@ class Handler(BaseHTTPRequestHandler):
                     if task.get('dependsOn') in selected: task['dependsOn']=''
                 next_version=version+1
                 task_operations.write_tasks(db,uid,tasks,next_version)
+                focus_history.detach(db, uid, deleted)
                 feedback, feedback_version = task_operations.remove_feedback(db, uid, deleted)
                 return self.reply(200,dict(deletedIds=ids,version=next_version,feedback=feedback,feedbackVersion=feedback_version))
             if path.startswith('/api/data/') and self.command=='PUT':
                 name=path.rsplit('/',1)[1]
                 if name not in ['tasks','candidates','availability','feedback','preferences','courses','focus','materials','sources']: raise ApiError(404,'未知数据类型')
-                if name in ('availability','focus','feedback') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
+                if name=='preferences' and (not isinstance(body.get('owner'),str) or not body['owner']
+                                             or type(body.get('version')) is not int or body['version']<0):
+                    raise ApiError(400,'缺少设置账号或版本')
+                if name in ('availability','focus','feedback','preferences') and 'owner' in body and body['owner']!=uid: raise ApiError(409,'账号已切换，请重新读取数据')
                 value=body.get('value')
                 if not isinstance(value,dict if name in ['availability','focus','preferences'] else list): raise ApiError(400,'数据格式不正确')
                 if name=='preferences' and (set(value)!=set(['askCompletionMinutes']) or type(value['askCompletionMinutes'])!=bool): raise ApiError(400,'个性化设置格式不正确')
@@ -551,7 +587,7 @@ class Handler(BaseHTTPRequestHandler):
                             or type(running) is not bool or type(ends_at) not in (int,float)
                             or not 0<=ends_at<=sys.float_info.max or not isinstance(value.get('taskId'),str)):
                         raise ApiError(400,'专注计时格式不正确')
-                    if running and not 0<ends_at<=time.time()*1000+duration*1000+60000:
+                    if running and not 0<ends_at<=focus_history.now_ms()+duration*1000+60000:
                         raise ApiError(400,'计时结束时间无效')
                     if 'elapsedSeconds' in value:
                         elapsed=value['elapsedSeconds']
@@ -561,13 +597,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise ApiError(400,'专注累计用时格式不正确')
                 if name=='tasks': task_operations.validate_task_rows(value,ApiError)
                 if name=='availability':
-                    try:
-                        start=datetime.strptime(value['startTime'],'%H:%M')
-                        end=datetime.strptime(value['endTime'],'%H:%M')
-                        days=value['weekdays']
-                        if start>=end or not isinstance(days,list) or not days or any(type(d)!=int or d not in range(7) for d in days) or len(set(days))!=len(days): raise ValueError()
-                        value=dict(startTime=start.strftime('%H:%M'),endTime=end.strftime('%H:%M'),weekdays=days)
-                    except (ValueError,KeyError,TypeError): raise ApiError(400,'可用时间格式不正确')
+                    value=planning.validate_availability(value,ApiError)
                 db.execute('BEGIN IMMEDIATE')
                 operation=body.get('operation') if name=='tasks' else None
                 if operation is not None:
@@ -593,16 +623,18 @@ class Handler(BaseHTTPRequestHandler):
                     linked=value['taskId']
                     changed_totals={task_id for task_id,seconds in value.get('settledSecondsByTask',{}).items()
                                     if stored_totals.get(task_id)!=seconds}
+                    owned={}
                     if linked or changed_totals:
                         taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                        owned={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]')}
+                        owned={task['id']:task for task in json.loads(taskrow['value'] if taskrow else '[]')}
                         if linked and linked not in owned:
                             raise ApiError(400,'关联任务不存在或不属于当前账号')
                         if not changed_totals.issubset(owned):
                             raise ApiError(400,'累计用时的任务不存在或不属于当前账号')
+                    focus_history.record(db,uid,version+1,stored_focus,value,owned.get(linked) if linked else None)
                 if name=='feedback':
                     taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                    completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if task.get('status')=='completed'}
+                    completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if completion_minutes.can_record(task)}
                     history=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
                     by_task={}
                     for saved in json.loads(history['value'] if history else '[]'):
@@ -612,7 +644,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not isinstance(task_id,str):
                             raise ApiError(400,'只能记录已完成任务的有效用时')
                         minutes=entry.get('actualMinutes')
-                        if task_id in completed and type(minutes) in (int,float) and 0<minutes<=100000:
+                        if task_id in completed and completion_minutes.valid_minutes(minutes):
                             continue
                         # Reopening a task preserves past feedback. Each stored row can be carried forward once.
                         saved=by_task.get(task_id, [])
@@ -625,82 +657,14 @@ class Handler(BaseHTTPRequestHandler):
                     submission_runtime.manual_task_write(db,uid,value,previous=self.usage_tasks)
                     deleted = event_store.manual_write(db,uid,self.usage_tasks,value,ApiError)
                     if deleted:
+                        focus_history.detach(db, uid, deleted)
                         task_operations.remove_feedback(db, uid, deleted)
                     task_operations.write_tasks(db,uid,value,version+1)
                 else:
                     db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,name,json.dumps(value),version+1))
                 if operation is not None: task_operations.record(db,uid,operation,version+1,ApiError)
                 return self.reply(200,dict(version=version+1,**({'operationId':operation['id']} if operation is not None else {})))
-            if path=='/api/planning/proposals' and self.command=='POST':
-                rows={r['name']:r for r in db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,))}
-                tasks=json.loads(rows['tasks']['value']) if 'tasks' in rows else []
-                replan=body.get('replan',False)
-                if type(replan)!=bool: raise ApiError(400,'重新规划选项不正确')
-                task_ids=body.get('taskIds')
-                if task_ids is not None:
-                    if not isinstance(task_ids,list) or not task_ids or any(not isinstance(item,str) for item in task_ids) or len(set(task_ids))!=len(task_ids): raise ApiError(400,'规划任务范围不正确')
-                    if replan and any(not any(t['id']==tid and t['status'] not in ['completed','cancelled'] for t in tasks) for tid in task_ids): raise ApiError(400,'要重新规划的任务不存在或已经完成')
-                pending=[t for t in tasks if t.get('content_type','task')!='notice' and t['status'] not in ['completed','cancelled'] and
-                         (not t.get('planningExcluded') or replan and task_ids is not None) and (replan or not t['plans'])]
-                if task_ids is not None:
-                    pending=[t for t in pending if t['id'] in task_ids and t.get('due')]
-                if not pending: raise ApiError(400,'没有需要规划的任务')
-                now=datetime.now(TZ)
-                replace_plans={t['id']:[p['id'] for p in t['plans'] if datetime.fromisoformat(p['startAt'])>now] for t in pending if replan and t.get('due')}
-                existing=[dict(p,taskId=t['id']) for t in tasks if t['status']!='cancelled' for p in t['plans']
-                          if p['id'] not in replace_plans.get(t['id'],[]) and (t['status']!='completed' or datetime.fromisoformat(p['startAt'])<=now)]
-                timetable_version=timetable.read(db,uid)['version']
-                existing.extend(timetable.occupied(db,uid))
-                pending=[dict(t,plans=[p for p in t['plans'] if p['id'] not in replace_plans.get(t['id'],[])]) for t in pending]
-                payload=dict(schemaVersion='2.0',requestId=secrets.token_hex(16),requestedAt=now.isoformat(),timezone='Asia/Shanghai',tasks=pending,existingPlans=existing,availability=json.loads(rows['availability']['value']) if 'availability' in rows else dict(startTime='19:00',endTime='22:00',weekdays=[1,2,3,4,5]),completionHistory=json.loads(rows['feedback']['value']) if 'feedback' in rows else [])
-                payload['completionHistory']=[dict(f,task=next(t for t in tasks if t['id']==f['taskId'])) for f in payload['completionHistory'] if any(t['id']==f['taskId'] for t in tasks)]
-                for task in payload['tasks']:
-                    task.pop('estimatedMinutes',None)
-                from server import model_experiment
-                result, exposure=model_experiment.run(db,uid,'estimation',planning.plan,payload,ApiError)
-                try:
-                    scheduled={block['taskId'] for block in result.get('blocks',[])}
-                    payload['existingPlans'].extend(dict(plan,taskId=task['id']) for task in tasks if task['id'] not in scheduled for plan in task['plans'] if plan['id'] in replace_plans.get(task['id'],[]))
-                    validate_proposal(payload,result)
-                except (ValueError,KeyError,TypeError,AttributeError):
-                    raise ApiError(502,'模型返回的规划格式不正确；任务未修改') from None
-                result['priorityOrder']=planning.priority_explanations(payload,result['estimates'])
-                result['requestId']=payload['requestId']
-                replace_plans={tid:ids for tid,ids in replace_plans.items() if ids and tid in scheduled}
-                result['replannedTaskIds']=list(replace_plans)
-                if timetable_version!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
-                result['timetableVersion']=timetable_version
-                availability_version=rows['availability']['version'] if 'availability' in rows else 0
-                db.execute('INSERT INTO proposals VALUES(?,?,?,?,0)',(payload['requestId'],uid,rows['tasks']['version'],json.dumps(dict(result,replacePlanIds=replace_plans,availabilityVersion=availability_version))))
-                model_experiment.accept(db,exposure,'success')
-                return self.reply(200,result)
-            if path=='/api/planning/apply' and self.command=='POST':
-                db.execute('BEGIN IMMEDIATE')
-                proposal=db.execute('SELECT * FROM proposals WHERE id=? AND user_id=?',(body.get('requestId'),uid)).fetchone()
-                row=db.execute('SELECT * FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-                if not proposal or not row: raise ApiError(404,'规划不存在')
-                if proposal['applied']: raise ApiError(409,'规划已应用，请刷新')
-                if row['version']!=proposal['version']: raise ApiError(409,'任务已变化，请重新规划')
-                self.usage_tasks=json.loads(row['value'])
-                tasks=json.loads(row['value'])
-                result=json.loads(proposal['result'])
-                if result.get('timetableVersion',0)!=timetable.read(db,uid)['version']: raise ApiError(409,'课表已变化，请重新规划')
-                if 'availabilityVersion' in result:
-                    availability=db.execute('SELECT version FROM workspace WHERE user_id=? AND name="availability"',(uid,)).fetchone()
-                    if result['availabilityVersion']!=(availability['version'] if availability else 0):
-                        raise ApiError(409,'学习时间已变化，请重新规划')
-                timetable.assert_no_conflicts(result['blocks'],db,uid,ApiError)
-                for task in tasks:
-                    if any(plan['id'] in result.get('replacePlanIds',{}).get(task['id'],[]) and datetime.fromisoformat(plan['startAt'])<=datetime.now(TZ) for plan in task['plans']): raise ApiError(409,'原安排已经开始，请重新生成提案')
-                for task in tasks:
-                    task['plans']=[plan for plan in task['plans'] if plan['id'] not in result.get('replacePlanIds',{}).get(task['id'],[])]
-                for block in result['blocks']:
-                    if datetime.fromisoformat(block['startAt'])<datetime.now(TZ): raise ApiError(409,'规划时段已过期，请重新规划')
-                    task=next(t for t in tasks if t['id']==block['taskId'])
-                    task['plans'].append(dict(id=secrets.token_hex(16),title=block['title'],startAt=block['startAt'],endAt=block['endAt'],origin='ai'))
-                db.execute('UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name="tasks"',(json.dumps(tasks),uid))
-                db.execute('UPDATE proposals SET applied=1 WHERE id=?',(proposal['id'],))
-                return self.reply(200,dict(value=tasks,version=row['version']+1))
+            if planning_api.route(self,db,uid,path,body,ApiError): return
             raise ApiError(404,'接口不存在')
 
     def do_GET(self): self.handle_request()
@@ -791,33 +755,6 @@ class Handler(BaseHTTPRequestHandler):
                 context=operations.captured()
                 print(json.dumps(dict(event='http',request_id=context['request_id'],operation=operation,
                     status=self.ops_status,code=self.ops_code,duration_ms=round(elapsed,2),environment=runtime_environment.environment(),revision=runtime_environment.revision())),flush=True)
-
-def validate_proposal(request,result):
-    if not isinstance(result,dict) or not isinstance(result.get('blocks'),list) or not isinstance(result.get('warnings'),list) or not all(isinstance(w,str) for w in result['warnings']): raise ApiError(502,'模型返回格式不正确')
-    tasks={t['id']:t for t in request['tasks']}
-    estimates=result.get('estimates',{})
-    if not isinstance(estimates,dict) or any(type(estimates.get(t)) not in (int,float) or not math.isfinite(estimates[t]) or not 0<estimates[t]<=100000 for t in tasks): raise ApiError(502,'模型未提供有效工时评估')
-    occupied=[]
-    for p in request['existingPlans']:
-        start=datetime.fromisoformat(p['startAt'])
-        occupied.append((start,datetime.fromisoformat(p['endAt']) if p.get('endAt') else start+timedelta(hours=1)))
-    totals={t:0 for t in tasks}
-    a=request['availability']
-    for b in result['blocks']:
-        task=tasks.get(b.get('taskId'))
-        if not task or not isinstance(b.get('title'),str) or not b['title'].strip(): raise ApiError(502,'模型返回未知任务')
-        start,end=datetime.fromisoformat(b['startAt']),datetime.fromisoformat(b['endAt'])
-        if start.utcoffset()!=timedelta(hours=8) or end.utcoffset()!=timedelta(hours=8): raise ApiError(502,'模型时间格式错误')
-        if start>=end or start<datetime.fromisoformat(request['requestedAt']) or start.date()!=end.date() or (start.weekday()+1)%7 not in a['weekdays'] or start.strftime('%H:%M')<a['startTime'] or end.strftime('%H:%M')>a['endTime']: raise ApiError(502,'模型结果违反可用时间')
-        due=task.get('due')
-        if due and end>datetime.fromisoformat(due['date']+'T'+(due.get('time') or '23:59:59')+'+08:00'): raise ApiError(502,'模型结果超过真实截止时间')
-        if any(start<y and x<end for x,y in occupied): raise ApiError(502,'模型结果存在时间冲突')
-        occupied.append((start,end)); totals[task['id']]+=(end-start).total_seconds()/60
-        if totals[task['id']]>estimates[task['id']]: raise ApiError(502,'计划超过模型评估工时')
-    for tid in tasks:
-        title=tasks[tid]['title']
-        if totals[tid]<estimates[tid] and tasks[tid].get('due') and not any(w.startswith(title+'：') for w in result['warnings']):
-            result['warnings'].append(title+'：未全部安排，请检查可用时间或截止时间')
 
 if __name__=='__main__':
     import sys

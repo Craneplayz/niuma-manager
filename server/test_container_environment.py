@@ -1,5 +1,6 @@
 """Opt-in Docker smoke test: fresh labelled volumes, synthetic accounts, no model calls."""
 import json
+import gzip
 import base64
 import hashlib
 import os
@@ -76,6 +77,18 @@ class ContainerEnvironmentTests(environment_tests.LiveEnvironmentIsolationTests)
             self.stacks[name] = command
             self.command(command + ['up', '-d', '--no-build', '--wait', '--wait-timeout', '90'])
             self.wait_ready(name)
+
+    def test_web_assets_negotiate_gzip(self):
+        for origin in self.urls.values():
+            with self.open(origin + '/') as page:
+                asset = re.search(r'src="(/assets/app-[^"]+\.js)"', page.read().decode())[1]
+            with self.open(Request(origin + asset, headers={'Accept-Encoding': 'identity'})) as plain:
+                expected = plain.read()
+            with self.open(Request(origin + asset, headers={'Accept-Encoding': 'gzip'})) as response:
+                self.assertEqual(response.headers.get('Content-Encoding'), 'gzip')
+                data = response.read()
+                self.assertLess(len(data), len(expected))
+                self.assertEqual(gzip.decompress(data), expected)
 
     def wait_ready(self, name):
         deadline = time.monotonic() + 30

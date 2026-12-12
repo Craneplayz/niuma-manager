@@ -30,6 +30,11 @@ class DeploymentConfigTests(unittest.TestCase):
             self.assertIn('name: ${NIUMA_DATA_VOLUME:-niuma-app-data}',value)
             self.assertIn('- ${NIUMA_MODEL_ENV_FILE:-.env.model}',value)
 
+    def test_both_web_images_enable_static_compression(self):
+        for filename in ('Caddyfile', 'Caddyfile.eci'):
+            config = (self.root / filename).read_text(encoding='utf-8')
+            self.assertRegex(config, r'handle \{\s+encode gzip\s+root \* /srv')
+
     def test_http_mode_uses_loopback_api_and_non_root_web(self):
         compose=(self.root/'compose.ip.yaml').read_text(encoding='utf-8')
         self.assertIn('NIUMA_HOST: 127.0.0.1',compose)

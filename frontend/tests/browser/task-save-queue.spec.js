@@ -112,7 +112,7 @@ test('failed save keeps all queued changes and explicit retry saves all of them'
     await queuedEdits(page, f); f.release();
     await expect(page.getByRole('button', { name: '重试保存', exact: true })).toBeVisible();
     expect(f.writes).toHaveLength(1);
-    await expect(row(page, 'a')).toHaveCount(0);
+    await expect(row(page, 'a')).toBeVisible();
     await expect(row(page, 'b')).toContainText('编辑后仍可继续操作');
     await expect(page.locator('#toast')).not.toContainText('任务已保存');
     await page.getByRole('button', { name: '重试保存', exact: true }).click();

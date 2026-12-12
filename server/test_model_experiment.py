@@ -3,6 +3,7 @@ import io
 import json
 import os
 from http.cookiejar import CookieJar
+from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, build_opener
 from unittest import TestCase
 from unittest.mock import patch
@@ -90,6 +91,97 @@ class ModelExperimentTests(TestCase):
         with patch.dict(os.environ,NIUMA_EXPERIMENT_B_ENDPOINT='https://example.test/v1'):
             self.assertIsNone(experiment.assignment(self.uid))
 
+    def test_corrected_experiment_decomposition_through_remaining_work_calendar(self):
+        from ddl_text import chat_client
+
+        day = (app.datetime.now(app.TZ) + app.timedelta(days=2)).date().isoformat()
+        task = dict(id='report', title='交报告', status='not_started', plans=[], subtasks=[],
+                    due=dict(date=day, precision='date'))
+        self.assertEqual(self.call('/data/tasks', dict(value=[task], version=0), 'PUT')[0], 200)
+        guard = dict(owner=self.uid, generation=0, version=1)
+        request = dict(guard, contract_version='0.2', taskId='report')
+        compact = dict(status='ready_to_plan', summary='完成报告并提交', confidence=0.9, facts=[1],
+                       steps=[dict(title='写报告', outcome='可提交的文件', minutes=40, refs=[1]),
+                              dict(title='上传', outcome='有提交回执', minutes=5, refs=[1], after=[1])])
+
+        def response(content):
+            return io.BytesIO(json.dumps(dict(usage={'total_tokens': 10}, choices=[
+                dict(finish_reason='stop', message={'content': json.dumps(content)})])).encode())
+
+        with patch.dict(os.environ, DDL_PROVIDER='qiniu', QINIU_API_KEY='synthetic-base'), \
+                patch.object(chat_client, 'build_opener') as transport:
+            transport.return_value.open.side_effect = [response(dict(compact, facts=[999])), response(compact)]
+            code, preview = self.call('/decomposition/proposals', request)
+            self.assertEqual(code, 200, preview)
+            self.assertEqual(transport.return_value.open.call_count, 2)
+        code, result = self.call('/decomposition/apply', dict(request, requestId=preview['requestId'], replaceStepIds=[]))
+        self.assertEqual(code, 200, result)
+        write, submit = result['value'][0]['subtasks']
+        guard['version'] = result['version']
+        code, result = self.call('/decomposition/steps/status',
+                                 dict(guard, taskId='report', stepId=write['id'], status='completed'))
+        self.assertEqual(code, 200, result)
+        guard['version'] = result['version']
+        with patch.object(app.planning, 'live_options', side_effect=AssertionError('unexpected estimation')):
+            code, proposal = self.call('/planning/proposals', dict(guard, taskIds=['report'], availability={
+                'startTime': '19:00', 'endTime': '22:00', 'weekdays': list(range(7))}))
+        self.assertEqual(code, 200, proposal)
+        self.assertEqual(proposal['estimates'], {'report': 5})
+        self.assertEqual(self.call('/planning/apply', dict(guard, requestId=proposal['requestId']))[0], 200)
+        task = self.call('/workspace')[1]['tasks']['value'][0]
+        self.assertEqual((task['status'], task['due']['date']), ('not_started', day))
+        self.assertEqual(task['subtasks'][0]['status'], 'completed')
+        self.assertEqual(task['plans'][0]['stepId'], submit['id'])
+        self.assertEqual(task['plans'][0]['proposalId'], proposal['requestId'])
+        with operations.connection(app.DB) as db:
+            rows = db.execute('SELECT module,status,tokens,known_calls FROM model_exposures').fetchall()
+        self.assertEqual([tuple(row) for row in rows], [('decomposition', 'ready_to_plan', 20, 2)])
+
+    def test_experiment_estimates_only_unknown_tasks_and_keeps_confirmed_minutes(self):
+        from ddl_text import chat_client
+
+        date = (app.datetime.now(app.TZ)+app.timedelta(days=2)).date().isoformat()
+        known = dict(id='known', title='已确认图表步骤', status='not_started', plans=[],
+                     due=dict(date=date, precision='date'), subtasks=[
+                         dict(id='done', status='completed', estimatedMinutes=35),
+                         dict(id='chart', status='pending', estimatedMinutes=45)])
+        unknown = dict(known, id='unknown', title='尚未估时的任务', subtasks=[])
+        self.assertEqual(self.call('/data/tasks', {'value':[known, unknown], 'version':0}, 'PUT')[0], 200)
+
+        def response(estimates):
+            return io.BytesIO(json.dumps({'usage':{'total_tokens':10}, 'choices':[
+                {'finish_reason':'stop', 'message':{'content':json.dumps({'estimates':estimates})}}]}).encode())
+
+        with patch.dict(os.environ, DDL_PROVIDER='qiniu', QINIU_API_KEY='synthetic-base', HARNESS_URL=''), \
+                patch.object(chat_client, 'build_opener') as transport:
+            transport.return_value.open.side_effect = [response({'unknown':30}),
+                                                       response({'unknown':30, 'known':999}),
+                                                       HTTPError('https://synthetic.invalid', 429, 'quota', {}, io.BytesIO())]
+            status, preview = self.call('/planning/proposals', {'availability':{
+                'startTime':'19:00', 'endTime':'22:00', 'weekdays':list(range(7))}})
+            self.assertEqual(status, 200)
+            self.assertEqual(preview['estimates'], {'known':45, 'unknown':30})
+            sent = json.loads(transport.return_value.open.call_args.args[0].data)
+            payload = json.loads(sent['messages'][1]['content'])
+            self.assertEqual([task['id'] for task in payload['tasks']], ['unknown'])
+            self.assertEqual(self.call('/planning/proposals', {})[0], 502)
+            status, partial = self.call('/planning/proposals', {})
+            self.assertEqual(status, 200, partial)
+            self.assertEqual(partial['estimates'], {'known':45})
+            self.assertIn(dict(taskId='unknown', reason='no_estimate', missingMinutes=None), partial['shortfalls'])
+            self.assertEqual(transport.return_value.open.call_count, 3)
+        with operations.connection(app.DB) as db:
+            self.assertEqual([tuple(row) for row in db.execute(
+                'SELECT status,ordinal FROM model_exposures ORDER BY rowid')],
+                [('success', 1), ('failed', None), ('failed', None)])
+        results = self.call('/usage/model-experiment')[1]['results']
+        self.assertEqual([(item['module'], item['ordinal']) for item in results], [('estimation', 1)])
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [known, unknown])
+        self.assertEqual(self.call('/planning/apply', {'requestId':preview['requestId']})[0], 200)
+        updated = self.call('/workspace')[1]['tasks']['value']
+        self.assertEqual(updated[0]['subtasks'], known['subtasks'])
+        self.assertTrue(updated[0]['plans'])
+
     def test_legacy_exposures_keep_ratings_and_usage_on_upgrade(self):
         with operations.connection(app.DB) as db:
             experiment.initialize(db)
@@ -126,7 +218,7 @@ class ModelExperimentTests(TestCase):
             transport.return_value.open.side_effect=[
                 response({'estimates':{'project':30}}), response({'estimates':{'project':30}}),
                 response({'estimates':{'project':30}}), response(compact)]
-            with patch.object(app,'validate_proposal',side_effect=ValueError):
+            with patch.object(app.planning_api,'validate_proposal',side_effect=ValueError):
                 self.assertEqual(self.call('/planning/proposals',{})[0],502)
             with patch.object(app.timetable,'read',side_effect=[{'version':0,'value':[]},{'version':0,'value':[]},{'version':1,'value':[]}]):
                 self.assertEqual(self.call('/planning/proposals',{})[0],409)
