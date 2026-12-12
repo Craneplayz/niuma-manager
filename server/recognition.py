@@ -508,7 +508,8 @@ def candidate_draft(candidate, record, source=None):
 
 def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=None, mail_plan=None):
     """Materialize new items in the recognition transaction, preserving prior decisions."""
-    if request.get('contract_version') == '0.4':
+    request_version = request.get('contract_version')
+    if request_version == '0.4':
         import teaching
         state = teaching.submission.for_request(db, uid, request['request_id'])
         # An explicit user reopen is a user decision. Background writes and startup
@@ -536,7 +537,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
             db, uid, row['id'], dict(action='create', version=row['version'], draft=draft, auto_apply=True),
             ApiError, direct_add=True, source_range=source_range, source=source,
             source_zone=record.get('timezone') or candidate['deadline'].get('timezone'),
-            record=record if request.get('contract_version') == '0.3.1' else None,
+            request_version=request_version, record=record if request_version == '0.3.1' else None,
             mail_fields=mail_fields, mail_plan=mail_plan, prepared_cache=prepared_cache)
         if created:
             added.add(row['id'])
@@ -611,7 +612,8 @@ def publish_legacy_pending(db, ApiError):
 
 
 def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=False, source_range=None, record_usage=True,
-                      source=None, source_zone=None, record=None, mail_fields=None, mail_plan=None, prepared_cache=None):
+                      source=None, source_zone=None, request_version=None, record=None, mail_fields=None,
+                      mail_plan=None, prepared_cache=None):
     """Resolve in the caller transaction for HTTP, background sync and reprocessing."""
     import submission_runtime
     row=db.execute('SELECT * FROM recognition_candidates WHERE id=? AND user_id=?',(cid,uid)).fetchone()
@@ -655,12 +657,14 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
     if auto:
         d=c['deadline']
         batch=db.execute('SELECT demo,request FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,row['request_id'])).fetchone()
-        if json.loads(batch['request']).get('contract_version')=='0.4':
+        request = json.loads(batch['request'])
+        request_version = request.get('contract_version')
+        if request_version == '0.4':
             import teaching
             teaching.submission.guard_auto_apply(db,uid,row['request_id'],ApiError)
             teaching.resolve_snapshot(db,uid,row['request_id'],ApiError)
             teaching.teaching_identity.protect_source_changes(db,uid,row['request_id'],[c])
-        if action!='create' or not can_auto_apply(c,json.loads(batch['request']),batch['demo']):
+        if action!='create' or not can_auto_apply(c,request,batch['demo']):
             raise ApiError(400,'此候选需要人工处理，不能自动加入日程')
     if action=='ignore':
         db.execute("UPDATE recognition_candidates SET state='ignored',version=version+1,resolution=? WHERE id=?", (canonical, cid))
@@ -736,7 +740,7 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         target.setdefault('recognitionHistory', []).append(entry)
         if action == 'create':
             incoming = target
-            fact = event_store.recognized(db, uid, incoming, c, entry, record)
+            fact = event_store.recognized(db, uid, incoming, c, entry, record, request_version=request_version)
             if mail_plan is not None:
                 mail_plan.mark_replay(fact)
             # A trial increments the candidate version before the student's first

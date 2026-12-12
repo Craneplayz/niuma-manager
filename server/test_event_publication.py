@@ -108,6 +108,31 @@ class PublicationTests(unittest.TestCase):
             item, = self.view(task['id'])['items']
             self.assertEqual((item['decision'], item['reason']), ('review', 'dated_reminder'))
 
+    def test_teaching_label_on_text_does_not_imply_native_evidence(self):
+        # A legacy text batch can have the same label, input and request ID as a capture.
+        sample = json.loads((CONTRACTS/'text-to-app/text-contract-v0.2.json').read_text())
+        rid = 'teaching:label-only'
+        with app.connection() as db:
+            db.execute('INSERT INTO teaching_submission_requests VALUES(?,?,?,?)',
+                       ('alice', 'old-account', rid, sample['request']['records'][0]['input_id']))
+        self.offer(rid, platform='teaching_web')
+        with app.connection() as db:
+            fact = json.loads(db.execute('SELECT fact FROM event_sources WHERE user_id=?', ('alice',)).fetchone()[0])
+        self.assertEqual(fact['source'], 'teaching_web')
+        self.assertNotIn('native_id', fact)
+        self.assertNotIn('attachment_sha256', fact)
+
+    def test_same_day_placeholders_are_reviewed_while_a_named_action_still_merges(self):
+        for platform in ('teaching_web', 'email'):
+            self.offer('placeholder-' + platform, platform=platform, title='按通知要求办理相关事项')
+            self.offer('named-' + platform, platform=platform, title='提交红黑树性能对比表')
+        tasks = self.state()['value']
+        self.assertEqual(len(tasks), 3)
+        first, named, other = tasks
+        self.assertEqual(len(named['recognitionHistory']), 2)
+        hint, = self.view(first['id'])['items']
+        self.assertEqual((hint['decision'], hint['task_id']), ('review', other['id']))
+
     def test_three_channels_one_task_and_original_matching_after_user_edits(self):
         self.offer('teaching:one', platform='teaching_web', course='数据结构与算法')
         task, = self.state()['value']
@@ -563,6 +588,11 @@ class TeachingJoinTests(unittest.TestCase):
         self.assertEqual(len(saved['recognitionHistory']), 1)
         self.assertEqual([f['source'] for f in self.call('/tasks/my-task/duplicates')[1]['sources']],
                          ['manual','teaching_web'])
+        with app.connection() as db:
+            fact = json.loads(db.execute("SELECT fact FROM event_sources WHERE json_extract(fact,'$.source')='teaching_web'").fetchone()[0])
+            binding = db.execute('SELECT account,input_id FROM teaching_submission_requests WHERE request_id=?',
+                                 (fact['request_id'],)).fetchone()
+            self.assertEqual(fact['native_id'], event_store.digest(list(binding)))
         self.sync_native(self.native_capture('submitted', '2026-10-10T12:00:00+08:00'))
         self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [saved])
 

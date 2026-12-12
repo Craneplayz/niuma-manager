@@ -227,7 +227,11 @@ EN_NUMBER_SUFFIX = re.compile(rf'(?<![a-z0-9])([0-9]{{1,8}})(?:st|nd|rd|th)\s*(?
 LATIN_ID = re.compile(r'[a-z]{2,}[0-9]+')
 RECURRING = re.compile(r'每周|本周|每月|每[日天]|周报|周记|打卡|例会|组会|周会|weekly|daily')
 SERIES = re.compile(r'系列|定期|每年|年度|每期|每学期|每两周|每季度|月度|例行|series|annual|monthly|recurring')
-GENERIC = re.compile(r'(?:作业|实验|练习|报告|周报|月报|打卡|测验|考试|讲座|活动|会议|签到|论文|项目|任务|问卷|申请|报名|材料|表格|课前|每周|每日|\d)+$')
+# A long instruction can still name no particular deliverable. Match only
+# titles made entirely of generic words, never a substring of a named task.
+GENERIC = re.compile(
+    r'(?:作业|实验|练习|报告|周报|月报|打卡|测验|考试|讲座|活动|会议|签到|论文|项目|任务|问卷|申请|报名|材料|表格|课前|每周|每日|\d|'
+    r'执行|完成|办理|处理|填写|提交|按照?|根据|通知|要求|相关|中|里|的|行动|事项|事宜|操作)+$')
 
 
 def english_ordinal(match):
