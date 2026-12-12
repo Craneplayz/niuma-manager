@@ -44,6 +44,8 @@ async function openApp(page, { anonymous = false, workspaceFailure = false, fail
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/sources/credentials") value = { configured: true, username: "synthetic" };
+    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 3 };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
   });
@@ -147,11 +149,11 @@ test("recognition diagnosis reaches the browser and feedback keeps only its iden
     diagnostics:'{"stage":"validation","attempt":2,"escaped":"<script>PRIVATE-DETAIL</script>"}'}});
   await openNav(page, "teaching");
   await page.locator('[data-import-action="sync"]').click();
-  const alert=page.getByRole('alert').filter({hasText:'prerequisites'});
+  const alert=page.getByRole('alert').filter({hasText:diagnostic_id});
   await expect(alert).toBeVisible();
   await expect(alert).toContainText(diagnostic_id);
-  await alert.getByText('识别诊断详情',{exact:true}).click();
-  await expect(alert.locator('pre')).toContainText('validation');
+  await expect(alert).not.toContainText(/识别诊断详情|prerequisites|PRIVATE-DETAIL|validation/);
+  await expect(alert.locator('pre')).toHaveCount(0);
   await expect(alert.locator('script')).toHaveCount(0);
   await alert.getByRole('button',{name:'反馈此问题'}).click();
   await expect(alert.getByText('已提交，感谢反馈。')).toBeVisible();
@@ -175,7 +177,9 @@ test("retrying the same import history row reports the new diagnosis and retains
   } };
   const reports = await openApp(page, { history });
   await openNav(page, "history");
-  await expect(page.locator("[data-source-sync-history]")).toHaveAttribute("open", "");
+  const teachingGroup = page.locator('[data-history-group="teaching"]');
+  if (!(await teachingGroup.evaluate(element => element.open))) await teachingGroup.locator(":scope > summary").click();
+  await expect(teachingGroup).toHaveJSProperty("open", true);
   const row = page.locator('[data-import-history-batch-entry="synthetic:retry-feedback"]');
   await row.getByRole('button', { name: '错误 1 条', exact: true }).click();
   await row.locator('[data-import-history-item="0"]').click();

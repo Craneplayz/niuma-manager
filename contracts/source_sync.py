@@ -1,7 +1,7 @@
 """Shared HTTP envelopes for durable, account-scoped source synchronization."""
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
-from contracts.collection_failure import SCHEMA as COLLECTION_FAILURE
+from contracts.collection_failure import SCHEMA as COLLECTION_FAILURE, STAGE_ERRORS, CAUSE_ERRORS
 from contracts.recognition_errors import schema as failure_schema, diagnostic_schema
 
 VERSION = 'source-sync/0.1'
@@ -30,6 +30,7 @@ COUNT = {'type': 'integer', 'minimum': 0}
 ERROR = {'anyOf': [{'type': 'null'}, obj({'code': {'type': 'string'}, 'message': {'type': 'string'}, 'retryable': {'type': 'boolean'}})]}
 ERROR['anyOf'][1]['properties']['diagnostics'] = {'type': 'string', 'maxLength': 65536}
 ERROR['anyOf'][1]['properties']['collection_failure'] = COLLECTION_FAILURE
+ERROR['anyOf'][1]['properties']['user_code'] = {'enum': sorted(set(STAGE_ERRORS.values()) | set(CAUSE_ERRORS.values()))}
 ERROR['anyOf'][1]['properties'].update(failure=failure_schema(), diagnostic=diagnostic_schema())
 ERROR['anyOf'][1]['properties']['diagnostic_id'] = {'type':'string','pattern':'^[0-9a-f]{24}$'}
 RECORD = obj({'request_id': {'type': 'string', 'maxLength': 256}, 'label': {'type': 'string', 'maxLength': 160},
@@ -49,6 +50,7 @@ UPDATE['properties']['changed_fields'] = {'type': 'array', 'uniqueItems': True, 
     'title', 'description', 'course', 'due', 'status', 'completedAt', 'recycleBin', 'content_type']}}
 LAST_CHECK = obj({'run_id': ID, 'state': {'enum': list(FINAL)}, 'updated_at': {'type': 'string'},
                   'trigger': {'enum': ['manual', 'scheduled', 'retry']}, 'changed': {'type': 'boolean'}})
+LAST_CHECK['properties']['skipped'] = COUNT
 SCHEMAS['run'] = obj({'contract_version': {'const': VERSION}, 'run_id': ID, 'operation_id': ID,
                      'sources': {'const': ['teaching_web']}, 'trigger': {'enum': ['manual', 'scheduled', 'retry']},
                      'parent_run_id': {'anyOf': [ID, {'type': 'null'}]}, 'state': {'enum': list(ACTIVE+FINAL)},

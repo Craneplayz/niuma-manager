@@ -76,11 +76,17 @@ function meta(group, esc) {
 // open: Map of section key / "mail:<accountId>" → boolean, as the user left it; unset groups open when they hold an error.
 export function renderSections(sections, { esc, open, shown }) {
   const isOpen = (key, group) => open.get(key) ?? (group.errors > 0 || group.entries.some(entry => entry.pinned));
+  // Let the DOM patcher apply a directed jump even when an earlier render
+  // already mounted a closed <details>. Keep subsequent manual toggles intact.
+  const disclosure = group => {
+    const selected = group.entries.find(entry => entry.selected);
+    return selected ? `data-sync-disclosure-open="${esc(selected.id)}" ` : "";
+  };
   const list = (key, entries) => {
     const limit = Math.max(PAGE_SIZE, shown.get(key) || 0);
     const visible = entries.filter((entry, index) => index < limit || entry.pinned);
     const rest = entries.length - visible.length;
-    return visible.map(entry => `<div class="history-entry" data-history-entry="${esc(entry.id)}"><p class="history-entry-time"><time datetime="${esc(entry.time || "")}">${esc(historyTime(entry.time))}</time>${entry.label ? `<span class="history-entry-label">${esc(entry.label)}</span>` : ""}</p><div class="history-entry-body">${entry.render()}</div></div>`).join("")
+    return visible.map(entry => `<div class="history-entry" data-history-entry="${esc(entry.id)}"${entry.selected ? ' id="history-target" data-history-highlight tabindex="-1" aria-label="本次导入结果"' : ""}><p class="history-entry-time"><time datetime="${esc(entry.time || "")}">${esc(historyTime(entry.time))}</time>${entry.label ? `<span class="history-entry-label">${esc(entry.label)}</span>` : ""}</p><div class="history-entry-body">${entry.render()}</div></div>`).join("")
       + (rest > 0 ? `<button type="button" class="btn quiet history-more" data-history-more="${esc(key)}">显示更早的 ${rest} 次</button>` : "");
   };
   return sections.map(section => {
@@ -89,10 +95,10 @@ export function renderSections(sections, { esc, open, shown }) {
       : section.key === "mail"
         ? section.accounts.map(account => {
           const key = "mail:" + account.key;
-          return `<details class="history-account" data-history-group="${esc(key)}" ${isOpen(key, account) ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${account.entries.length ? list(key, account.entries) : '<p class="history-empty">还没有导入记录。确认试跑结果，或者定时检查加入了任务后，会记录在这里。</p>'}</div></details>`;
+          return `<details class="history-account" ${disclosure(account)}data-history-group="${esc(key)}" ${isOpen(key, account) ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${account.entries.length ? list(key, account.entries) : '<p class="history-empty">还没有导入记录。确认试跑结果，或者定时检查加入了任务后，会记录在这里。</p>'}</div></details>`;
         }).join("")
         : list(section.key, section.entries);
-    return `<details class="history-section history-section-${section.key}" data-history-group="${section.key}" ${isOpen(section.key, section) ? "open" : ""}><summary><span class="history-section-title">${esc(section.title)}</span><span class="history-meta">${meta(section, esc)}</span></summary><div class="history-group-body">${body}</div></details>`;
+    return `<details class="history-section history-section-${section.key}" ${disclosure(section)}data-history-group="${section.key}" ${isOpen(section.key, section) ? "open" : ""}><summary><span class="history-section-title">${esc(section.title)}</span><span class="history-meta">${meta(section, esc)}</span></summary><div class="history-group-body">${body}</div></details>`;
   }).join("");
 }
 

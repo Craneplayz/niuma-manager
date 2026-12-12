@@ -138,7 +138,7 @@ def result_view(request, result):
 
 def register(db, uid, username, requests, *, assets=None):
     """Only call for the authenticated crawler output, never for browser JSON."""
-    pending, seen = [], set(); total = skipped = 0
+    pending, seen, reused = [], set(), set(); total = skipped = 0
     if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
     for batch in requests:
         assignment = None
@@ -167,7 +167,12 @@ def register(db, uid, username, requests, *, assets=None):
             previous_digest = None
             if row and row['digest'] != digest:
                 old = json.loads(row['request'])['records'][0]
-                old_files = teaching_assets.load(db,uid,account(username),row['request_id'])
+                old_files = db.execute('''SELECT ref_id,sha256,mime_type FROM teaching_asset_refs
+                    WHERE user_id=? AND account=? AND request_id=?''',(uid,account(username),row['request_id'])).fetchall()
+                adjusted, rebound = teaching_identity.reuse_capture_ids(old, entry, files, old_files)
+                if teaching_identity.source_digest(adjusted, assignment, rebound) == row['digest']:
+                    entry, files, digest = adjusted, rebound, row['digest']
+                    r = entry['record']
                 legacy = deepcopy(old)
                 for key in ('collected_at','snapshot_id'): legacy['record'].pop(key)
                 legacy_material = dict(entry=legacy,assignment=assignment) if assignment else legacy
@@ -176,8 +181,9 @@ def register(db, uid, username, requests, *, assets=None):
                     previous_digest = teaching_identity.source_digest(old, assignment, old_files)
             if row and (row['digest']==digest or previous_digest==digest):
                 request = json.loads(row['request'])
-                db.execute('UPDATE teaching_sources SET digest=? WHERE user_id=? AND account=? AND input_id=?',
-                           (digest,uid,account(username),r['input_id']))
+                if previous_digest == digest and row['digest'] != digest:
+                    db.execute('UPDATE teaching_sources SET digest=? WHERE user_id=? AND account=? AND input_id=?',
+                               (digest,uid,account(username),r['input_id']))
             else:
                 r['snapshot_id'] = 'snapshot:'+secrets.token_hex(16)
                 request = dict(contract_version='0.4', request_id='teaching:'+secrets.token_hex(16), records=[entry])
@@ -206,18 +212,21 @@ def register(db, uid, username, requests, *, assets=None):
                                        assets=teaching_assets.identity(files))
             course_context.index(db,uid,account(username),request['records'][0]['record'])
             if submission.skip_model(state):
-                skipped += 1
+                reused.add(request['request_id'])
                 continue
             stored = db.execute('SELECT result,demo FROM recognition_batches WHERE user_id=? AND request_id=?',
                 (uid,request['request_id'])).fetchone()
             output = json.loads(stored['result']) if stored else None
             if output and (needs_source_completion(output) or output['status'] in ('success','no_tasks')):
-                skipped += 1
+                reused.add(request['request_id'])
             else: pending.append(request_view(request))
     for old,current in course_context.refresh_dependents(db,uid,account(username)):
         pending=[p for p in pending if p['request_id']!=old]
         state=submission.source_state(db,uid,account(username),current['records'][0]['record']['input_id'])
-        if not submission.skip_model(state): pending.append(request_view(current))
+        if not submission.skip_model(state):
+            reused.discard(old)
+            pending.append(request_view(current))
+    skipped += len(reused)
     # Dependencies are captured when recognition actually starts, after every
     # source in this sync has been registered; capture order is irrelevant.
     return dict(requests=pending, summary=dict(total=max(total,skipped+len(pending)), skipped=skipped, pending=len(pending)))
@@ -287,6 +296,11 @@ def attachment_context(db, uid, request_id):
             row=current_db.execute('SELECT request_id,digest FROM teaching_sources WHERE user_id=? AND account=? AND input_id=?',
                                    (uid,acct,item['request']['records'][0]['record']['input_id'])).fetchone()
             return teaching_assets.load(current_db,uid,acct,row['request_id']) if row and row['digest']==item['digest'] else []
+    # Read metadata before the caller closes the snapshot (e.g. reprocessing).
+    # Unretained references need no shared reader lock.
+    for item in selected:
+        retained = teaching_assets.retained_identity(db, uid, acct, item['request']['request_id'])
+        item['available_refs'] = {ref for ref, _, _ in retained}
     def prepare_context(request,client,settings,guard):
         def read_token(item,references):
             options=dict(references=references,observed=item.get('observed_receipts',()))

@@ -176,7 +176,7 @@ test("the active action combines a spinning arc with its stop icon and stays cli
   let html=f.ui.render(),button=html.match(/<button[^>]*data-import-action="sync"[^>]*>.*?<\/button>/)[0];
   assert.match(button,/aria-busy="true"/);assert.match(button,/teaching-progress-outline/);
   assert.match(button,/teaching-stop-icon/);assert.match(button,/停止导入/);assert.doesNotMatch(button,/ disabled/);
-  assert.match(html,/id="teaching-run-status" class="sr-only" role="status">正在识别，已处理 1 \/ 3 条通知/);
+  assert.match(html,/id="teaching-run-status" class="status-note" role="status">正在识别，已处理 1 \/ 3 条通知/);
   f.setStopping(true);html=f.ui.render();
   assert.match(html,/data-import-action="sync" disabled>.*teaching-progress-outline.*正在停止…/);
   f.setStopping(false);f.setBusy(false);html=f.ui.render();
