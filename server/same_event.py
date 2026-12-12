@@ -1,6 +1,7 @@
 """Pairwise action identity. No storage, wall clock, model or user feedback."""
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
+from functools import cached_property
 from datetime import datetime, timedelta, timezone
 import re
 import unicodedata
@@ -318,6 +319,25 @@ class Action:
     clock_label: str
     date_label: str
 
+    # A summary compares an action to many peers. Derived fields live only for
+    # this immutable action and are recomputed when a course hint changes it.
+    @cached_property
+    def digits(self):
+        return re.findall('[0-9]+', self.text)
+
+    @cached_property
+    def bigrams(self):
+        return set(zip(self.text, self.text[1:]))
+
+    @cached_property
+    def deliverables(self):
+        return tuple(set(p.findall(self.text)) for p in (PHASE, *DISTINCTIONS))
+
+    @cached_property
+    def project(self):
+        found = re.fullmatch('([a-z]+)项目', core(self.text))
+        return found[1] if found else ''
+
 
 def features(event, *, verified_clock='', verified_day=''):
     change = event.get('notice_type') in CHANGES + ('uncertain',)
@@ -358,17 +378,11 @@ DISTINCTIONS = (
 
 
 def deliverables_differ(left, right):
-    if set(PHASE.findall(left)) != set(PHASE.findall(right)):
-        return True
-    for pattern in DISTINCTIONS:
-        x, y = set(pattern.findall(left)), set(pattern.findall(right))
-        if x and y and x != y:
+    for index, (x, y) in enumerate(zip(left.deliverables, right.deliverables)):
+        # A phase on just one side matters. Other categories must both be known.
+        if (index == 0 or x and y) and x != y:
             return True
-    # Distinct named projects in one specification are still separate actions.
-    projects = [re.fullmatch('([a-z]+)项目', core(t)) for t in (left, right)]
-    if all(projects) and projects[0][1] != projects[1][1]:
-        return True
-    return False
+    return bool(left.project and right.project and left.project != right.project)
 
 
 def with_course_hint(action, other):
@@ -433,8 +447,7 @@ def ordinal_conflict(a, b):
         x, y = set(a.numbers), set(b.numbers)
         return bool(x-y and y-x)
     # Untyped numbers can be dates or named variants. They must not disappear.
-    x, y = (re.findall('[0-9]+', t.text) for t in (a, b))
-    return bool(x and y and not a.numbers and not b.numbers and x != y)
+    return bool(a.digits and b.digits and a.digits != b.digits)
 
 
 # New evidence is local to this pair. No corpus statistics, global learned aliases
@@ -600,7 +613,7 @@ def presence(x, y):
     return 'equal' if x == y else 'unequal'
 
 
-def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
+def compare_actions(a, b, left, right, *, diagnostics=None, signals=None, course_check=course_conflict):
     """Return (same|review|different, stable reason code). Conflict gates come first."""
     # The other side may verify a labelled time on a date-only title. Keep
     # the original precision and never mutate a cached Action for another pair.
@@ -625,7 +638,7 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
     same_day = a.day and a.day == b.day
     course = a.course.name and a.course.name == b.course.name
     exact = bool(a.text) and core(a.text) == core(b.text)
-    conflict = course_conflict(a.course, b.course)
+    conflict = course_check(a.course, b.course)
     if signals is not None:
         # Aggregate explanations are safe to share without revealing either title,
         # the deadline, the course, the number or any source identifiers.
@@ -640,7 +653,7 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
         return 'different', conflict
     if ordinal_conflict(a, b):
         return 'different', 'ordinal'
-    if not exact and deliverables_differ(a.text, b.text):
+    if not exact and deliverables_differ(a, b):
         return 'different', 'deliverable'
     if not change and left.get('content_type', 'task') != right.get('content_type', 'task'):
         return 'different', 'content_type'
@@ -656,7 +669,7 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
             return 'review', 'date_conflict'
         return 'different', 'date'
     same_number = a.numbers and a.numbers == b.numbers
-    similar = similarity(a.text, b.text)
+    similar = 2 * len(a.bigrams & b.bigrams) / max(1, len(a.bigrams) + len(b.bigrams))
     if a.clock and b.clock and a.clock != b.clock and same_day and not change:
         if a.role == 'event_start':
             return 'different', 'session'

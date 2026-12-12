@@ -521,6 +521,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
         WHERE user_id=? AND request_id=? AND state='pending' AND (? IS NULL OR id=?)""",
         (uid, request['request_id'], candidate_id, candidate_id)).fetchall()
     added = set()
+    prepared_cache = {} if len(rows) > 1 else None
     for row in rows:
         candidate = json.loads(row['candidate'])
         record = records[candidate['input_id']]
@@ -536,7 +537,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
             ApiError, direct_add=True, source_range=source_range, source=source,
             source_zone=record.get('timezone') or candidate['deadline'].get('timezone'),
             record=record if request.get('contract_version') == '0.3.1' else None,
-            mail_fields=mail_fields, mail_plan=mail_plan)
+            mail_fields=mail_fields, mail_plan=mail_plan, prepared_cache=prepared_cache)
         if created:
             added.add(row['id'])
     return added
@@ -610,7 +611,7 @@ def publish_legacy_pending(db, ApiError):
 
 
 def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=False, source_range=None, record_usage=True,
-                      source=None, source_zone=None, record=None, mail_fields=None, mail_plan=None):
+                      source=None, source_zone=None, record=None, mail_fields=None, mail_plan=None, prepared_cache=None):
     """Resolve in the caller transaction for HTTP, background sync and reprocessing."""
     import submission_runtime
     row=db.execute('SELECT * FROM recognition_candidates WHERE id=? AND user_id=?',(cid,uid)).fetchone()
@@ -736,12 +737,14 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         if action == 'create':
             incoming = target
             fact = event_store.recognized(db, uid, incoming, c, entry, record)
+            if mail_plan is not None:
+                mail_plan.mark_replay(fact)
             # A trial increments the candidate version before the student's first
             # selection. Only an explicit recovery from history must stay separate.
             first_publication = not mail_plan.reopen if mail_plan else row['version'] == 1
             target = event_store.publish(db, uid, tasks, incoming, fact,
                                          automatic=auto or (direct_add and first_publication),
-                                         select=mail_plan.select if mail_plan else None)
+                                         select=mail_plan.select if mail_plan else None, prepared_cache=prepared_cache)
             created = target is incoming
             if mail_plan is not None:
                 mail_plan.link(incoming['id'], None if created else target['id'], draft, mail_fields)

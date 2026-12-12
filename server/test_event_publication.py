@@ -398,6 +398,19 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(row[item['relation']], 1)
             self.assertEqual(row['change'] + row['possible_duplicate'], 1)
 
+    def test_batch_reuses_only_unchanged_evidence_and_not_the_match(self):
+        # The second source sees a larger group after the first source is added.
+        rows = [dict(self.task, id="lab", title="实验三", course="OS", due="2028-05-01")]
+        rows += [dict(rows[0], id="another", title="实验二")]
+        cache = {}
+        with app.connection() as db:
+            with patch.object(event_store.same_event, "features", wraps=event_store.same_event.features) as prepare:
+                for i, title in enumerate(("Lab 3: Storage", "Lab 3: Process Scheduling"), 1):
+                    item = dict(rows[0], id=str(i), title=title)
+                    event_store.publish(db, 'alice', rows, item, event_store.projection(item), prepared_cache=cache)
+            self.assertEqual([r['id'] for r in rows], ['lab', 'another', '2'])
+            self.assertEqual(sum(call.args[0]['title'] == '实验二' for call in prepare.call_args_list), 1)
+
     def test_publication_filter_and_index_agree_with_full_comparison(self):
         rows = [dict(self.task, id=str(i), title=title, course="数算", due=day)
                 for i, (title, day) in enumerate((

@@ -1,5 +1,6 @@
 """Account-local evidence and reversible action identity, within the caller's transaction."""
 from collections import defaultdict
+from functools import lru_cache
 import hashlib
 import json
 import secrets
@@ -114,7 +115,7 @@ def history(task):
 
 class Registry:
     """Each original task keeps its own fact. Active merges group these facts by surviving ID."""
-    def __init__(self, db, uid, tasks):
+    def __init__(self, db, uid, tasks, *, prepared_cache=None):
         self.tasks = {t['id']: t for t in tasks}
         self.decisions = db.execute('''SELECT id,keeper,other,action FROM event_decisions
             WHERE user_id=? ORDER BY rowid''', (uid,)).fetchall() if db is not None else []
@@ -125,6 +126,7 @@ class Registry:
                          if d['action'] == 'different'}
         self.facts = defaultdict(list)
         self._prepared = {}
+        self._batch = prepared_cache
         originals = {row[0]: json.loads(row[1]) for row in db.execute(
             'SELECT task_id,fact FROM event_sources WHERE user_id=? ORDER BY rowid', (uid,))} if db is not None else {}
         for tid, task in self.tasks.items():
@@ -152,7 +154,17 @@ class Registry:
 
     def prepared(self, tid):
         if tid not in self._prepared:
-            self._prepared[tid] = [(fact, same_event.features(fact)) for fact in self.facts[tid]]
+            # Only reuse unchanged evidence within this publication. A previous
+            # item may have joined another group or changed a user decision.
+            facts = self.facts[tid]
+            cached = self._batch.get(tid) if self._batch is not None else None
+            if cached and cached[0] == facts:
+                self._prepared[tid] = cached[1]
+            else:
+                pairs = [(fact, same_event.features(fact)) for fact in facts]
+                self._prepared[tid] = pairs
+                if self._batch is not None:
+                    self._batch[tid] = (facts, pairs)
         return self._prepared[tid]
 
     def publication_targets(self, incoming):
@@ -245,6 +257,13 @@ class Registry:
 
     def summary(self):
         """Compare each possible pair once. Changes and undated facts cannot be date-blocked."""
+        # A few courses can span hundreds of tasks. Do not cache user input
+        # globally or carry a pair decision across versions.
+        course_check = lru_cache(maxsize=512)(same_event.course_conflict)
+
+        def compare(other, existing, proposed, fact, new):
+            return same_event.compare_actions(existing, proposed, fact, new, course_check=course_check)
+
         seen, unrestricted = set(), set()
         # A definite single ordinal conflicts with any other definite ordinal.
         # Keep groups, relative date labels and explicit links on the full path.
@@ -281,7 +300,7 @@ class Registry:
                 others = compatible.intersection(unrestricted)
                 for key in keys:
                     others.update(compatible.intersection(index[key]))
-            for item in self.matches(tid, self.facts[tid], others=others):
+            for item in self.matches(tid, self.facts[tid], others=others, compare=compare):
                 counts[tid][item['relation']] += 1
                 counts[item['task_id']][item['relation']] += 1
             if free:
@@ -332,14 +351,15 @@ def loses_deadline(existing, incoming, reason):
             and bool(incoming.get('due')) and not existing.get('due'))
 
 
-def publish(db, uid, tasks, incoming, fact, *, automatic=True, select=None):
+def publish(db, uid, tasks, incoming, fact, *, automatic=True, select=None, prepared_cache=None):
     """The new ID is provisional until a unique match has been established."""
-    registry = Registry(db, uid, tasks)
     remember(db, uid, incoming, fact)
-    matches = []
-    if automatic:
-        matches = (select(registry, incoming['id'], fact) if select else
-                   list(registry.matches(incoming['id'], [fact], others=registry.publication_targets(fact))))
+    if not automatic:
+        tasks.append(incoming)
+        return incoming
+    registry = Registry(db, uid, tasks, prepared_cache=prepared_cache)
+    matches = (select(registry, incoming['id'], fact) if select else
+               list(registry.matches(incoming['id'], [fact], others=registry.publication_targets(fact))))
     tasks.append(incoming)
     strong = [item for item in matches if item['decision'] == 'same']
     replay = [item for item in strong if item['reason'] == 'repeated_evidence']
