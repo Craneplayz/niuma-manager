@@ -29,6 +29,14 @@ class SchedulingTest(unittest.TestCase):
         self.assertEqual(_subtract([], busy), [])
         self.assertEqual(_subtract(windows, []), windows)
 
+    def test_capacity_only_credits_free_minutes_before_each_deadline(self):
+        rows = [task(str(i), "实验", "2026-10-02", clock) for i, clock in
+                enumerate(("18:59", "19:00", "19:40", "20:00", "20:10", "20:50", "22:00", "23:00"))]
+        busy = [dict(startAt="2026-10-02T19:40:00+08:00", endAt="2026-10-02T20:10:00+08:00")]
+        ordered, _ = rank_tasks(request(rows, existing=busy), {row["id"]: 30 for row in rows})
+        self.assertEqual([item["capacity"] for item in sorted(ordered, key=lambda item: item["index"])],
+                         [180, 180, 220, 220, 220, 260, 330, 330])
+
     def test_unsorted_overlapping_bookings_match_a_slot_by_slot_calendar(self):
         rng = random.Random(42)
         windows = [(day * 24 + 9, day * 24 + 18) for day in range(14)]

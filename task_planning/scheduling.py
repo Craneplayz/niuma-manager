@@ -1,6 +1,7 @@
 """Deterministic priority and time-block scheduling for planning proposals."""
 
 import math
+from bisect import bisect_left
 from collections import defaultdict, deque
 from datetime import datetime, time, timedelta
 from graphlib import TopologicalSorter
@@ -115,9 +116,13 @@ def _free_windows(request, latest_due):
     return _subtract(windows, occupied)
 
 
-def _minutes_before(windows, due):
-    return sum(max(0, (min(end, due) - start).total_seconds() / 60)
-               for start, end in windows if start < due)
+def _minutes_before(windows, prefix, due):
+    # All but the last window starting before the deadline fit in full.
+    count = bisect_left(windows, (due,))
+    if not count:
+        return 0
+    start, end = windows[count - 1]
+    return prefix[count - 1] + (min(end, due) - start).total_seconds() / 60
 
 
 def _level(slack, estimate):
@@ -137,6 +142,9 @@ def rank_tasks(request, estimates):
     due_values = [due_at(task, requested.tzinfo) for task in tasks]
     latest_due = max((due for due in due_values if due), default=requested)
     windows = _free_windows(request, latest_due)
+    prefix = [0]
+    for start, end in windows:
+        prefix.append(prefix[-1] + (end - start).total_seconds() / 60)
     user_priority = {"high": 0, "medium": 1, "low": 2}
     ranked = []
     for index, task in enumerate(tasks):
@@ -148,7 +156,7 @@ def rank_tasks(request, estimates):
         if due is None:
             continue
         estimate = minutes_to_schedule(task, requested, estimate)
-        capacity = _minutes_before(windows, due)
+        capacity = _minutes_before(windows, prefix, due)
         slack = capacity - estimate
         ranked.append({"task": task, "estimate": float(estimate), "due": due,
                        "capacity": capacity, "slack": slack,
@@ -189,18 +197,10 @@ def _allocate(ranked, windows, requested, *, prefer_study_days):
         while remaining > 0.01:
             # Choose the first window in the preferred period, otherwise the
             # latest available study day before it. Occupied time was removed.
-            fallback = None
-            index = None
-            for i, (start, end) in enumerate(free):
-                if start >= item["due"]:
-                    break
-                fallback = i
-                if start >= preferred:
-                    index = i
-                    break
-            if index is None:
-                index = fallback
-            if index is None:
+            index = bisect_left(free, (preferred,))
+            if index == len(free) or free[index][0] >= item["due"]:
+                index = bisect_left(free, (item["due"],)) - 1
+            if index < 0:
                 shortfalls[task["id"]] = remaining
                 break
             start, end = free[index]

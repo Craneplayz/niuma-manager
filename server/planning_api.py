@@ -193,7 +193,8 @@ def validate_proposal(request, result, Error):
         raise Error(502, '规划改变了已确认的预计工时')
     requested = _time(request['requestedAt'])
     remaining = {tid: scheduling.minutes_to_schedule(task, requested, estimates[tid]) for tid, task in tasks.items()}
-    occupied = [plan_interval(p) for p in request['existingPlans']]
+    occupied = sorted(plan_interval(p) for p in request['existingPlans'])
+    proposed = []
     totals = dict.fromkeys(tasks, 0)
     availability = request['availability']
     for block in result['blocks']:
@@ -211,12 +212,20 @@ def validate_proposal(request, result, Error):
         deadline = scheduling.due_at(task, TZ)
         if not deadline or end > deadline:
             raise Error(502, '规划结果缺少截止时间或超过真实截止时间')
-        if any(start < right and left < end for left, right in occupied):
-            raise Error(502, '规划结果存在时间冲突')
-        occupied.append((start, end))
+        proposed.append((start, end))
         totals[task['id']] += (end - start).total_seconds() / 60
         if totals[task['id']] > remaining[task['id']] + 1e-6:
             raise Error(502, '计划超过尚需安排的工时')
+    # Existing bookings may overlap one another. Only a clash with a new
+    # interval matters. Endpoints that merely touch are allowed.
+    cursor, previous_end = 0, None
+    for start, end in sorted(proposed):
+        while cursor < len(occupied) and occupied[cursor][1] <= start:
+            cursor += 1
+        if ((previous_end is not None and start < previous_end)
+                or (cursor < len(occupied) and occupied[cursor][0] < end)):
+            raise Error(502, '规划结果存在时间冲突')
+        previous_end = end
     gaps = []
     for tid, task in tasks.items():
         missing = remaining[tid] - totals[tid]
@@ -231,7 +240,7 @@ def validate_proposal(request, result, Error):
 
 def _finalize(request, result, candidates, Error):
     """Keep bookings that crossed the clock or have no replacement, then reallocate locally."""
-    validate_proposal(request, result, Error)
+    gaps = validate_proposal(request, result, Error)
     ready = datetime.now(TZ)
     stale = any(_time(b['startAt']) < ready + timedelta(minutes=1) for b in result['blocks'])
     movable = candidates
@@ -242,6 +251,7 @@ def _finalize(request, result, candidates, Error):
         retained = [p for p in movable if p['taskId'] not in scheduled or _time(p['startAt']) <= ready]
         if not retained and not stale:
             break
+        gaps = None  # Occupancy or the clock changed. Revalidate the final allocation.
         request['existingPlans'].extend(retained)
         movable = [p for p in movable if p['taskId'] in scheduled and _time(p['startAt']) > ready]
         if not stale and not any(_time(p['startAt']) <= ready for p in retained):
@@ -254,7 +264,8 @@ def _finalize(request, result, candidates, Error):
         request['requestedAt'] = ready.isoformat()
         result = scheduling.build_proposal(request, result['estimates'])
         stale = False
-    gaps = validate_proposal(request, result, Error)
+    if gaps is None:
+        gaps = validate_proposal(request, result, Error)
     replacements = {}
     for plan in movable:
         replacements.setdefault(plan['taskId'], []).append(plan['id'])

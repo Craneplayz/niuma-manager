@@ -763,6 +763,17 @@ class ProposalTests(unittest.TestCase):
     def test_conflict_rejected(self):
         self.request['existingPlans']=[self.result['blocks'][0]]
         with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
+    def test_proposal_checks_unsorted_intervals_and_touching_edges(self):
+        def block(start, end):
+            return dict(self.result['blocks'][0], startAt='2026-09-23T'+start+':00+08:00',
+                        endAt='2026-09-23T'+end+':00+08:00')
+        self.request['existingPlans'] = [block('19:10', '19:30'), block('19:00', '19:20')]
+        self.result['blocks'] = [block('20:00', '20:30'), block('19:30', '20:00')]
+        self.assertEqual(app.planning_api.validate_proposal(self.request, self.result, app.ApiError), [])
+        for start, end in [('19:29', '19:59'), ('19:31', '20:01')]:
+            self.result['blocks'][1] = block(start, end)
+            with self.assertRaisesRegex(app.ApiError, '时间冲突'):
+                app.planning_api.validate_proposal(self.request, self.result, app.ApiError)
     def test_unknown_task_rejected(self):
         self.result['blocks'][0]['taskId']='foreign'
         with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
