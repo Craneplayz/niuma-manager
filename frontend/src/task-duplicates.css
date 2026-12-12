@@ -30,6 +30,7 @@
 .duplicate-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .duplicate-actions .btn { min-height: 34px; padding: 0 12px; font-size: 13px; }
 .duplicate-card .field-hint { margin: 0; }
+.duplicate-deadline { margin: 0; border-left: 3px solid var(--blue); padding: 2px 10px; font-size: 13px; line-height: 1.55; color: var(--ink); }
 .duplicate-sources ul,
 .duplicate-decisions ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .duplicate-sources li { display: flex; gap: 8px; align-items: baseline; font-size: 13px; color: var(--ink); min-width: 0; }

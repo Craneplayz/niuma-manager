@@ -108,6 +108,8 @@ frontend/
 │   ├── course-identity.css   课程签、紧凑简称与色点的 8 色样式
 │   ├── task-model.js         日期、筛选、排序与截止分组
 │   ├── task-bulk-ui.js       清单多选、批量操作栏与日期表单
+│   ├── task-duplicates.js     重复任务核对、合并与撤销
+│   ├── task-duplicates.css    重复任务对比样式
 │   ├── task-views.js         任务行、分组清单和当日面板
 │   ├── calendar.js           周一开头的月历与周截止日程
 │   ├── calendar-activity.js  按截止日、时刻和完成日汇总，并决定单色底与数量档位
@@ -125,6 +127,7 @@ frontend/
 │   └── styles.css            应用布局、导航、抽屉和表单
 ├── tests/
 │   ├── browser/brand-theme.spec.js 白底主题、主站与后台共用标识及三视口截图
+│   ├── task-duplicates.test.js 重复核对、回执与撤销
 │   ├── timetable.test.js     共享样例、学期边界、单双周和日历显示
 │   ├── browser/focus-timer.spec.js 真实 HTTP/SQLite 的计时恢复、用时保存和账号隔离
 │   ├── browser/study-availability.spec.js 学习时间保存、冲突及账号隔离
@@ -350,4 +353,4 @@ npm run build
 
 ### 重复任务
 
-清单按工作区版本异步读取一次可能重复的数量。打开详情对比两个任务，选择保留哪条、分开或撤销。变更通知单独关联。来源见 [行动匹配](../contracts/docs/same-event-v0.1.md)。
+清单按工作区版本异步读取一次可能重复的数量。打开详情对比两个任务，选择保留哪条、分开或撤销。仅一项有截止日期时优先推荐保留带日期的任务。变更通知单独关联。来源见 [行动匹配](../contracts/docs/same-event-v0.1.md)。
