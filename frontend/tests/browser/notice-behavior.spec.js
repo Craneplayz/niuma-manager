@@ -26,6 +26,7 @@ async function openApp(page, initialTasks) {
     else if (path === "/api/recognition/batches") value = [];
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
   });

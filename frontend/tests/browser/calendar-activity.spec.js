@@ -80,6 +80,7 @@ async function workspace(page, { tasks: initialTasks = activityTasks(), reviews 
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/materials/imports") value = { jobs: [] };
     else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else { unknown.push(path); return route.fulfill({ status: 404, json: { error: "Unknown synthetic API" } }); }
     await route.fulfill({ json: value });
   });

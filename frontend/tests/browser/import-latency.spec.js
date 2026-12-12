@@ -15,6 +15,7 @@ for (const source of ['text', 'files']) {
         '/api/sources/credentials': { configured: true, username: 'synthetic-campus' },
         '/api/sources/sync-runs': { contract_version: 'source-sync/0.1', runs: [] },
         '/api/mail/accounts': { accounts: [], limit: 5 },
+        '/api/sources/public/imports': { contract_version: 'import-history/0.1', imports: [] },
         '/api/sources/sync-schedule': { contract_version: 'source-sync/0.1', enabled: false, available: true, revision: 0, interval_minutes: 60 },
       };
       await route.fulfill({ json: data[path] || {} });
