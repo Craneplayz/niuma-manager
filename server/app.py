@@ -26,6 +26,7 @@ import source_schedule
 import push_reminders
 import wechat_media
 import manual_materials
+import task_backup
 import task_decomposition
 import task_operations
 import task_bulk
@@ -208,6 +209,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def body(self):
+        if self.path.startswith('/api/backup/'):
+            return task_backup.read_body(self,ApiError)
         if self.path.startswith(('/api/sources/wechat/','/api/materials/')):
             try:
                 value=json.loads(wechat_media.read_body(self,2000000) or b'{}')
@@ -423,6 +426,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,{},session_cookie('',0,True))
             if push_reminders.route(self,db,uid,path,body,ApiError): return
             if usage.route(self,db,uid,path,body,ApiError): return
+            if task_backup.route(self,db,uid,token,path,body,ApiError): return
             if timetable.route(self,db,uid,path,body,ApiError): return
             if wechat_enabled() and wechat_media.route(self,db,uid,path,body,DB.parent): return
             if manual_materials.route(self,db,uid,path,body,DB.parent): return

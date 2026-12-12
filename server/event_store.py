@@ -164,6 +164,13 @@ def add_decision(db, uid, action, keeper, other, backup=None):
     return did
 
 
+def merged_task_ids(db, uid):
+    """Undo can restore both the workspace ID and a task's original backup ID."""
+    rows = db.execute("""SELECT other, json_extract(backup, '$.task.backupId')
+                         FROM event_decisions WHERE user_id=? AND action IN ('merge','auto')""", (uid,))
+    return {key for row in rows for key in row if key is not None}
+
+
 def merge(db, uid, tasks, keeper, other, *, automatic=False):
     """Only transfer source history. The user's chosen task owns all editable fields."""
     remember(db, uid, keeper, projection(keeper))

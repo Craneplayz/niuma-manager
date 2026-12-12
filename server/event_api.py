@@ -146,7 +146,9 @@ def route(handler, db, uid, path, body, ApiError):
         # Replay uses the latest snapshot, but a new decision consumes exactly
         # the version the student reviewed, even when only metadata changes.
         expected = dict(owner=body['owner'], generation=generation, version=body['tasks_version'])
-        with task_operations.task_write(db, uid, ApiError, expected=expected, advance_on_noop=True) as (current, previous):
+        # Undo reveals an existing task, including its historical completion.
+        with task_operations.task_write(db, uid, ApiError, expected=expected, advance_on_noop=True,
+                                        record_usage=action != 'undo') as (current, previous):
             did = decide(db, uid, tid, action, body, current['value'], ApiError)
         submission_runtime.manual_task_write(db, uid, current['value'], previous=previous)
         db.execute('INSERT INTO event_receipts VALUES(?,?,?,?)', (uid, body['operation_id'], fingerprint, did))

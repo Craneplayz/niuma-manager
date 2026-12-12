@@ -101,9 +101,19 @@ def parse_rows(rows, Error):
     return meetings
 
 
+def table_id(table):
+    content = {key: table[key] for key in ('firstMonday', 'lastDate', 'meetings')}
+    return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:24]
+
+
 def read(db, uid):
     row = db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="timetable"', (uid,)).fetchone()
     return dict(value=json.loads(row['value']) if row else [], version=row['version'] if row else 0)
+
+
+def write(db, uid, value, version):
+    db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',
+               (uid, 'timetable', json.dumps(value, ensure_ascii=False), version))
 
 
 def occurrences(tables, start=None, end=None):
@@ -194,7 +204,7 @@ def route(handler, db, uid, path, body, Error):
         except (KeyError, ValueError, TypeError):
             raise Error(400, '请确认第一周星期一、结束日期（最多40周）及每门课的起止时间') from None
         table = dict(firstMonday=first.isoformat(), lastDate=last.isoformat(), meetings=meetings)
-        table['id'] = hashlib.sha256(json.dumps(table, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:24]
+        table['id'] = table_id(table)
         # Network retries of the same confirmed import are safe even after a receipt was lost.
         if any(t['id'] == table['id'] for t in current['value']):
             handler.reply(200, dict(current, duplicate=True))
@@ -229,7 +239,6 @@ def route(handler, db, uid, path, body, Error):
     if type(body.get('version')) is not int or body['version'] != current['version']:
         raise Error(409, '课表已在其他窗口修改，请重新打开后操作')
     version = current['version'] + 1
-    db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',
-               (uid, 'timetable', json.dumps(value, ensure_ascii=False), version))
+    write(db, uid, value, version)
     handler.reply(200, dict(value=value, version=version))
     return True

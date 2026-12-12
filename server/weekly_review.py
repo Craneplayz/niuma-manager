@@ -45,6 +45,8 @@ def _completion(value):
 
 
 def _deadline(due):
+    if isinstance(due, str):
+        return _completion(due)
     if not isinstance(due, dict):
         return None, None
     try:
