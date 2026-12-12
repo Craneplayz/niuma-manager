@@ -98,6 +98,9 @@ async function fixture(page, baseURL, { taskWriteDelta = false } = {}) {
     else if (path === '/api/version') value = { environment: 'production', revision: 'synthetic-http' };
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/usage/guest-visit') value = {};
+    else if (path === '/api/mail/accounts') value = { accounts: [], limit: 3 };
+    else if (path === '/api/tasks/duplicates/summary') value = { items: [] };
+    else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else throw new Error('Unexpected API: ' + path);
     return route.fulfill({ json: clone(value) });
   });

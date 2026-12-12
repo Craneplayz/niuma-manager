@@ -207,6 +207,9 @@ test("starts, pauses, resumes and reconciles completion and feedback from anothe
   await passToAPI(otherTab);
   await otherTab.goto("/");
   await expect(otherTab.locator(".account-name")).toContainText("owner");
+  // The name shows before the workspace read ends, and a tap during loading is ignored.
+  await expect(otherTab.locator(".loading-state")).toHaveCount(0);
+  await otherTab.waitForLoadState("networkidle");
   await otherTab.locator('[data-task-complete="' + task.id + '"]').click();
   await expect.poll(async () => (await request(otherTab, "workspace")).value.tasks.value[0].status)
     .toBe("completed");

@@ -68,3 +68,14 @@
   .planner-footer .btn { flex: 1; }
 }
 .planner-scope label:has(input:focus-visible) { outline: 2px solid var(--action-active); outline-offset: 2px; }
+/* On the narrowest phones the planner, timetable, date jump and month/week switch share one row:
+   keep the two entries icon-only and tight so the row never widens the page. */
+@media (max-width: 420px) {
+  .calendar-options { gap: 2px; flex-wrap: wrap; }
+  .calendar-options .planner-entry,
+  .calendar-options .timetable-entry { padding-inline: 8px; }
+  .calendar-options .timetable-entry span { display: none; }
+  .calendar-options .jump-control { min-width: 0; }
+  .calendar-options .jump-control input { max-width: 112px; }
+  .calendar-options .segmented button { padding-inline: 11px; }
+}
