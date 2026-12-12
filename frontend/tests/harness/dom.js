@@ -48,9 +48,16 @@ function parse(root, html) {
   let parent = root;
   for (const [part] of html.matchAll(/<!--[\s\S]*?-->|<\/?[\w-]+(?:[^>"']|"[^"]*"|'[^']*')*>|[^<]+/g)) {
     if (part.startsWith("<!--")) continue;
-    if (part.startsWith("</")) { parent = parent.parentNode; continue; }
+    if (part.startsWith("</")) {
+      // The course datalist omits optional option end tags.
+      const tag = part.slice(2, -1).toUpperCase();
+      while (parent !== root && parent.tagName !== tag) parent = parent.parentNode;
+      if (parent !== root) parent = parent.parentNode;
+      continue;
+    }
     if (!part.startsWith("<")) { parent.append(new Element("#text", part)); continue; }
     const tag = part.match(/^<([\w-]+)/)[1];
+    if (tag === "option" && parent.tagName === "OPTION") parent = parent.parentNode;
     const node = new Element(tag);
     for (const [, key, quoted, single, bare] of part.slice(tag.length + 1).matchAll(/([\w:-]+)(?:="([^"]*)"|='([^']*)'|=([^\s>]+))?/g))
       node.setAttribute(key, decode(quoted ?? single ?? bare ?? ""));

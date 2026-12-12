@@ -34,7 +34,11 @@ export async function loadApp(t, {
   doc.body = new Element("body");
   doc.documentElement.append(doc.body);
   doc.body.innerHTML = shell;
-  doc.activeElement = doc.body;
+  let active = doc.body;
+  Object.defineProperty(doc, "activeElement", {
+    get: () => active.isConnected ? active : doc.body,
+    set: node => { active = node; },
+  });
   doc.getElementById = id => doc.querySelector("#" + id);
   doc.createElement = tag => new Element(tag);
   doc.visibilityState = "visible";
@@ -72,15 +76,30 @@ export async function loadApp(t, {
     },
   });
 
-  const store = await import("../../src/team-store.js");
+  let store;
   t.after(async () => {
     try {
-      if (store.session.user) await store.logout();
+      if (store?.session.user) {
+        // A deliberately failed save leaves a draft in the fake journal.
+        // Clear it with a clean fixture, without consuming any more test routes.
+        globalThis.fetch = createServer({ ...server.workspace, taskWriteOwner: store.session.user.id }).fetch;
+        try { await store.flushStore(); }
+        catch { await store.reloadStore(); }
+        await store.logout();
+      }
       await settle();
       assert.deepEqual(server.unexpected, [], "Register all requests, including background reads");
     } finally { restore(); }
   });
-  const ready = new Promise(resolve => win.addEventListener("niuma:session-ready", resolve, { once: true }));
+  store = await import("../../src/team-store.js");
+  const ready = new Promise(resolve => {
+    win.addEventListener("niuma:session-ready", resolve, { once: true });
+    // Initial 401 and unavailable workspaces report sync without session-ready.
+    win.addEventListener("niuma:sync", () => {
+      if (!store.session.user || store.session.sync === "error") resolve();
+    }, { once: true });
+    if (start.searchParams.get("demo") === "1") resolve();
+  });
   await import("../../src/app.js?harness=" + ++instance);
   await ready;
   await settle();
@@ -100,6 +119,7 @@ export async function loadApp(t, {
       for (const other of doc.querySelectorAll('[name="' + node.name + '"]')) other.checked = other === node;
     } else if (node.type === "checkbox") node.checked = value ?? !node.checked;
     else if (value !== undefined) node.value = value;
+    if (type === "change" && ["radio", "checkbox"].includes(node.type)) await node.emit("input");
     await node.emit(type);
     await settle(); // listeners also start fire-and-forget work
   }

@@ -51,6 +51,7 @@ function defaults(server) {
   server.on("PUT /api/completion-minutes", minutes);
   server.on("GET /api/version", {});
   server.on("POST /api/usage/visit", { offerRating: false });
+  server.on("POST /api/usage/guest-visit", { saved: true });
   server.on("GET /api/sources/credentials", {});
   server.on("GET /api/sources/sync-runs", { contract_version: "source-sync/0.1", runs: [] });
   server.on("GET /api/sources/sync-schedule", {
@@ -103,7 +104,7 @@ export function createServer(initial = makeWorkspace()) {
     }
     control.started?.(request);
     options.signal?.throwIfAborted();
-    let result = typeof handler === "function" ? handler({ ...request, workspace }) : handler;
+    let result = typeof handler === "function" ? handler({ ...request, body: structuredClone(body), workspace }) : handler;
     if (result?.then) result = await waitFor(result, options.signal);
     const response = result instanceof Response ? result : Response.json(result);
     if (control.gate) await waitFor(control.gate, options.signal);

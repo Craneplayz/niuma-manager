@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadApp } from "./harness/app.js";
+import { createServer } from "./harness/fetch.js";
 import { makeWorkspace } from "./harness/workspace.js";
 
 test("the real drawer edits a task through the save queue and background revision reader", async t => {
@@ -68,4 +69,29 @@ test("real drawer patches preserve evidence while another task changes", async t
   assert.ok(f.get("#task-evidence") === pane);
   assert.match(pane.textContent, /合成原文/);
   assert.equal(f.server.calls("POST /api/recognition/task-evidence").length, 1);
+});
+
+test("startup 401 resolves to the signed-out app without requiring a session-ready event", async t => {
+  const server = createServer();
+  server.fail("GET /api/auth/me", 401);
+  const f = await loadApp(t, { server });
+  assert.equal(f.store.session.user, null);
+  assert.match(f.app.textContent, /登录/);
+  assert.equal(server.calls("GET /api/workspace").length, 0);
+});
+
+test("injected 500 can leave a failed task operation at the end of a case", async t => {
+  const f = await loadApp(t);
+  f.server.fail("PUT /api/tasks/delta", 500);
+  await f.click('[data-task-complete="task-1"]');
+  assert.equal(f.store.session.sync, "error");
+  assert.equal(f.store.session.failure.status, 500);
+  assert.equal(f.server.workspace.tasks.value[0].status, "not_started");
+});
+
+test("another case with the same synthetic owner starts with a clean task journal", async t => {
+  const f = await loadApp(t);
+  assert.equal(f.store.session.sync, "saved");
+  assert.equal(f.server.calls("POST /api/tasks/reconcile").length, 0);
+  assert.equal(f.store.readSavedTasks()[0].status, "todo");
 });
