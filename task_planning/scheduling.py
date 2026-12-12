@@ -60,22 +60,26 @@ def _clock(value):
 
 
 def _subtract(intervals, occupied):
+    """Subtract unordered bookings from the scheduler's disjoint, chronological windows."""
+    if not intervals:
+        return []
+    first, last = intervals[0][0], intervals[-1][1]
+    busy = sorted((s, e) for s, e in occupied if first < e and s < last and s < e)
+    index = 0
     free = []
-    for start, end in intervals:
-        parts = [(start, end)]
-        for busy_start, busy_end in occupied:
-            next_parts = []
-            for left, right in parts:
-                if busy_end <= left or right <= busy_start:
-                    next_parts.append((left, right))
-                else:
-                    if left < busy_start:
-                        next_parts.append((left, busy_start))
-                    if busy_end < right:
-                        next_parts.append((busy_end, right))
-            parts = next_parts
-        free.extend(parts)
-    return [(start, end) for start, end in free if start < end]
+    for cursor, end in intervals:
+        while index < len(busy) and busy[index][0] < end:
+            start, finish = busy[index]
+            if cursor < start:
+                free.append((cursor, start))
+            cursor = max(cursor, finish)
+            if cursor >= end:
+                # This booking may also cover the start of the next study day.
+                break
+            index += 1
+        if cursor < end:
+            free.append((cursor, end))
+    return free
 
 
 def _free_windows(request, latest_due):
