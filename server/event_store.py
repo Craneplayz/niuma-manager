@@ -120,9 +120,18 @@ def history(task):
     return [h for h in task.get('recognitionHistory') or [] if isinstance(h, dict) and h.get('storageId')]
 
 
+class PublicationCache:
+    """Private to one account's import batch, never a cached decision."""
+    def __init__(self):
+        self.prepared = {}
+        # Key on the exact persisted text. A merge or rewrite in this batch
+        # must be seen immediately; never reuse a snapshot by task ID alone.
+        self.decode = lru_cache(maxsize=2048)(json.loads)
+
+
 class Registry:
     """Each original task keeps its own fact. Active merges group these facts by surviving ID."""
-    def __init__(self, db, uid, tasks, *, prepared_cache=None):
+    def __init__(self, db, uid, tasks, *, publication_cache=None):
         self.tasks = {t['id']: t for t in tasks}
         self.decisions = db.execute('''SELECT id,keeper,other,action FROM event_decisions
             WHERE user_id=? ORDER BY rowid''', (uid,)).fetchall() if db is not None else []
@@ -133,8 +142,9 @@ class Registry:
                          if d['action'] == 'different'}
         self.facts = defaultdict(list)
         self._prepared = {}
-        self._batch = prepared_cache
-        originals = {row[0]: json.loads(row[1]) for row in db.execute(
+        self._batch = publication_cache.prepared if publication_cache is not None else None
+        decode = publication_cache.decode if publication_cache is not None else json.loads
+        originals = {row[0]: decode(row[1]) for row in db.execute(
             'SELECT task_id,fact FROM event_sources WHERE user_id=? ORDER BY rowid', (uid,))} if db is not None else {}
         for tid, task in self.tasks.items():
             # Offline evaluations supply original facts directly.
@@ -358,13 +368,13 @@ def loses_deadline(existing, incoming, reason):
             and bool(incoming.get('due')) and not existing.get('due'))
 
 
-def publish(db, uid, tasks, incoming, fact, *, automatic=True, select=None, prepared_cache=None):
+def publish(db, uid, tasks, incoming, fact, *, automatic=True, select=None, publication_cache=None):
     """The new ID is provisional until a unique match has been established."""
     remember(db, uid, incoming, fact)
     if not automatic:
         tasks.append(incoming)
         return incoming
-    registry = Registry(db, uid, tasks, prepared_cache=prepared_cache)
+    registry = Registry(db, uid, tasks, publication_cache=publication_cache)
     matches = (select(registry, incoming['id'], fact) if select else
                list(registry.matches(incoming['id'], [fact], others=registry.publication_targets(fact))))
     tasks.append(incoming)

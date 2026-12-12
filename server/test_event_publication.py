@@ -427,14 +427,37 @@ class PublicationTests(unittest.TestCase):
         # The second source sees a larger group after the first source is added.
         rows = [dict(self.task, id="lab", title="实验三", course="OS", due="2028-05-01")]
         rows += [dict(rows[0], id="another", title="实验二")]
-        cache = {}
+        cache = event_store.PublicationCache()
         with app.connection() as db:
             with patch.object(event_store.same_event, "features", wraps=event_store.same_event.features) as prepare:
                 for i, title in enumerate(("Lab 3: Storage", "Lab 3: Process Scheduling"), 1):
                     item = dict(rows[0], id=str(i), title=title)
-                    event_store.publish(db, 'alice', rows, item, event_store.projection(item), prepared_cache=cache)
+                    event_store.publish(db, 'alice', rows, item, event_store.projection(item), publication_cache=cache)
             self.assertEqual([r['id'] for r in rows], ['lab', 'another', '2'])
             self.assertEqual(sum(call.args[0]['title'] == '实验二' for call in prepare.call_args_list), 1)
+
+    def test_batch_decodes_unchanged_sources_once_and_picks_up_replaced_facts(self):
+        item = dict(self.task, id='report', title='提交实验报告', course='操作系统')
+        original = event_store.projection(item)
+        with app.connection() as db:
+            event_store.remember(db, 'alice', item, original)
+            with patch.object(json, 'loads', wraps=json.loads) as decode:
+                cache = event_store.PublicationCache()
+
+                def prepared():
+                    registry = event_store.Registry(db, 'alice', [item], publication_cache=cache)
+                    return registry.prepared('report')[0]
+
+                first = prepared()
+                self.assertEqual(prepared(), first)
+                self.assertEqual(decode.call_count, 1)
+                updated = dict(original, title='提交答辩海报')
+                db.execute('UPDATE event_sources SET fact=? WHERE user_id=? AND task_id=?',
+                           (json.dumps(updated), 'alice', 'report'))
+                fact, action = prepared()
+                self.assertEqual(fact, updated)
+                self.assertNotEqual(first[1], action)
+                self.assertEqual(decode.call_count, 2)
 
     def test_publication_filter_and_index_agree_with_full_comparison(self):
         rows = [dict(self.task, id=str(i), title=title, course="数算", due=day)
