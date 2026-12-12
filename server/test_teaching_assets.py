@@ -58,10 +58,48 @@ class AssetIndexUpgradeTests(unittest.TestCase):
 
 
 class TeachingAssetsIntegrationTests(unittest.TestCase):
+    def test_checked_capture_validates_all_records_once_and_defers_attachment_pruning(self):
+        request,_ = example(('explicit-complete',) * 3)
+        wanted = request['records'][0]['record']['input_id']
+        invalid = deepcopy(request)
+        invalid['records'][1]['record']['input_id'] = ''
+        from jsonschema import ValidationError
+        with self.assertRaises((ValueError, ValidationError)):
+            teaching.CheckedCaptures([invalid], input_ids={wanted})
+        with app.connection() as db, patch.object(teaching, 'check_request', wraps=teaching.check_request) as validate:
+            user = 'synthetic-course-user'
+            selected = teaching.CheckedCaptures([request], input_ids={wanted})
+            with patch.object(teaching_assets, 'prune', wraps=teaching_assets.prune) as prune:
+                first = teaching.register(db, self.uid, user, selected)
+                self.assertEqual(first['summary']['total'], 1)
+                self.assertEqual(validate.call_count, 1)
+                self.assertEqual(len(request['records']), 3)
+                teaching.register(db, self.uid, user, [request])
+                teaching.register(db, self.uid, user, [request])
+                prune.assert_not_called()
+                for entry in request['records']:
+                    entry['record']['text'] += ' 补交时间有变。'
+                teaching.register(db, self.uid, user, [request])
+                self.assertEqual(prune.call_count, 1)
+
+    def test_duplicate_query_keys_are_rejected_before_reuse_even_with_different_spellings(self):
+        with app.connection() as db:
+            request,_ = example()
+            def register(params):
+                request['records'][0]['source']['url'] = 'https://course.pku.edu.cn/content?' + params
+                result = teaching.register(db, self.uid, 'synthetic-course-user', [request])
+                return result['requests'][0]['request_id']
+            for name in ('content_id', '%63ontent_id'):
+                with self.assertRaisesRegex(ValueError, 'unsafe_source_url'):
+                    register('content_id=1&'+name+'=2')
+            self.assertEqual(register('content_id=1&course_id=2'), register('course_id=2&content_id=1'))
+
     def test_rotated_download_url_reuses_verified_bytes_and_preserves_evidence_binding(self):
         rid = self.sync()['requests'][0]['request_id']
         self.run_record(rid)
-        self.assertEqual(self.sync(ref_id='file:rotated')['summary'], dict(total=1, skipped=1, pending=0))
+        with patch.object(teaching_assets, 'store', wraps=teaching_assets.store) as write:
+            self.assertEqual(self.sync(ref_id='file:rotated')['summary'], dict(total=1, skipped=1, pending=0))
+            write.assert_not_called()
         with app.connection() as db:
             refs = teaching_assets.load(db, self.uid, teaching.account('synthetic-course-user'), rid)
             self.assertEqual([a['ref_id'] for a in refs], ['file:1'])
