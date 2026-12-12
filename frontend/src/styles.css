@@ -2621,4 +2621,5 @@ dialog p {
     gap: 8px;
   }
   .history-section-mail > .history-group-body > .history-empty { padding-inline: 16px; }
+  .mail-recovery li { flex-direction: column; gap: 4px; }
 }

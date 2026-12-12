@@ -28,7 +28,13 @@ for (const source of ['text', 'files']) {
     const historyRequests = () => requests.filter(path => path.endsWith('/text-jobs') || path.endsWith('/batches'));
     expect(historyRequests()).toEqual([]);
     await openNav(page, 'history');
-    await expect(page.getByText('还没有导入记录')).toBeVisible();
+    const groups = page.locator(".import-history-sources > .history-section");
+    await expect(groups).toHaveCount(4);
+    const text = page.locator('[data-history-group="text"]');
+    await expect(text.locator("summary")).toContainText("暂无记录");
+    await text.locator("summary").click();
+    await expect(text.getByText("还没有粘贴识别或文件导入记录。")).toBeVisible();
+    expect(requests.filter(p => p.endsWith("/ignored-items"))).toEqual([]);
     expect(historyRequests().sort()).toEqual(['/api/recognition/batches', '/api/recognition/text-jobs']);
   });
 }
