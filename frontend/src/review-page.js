@@ -69,7 +69,7 @@ function stat(value, label, extra = "") {
 // Counts come from the server; anything that is not a plain number is shown as zero, never as markup.
 const count = value => Number.isFinite(Number(value)) && Number(value) > 0 ? Math.floor(Number(value)) : 0;
 
-export function reviewMarkup(data, { esc, editing = "", draft = "", saving = false, editError = "" }) {
+export function reviewMarkup(data, { esc, editing = "", draft = "", saving = false, editError = "", loading = false }) {
   const raw = data.totals || {};
   const t = { ...raw, completed: count(raw.completed), lateCompleted: count(raw.lateCompleted), stillOverdue: count(raw.stillOverdue), actualCount: count(raw.actualCount) };
   const coverage = data.focusCoverage === "none"
@@ -90,7 +90,7 @@ export function reviewMarkup(data, { esc, editing = "", draft = "", saving = fal
     if (editing === item.taskId) {
       return `<form class="review-minutes-form" data-review-minutes-form="${esc(item.taskId)}"><label><span class="sr-only">实际用时（分钟）</span><input name="minutes" type="number" min="0.1" max="100000" step="any" inputmode="decimal" value="${esc(draft)}" placeholder="分钟" required${saving ? " disabled" : ""}></label><button type="submit" class="btn primary small"${saving ? " disabled" : ""}>${saving ? "保存中…" : "保存"}</button><button type="button" class="btn small" data-review-minutes-cancel${saving ? " disabled" : ""}>取消</button>${editError ? `<p class="review-minutes-error" role="alert">${esc(editError)}</p>` : ""}</form>`;
     }
-    return `<button type="button" class="review-minutes${item.actualMinutes == null ? " is-empty" : ""}" data-review-minutes="${esc(item.taskId)}" aria-label="${item.actualMinutes == null ? "填写实际用时" : "修改实际用时"}：${esc(item.title)}">${item.actualMinutes == null ? "填写用时" : esc(minutesText(item.actualMinutes))}</button>`;
+    return `<button type="button" class="review-minutes${item.actualMinutes == null ? " is-empty" : ""}" data-review-minutes="${esc(item.taskId)}"${loading ? " disabled" : ""} aria-label="${item.actualMinutes == null ? "填写实际用时" : "修改实际用时"}：${esc(item.title)}">${item.actualMinutes == null ? "填写用时" : esc(minutesText(item.actualMinutes))}</button>`;
   };
   const lateTag = item => item.late === true ? '<span class="review-tag is-late">晚于截止</span>' : "";
   const completed = data.completed.length
@@ -232,28 +232,28 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     const body = error && !data
       ? `${userErrorMarkup(error, "weekly_review")}<button type="button" class="btn" data-review-week="retry">重试</button>`
       : !data ? '<p class="review-loading">正在统计…</p>'
-      : reviewMarkup(data, { esc, editing, draft, saving, editError });
+      : reviewMarkup(data, { esc, editing, draft, saving, editError, loading });
     return `<section class="review-page${loading && data ? " is-loading" : ""}">${heading({ title: "周回顾", metadata })}${nav}${error && data ? userErrorMarkup(error, "weekly_review") : ""}${body}</section>`;
   }
   function click(button) {
     const { reviewWeek, reviewMinutes } = button.dataset;
-    if (reviewWeek) {
+    if (reviewWeek || reviewMinutes) {
       if (saving || loading) return true;
       if (editing) {
         const previous = record ?? data?.completed.find(item => item.taskId === editing);
         if (String(draft) !== String(previous?.actualMinutes ?? "")) {
-          if (!editError) editError = "切换周前，请先保存或取消这次填写。";
+          if (!editError) editError = "请先保存或取消这次填写。";
           rerender(); focusInput();
           return true;
         }
         cancelEdit();
       }
-      if (reviewWeek === "retry") void load(currentWeek());
+      if (reviewMinutes) void startEdit(reviewMinutes);
+      else if (reviewWeek === "retry") void load(currentWeek());
       else if (reviewWeek === "this") void load(today());
       else if (data) void load(shiftWeek(data.weekStart, reviewWeek === "next" ? 1 : -1));
       return true;
     }
-    if (reviewMinutes) { void startEdit(reviewMinutes); return true; }
     if ("reviewMinutesCancel" in button.dataset) { cancelEdit(); rerender(); return true; }
     return false;
   }

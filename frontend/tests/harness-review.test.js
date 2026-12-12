@@ -324,3 +324,36 @@ test("recording minutes in the weekly review also suppresses a second prompt aft
   assert.equal(f.server.workspace.tasks.value.find(task => task.id === "c").status, "completed");
   assert.equal(Boolean(f.doc.querySelector("#toast-extra")), false);
 });
+
+test("a minutes draft survives choosing a different task or week until saved or cancelled", async t => {
+  const f = await loadApp(t, { server: reviewServer() });
+  await f.click(enter);
+  await f.click(editB);
+  await f.input(formB + " input", "37.5");
+  await f.click(editA);
+  assert.equal(f.get(formB + " input").value, "37.5");
+  assert.match(f.get(formB).textContent, /保存或取消/);
+  await f.click('[data-review-week="prev"]');
+  assert.equal(f.get(formB + " input").value, "37.5");
+  assert.equal(f.server.calls(read).length, 1);
+  assert.equal(f.server.calls(weekly).length, 1);
+  await f.click("[data-review-minutes-cancel]");
+  await f.click(editA);
+  assert.equal(f.get('[data-review-minutes-form="a"] input').value, "12.5");
+  assert.equal(f.server.calls(write).length, 0);
+});
+
+test("loading another week disables editing the rows from the previous week", async t => {
+  const f = await loadApp(t, { server: reviewServer() });
+  await f.click(enter);
+  const gate = f.server.hold(weekly);
+  await f.click('[data-review-week="prev"]');
+  try {
+    assert.ok(f.get(editA).disabled);
+  } finally {
+    gate.release();
+    await f.settle();
+  }
+  await f.click(editA);
+  assert.equal(f.server.calls(read).length, 1);
+});
