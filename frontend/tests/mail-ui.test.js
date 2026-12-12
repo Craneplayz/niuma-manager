@@ -37,7 +37,7 @@ const account = {
   trial: { state: "ready", decided: false },
 };
 
-function fixture(t, overrides = {}) {
+function fixture(t, overrides = {}, refresh) {
   session.user = { id: "owner" };
   session.changing = false;
   const calls = [];
@@ -62,7 +62,7 @@ function fixture(t, overrides = {}) {
   let answer = false;
   const ui = createMailUI({
     escapeHtml: esc, icon: () => "", isVisible: () => true, isDemo: () => false,
-    render: () => { html = ui.render(); }, refresh: async () => { refreshes++; }, toast: message => toasts.push(message),
+    render: () => { html = ui.render(); }, refresh: async () => { refreshes++; await refresh?.(); }, toast: message => toasts.push(message),
     openDialog: html => dialogs.push(html), closeDialog() {}, confirm: async options => { confirms.push(options); return answer; },
   });
   t.after(() => { ui.reset(); session.user = null; });
@@ -507,4 +507,22 @@ test("the checklist and mailbox page share an in-flight account summary read", a
   const f = fixture(t);
   await Promise.all([f.ui.ensureAccounts(), f.ui.load()]);
   assert.equal(f.calls.filter(call => call.path === "/api/mail/accounts").length, 1);
+});
+
+test("unlinking a shared source refreshes the task even when no task moved to trash", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 0 } });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.refreshes, 1);
+  assert.equal(f.ui.boundAccounts().length, 0);
+});
+
+test("a failed list refresh after unlinking does not suggest removing the account again", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 1 } }, () => { throw new Error("offline"); });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.ui.boundAccounts().length, 0);
+  assert.match(f.toasts.at(-1), /已解绑.*刷新/);
 });

@@ -19,13 +19,14 @@ export function batchKind(batch) {
 }
 
 const stamp = value => Date.parse(value) || 0;
-const zone = { timeZone: "Asia/Shanghai" };
+const formatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
 // "12月11日 11:40", the way dates read elsewhere in the app.
 export function historyTime(value) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "";
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { ...zone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
-    .formatToParts(date).map(part => [part.type, part.value]));
+  const parts = Object.fromEntries(formatter.formatToParts(date).map(part => [part.type, part.value]));
   return `${parts.month}月${parts.day}日 ${parts.hour}:${parts.minute}`;
 }
 
@@ -36,12 +37,13 @@ export function buildSections(entries, bound = {}) {
   for (const entry of entries) {
     const section = sections.get(KINDS.has(entry.kind) ? entry.kind : "text");
     const label = entry.label ?? (entry.mail ? RUNS[entry.mail.run] || "" : "");
-    section.entries.push({ ...entry, label });
+    const row = { ...entry, label, timestamp: stamp(entry.time) };
+    section.entries.push(row);
     if (section.key !== "mail") continue;
     const key = entry.mail?.accountId || "unknown";
     if (!section.accounts.has(key)) section.accounts.set(key, { key, address: entry.mail?.address || "", unbound: false, entries: [] });
     const account = section.accounts.get(key);
-    account.entries.push({ ...entry, label });
+    account.entries.push(row);
     account.unbound ||= Boolean(entry.mail?.unbound);
     account.address ||= entry.mail?.address || "";
   }
@@ -54,7 +56,7 @@ export function buildSections(entries, bound = {}) {
   }
   if (bound.teaching) Object.assign(sections.get("teaching"), { empty: "已连接教学网，还没有同步记录。", navLabel: "去同步" });
   const summarize = group => {
-    group.entries.sort((a, b) => stamp(b.time) - stamp(a.time));
+    group.entries.sort((a, b) => b.timestamp - a.timestamp);
     group.latest = group.entries[0]?.time || null;
     group.errors = group.entries.filter(entry => entry.error).length;
     return group;
@@ -67,6 +69,7 @@ export function buildSections(entries, bound = {}) {
 }
 
 function meta(group, esc) {
+  if (group.unavailable) return '<span class="history-error-count">读取失败</span>';
   if (!group.entries.length) return group.accounts?.length ? `已绑定 ${group.accounts.length} 个邮箱 · 暂无记录` : "暂无记录";
   const parts = [`最近 ${esc(historyTime(group.latest))}`, `共 ${group.entries.length} 次`];
   if (group.errors) parts.push(`<span class="history-error-count">${group.errors} 次有问题</span>`);
@@ -74,7 +77,7 @@ function meta(group, esc) {
 }
 
 // open: Map of section key / "mail:<accountId>" → boolean, as the user left it; unset groups open when they hold an error.
-export function renderSections(sections, { esc, open, shown }) {
+export function renderSections(sections, { esc, open, shown, recovery, publicFailed = false }) {
   const isOpen = (key, group) => open.get(key) ?? (group.errors > 0 || group.entries.some(entry => entry.pinned));
   const list = (key, entries) => {
     const limit = Math.max(PAGE_SIZE, shown.get(key) || 0);
@@ -84,15 +87,23 @@ export function renderSections(sections, { esc, open, shown }) {
       + (rest > 0 ? `<button type="button" class="btn quiet history-more" data-history-more="${esc(key)}">显示更早的 ${rest} 次</button>` : "");
   };
   return sections.map(section => {
-    const body = !section.entries.length && !section.accounts.length
+    const unavailable = section.key === "public" && publicFailed;
+    const expanded = unavailable ? open.get(section.key) ?? true : isOpen(section.key, section);
+    const body = unavailable
+      ? '<p class="history-empty" role="alert">公开活动记录暂时无法读取。 <button type="button" class="mail-link" data-import-action="retry-history">重试</button></p>'
+      : !section.entries.length && !section.accounts.length
       ? `<p class="history-empty">${esc(section.empty)}${section.nav ? ` <button type="button" class="mail-link" data-nav="${section.nav}">${esc(section.navLabel)}</button>` : ""}</p>`
       : section.key === "mail"
         ? section.accounts.map(account => {
           const key = "mail:" + account.key;
-          return `<details class="history-account" data-history-group="${esc(key)}" ${isOpen(key, account) ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${account.entries.length ? list(key, account.entries) : '<p class="history-empty">还没有导入记录。确认试跑结果，或者定时检查加入了任务后，会记录在这里。</p>'}</div></details>`;
+          const accountOpen = isOpen(key, account);
+          const content = !account.entries.length
+            ? '<p class="history-empty">还没有导入记录。确认试跑结果，或者定时检查加入了任务后，会记录在这里。</p>'
+            : expanded && accountOpen ? list(key, account.entries) : "";
+          return `<details class="history-account" data-history-group="${esc(key)}" ${accountOpen ? "open" : ""}><summary><span class="history-account-name">${esc(account.address || "未知邮箱")}</span>${account.unbound ? '<span class="mail-flag">已解绑</span>' : ""}<span class="history-meta">${meta(account, esc)}</span></summary><div class="history-group-body">${content}</div></details>`;
         }).join("")
-        : list(section.key, section.entries);
-    return `<details class="history-section history-section-${section.key}" data-history-group="${section.key}" ${isOpen(section.key, section) ? "open" : ""}><summary><span class="history-section-title">${esc(section.title)}</span><span class="history-meta">${meta(section, esc)}</span></summary><div class="history-group-body">${body}</div></details>`;
+        : expanded ? list(section.key, section.entries) : "";
+    return `<details class="history-section history-section-${section.key}" data-history-group="${section.key}" ${expanded ? "open" : ""}><summary><span class="history-section-title">${esc(section.title)}</span><span class="history-meta">${meta(unavailable ? { unavailable } : section, esc)}</span></summary><div class="history-group-body">${section.key === "mail" && expanded && recovery ? recovery() : ""}${body}</div></details>`;
   }).join("");
 }
 

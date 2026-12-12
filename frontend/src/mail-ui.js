@@ -481,6 +481,10 @@ export function createMailUI(host) {
     const path = `${root}/accounts/${encodeURIComponent(id)}`;
     try {
       if (action === "remove") {
+        if (deleteTasks) {
+          await flushStore();
+          if (!current(epoch, generation)) return true;
+        }
         const removed = await api(path + "/remove", deleteTasks ? { delete_tasks: true } : {});
         if (!current(epoch, generation)) return true;
         accounts = accounts.filter(item => item.account_id !== id);
@@ -488,7 +492,13 @@ export function createMailUI(host) {
         trials.delete(id); picks.delete(id); notes.delete(id);
         const trashed = Number(removed?.trashed) || 0;
         host.toast(deleteTasks ? `邮箱已解绑，${trashed} 项任务和通知已移入回收站` : "邮箱已解绑，授权码已删除");
-        if (deleteTasks && trashed) await host.refresh?.();
+        // A mixed-source task can lose a mail link without entering the trash.
+        if (deleteTasks) {
+          try { await host.refresh?.(); }
+          catch {
+            if (current(epoch, generation)) host.toast("邮箱已解绑，任务清单暂时无法更新。请刷新页面查看。");
+          }
+        }
       } else if (action === "resume") {
         const resumed = await api(path + "/resume", {});
         if (!current(epoch, generation)) return true;
