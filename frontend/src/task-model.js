@@ -45,6 +45,11 @@ export function taskDueTime(task) {
   return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time || "") ? time : "";
 }
 
+// Completion dates are business dates shared by the calendar and weekly report.
+export function beijingToday(now = new Date()) {
+  return new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+}
+
 export function todayKey(now = new Date()) {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }

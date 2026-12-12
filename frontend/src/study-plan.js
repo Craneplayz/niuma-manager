@@ -71,21 +71,23 @@ export function studyDayMarkup(blocks, day, esc, icon = () => "") {
 }
 
 function previewMarkup(proposal, tasks, esc) {
-  const titles = new Map(tasks.map(task => [task.id, task.title]));
-  const titleOf = id => titles.get(id) || "任务";
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  const titleOf = id => byId.get(id)?.title || "任务";
   const byDay = new Map();
   for (const block of proposal.blocks || []) {
     const start = partsOf(block.startAt), end = partsOf(block.endAt);
     if (!start) continue;
     if (!byDay.has(start.day)) byDay.set(start.day, []);
-    byDay.get(start.day).push({ ...block, start: start.time, end: end?.time || "" });
+    const task = byId.get(block.taskId);
+    const step = block.stepId && task?.subtasks?.find(item => item?.id === block.stepId);
+    byDay.get(start.day).push({ ...block, title: step?.title || block.title, start: start.time, end: end?.time || "" });
   }
   const days = [...byDay].map(([day, list]) => `<li><h4>${esc(dayLabel(day))}</h4><ul>${list.map(block => `<li><span class="plan-time">${esc(block.start)}–${esc(block.end)}</span><span>${esc(block.title)}${block.title !== titleOf(block.taskId) ? `<small>${esc(titleOf(block.taskId))}</small>` : ""}</span></li>`).join("")}</ul></li>`).join("");
   const scheduled = (proposal.blocks || []).reduce((sum, block) => {
     const minutes = (new Date(block.endAt) - new Date(block.startAt)) / 60000;
     return sum + (Number.isFinite(minutes) && minutes > 0 ? minutes : 0);
   }, 0);
-  const missing = (proposal.shortfalls || []).reduce((sum, item) => sum + (Number.isFinite(item.missingMinutes) ? item.missingMinutes : 0), 0);
+  const missing = (proposal.shortfalls || []).reduce((sum, item) => sum + (item.reason === "insufficient_time" && Number.isFinite(item.missingMinutes) ? item.missingMinutes : 0), 0);
   const priorities = (proposal.priorityOrder || []).map(item => `<li><strong>${esc(titleOf(item.taskId))}</strong><span>${esc(item.reason || "")}</span></li>`).join("");
   const shortfalls = (proposal.shortfalls || []).map(item => `<li>${esc(titleOf(item.taskId))}：${item.reason === "no_deadline" ? "没有截止日期，未安排" : item.reason === "no_estimate" ? "还不知道要多久，先拆解或在编辑里填写预计用时" : item.missingMinutes > 0 ? `截止前还差 ${esc(minutesText(item.missingMinutes))}` : "暂时无法安排"}</li>`).join("");
   const warnings = (proposal.warnings || []).map(text => `<li>${esc(text)}</li>`).join("");
@@ -96,7 +98,7 @@ function previewMarkup(proposal, tasks, esc) {
     ${priorities ? `<details class="planner-priority"><summary>为什么这样排</summary><ol>${priorities}</ol></details>` : ""}`;
 }
 
-export function createStudyPlanner({ api, apply, lock, esc, flush, guard, refresh, tasks, icon }) {
+export function createStudyPlanner({ api, apply, lock, onApplied, esc, flush, guard, refresh, tasks, icon }) {
   const dialog = document.createElement("dialog");
   dialog.className = "planner-dialog";
   dialog.setAttribute("aria-labelledby", "planner-title");
@@ -117,11 +119,12 @@ export function createStudyPlanner({ api, apply, lock, esc, flush, guard, refres
 
   function paint(focus) {
     const locked = busy || adopting;
-    const choices = scope?.fixed || saved ? "" : `<fieldset class="planner-scope"${adopting ? " disabled" : ""}><legend>安排哪些任务</legend>${scopes().map(choice => `<label><input type="radio" name="planner-scope" value="${choice.key}" ${currentChoice().key === choice.key ? "checked" : ""}><span><strong>${esc(choice.label)}</strong><small>${esc(choice.hint)}</small></span></label>`).join("")}</fieldset>`;
+    const options = scopes();
+    const choices = scope?.fixed || saved || options.length === 1 ? "" : `<fieldset class="planner-scope"${adopting ? " disabled" : ""}><legend>安排哪些任务</legend>${options.map(choice => `<label><input type="radio" name="planner-scope" value="${choice.key}" ${currentChoice().key === choice.key ? "checked" : ""}><span><strong>${esc(choice.label)}</strong><small>${esc(choice.hint)}</small></span></label>`).join("")}</fieldset>`;
     const body = saved ? `<p class="planner-summary" role="status">已写入日历，但页面没能刷新。</p><p class="planner-intro">安排已经保存，不需要重新采纳。</p>${error ? userErrorMarkup(error, "study_plan") : ""}`
       : busy ? '<p class="planner-loading" role="status">正在计算可用时间并安排…</p>'
       : `${error ? userErrorMarkup(error, "study_plan") : ""}${proposal ? previewMarkup(proposal, tasks(), esc)
-        : error ? "" : '<p class="planner-intro">根据「设置 → 学习时间」、课表和截止日期，把剩余工作排进空闲时间。生成后先预览，确认后才写入日历。</p>'}`;
+        : error ? "" : '<p class="planner-intro">按北京时间，在课表和已有安排之外为任务预留时间。你可以在「设置」里调整学习时间。确认后才写入日历。</p>'}`;
     const canApply = proposal && !locked && (proposal.blocks || []).length > 0;
     const actions = saved
       ? '<button type="button" class="btn quiet" data-planner-close>关闭</button><button type="button" class="btn primary" data-planner-reload>重新读取</button>'
@@ -172,7 +175,11 @@ export function createStudyPlanner({ api, apply, lock, esc, flush, guard, refres
       if (!accepted) await refresh();
       if (mine !== visit) return;
       adopting = false;
-      if (dialog.open) dialog.close();
+      if (dialog.open) {
+        dialog.close();
+        const first = proposal.blocks[0];
+        onApplied?.(partsOf(first.startAt)?.day, first.taskId, proposal.blocks.length);
+      }
     } catch (failure) {
       if (mine !== visit) return;
       adopting = false;

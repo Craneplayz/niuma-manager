@@ -25,7 +25,7 @@
 `GET /api/review/weekly?week=2026-12-11` 只读当前账号，见 [Schema](weekly-schema.json) 和[样例](weekly-example.json)。week 可省略，默认今天。只接受一个有效的 YYYY-MM-DD，不接受其他筛选参数。400 日期或参数错误，401 未登录。所有数据来自同一读取快照。切换账号、代次或选择周后丢弃迟到响应。
 
 - 北京时间周一零时至下周一零时，包含 weekStart，不含 weekEnd。asOf 是本次统计时刻。按周切换可直接用 weekEnd 查下一周。
-- completionBasis 固定为 current_tasks。按当前保留的已完成作业的 completedAt 归周。重开后不再计为完成，再完成按最近一次计一次。删除、回收站、取消和通知不计。undatedCompleted 是账号中缺可用完成日期的作业数，无法归周。改过的标题、课程、截止日以当前值为准。
+- completionBasis 固定为 current_tasks。按当前保留的已完成作业的 completedAt 归周。单项勾选、专注完成和批量操作均记录操作时的北京时间日期，保留已有记录的精度。重开后不再计为完成，再完成按最近一次计一次。删除、回收站、取消和通知不计。undatedCompleted 是账号中缺可用完成日期的作业数，无法归周。改过的标题、课程、截止日以当前值为准。
 - completed 给出作业清单。late=true 属于 lateCompleted 子集。精确时间换算至北京时区，严格晚于截止才计为迟交。日期级截止允许当日全天。没有有效截止，或只有完成日期且当天有精确截止时刻，late 为 null 表示无法判断。stillOverdue 列出本周到期、截至 asOf 仍未完成且已过期的作业，不复原当时的待办列表。活动开始时间 eventAt 不作截止。
 - actualMinutes 是这些已完成作业当前确认的用户填写分钟数，补记也归完成周。每项只算一次，缺失为 null，合计时跳过，actualCount 是已填写数。重开保留原反馈。focusSeconds 是本周实际计时秒数，含 unlinkedFocusSeconds。两者不可相加。courses 按课程名分组，null 表示有关联任务但无课程。未关联专注单列，不放入课程。没有排序打分或课程排名。
 - focusHistoryStart 是该账号开始记录的第一段专注起点，未记录为 null。focusCoverage 表示从周初到本周结束或 asOf 之间的历史覆盖，none 表示无覆盖，partial 表示从周中开始，full 表示已从周初覆盖。无覆盖时请显示“暂无计时记录”，部分覆盖显示起点，不推断更早时间为零。

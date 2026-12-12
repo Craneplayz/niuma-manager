@@ -1,5 +1,5 @@
 // Maps the task UI to the account workspace API.
-import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit, dueParts } from "./task-model.js";
+import { beijingToday, shiftDay, assertCurrentTaskEdit, dueParts } from "./task-model.js";
 import { appendOperation, readOperations, removeOperations, archiveQuickDrafts, readQuickDrafts, removeQuickDraft, clearJournal } from './task-journal.js';
 export const session = {
   user: null,
@@ -45,7 +45,9 @@ try {
   }
 } catch { /* Polling remains available if browser storage is restricted. */ }
 function announceTaskRevision() {
-  if (!session.user || !taskChannel) return;
+  if (!session.user) return;
+  window.dispatchEvent(new CustomEvent("niuma:task-commit"));
+  if (!taskChannel) return;
   try { taskChannel.postMessage({ owner: session.user.id, generation: taskGeneration, version: taskVersion }); }
   catch { /* An unavailable peer channel must not turn a durable save into a failure. */ }
 }
@@ -192,6 +194,7 @@ const canonicalStatus = {
   todo: "not_started",
 };
 function toView(task) {
+  const due = dueParts(task.due || task.eventAt);
   const pendingReview = pendingChanges.find(change => change.durable && !change.acknowledged && change.operation.intent.kind === 'review' &&
     change.operation.intent.action === 'create' && change.operation.intent.newTaskId === task.id);
   return {
@@ -201,10 +204,10 @@ function toView(task) {
     source: task.source === "微信" && task.recognitionHistory?.some(
       entry => entry.action === "create" && entry.requestId?.startsWith("material:"),
     ) ? "图片与文件" : task.source,
-    due: dueParts(task.due || task.eventAt).date,
+    due: due.date,
     // An event time alone is not a deadline: planning needs a real due date.
     ...(task.eventAt && !task.due ? { eventOnly: true } : {}),
-    dueTime: dueParts(task.due || task.eventAt).time,
+    dueTime: due.time,
     course: task.course || "",
     notes: task.description || "",
     status: status[task.status] || "todo",
@@ -224,7 +227,7 @@ function toCanonical(task, previous = {}) {
     completedAt:
       task.status === "done"
         ? task.completedAt ||
-          (previous.status === "completed" ? previous.completedAt || "" : dayKey())
+          (previous.status === "completed" ? previous.completedAt || "" : beijingToday())
         : "",
     [Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due"]: (() => {
       // An unchanged deadline keeps its stored form, so editing something else never rewrites or drops it.
@@ -876,7 +879,7 @@ export function resolveStoredCandidate(item, body) {
         || source?.label || '文本导入';
     }
     if (Object.hasOwn(body, 'complete')) intent.complete = body.complete;
-    if (intent.complete) intent.completedAt = dayKey();
+    if (intent.complete) intent.completedAt = beijingToday();
     // Validate the projection before anything becomes durable or visible.
     applyReviewIntent(clone(projected.tasks), intent);
     const update = changeStoredTasks(intent, { reloadOnStale: true });
@@ -1075,7 +1078,7 @@ export async function bulkStoredTasks(action, selectedTasks = [], options = {}) 
     }
     const date = options.date || '';
     if (action === 'deadline' && date && !shiftDay(date, 0)) throw new Error('日期格式不正确');
-    intent = { kind: 'bulk', action, tasks, candidates: [], date, completedAt: dayKey(), deletedAt: new Date().toISOString() };
+    intent = { kind: 'bulk', action, tasks, candidates: [], date, completedAt: beijingToday(), deletedAt: new Date().toISOString() };
   }
   if (new TextEncoder().encode(JSON.stringify(intent)).length > 99000) throw new Error('所选内容过多，请缩小选择范围后重试');
   return changeStoredTasks(intent, { reloadOnStale: true, affectedIds: selectedTasks.map(task => task.id),

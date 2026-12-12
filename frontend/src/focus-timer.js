@@ -49,7 +49,7 @@ export function focusDock(userId, now = Date.now()) {
   return { running, remaining, endsAt: value.endsAt, text: clock(remaining) };
 }
 
-export async function mountFocusTimer(panel, escape, completeTask, onRound = () => {}) {
+export async function mountFocusTimer(panel, escape, completeTask, onRound = () => {}, onSaved = () => {}) {
   const epoch = accountVersion(), owner = session.user.id;
   const dialog = panel.closest("dialog");
   const current = () => panel.isConnected && dialog.open && epoch === accountVersion();
@@ -275,6 +275,7 @@ export async function mountFocusTimer(panel, escape, completeTask, onRound = () 
           minutesDraft = null;
           receipt = "已保存实际用时";
         }
+        if (epoch === accountVersion()) onSaved(name, record);
       }
       if (completeId) {
         if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");

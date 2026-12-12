@@ -58,7 +58,9 @@
 .planner-priority summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
 .planner-priority ol { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12.5px; }
 .planner-priority li span { display: block; color: var(--muted); }
-@media (max-width: 640px) { .planner-entry span { display: none; } }
+@media (max-width: 640px) {
+  .calendar-options .planner-entry { color: var(--action-text); background: var(--action-soft); }
+}
 .planner-header h2:focus { outline: none; }
 .planner-scope:disabled { opacity: .6; }
 @media (max-width: 420px) {
@@ -67,16 +69,17 @@
   .planner-footer .btn { flex: 1; }
 }
 .planner-scope label:has(input:focus-visible) { outline: 2px solid var(--action-active); outline-offset: 2px; }
-/* On the narrowest phones the planner, timetable, date jump and month/week switch share one row:
-   keep the two entries icon-only and tight so the row never widens the page. */
+/* Keep the name of the study action visible alongside the date and view controls. */
 @media (max-width: 420px) {
   .calendar-options { gap: 2px; flex-wrap: wrap; }
-  .calendar-options .planner-entry,
+  .calendar-options .planner-entry { padding-inline: 6px; font-size: 12px; }
+  .calendar-options .planner-entry svg { display: none; }
+  .calendar-options .planner-entry span { margin: 0; }
   .calendar-options .timetable-entry { padding-inline: 8px; }
   .calendar-options .timetable-entry span { display: none; }
   .calendar-options .jump-control { min-width: 0; }
-  .calendar-options .jump-control input { max-width: 112px; }
-  .calendar-options .segmented button { padding-inline: 11px; }
+  .calendar-options .jump-control input { max-width: min(112px, 32vw); }
+  .calendar-options .segmented button { padding-inline: 9px; }
 }
 .planner-header button { flex: none; }
 .planner-days li li, .planner-priority, .planner-shortfall, .study-row-task { overflow-wrap: anywhere; }

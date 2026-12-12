@@ -39,6 +39,7 @@ import { avatarContent } from "./account-avatar.js";
 import { newId } from "./id.js";
 import {
   todayKey,
+  beijingToday,
   shiftDay,
   filterTasks,
   countTaskScopes,
@@ -77,7 +78,7 @@ import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
-import { createWeeklyReview, beijingToday } from "./review-page.js";
+import { createWeeklyReview } from "./review-page.js";
 import { createCompletionMinutes } from "./completion-minutes.js";
 import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { describeUserError, userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
@@ -98,7 +99,7 @@ const app = document.querySelector("#app"),
   drawer = document.querySelector("#task-drawer"),
   sidebarTooltip = document.querySelector("#sidebar-tooltip");
 const params = new URLSearchParams(location.search);
-let today = todayKey(), dayTimer, deadlineTimer, nextDeadline = Infinity;
+let today = todayKey(), reviewDay = beijingToday(), dayTimer, deadlineTimer, nextDeadline = Infinity;
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
   month: "long", day: "numeric", weekday: "long",
 });
@@ -691,7 +692,7 @@ function monthLabel() {
   return `${d.getFullYear()}年 ${d.getMonth() + 1}月`;
 }
 function calendarTools() {
-  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options">${demo ? "" : `<button type="button" class="btn quiet planner-entry" data-action="planner-open" aria-haspopup="dialog" title="把剩余工作排进学习时间">${icon("clock")}<span>安排学习</span></button>`}<button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog" aria-label="导入课表" title="导入课表">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
+  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options">${demo ? "" : `<button type="button" class="btn quiet planner-entry" data-action="planner-open" aria-label="安排学习" aria-haspopup="dialog" title="把剩余工作排进学习时间">${icon("clock")}<span>安排学习</span></button>`}<button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog" aria-label="导入课表" title="导入课表">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
 }
 const hasFilters = () => Boolean(ui.query || ui.course || ui.kind || ui.source || ui.dateFrom || ui.dateTo);
 const isFirstRun = () => !demo && !state.tasks.length && !state.trash.length;
@@ -849,7 +850,7 @@ function repaintBulkControls() {
 function workspaceHeading({ summary = false, ...options }) {
   return renderPageHeading({
     ...options,
-    metadata: `${summary ? summaryMarkup() : ""}<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
+    metadata: options.metadata ?? `${summary ? summaryMarkup() : ""}<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
     escapeHtml: esc,
   });
 }
@@ -986,6 +987,11 @@ function refreshToday() {
 }
 function syncToday() {
   watchVisibleTasks(true);
+  const beijing = beijingToday();
+  if (document.visibilityState !== "hidden" && reviewDay !== beijing) {
+    reviewDay = beijing;
+    weeklyReview.invalidate();
+  }
   if (document.visibilityState !== "hidden" && refreshToday()) {
     if (ui.page === "tasks") render();
     else {
@@ -999,8 +1005,9 @@ function syncToday() {
   } else if (document.visibilityState !== "hidden" && ui.page === "tasks" && Date.now() >= nextDeadline) renderResults();
   clearTimeout(dayTimer);
   const now = new Date();
-  dayTimer = setTimeout(syncToday,
-    new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1) - now);
+  const localMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const beijingMidnight = Date.parse(beijing + "T00:00:00+08:00") + 86_400_000;
+  dayTimer = setTimeout(syncToday, Math.min(localMidnight, beijingMidnight) - now);
 }
 function scheduleDeadlineRefresh(tasks, now) {
   clearTimeout(deadlineTimer);
@@ -1239,12 +1246,24 @@ const weeklyReview = createWeeklyReview({
   api, esc, today: () => beijingToday(), heading: workspaceHeading,
   rerender: () => { if (ui.page === "review") render(); },
   isVisible: () => ui.page === "review",
+  onRecorded: (id, version) => completionMinutes.remember(id, version),
 });
 const completionMinutes = createCompletionMinutes({ api, esc, owner: () => session.user?.id, onRecorded: () => weeklyReview.invalidate() });
 const studyPlanner = createStudyPlanner({
   api,
   apply: applyStudyPlan,
   lock: setStudyLock,
+  onApplied(day, taskId, count) {
+    if (drawer.open && drawerId === taskId && !drawerEditing) closeDrawer();
+    toast(`已安排 ${count} 段学习时间`, null, day && { label: "查看安排", run() {
+      ui.selectedDate = ui.anchor = day;
+      ui.pane = "day";
+      navigateTo("calendar");
+      const row = document.querySelector(`.study-row[data-task-open="${CSS.escape(taskId)}"]`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "center" });
+    } });
+  },
   esc,
   icon,
   flush: flushStore,
@@ -1440,7 +1459,7 @@ async function toggleTask(id) {
   if (!task) return;
   drawerError = null;
   const previous = { status: task.status, completedAt: task.completedAt || "" };
-  const next = { status: task.status === "done" ? "todo" : "done", completedAt: task.status === "done" ? "" : todayKey() };
+  const next = { status: task.status === "done" ? "todo" : "done", completedAt: task.status === "done" ? "" : beijingToday() };
   await saveStatus(id, next, previous);
 }
 async function completeFocusTask(id) {
@@ -1461,7 +1480,7 @@ async function completeFocusTask(id) {
   const expected = { status: task.status, completedAt: task.completedAt || "" };
   busyTasks.add(id);
   try {
-    await setStoredTaskStatus(id, { status: "done", completedAt: todayKey() }, expected);
+    await setStoredTaskStatus(id, { status: "done", completedAt: beijingToday() }, expected);
     if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
   } finally {
     if (epoch === accountVersion()) state = readProjectedStore();
@@ -1491,7 +1510,6 @@ async function saveStatus(id, next, expected) {
   () => saveStatus(id, expected, next), offer);
   try {
     await saving;
-    if (epoch === accountVersion() && !demo) weeklyReview.invalidate();
   } catch (error) {
     if (epoch !== accountVersion()) return;
     completionMinutes.forget(id);
@@ -1592,7 +1610,7 @@ function demoBulk(action, tasks, options) {
       } else {
         if (action === 'complete' && task.status === 'done' || action === 'reopen' && task.status !== 'done') continue;
         task.status = action === 'complete' ? 'done' : 'todo';
-        task.completedAt = action === 'complete' ? todayKey() : '';
+        task.completedAt = action === 'complete' ? beijingToday() : '';
       }
     }
   }
@@ -1786,6 +1804,9 @@ const actions = {
     return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask, () => {
       const launcher = document.querySelector("#focus-launcher");
       if (launcher) paintLauncher(launcher);
+    }, (name, record) => {
+      if (name === "feedback") completionMinutes.acceptFeedback(record);
+      if (name === "feedback" || !record.value.running) weeklyReview.invalidate();
     });
   },
   "notices-toggle": () => {
@@ -2372,6 +2393,7 @@ matchMedia("(max-width: 700px)").addEventListener("change", () => {
 document.addEventListener("visibilitychange", () => {
   syncToday();
 });
+window.addEventListener("niuma:task-commit", () => weeklyReview.invalidate());
 window.addEventListener("niuma:task-revision", () => { watchVisibleTasks("revision"); weeklyReview.invalidate(); });
 window.addEventListener("focus", syncToday);
 window.addEventListener("pageshow", syncToday);

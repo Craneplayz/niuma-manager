@@ -1,5 +1,6 @@
 // Weekly review: what was finished, what is still overdue, and how much time went in.
 // Facts only — no scores or rankings. Typed actual minutes and focus-timer time stay apart.
+import { beijingToday, dueParts } from "./task-model.js";
 import { userErrorMarkup } from "./user-errors.js";
 
 const DAY_MS = 86_400_000;
@@ -12,10 +13,6 @@ function parseDay(key) {
 function dayKey(date) {
   return date.toISOString().slice(0, 10);
 }
-// Weeks are counted in Beijing time on the server, whatever the device's time zone.
-export function beijingToday(now = new Date()) {
-  return new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
-}
 export function shiftWeek(weekStart, weeks) {
   return dayKey(new Date(parseDay(weekStart).getTime() + weeks * 7 * DAY_MS));
 }
@@ -23,7 +20,7 @@ export function shiftWeek(weekStart, weeks) {
 function beijingDay(value) {
   if (!value || value.length <= 10) return value;
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value.slice(0, 10) : new Date(date.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+  return Number.isNaN(date.getTime()) ? value.slice(0, 10) : beijingToday(date);
 }
 function shortDay(key) {
   const date = parseDay(key);
@@ -52,11 +49,13 @@ export function focusText(seconds, compact = false) {
 // Due values arrive as a date or a Beijing-time ISO string.
 function dueText(due) {
   if (!due) return "";
-  const match = /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}:\d{2}))?/.exec(due);
-  if (!match) return "";
-  const date = parseDay(match[1]);
-  const time = match[2] && due.length > 10 ? new Date(due).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
-  return `${shortDay(match[1])} 周${WEEKDAYS[date.getUTCDay()]}${time ? " " + time : ""}`;
+  // Server responses already carry a Beijing offset. Other valid offsets
+  // must convert the date as well as the time when they cross midnight.
+  const { date, time } = due.endsWith("+08:00")
+    ? { date: due.slice(0, 10), time: due.slice(11, 16) } : dueParts(due);
+  if (!date) return "";
+  const day = parseDay(date);
+  return `${day.getUTCMonth() + 1}月${day.getUTCDate()}日 周${WEEKDAYS[day.getUTCDay()]}${time ? " " + time : ""}`;
 }
 function historyStart(iso) {
   const date = new Date(iso);
@@ -104,9 +103,9 @@ export function reviewMarkup(data, { esc, editing = "", draft = "", saving = fal
   return `${stats}${overdue}<section class="review-section"><h2>完成的任务 <span>${data.completed.length}</span></h2>${completed}${undated}</section>${courses}`;
 }
 
-export function createWeeklyReview({ api, esc, today, heading, rerender, isVisible }) {
+export function createWeeklyReview({ api, esc, today, heading, rerender, isVisible, onRecorded }) {
   let week = "", data = null, error = null, loading = false, token = 0, stale = false;
-  let editing = "", draft = "", saving = false, editError = "", record = null, editToken = 0;
+  let editing = "", draft = "", saving = false, editError = "", record = null, pendingMinutes = null, editToken = 0;
   const currentWeek = () => week || today();
   let revision = 0;
   async function load(next = currentWeek()) {
@@ -117,7 +116,9 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     try {
       const result = await api(`/api/review/weekly?week=${encodeURIComponent(next)}`);
       if (mine !== token) return;
-      data = result; week = result.weekStart;
+      data = result;
+      const day = today();
+      week = result.weekStart <= day && day < result.weekEnd ? "" : result.weekStart;
       // Tasks changed while this was being read: show it, but read the week again.
       stale = revision !== startedAt;
     } catch (cause) {
@@ -127,7 +128,7 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
       if (mine === token) {
         loading = false;
         if (isVisible()) rerender();
-        if (stale && !error && isVisible() && !editing) void load(week);
+        if (stale && !error && isVisible() && !editing) void load();
       }
     }
   }
@@ -142,7 +143,7 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
   }
   function cancelEdit() {
     editToken++;
-    editing = ""; draft = ""; saving = false; editError = ""; record = null;
+    editing = ""; draft = ""; saving = false; editError = ""; record = null; pendingMinutes = null;
   }
   async function readMinutes(taskId) {
     const result = await api(`/api/completion-minutes?taskId=${encodeURIComponent(taskId)}`);
@@ -157,8 +158,9 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     editing = taskId; draft = item.actualMinutes ?? ""; editError = ""; record = null;
     rerender();
     focusInput();
+    const read = pendingMinutes = readMinutes(taskId);
     try {
-      const fresh = await readMinutes(taskId);
+      const fresh = await read;
       if (mine !== editToken) return;
       record = fresh;
       if (record.actualMinutes !== item.actualMinutes) {
@@ -171,6 +173,8 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
       if (mine !== editToken) return;
       editError = cause.message || "读取失败，请重试";
       rerender();
+    } finally {
+      if (pendingMinutes === read) pendingMinutes = null;
     }
   }
   function focusInput() {
@@ -188,7 +192,7 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     saving = true; editError = ""; rerender();
     try {
       const seen = record;
-      const current = seen ?? await readMinutes(taskId);
+      const current = seen ?? await (pendingMinutes ?? readMinutes(taskId));
       if (mine !== editToken) return;
       // A value changed elsewhere that the person has not seen yet is shown first, never silently overwritten.
       const shown = data?.completed.find(entry => entry.taskId === taskId)?.actualMinutes;
@@ -197,10 +201,11 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
         editError = `这项任务刚在别处改过，当前用时为${current.actualMinutes == null ? "尚未填写" : minutesText(current.actualMinutes)}。已保留你的输入，请核对后再保存。`;
         rerender(); focusInput(); return;
       }
-      await api("/api/completion-minutes", { ...current, actualMinutes: minutes }, "PUT");
+      const receipt = await api("/api/completion-minutes", { ...current, actualMinutes: minutes }, "PUT");
       if (mine !== editToken) return;
+      onRecorded?.(taskId, receipt.feedbackVersion);
       cancelEdit();
-      await load(week);
+      await load();
     } catch (cause) {
       if (mine !== editToken) return;
       if (cause.status === 409) {
@@ -221,16 +226,28 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     }
   }
   function render() {
-    const nav = `<div class="review-week-nav" role="group" aria-label="切换周"><button type="button" class="icon-button" data-review-week="prev" aria-label="上一周"${loading ? " disabled" : ""}>‹</button><span class="review-week-label">${data ? esc(weekLabel(data.weekStart, data.weekEnd)) : "本周"}</span><button type="button" class="icon-button" data-review-week="next" aria-label="下一周"${loading || !data || data.weekEnd > today() ? " disabled" : ""}>›</button>${data && data.weekEnd <= today() ? '<button type="button" class="btn small" data-review-week="this">回到本周</button>' : ""}</div>`;
+    const day = today();
+    const metadata = `<time class="review-date" datetime="${esc(day)}">北京时间 · ${shortDay(day)}</time>`;
+    const nav = `<div class="review-week-nav" role="group" aria-label="切换周"><button type="button" class="icon-button" data-review-week="prev" aria-label="上一周"${loading || !data || saving ? " disabled" : ""}>‹</button><span class="review-week-label">${data ? esc(weekLabel(data.weekStart, data.weekEnd)) : "本周"}</span><button type="button" class="icon-button" data-review-week="next" aria-label="下一周"${loading || !data || saving || data.weekEnd > day ? " disabled" : ""}>›</button>${data && data.weekEnd <= day ? `<button type="button" class="btn small" data-review-week="this"${loading || saving ? " disabled" : ""}>回到本周</button>` : ""}</div>`;
     const body = error && !data
       ? `${userErrorMarkup(error, "weekly_review")}<button type="button" class="btn" data-review-week="retry">重试</button>`
       : !data ? '<p class="review-loading">正在统计…</p>'
       : reviewMarkup(data, { esc, editing, draft, saving, editError });
-    return `<section class="review-page${loading && data ? " is-loading" : ""}">${heading({ title: "周回顾" })}${nav}${error && data ? userErrorMarkup(error, "weekly_review") : ""}${body}</section>`;
+    return `<section class="review-page${loading && data ? " is-loading" : ""}">${heading({ title: "周回顾", metadata })}${nav}${error && data ? userErrorMarkup(error, "weekly_review") : ""}${body}</section>`;
   }
   function click(button) {
     const { reviewWeek, reviewMinutes } = button.dataset;
     if (reviewWeek) {
+      if (saving || loading) return true;
+      if (editing) {
+        const previous = record ?? data?.completed.find(item => item.taskId === editing);
+        if (String(draft) !== String(previous?.actualMinutes ?? "")) {
+          if (!editError) editError = "切换周前，请先保存或取消这次填写。";
+          rerender(); focusInput();
+          return true;
+        }
+        cancelEdit();
+      }
       if (reviewWeek === "retry") void load(currentWeek());
       else if (reviewWeek === "this") void load(today());
       else if (data) void load(shiftWeek(data.weekStart, reviewWeek === "next" ? 1 : -1));

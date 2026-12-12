@@ -9,14 +9,24 @@ export function completionCardMarkup({ title, draft = "", saving = false, error 
 export function createCompletionMinutes({ api, esc, owner, onRecorded }) {
   let prefs = null, prefsLoading = null, prefsBusy = false, prefsError = null;
   const recorded = new Set();
+  let feedbackVersion = 0;
+  function remember(taskId, version) {
+    recorded.add(taskId);
+    feedbackVersion = Math.max(feedbackVersion, version ?? 0);
+  }
+  function acceptFeedback(feedback) {
+    if ((feedback?.version ?? 0) < feedbackVersion) return;
+    feedbackVersion = feedback?.version ?? 0;
+    recorded.clear();
+    for (const entry of feedback?.value || []) if (entry?.actualMinutes != null) recorded.add(entry.taskId);
+  }
   function seed({ preferences, feedback } = {}) {
     const version = preferences?.version ?? 0;
     if (!prefs || version >= prefs.version) {
       prefs = { version, value: preferences?.value ?? {}, owner: owner() };
       prefsError = null;
     }
-    recorded.clear();
-    for (const entry of feedback?.value || []) if (entry?.actualMinutes != null) recorded.add(entry.taskId);
+    acceptFeedback(feedback);
   }
   let current = null; // { taskId, title, record, draft, saving, error }
   let host = null, token = 0;
@@ -110,8 +120,8 @@ export function createCompletionMinutes({ api, esc, owner, onRecorded }) {
         entry.record = fresh;
         if (fresh.actualMinutes != null) throw Object.assign(new Error(), { status: 409 });
       }
-      await api("/api/completion-minutes", { ...entry.record, actualMinutes: minutes }, "PUT");
-      if (mine === token) { recorded.add(entry.taskId); dismiss(); onRecorded?.(); }
+      const receipt = await api("/api/completion-minutes", { ...entry.record, actualMinutes: minutes }, "PUT");
+      if (mine === token) { remember(entry.taskId, receipt.feedbackVersion); dismiss(); onRecorded?.(); }
     } catch (error) {
       if (mine !== token) return;
       entry.saving = false; entry.error = error;
@@ -132,7 +142,7 @@ export function createCompletionMinutes({ api, esc, owner, onRecorded }) {
     return { enabled: prefs?.value?.askCompletionMinutes === true, loaded: prefs !== null, busy: prefsBusy, error: prefsError };
   }
   function reset() {
-    token++; current = null; recorded.clear(); prefs = null; prefsLoading = null; prefsBusy = false; prefsError = null; asking.clear();
+    token++; current = null; recorded.clear(); feedbackVersion = 0; prefs = null; prefsLoading = null; prefsBusy = false; prefsError = null; asking.clear();
     if (host) host.innerHTML = "";
   }
   // Leaving the task (reopening it, switching account) drops a pending prompt.
@@ -144,5 +154,5 @@ export function createCompletionMinutes({ api, esc, owner, onRecorded }) {
     if (!prefs?.value.askCompletionMinutes || recorded.has(task.id) || current?.saving || current?.draft) return;
     return { label: "记录用时", run: () => afterComplete(task, saving) };
   }
-  return { seed, offer, loadPrefs, setAsk, settingsState, reset, forget, dismiss };
+  return { seed, remember, acceptFeedback, offer, loadPrefs, setAsk, settingsState, reset, forget, dismiss };
 }

@@ -277,3 +277,50 @@ test("a second checkmark does not replace the minutes already typed for the firs
   await f.settle();
   assert.deepEqual(f.server.calls(write).map(({ body }) => [body.taskId, body.actualMinutes]), [["task-1", 23]]);
 });
+
+test("a checkmark on Sunday in California belongs to Monday in the Beijing review", async t => {
+  const before = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  t.after(() => { if (before === undefined) delete process.env.TZ; else process.env.TZ = before; });
+  const f = await loadApp(t, { now: "2026-12-14T00:05:00+08:00" });
+  await f.click(finishA);
+  assert.equal(f.server.workspace.tasks.value[0].completedAt, "2026-12-14");
+  await f.click("#toast-undo");
+  assert.equal(f.server.workspace.tasks.value[0].completedAt, "");
+});
+
+test("saving a draft before the minutes arrive reuses the pending read and checks for conflicts", async t => {
+  const f = await loadApp(t, { server: reviewServer() });
+  await f.click(enter);
+  f.server.workspace.feedback.value.find(item => item.taskId === "b").actualMinutes = 45;
+  f.server.workspace.feedback.version++;
+  const gate = f.server.hold(read + "?taskId=b");
+  await f.click(editB);
+  await f.input(formB + " input", "26");
+  const submitted = f.submit(formB);
+  await f.settle();
+  gate.release();
+  await submitted;
+  await f.settle();
+  assert.equal(f.server.calls(write).length, 0);
+  assert.match(f.get(formB).textContent, /45/);
+  assert.equal(f.get(formB + " input").value, "26");
+  assert.equal(f.server.calls(read).length, 1);
+});
+
+test("recording minutes in the weekly review also suppresses a second prompt after reopening", async t => {
+  const server = reviewServer();
+  server.workspace.preferences.value.askCompletionMinutes = true;
+  const f = await loadApp(t, { server });
+  await f.click(enter);
+  await f.click('[data-review-minutes="c"]');
+  await f.input('[data-review-minutes-form="c"] input', "34");
+  await f.submit('[data-review-minutes-form="c"]');
+  assert.equal(f.server.calls(write).length, 1);
+  await f.click('[data-nav="done"]');
+  await f.click('[data-task-complete="c"]');
+  await f.click('[data-nav="all"]');
+  await f.click('[data-task-complete="c"]');
+  assert.equal(f.server.workspace.tasks.value.find(task => task.id === "c").status, "completed");
+  assert.equal(Boolean(f.doc.querySelector("#toast-extra")), false);
+});

@@ -28,7 +28,7 @@ HTTPS 和 localhost 的任务操作先写入按当前账号分隔的 IndexedDB�
 
 `tasks_version` 在每条操作实际发送前取队列最新已确认任务版本，不计入稳定意图摘要；仍严格检查服务器任务版本，遇到 409 不自动覆盖。update/postpone/cancel 必须携带目标编辑前值 `{title,description,course,content_type,due,status,completedAt}`，空文本归一为空串、空课程和截止为 null、默认类型 task、默认状态 not_started；目标已回收或这些字段发生变化时拒绝，独立来源元数据保留。
 
-create 提供稳定 `newTaskId`（16–100 位字母数字、下划线或连字符），服务端拒绝覆盖当前账号已有任务 ID；可提供带时区 ISO 创建时间 `createdAt`。直接完成时 `complete:true` 必须携带用户操作当天的 `completedAt` 日期，避免延迟或跨午夜后破坏后续状态比较。`previewSource` 仅用于本地预览，不决定服务器保存的真实来源。
+create 提供稳定 `newTaskId`（16–100 位字母数字、下划线或连字符），服务端拒绝覆盖当前账号已有任务 ID；可提供带时区 ISO 创建时间 `createdAt`。直接完成时 `complete:true` 必须携带用户操作时的北京时间 `completedAt` 日期，避免延迟或跨午夜后破坏后续状态比较。`previewSource` 仅用于本地预览，不决定服务器保存的真实来源。
 
 新操作在同一事务内提交候选、任务与既有回执表，不另建日志表；确认、忽略和撤回都记录回执。新客户端响应 `{operationId,replayed,tasks,candidates,generation}`，不重复传输整批通知正文；无 operation 的旧客户端仍收到原 batches 响应。只允许候选意图通过 resolve 提交，普通任务 PUT 拒绝 review 意图。
 

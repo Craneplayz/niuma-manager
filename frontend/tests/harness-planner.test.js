@@ -187,3 +187,20 @@ test("a preview stays on its original version when another task changes before a
   await f.click(generate);
   assert.deepEqual(f.server.calls(propose).map(call => call.body.version), [1, 2]);
 });
+
+test("preview names the scheduled step and separates missing deadlines from unmet minutes", async t => {
+  const f = await planner(t);
+  f.server.workspace.tasks.value[1].subtasks = [{ id: "step", title: "核对参考文献", status: "pending" }];
+  f.server.workspace.tasks.version++;
+  await f.store.refreshStore();
+  f.server.on(propose, ({ workspace }) => ({
+    ...guard(workspace), requestId: "steps", replannedTaskIds: [],
+    blocks: [{ taskId: "task-2", stepId: "step", title: "合成任务 2",
+      startAt: "2026-12-15T19:00:00+08:00", endAt: "2026-12-15T19:20:00+08:00" }],
+    shortfalls: [{ taskId: "task-1", reason: "no_deadline", missingMinutes: 50 }],
+  }));
+  await f.click(generate);
+  assert.match(f.get(".planner-days").textContent, /核对参考文献.*合成任务 2/);
+  assert.match(f.get(".planner-shortfall").textContent, /没有截止日期/);
+  assert.doesNotMatch(f.get(".planner-summary").textContent, /截止前还差/);
+});
