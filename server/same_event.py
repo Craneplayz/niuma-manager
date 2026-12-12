@@ -45,6 +45,11 @@ def compact(value):
 
 COURSES = {compact(name): group[0] for group in ALIASES for name in group}
 PREFIXES = sorted(COURSES, key=len, reverse=True)
+COURSE_INITIALS = {
+    (group[0], ''.join(word[0] for word in name.split()))
+    for group in ALIASES for name in group if re.fullmatch('[a-z]+(?: [a-z]+)+', name)
+}
+SUFFIX_TAG = re.compile(r'[\[【(]([^\[\]【】()]{2,64})[\]】)]\s*[!。.!?？]*$')
 HAN_NUMERALS = '零〇一二两三四五六七八九十百'
 NUM = rf'[0-9{HAN_NUMERALS}]{{1,8}}'
 DIGITS = '零一二三四五六七八九'
@@ -187,6 +192,7 @@ EN_NUMBER_PREFIX = re.compile(rf'({LABELS})\s*(?:no\.?|number)\s*#?\s*(?=[0-9])'
 EN_NUMBER_SUFFIX = re.compile(rf'(?<![a-z0-9])([0-9]{{1,8}})(?:st|nd|rd|th)\s*(?={LABELS})')
 LATIN_ID = re.compile(r'[a-z]{2,}[0-9]+')
 RECURRING = re.compile(r'每周|本周|每月|每[日天]|周报|周记|打卡|例会|组会|周会|weekly|daily')
+SERIES = re.compile(r'系列|定期|每年|年度|每期|每学期|每两周|每季度|月度|例行|series|annual|monthly|recurring')
 GENERIC = re.compile(r'(?:作业|实验|练习|报告|周报|月报|打卡|测验|考试|讲座|活动|会议|签到|论文|项目|任务|问卷|申请|报名|材料|表格|课前|每周|每日|\d)+$')
 
 
@@ -198,7 +204,15 @@ def english_ordinal(match):
 
 
 def action_title(raw, course):
-    raw = re.sub(r'[【】\[\]（）()]', ' ', REMINDER.sub('', raw)).strip()
+    raw = REMINDER.sub('', raw).strip()
+    # Keep evidence of a delimited course tag. A bare suffix may instead
+    # be part of the deliverable, and is never stripped as a course.
+    suffix = SUFFIX_TAG.search(raw)
+    tag = compact(suffix[1]) if suffix and suffix.start() else ''
+    if tag in COURSES and (not course.name or course.name == COURSES[tag]):
+        course = replace(course, name=COURSES[tag])
+        raw, tag = raw[:suffix.start()], ''
+    raw = re.sub(r'[【】\[\]（）()]', ' ', raw).strip()
     section = TITLE_SECTION.search(raw)
     if section:
         label = number(section[1] or section[2])
@@ -243,7 +257,7 @@ def action_title(raw, course):
 
     text = NUMBERED.sub(ordinal, text).replace(' ', '')
     text = re.sub(r'(章[0-9]+)课后练习', r'\1练习', text)
-    return text, course, tuple(sorted(slots))
+    return text, course, tuple(sorted(slots)), tag
 
 
 def role_of(event):
@@ -267,6 +281,7 @@ class Action:
     numbers: tuple
     change: bool
     reminder: bool
+    course_tag: str
 
 
 def features(event):
@@ -280,8 +295,8 @@ def features(event):
         stripped = DEADLINE_CLOCK.sub(lambda m: '' if f'{m[1].zfill(2)}:{m[2]}' == clock else m[0], raw)
         reminder |= stripped != raw
         raw = stripped
-    text, course, slots = action_title(raw, course_of(event.get('course')))
-    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder)
+    text, course, slots, tag = action_title(raw, course_of(event.get('course')))
+    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder, tag)
 
 
 def similarity(a, b):
@@ -319,6 +334,9 @@ def deliverables_differ(left, right):
 def with_course_hint(action, other):
     """An explicit course on one side can also label the other title."""
     key = other.course.name
+    if (not action.course.name and action.course_tag == key and len(key) >= 2
+            and action.text.endswith(key) and len(action.text) > len(key)):
+        return replace(action, course=replace(action.course, name=key), text=action.text[:-len(key)])
     if not action.course.name and len(key) >= 2 and action.text.startswith(key):
         rest = action.text[len(key):]
         if rest and not (key.isascii() and re.match('[a-z]', rest)):
@@ -387,8 +405,8 @@ def abbreviation(a, b):
     short, long = sorted((a, b), key=lambda c: (len(c.name), c.name))
     name = short.name
     if name.isascii():
-        return len(name) >= 3 and name == long.initials
-    if not (3 <= len(name) < len(long.name) and long.name.startswith(name[0])):
+        return len(name) >= 2 and (name == long.initials or (long.name, name) in COURSE_INITIALS)
+    if not (2 <= len(name) < len(long.name) and long.name.startswith(name[0])):
         return False
     # A contiguous prefix can denote a separate subfield (or a follow-up course).
     letters = iter(long.name)
@@ -474,6 +492,15 @@ def overlap_evidence(a, b):
     return dict(score=points, supported=bool(supported), common_chars=size, lexical_points=round(30 * lexical),
                 same_minute=same_minute, same_course=same_course, abbreviation=alias,
                 numbered=numbered, framing=bool(wrapped), covered=covered)
+
+
+def named_event(a, b):
+    """Only after exact subject and role agreement. One event date may be absent."""
+    if a.role not in ('registration', 'event_start') or bool(a.day) == bool(b.day):
+        return False
+    subject = core(a.text)
+    return (len(subject) >= (12 if subject.isascii() else 6)
+            and not GENERIC.fullmatch(subject) and not SERIES.search(subject))
 
 
 def compare_actions(a, b, left, right, *, diagnostics=None):
@@ -570,6 +597,14 @@ def compare_actions(a, b, left, right, *, diagnostics=None):
         if (course and (same_number or specific)) or (specific and len(a.text) >= 5) or thread:
             return 'same', 'change_target'
         return 'review', 'weak_reference'
+    if named_event(a, b):
+        return 'same', 'named_event'
+    # An absent course and a common ordinal alone cannot identify a task.
+    # Require corroboration from a second channel and the same exact minute.
+    if (same_day and a.clock and a.clock == b.clock and same_number and (a.reminder or b.reminder)
+            and bool(a.course.name) != bool(b.course.name) and not recurring
+            and left.get('source') and right.get('source') and not scoped):
+        return 'same', 'numbered_reminder'
     if same_day and ((course and (same_number or specific or LATIN_ID.fullmatch(a.text))) or (specific and len(a.text) >= 5)
                      or (thread and (same_number or specific))):
         return 'same', 'action_date'
