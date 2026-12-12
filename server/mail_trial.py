@@ -16,7 +16,8 @@ from contracts import mail_import as spec
 from server import event_store
 from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_imap import MessageVanished
-from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, publication_source, request_for, result_outcome, thread_keys
+from mail_tasks import (BEIJING, CHANGES, PublishPlan, due_at, event_at, item_timing, legacy_type, match,
+                        publication_source, request_for, result_outcome, thread_keys)
 from source_jobs import connection
 
 
@@ -130,7 +131,8 @@ def preview_items(db, acc, row, req, result, now):
     for other in db.execute("SELECT header,items FROM mail_trial_messages WHERE trial_id=? AND items!='[]'",
                             (row["trial_id"],)):
         for item in json.loads(other["items"]):
-            extra.append(dict(item, id=item["item_id"]))
+            extra.append(dict(item, id=item["item_id"], source="邮箱",
+                              eventAt=event_at(item.get("due"), item.get("valid_until"))))
             if thread_keys(mail) & thread_keys(json.loads(other["header"])):
                 thread.add(item["item_id"])
     stored = {json.loads(r[1])["candidate_id"]: r[0] for r in db.execute(
@@ -143,7 +145,8 @@ def preview_items(db, acc, row, req, result, now):
         draft["content_type"] = candidate["content_type"]
         if not change:
             entry = dict(requestId=req["request_id"], storageId=stored[candidate["candidate_id"]])
-            fact = event_store.recognized(db, acc["user_id"], draft, candidate, entry, None)
+            preview = dict(draft, eventAt=event_at(draft.get("due"), candidate.get("valid_until")))
+            fact = event_store.recognized(db, acc["user_id"], preview, candidate, entry, None)
             target = match(db, acc["user_id"], fact, thread_keys(mail), extra=extra, thread=thread, exclude=matched,
                            account_id=acc["account_id"])
             if target:

@@ -35,9 +35,29 @@ def active(task):
     return not task.get('recycleBin') and task.get('status') != 'cancelled'
 
 
+CHANNELS = {'教学网': 'teaching_web', '微信': 'wechat', '一句话添加': 'manual', '手动添加': 'manual', '邮箱': 'email'}
+
+
+def channel(task):
+    # An unknown display label cannot corroborate a missing course.
+    if task.get('mailOrigin'):
+        return 'email'
+    label = task.get('source', '手动添加')
+    return CHANNELS.get(label, '') if isinstance(label, str) else ''
+
+
+def activity_time(item):
+    if not item.get('due'):
+        value = item.get('eventAt') or item.get('valid_until')
+        if value:
+            return same_event.when(value)
+
+
 def projection(task):
     fact = dict(title=task['title'], course=task.get('course'), due=task.get('due'),
-                content_type=task.get('content_type', 'task'), source='manual')
+                content_type=task.get('content_type', 'task'), source=channel(task))
+    if not fact['due'] and task.get('eventAt'):
+        fact['eventAt'] = task['eventAt']
     public = task.get('publicEvent')
     if isinstance(public, dict):
         fact.update(source='public', role='event_start', due=public.get('start_time'))
@@ -108,7 +128,15 @@ class Registry:
             'SELECT task_id,fact FROM event_sources WHERE user_id=? ORDER BY rowid', (uid,))} if db is not None else {}
         for tid, task in self.tasks.items():
             # Offline evaluations supply original facts directly.
-            self.facts[tid].append((originals.get(tid) or projection(task)) if db is not None else task)
+            fact = (originals.get(tid) or projection(task)) if db is not None else task
+            # Older projections called every manually saved row 'manual' and
+            # omitted activity time. Keep recognized source bindings immutable.
+            if db is not None and tid in originals:
+                if fact.get('source') == 'manual' and not fact.get('storage_id'):
+                    fact = dict(fact, source=channel(task))
+                if not fact.get('due') and 'eventAt' not in fact and task.get('eventAt'):
+                    fact = dict(fact, eventAt=task['eventAt'])
+            self.facts[tid].append(fact)
         for tid in self.parents:
             if tid in originals:
                 self.facts[self.root(tid)].append(originals[tid])
@@ -141,6 +169,12 @@ class Registry:
             replay = False
             for fact, existing in self.prepared(other):
                 for new, proposed in inputs:
+                    # An event's display time can identify a session, never a
+                    # submission deadline. Keep the drawer and publication in sync.
+                    if (not existing.change and not proposed.change
+                            and activity_time(fact) != activity_time(new)):
+                        conflict = True
+                        continue
                     if compare is None:
                         decision, reason = same_event.compare_actions(existing, proposed, fact, new)
                     else:
@@ -251,6 +285,12 @@ def merge(db, uid, tasks, keeper, other, *, automatic=False):
     return add_decision(db, uid, 'auto' if automatic else 'merge', keeper['id'], other['id'], backup)
 
 
+def loses_deadline(existing, incoming, reason):
+    """The trial and the actual write must both preserve the only reminder."""
+    return (reason == 'named_event' and incoming.get('content_type', 'task') == 'task'
+            and bool(incoming.get('due')) and not existing.get('due'))
+
+
 def publish(db, uid, tasks, incoming, fact, *, automatic=True, select=None):
     """The new ID is provisional until a unique match has been established."""
     registry = Registry(db, uid, tasks)
@@ -276,8 +316,7 @@ def publish(db, uid, tasks, incoming, fact, *, automatic=True, select=None):
     existing = registry.tasks[targets[0]['task_id']]
     if existing.get('content_type', 'task') != incoming.get('content_type', 'task'):
         return incoming
-    if (targets[0]['reason'] == 'named_event' and incoming.get('content_type', 'task') == 'task'
-            and incoming.get('due') and not existing.get('due')):
+    if loses_deadline(existing, incoming, targets[0]['reason']):
         # A dated task would lose its only reminder. Leave the pair visible
         # so the user can keep the dated one without editing the old task.
         return incoming

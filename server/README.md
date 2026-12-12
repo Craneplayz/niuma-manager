@@ -217,7 +217,7 @@ server/
 
 ## 邮箱导入连通验证
 
-邮件变更关联的离线评测与模型识别分开。用 `python -m server.eval_same_event` 评估结构化行动对，追加 `--id-prefix s3- --details` 查看口语提醒和近似对象的打分依据。用 `PYTHONPATH=.:server python -m pytest -q server/test_mail_changes.py` 复跑[普通新建和多目标变更验收](../docs/mail-import/change-targets.md)。
+邮件变更关联的离线评测与模型识别分开。用 `python -m server.eval_same_event` 评估结构化行动对，追加 `--id-prefix s4- --check-forms --details` 查看编号、转发、课程和缺日期活动在等价输入下的结果与依据。用 `PYTHONPATH=.:server python -m pytest -q server/test_mail_changes.py` 复跑[普通新建和多目标变更验收](../docs/mail-import/change-targets.md)。
 
 在仓库根目录使用七牛配置运行 `python server/mail_eval.py --dataset server/mail_eval_data/dev-v1.json`。评测使用数据集的画像和参考时间，只输出汇总，零分母为 `null`。合成集可加 `--details` 查看配对；真实集使用 `source: "real"`，脚本拒绝输出详情。`by_reason.failed` 大于零时退出码为 1。
 

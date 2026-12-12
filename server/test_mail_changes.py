@@ -6,7 +6,7 @@ import unittest
 import app
 import mail_tasks
 import mail_trial
-from server import eval_same_event
+from server import eval_same_event, event_store
 from test_mail_import import MailCase, model_result
 
 
@@ -84,7 +84,7 @@ class TargetTests(unittest.TestCase):
     def test_dated_imports_never_skip_a_distinct_object_even_in_a_shared_thread(self):
         rows = eval_same_event.parse(eval_same_event.DEFAULT.read_text(encoding='utf-8'))
         for row in rows:
-            if not row['id'].startswith('s3-') or row['expected'] != 'different':
+            if not row['id'].startswith(('s3-', 's4-')) or row['expected'] != 'different':
                 continue
             for prior, new in ((row['left'], row['right']), (row['right'], row['left'])):
                 with self.subTest(case=row['id']):
@@ -106,8 +106,95 @@ class TargetTests(unittest.TestCase):
                             ('update', '昆虫行为观测结果更新')):
             self.assertIsNone(mail_tasks.best_match([prior], change(title, kind=kind), True, {'a'}))
 
+    def test_one_dated_event_accepts_an_undated_reminder_without_losing_the_only_deadline(self):
+        dated = dict(task('报名校园诗歌创作大赛', None), id='dated')
+        reminder = dict(task('校园诗歌创作大赛报名截止', None, day=None), id='unknown')
+        second = dict(task(dated['title'], None, day='2027-04-15'), id='other')
+        self.assertEqual(mail_tasks.best_match([dated], reminder, False, set()), 'dated')
+        self.assertIsNone(mail_tasks.best_match([dated, second], reminder, False, set()))
+        self.assertIsNone(mail_tasks.best_match([reminder], dated, False, set()))
+        self.assertIsNone(mail_tasks.best_match([dated], dict(reminder, title='参加校园诗歌创作大赛'), False, {'dated'}))
+        for title in ('现场施工安全专题讲座', '报名创意写作工作坊'):
+            undated = dict(reminder, title=title)
+            self.assertIsNone(mail_tasks.best_match([undated], dict(undated, id='new'), False, {'unknown'}))
+
+    def test_unknown_labels_and_event_display_times_cannot_supply_deadline_evidence(self):
+        draft = dict(title='提醒：Quiz 2', due='2034-05-13T16:05:00Z')
+        card = dict(notice_type='create', deadline={}, valid_until=draft['due'], input_id='mail',
+                    sources=[dict(platform='email')], evidence=[])
+        incoming = event_store.recognized(None, 'alice', draft, card, dict(requestId='one', storageId='two'), None)
+        prior = dict(title='测验二', course='建筑史', due='2034-05-14T00:05:00+08:00', id='prior')
+        for source, expected in [('微信', 'prior'), ('邮箱', None), ('不明渠道', None), (None, None)]:
+            old = dict(event_store.projection(dict(prior, source=source)), id=prior['id'])
+            self.assertEqual(mail_tasks.best_match([old], incoming, False, set()), expected)
+        self.assertNotIn('source', draft)
+        old = dict(prior, title='地方戏曲赏析会', due=None,
+                   eventAt=dict(date='2034-05-14', time='00:05', precision='datetime'))
+        new = dict(title=old['title'], course=old['course'], due=None, valid_until=draft['due'])
+        self.assertEqual(mail_tasks.best_match([old], new, False, set()), 'prior')
+        for other in (dict(new, valid_until='2034-05-13T16:06:00Z'), dict(new, valid_until=None),
+                      dict(new, due=draft['due'])):
+            self.assertIsNone(mail_tasks.best_match([old], other, False, {'prior'}))
+
 
 class MailChangePublicationTests(MailCase):
+    def test_scheduled_import_uses_the_channel_without_treating_mail_as_a_second_source(self):
+        aid = self.bind()
+        now = time.time()
+        due = dict(date='2038-01-04', precision='datetime', time='19:55')
+        original = dict(id='a', source='教学网', title='第六次实验', course='医学统计', due=due,
+                        plans=[], subtasks=[], status='not_started')
+        other = dict(original, id='b', source='邮箱', title='第七次实验')
+        self.assertEqual(self.api('/data/tasks', dict(value=[original, other], version=0), 'PUT')[0], 200)
+
+        def fake(request, error, **kwargs):
+            result = model_result(request, error, **kwargs)
+            card, = result['tasks']
+            card['deadline'].update(value='2038-01-04T19:55:00+08:00', precision='datetime',
+                                    kind='deadline', status='explicit', raw=card['description'])
+            card['evidence'][0]['supports'].append('deadline')
+            card['valid_until'] = '2038-01-04T11:55:00Z'
+            return result
+
+        self.model.side_effect = fake
+        for uid, title in enumerate(('催交：Lab 6', '催交：Lab 7'), 100):
+            self.box.put(uid, now, title)
+        self.check(aid, now)
+        saved = self.tasks()
+        self.assertEqual([t['title'] for t in saved], ['第六次实验', '第七次实验', '催交：Lab 7'])
+        self.assertEqual(len(saved[0]['recognitionHistory']), 1)
+        self.assertEqual(saved[1], other)
+
+    def test_activity_time_stays_separate_from_deadlines_in_preview_and_publication(self):
+        def fake(request, error, **kwargs):
+            result = model_result(request, error, **kwargs)
+            card, = result['tasks']
+            card.update(title='校史馆开放日', type='activity', content_type='notice',
+                        valid_until='2038-06-0' + card['description'][-1] + 'T08:30:00Z')
+            return result
+
+        self.model.side_effect = fake
+        now = time.time()
+        self.box.put(98, now, '校史馆开放日 6月1')
+        self.box.put(99, now, '校史馆开放日 6月2')
+        aid = self.bind()
+        mail_trial.run(self.path, aid, app.ApiError)
+        code, trial = self.api(f'/mail/accounts/{aid}/trial')
+        self.assertEqual(code, 200)
+        self.assertEqual(len(trial['items']), 2)
+        selection = dict(add_item_ids=[i['item_id'] for i in trial['items']], missed_mail_ids=[])
+        self.assertEqual(self.api(f'/mail/accounts/{aid}/trial/decision', selection)[0], 200)
+        self.box.put(100, now, '校史馆开放日 6月1')
+        self.box.put(101, now, '校史馆开放日 6月3')
+        self.check(aid, now)
+        tasks = self.tasks()
+        self.assertEqual(sorted(t['eventAt']['date'] for t in tasks), ['2038-06-01', '2038-06-02', '2038-06-03'])
+        self.assertTrue(all(t['due'] is None for t in tasks))
+        # The list and drawer must not suggest that different sessions be merged.
+        self.assertEqual(self.api('/tasks/duplicates/summary')[1]['items'], [])
+        for task in tasks:
+            self.assertEqual(self.api(f"/tasks/{task['id']}/duplicates")[1]['items'], [])
+
     def test_trial_or_sync_plan_passes_target_and_course_without_overwriting_work(self):
         aid = self.bind()
         now = time.time()

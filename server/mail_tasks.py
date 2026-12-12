@@ -105,6 +105,13 @@ def previous_change(task):
         isinstance(row, dict) and row.get("noticeType") in CHANGES for row in task.get("recognitionHistory") or [])
 
 
+def event_at(due, valid_until):
+    # This can be the end of an event. Never turn it into a submission deadline.
+    if not due and valid_until:
+        local = datetime.fromisoformat(valid_until.replace("Z", "+00:00")).astimezone(BEIJING)
+        return dict(date=local.date().isoformat(), precision="datetime", time=local.strftime("%H:%M"))
+
+
 def select_matches(registry, tid, draft, change, thread, exclude):
     """Supply trusted mail context to the same grouped facts and decisions used by all publishers."""
     reference, original_day = change_reference(draft) if change else (draft, None)
@@ -134,16 +141,20 @@ def select_matches(registry, tid, draft, change, thread, exclude):
                     and not incoming.numbers and len(incoming.text) <= 3):
                 return "same", "short_reply"
             return decision, reason
-        if prior.day != incoming.day:
+        if prior.day and incoming.day and prior.day != incoming.day:
             return "different", "date"
         decision, reason = same_event.compare_actions(prior, incoming, left, right)
-        # R11/R29 compatibility is limited to otherwise unqualified replays.
-        timed = (prior.clock and prior.clock == incoming.clock and len(prior.text) >= 4
-                 and not same_event.GENERIC.fullmatch(prior.text))
-        if (reason == "insufficient_context" and (not incoming.day or timed)
+        if prior.day != incoming.day and reason != "named_event":
+            return "different", "date"
+        # Only ordinary undated tasks can use the legacy short reply rule.
+        activity = event_store.activity_time(right)
+        timed = (((activity and all(activity)) or (prior.clock and prior.clock == incoming.clock))
+                 and len(prior.text) >= 4 and not same_event.GENERIC.fullmatch(prior.text))
+        undated_task = not incoming.day and not activity and incoming.role == "deadline"
+        if (reason == "insufficient_context" and (undated_task or timed)
                 and (linked or title_score(right["title"], left.get("title", "")) >= threshold())):
             return "same", "mail_replay"
-        if (not incoming.day and linked and reason == "title" and not prior.numbers and not incoming.numbers
+        if (undated_task and linked and reason == "title" and not prior.numbers and not incoming.numbers
                 and not prior.course.name and not incoming.course.name):
             return "same", "mail_reply"
         return decision, reason
@@ -172,7 +183,11 @@ def best_match(tasks, draft, change, thread, exclude=()):
     """Preview and offline evaluation share publication eligibility and ambiguity handling."""
     registry = tasks if isinstance(tasks, event_store.Registry) else event_store.Registry(None, None, tasks)
     choices = select_matches(registry, None, draft, change, thread, exclude)
-    return choices[0]["task_id"] if len(choices) == 1 else None
+    if len(choices) != 1:
+        return None
+    choice = choices[0]
+    if not event_store.loses_deadline(registry.tasks[choice["task_id"]], draft, choice["reason"]):
+        return choice["task_id"]
 
 
 def request_for(mail_id, mail, body, quality, received, profile=None, header_type=None):
@@ -235,9 +250,8 @@ class PublishPlan:
         category = candidate.get("type") or legacy_type(self.legacy_category, candidate["content_type"])
         fields = dict(mailOrigin=dict(self.origin, type=category))
         draft["content_type"] = spec.TYPES[category][3]
-        if draft["due"] is None and candidate.get("valid_until"):
-            local = datetime.fromisoformat(candidate["valid_until"].replace("Z", "+00:00")).astimezone(BEIJING)
-            fields["eventAt"] = dict(date=local.date().isoformat(), precision="datetime", time=local.strftime("%H:%M"))
+        if activity := event_at(draft.get("due"), candidate.get("valid_until")):
+            fields["eventAt"] = activity
         if self.decision == "missed" or self.decision is None and candidate["needs_review"]:
             fields["reviewPending"] = True
         return fields
