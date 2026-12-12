@@ -20,9 +20,9 @@ retry 传 contract_version、全新 operation_id 和 consent=true；可选 reque
 
 运行中的批次或同账号另有运行时不能开始重试。来源待补全、凭据改变需重新获取来源；模型配置不可用先联系管理员修复，不能靠反复调用模型补齐。成功记录与用户已修改、确认或忽略的结果不重放。没有自动循环模型重试，每次由用户明确发起。
 
-前端将启动、采集与识别的持续状态并入原位停止按钮中沿方块四周循环移动的短线，阶段和已处理数量通过按钮悬停提示及辅助状态读取；没有真实结果时不另占一行绘制直线进度，停止语义和服务端协议不变。前端进入通知导入或来源设置时恢复账号运行进度；活动运行每 2 秒查询，切换账号会清空旧页面状态并拒收迟到响应。退出页面或关闭浏览器不停止服务端运行。停止和异常处理按钮都针对服务端运行，不依赖浏览器保存的循环。
+启动、采集和识别期间，停止按钮显示运行指示，按钮下方直接显示当前阶段。识别时同时显示已处理数量和总数，跳过的条目另计。前端进入通知导入或来源设置时恢复账号运行进度；活动运行每 2 秒查询，切换账号会清空旧页面状态并拒收迟到响应。退出页面或关闭浏览器不停止服务端运行。停止和异常处理按钮都针对服务端运行，不依赖浏览器保存的循环。
 
-恢复面板展示活动进度及需处理记录；历史按错误 / 历史记录 / 新增 / 修改数量切换紧凑名称列表，不另设处理详情入口；历史和终态结果只保留新增任务或通知、旧版候选、已有任务更新和错误，跳过 / 过滤 / 无任务成功记录不展示。历史列表按账号及凭据范围内的稳定来源身份和错误类型，只展示最新一次相同异常；不同来源或不同错误类型不合并，缺少稳定身份的旧回执仅按 request_id 判断，不用标题或错误文案猜测。已恢复异常保留最新一条，以灰色“已恢复”标明状态，不提供重复处理入口；原批次的新增、旧版候选和实际更新继续保留。先合并再选最近 20 条有效记录，重复错误不挤掉有结果的历史。该规则仅投影 GET 列表及其 counts，不修改原始运行、恢复链或操作幂等回执，单运行查询仍返回原始执行结果。识别批次 API 兼容增加 `sourceSyncManaged`：由当前账号的完整同步回执及导入元数据计算，不以可见列表判断归属；前端据此阻止隐藏旧错误再次进入独立历史或旧重试入口。当前来源只保留一个历史容器，独立识别结果按真实导入批次与同步结果一起展示，错误归入对应批次。成功重试会持久标记旧错误 recovered，即使该重试无产出且回执已清理也不重新提供旧重试入口。终态 counts 按压缩后的 records 重算，不能用它表示全部采集或识别数量。进度查询断网提示“后台可能仍在运行”，不当作模型失败，也不自动重复发起。运行编号可用于反馈；不导出原文或凭据日志。
+恢复面板展示活动进度及需处理记录；历史按错误 / 历史记录 / 新增 / 修改数量切换紧凑名称列表，不另设处理详情入口；历史和终态结果只保留新增任务或通知、旧版候选、已有任务更新和错误，跳过 / 过滤 / 无任务成功记录不展示。历史列表按账号及凭据范围内的稳定来源身份和错误类型，只展示最新一次相同异常；不同来源或不同错误类型不合并，缺少稳定身份的旧回执仅按 request_id 判断，不用标题或错误文案猜测。已恢复异常保留最新一条，以灰色“已恢复”标明状态，不提供重复处理入口；原批次的新增、旧版候选和实际更新继续保留。先合并再选最近 20 条有效记录，重复错误不挤掉有结果的历史。该规则仅投影 GET 列表及其 counts，不修改原始运行、恢复链或操作幂等回执，单运行查询仍返回原始执行结果。识别批次 API 兼容增加 `sourceSyncManaged`：由当前账号的完整同步回执及导入元数据计算，不以可见列表判断归属；前端据此阻止隐藏旧错误再次进入独立历史或旧重试入口。当前来源只保留一个历史容器，独立识别结果按真实导入批次与同步结果一起展示，错误归入对应批次。成功重试会持久标记旧错误 recovered，即使该重试无产出且回执已清理也不重新提供旧重试入口。活动批次的查询将逐条进度和运行快照一起读取。页面显示已处理数（total 减去 queued 和 running），另列无需识别的 skipped。终态 counts 按压缩后的 records 重算，不能用它表示全部采集或识别数量。run.skipped、counts.skipped 和可选的 last_check.skipped 保留无需识别的数量，不含因课程资料更新而重新排队的同一条。进度查询断网提示“后台可能仍在运行”，不当作模型失败，也不自动重复发起。运行编号可用于反馈；不导出原文或凭据日志。
 
 同一账号、operation_id 在有效回执保留期内返回同一运行；同账号同时只允许一轮同步，重复开始返回活动运行。全服务至多 4 轮活动同步，每轮最多 4 条识别，仍受共享模型队列限制。优先派发顺序沿用采集器的课程作业、课程通知、教学内容；执行完成顺序不保证相同。
 
@@ -58,7 +58,7 @@ queued → crawling → recognizing → succeeded / partial_success / failed；�
 
 ### 识别诊断
 
-所有环境保留受限诊断及 `error.diagnostic_id`；`error.diagnostics` 为兼容可选字符串（最长 65536 字符），仅开发/测试返回，前端转义显示在“识别诊断详情”。包括模型尝试、校验原因、纠正重试、附件进度及工作进程退出；不记录课程正文、凭据、令牌和模型原始响应。问题反馈只附带诊断编号，不自动上传详情；字段和验证方法见 [统一识别错误](recognition-errors.md)。
+所有环境保留受限诊断及 `error.diagnostic_id`；`error.diagnostics` 为兼容可选字符串（最长 65536 字符），仅开发/测试返回，用户页面不渲染诊断原文。包括模型尝试、校验原因、纠正重试、附件进度及工作进程退出；不记录课程正文、凭据、令牌和模型原始响应。问题反馈只附带诊断编号，不自动上传详情；字段和验证方法见 [统一识别错误](recognition-errors.md)。
 
 开发/测试登录后 `POST /api/recognition/diagnostics`，通过 `request_id` 查询最近 20 次尝试或通过 `diagnostic_id` 精确定位一次；整轮采集使用 `collect:<run_id>`。仅当前用户可查，生产接口返回 404。每用户最多保留 200 次、每次最多 200 个事件及约 60 KB；截断以 omitted_events 标记。历史错误绑定原尝试，重试成功不覆盖，达到保留上限后仍有错误分类及编号，但详情不可查。旧错误不追溯补造诊断。
 
@@ -66,6 +66,24 @@ queued → crawling → recognizing → succeeded / partial_success / failed；�
 
 运行或记录的 `error.code` 继续使用 `collection_failed`；可选 `error.collection_failure` 遵循 `contracts/collection_failure.py` 的独立 Schema，包含固定的 `contract_version=collection-failure/0.1`、`stage` 和 `code`，不含正文、URL、账号、路径或异常文本；共享样例见 `examples/collection-failures-v01.json`。
 
-`stage` 区分 `credentials`、`browser`、`login`、`navigation`、`export`、`collection`；`code` 为 `operation_failed`、`timeout`、`http_error`、`session_expired`。消费者用现有 `message` 获取处理建议，按已有 run_id 关联；登录失败不等于密码错误，`operation_failed` 不推断网络根因。超时及页面/整轮采集可稍后重试，凭据/浏览器/登录/导出配置问题先处理对应条件，再由用户重新发起采集，不新增自动重试。
+`stage` 区分 `credentials`、`browser`、`login`、`navigation`、`export`、`collection`；`code` 为 `operation_failed`、`timeout`、`http_error`、`session_expired`、`verification_required`、`site_unreachable`。消费者按以下稳定取值显示处理建议，按已有 run_id 关联；登录失败不等于密码错误，`operation_failed` 不推断网络根因。超时及页面/整轮采集可稍后重试，凭据/浏览器/登录/导出配置问题先处理对应条件，再由用户重新发起采集，不新增自动重试。
 
 旧爬虫或无法校验的 stderr 不附加此字段，保持原错误；不能由缺失字段断言“模型失败”。字段独立于测试环境的详细诊断，可在生产回执中安全保留。后续成功及失败历史仍是不同运行，不覆盖原失败原因。
+
+### 导入失败与用户提示
+
+同步错误的可选 `user_code` 由服务端从采集回执生成，直接采集接口也返回同名字段。旧记录按 `collection_failure.code` 优先、`stage` 其次作相同映射。用户提示不展示代码路径、行号、字段或原始诊断，只保留反馈用的诊断编号。
+
+| 取值 | 触发条件与处理 |
+| --- | --- |
+| `teaching_login_failed` | login 或 session_expired，先在学校网站确认能登录，再管理连接 |
+| `teaching_verification_required` | verification_required，网站有可见验证码或二次验证输入框，请在学校网站完成 |
+| `teaching_unreachable` | site_unreachable，连接学校网站失败，检查网站后再试 |
+| `teaching_timeout` | timeout，稍后重新获取 |
+| `teaching_page_failed` | navigation 或 http_error，稍后重试或粘贴正文 |
+| `teaching_credentials` | credentials，保存连接信息 |
+| `crawler_dependency` | browser，反馈环境问题或粘贴正文 |
+| `teaching_export_failed` | export，反馈无法读取的问题 |
+| `collection_failed` | 其他采集失败，检查连接后重试 |
+
+识别阶段沿用 `error.failure.reason` 的 [识别码表](../recognition-errors.json)，含 `model_unavailable`、`model_timeout`、`model_busy`。`state=partial_success` 表示部分完成，结合 `counts.failed`、`counts.incomplete` 和各条错误显示具体原因。粘贴识别使用相同原因码，邮箱连接和试跑使用 [邮箱契约](mail-import-v0.2.md) 的 `error.code`。

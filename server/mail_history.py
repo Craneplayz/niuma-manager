@@ -29,6 +29,37 @@ def save_run(db, acc, import_id, kind, imported_at, *, unbound=False):
         (acc["user_id"], import_id, acc["account_id"], acc["address"], kind, imported_at, unbound))
 
 
+def remember(db, acc, import_id, kind, started, error=None):
+    """One pointer per binding, including the latest check without a history row."""
+    receipt = dict(import_id=import_id, run=kind, imported_at=started, error_code=error)
+    db.execute("UPDATE mail_accounts SET last_import=? WHERE user_id=? AND account_id=?",
+               (json.dumps(receipt), acc["user_id"], acc["account_id"]))
+
+
+def last_import(db, acc):
+    if not acc["last_import"]:
+        return None
+    receipt = json.loads(acc["last_import"])
+    key = (acc["user_id"], receipt["import_id"])
+    run = db.execute("""SELECT account_id,archived FROM mail_import_runs WHERE user_id=? AND import_id=?""", key).fetchone()
+    if run and (run["archived"] or run["account_id"] != acc["account_id"]):
+        return None
+    # Empty checks do not fill the permanent history. Only the current receipt
+    # can be opened explicitly, and it is never linked to an older result.
+    receipt.update(listed=bool(run), added=0, updated=0, failed=0, failure_reason=None)
+    if not run:
+        return receipt
+    totals = db.execute("""SELECT
+        count(CASE WHEN json_extract(c.resolution,'$.action')='create' THEN 1 END),
+        count(CASE WHEN json_extract(c.resolution,'$.action') IN ('update','postpone','cancel') THEN 1 END)
+        FROM mail_import_members m JOIN recognition_candidates c USING(user_id,request_id)
+        WHERE m.user_id=? AND m.import_id=? AND c.state='applied'""", key).fetchone()
+    failed, first = db.execute("""SELECT count(*),min(json_extract(error,'$.failure.reason'))
+        FROM mail_import_members WHERE user_id=? AND import_id=? AND error IS NOT NULL""", key).fetchone()
+    receipt.update(added=totals[0], updated=totals[1], failed=failed, failure_reason=first)
+    return receipt
+
+
 def attach(db, user, request_id, import_id):
     # Members can precede their run. Preview rounds and entirely quiet checks
     # have no visible run, but their original recognition evidence stays intact.

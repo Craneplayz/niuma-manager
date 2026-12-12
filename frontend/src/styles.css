@@ -3,7 +3,6 @@
 @import "./quick-entry.css";
 .user-error { min-width: 0; color: var(--danger); font-size: 13px; line-height: 1.65; }
 .user-error-message { margin: 0; overflow-wrap: anywhere; }
-.test-error-diagnostics pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto; font-size: .8rem; }
 .user-error-help { margin: 6px 0 0; color: var(--muted); }
 .error-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
 .error-feedback-status { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
@@ -1398,6 +1397,8 @@ dialog p {
   transform: translate(-50%, 0);
   pointer-events: auto;
 }
+#toast .import-toast { display: flex; align-items: center; gap: 14px; }
+#toast .import-toast span { color: white; white-space: normal; text-align: left; }
 #toast button {
   background: transparent;
   border: 0;
@@ -2568,6 +2569,19 @@ dialog p {
 .history-account > summary::before { left: 21px; width: 6px; height: 6px; }
 .history-account > .history-group-body { padding: 0 18px 8px 42px; }
 .history-account[open] { background: #fcfaf8; }
+.import-status-link {
+  display: grid; justify-items: start; max-width: 100%; padding: 4px 0;
+  font: inherit; font-size: 13px; line-height: 1.6; text-align: left;
+  background: transparent; border: none; color: var(--ink); cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.import-status-link > span { text-decoration: underline; text-underline-offset: 3px; }
+.import-status-link small { font-size: 12.5px; color: var(--muted); }
+.import-status-link:hover { color: var(--blue); }
+.history-entry[data-history-highlight] {
+  scroll-margin-block-start: 24px; background: var(--selected); border-radius: 6px;
+  padding-inline: 12px; box-shadow: inset 3px 0 0 var(--blue);
+}
 .history-entry { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 4px 16px; padding: 12px 0; align-items: start; }
 .history-entry + .history-entry { border-top: 1px solid var(--line); }
 .history-entry-time { margin: 0; display: grid; gap: 2px; color: var(--muted); font-size: 12.5px; line-height: 1.6; padding-top: 6px; }
