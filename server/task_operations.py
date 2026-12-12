@@ -204,15 +204,36 @@ def claim_proposal(db, uid, request_id, version, ApiError, *, task_id=None):
     return json.loads(row['result'])
 
 
-def conditional_tasks(db, uid, query):
+def workspace_json(db, uid):
+    """Build the complete GET response without decoding and re-encoding every task in Python."""
+    db.execute('BEGIN')
+    epoch = generation(db, uid)
+    return db.execute("""
+        SELECT CAST(json_set(
+            json_group_object(name, json_object('value', json(value), 'version', version)),
+            '$.taskWriteOwner', ?, '$.taskWriteGeneration', ?,
+            '$.taskWriteDelta', json('true'), '$.taskUpdates', json('true')
+        ) AS BLOB) FROM workspace WHERE user_id=?
+    """, (uid, epoch, uid)).fetchone()[0]
+
+
+def conditional_task_json(db, uid, query):
     """Within the caller's read snapshot, omit task JSON only for the same generation and version."""
     epoch = generation(db, uid)
     known = query.get('version', [''])[0] if query.get('generation') == [str(epoch)] else ''
     row = db.execute("""SELECT version, CASE WHEN CAST(version AS TEXT)=? THEN NULL ELSE value END AS value
                        FROM workspace WHERE user_id=? AND name='tasks'""", (known, uid)).fetchone()
     if row is None:
-        return epoch, 0, None if known == '0' else []
-    return epoch, row['version'], json.loads(row['value']) if row['value'] is not None else None
+        return epoch, 0, None if known == '0' else '[]'
+    return epoch, row['version'], row['value']
+
+
+def update_json(db, metadata, tasks):
+    """Use JSON functions to embed only a complete, validated array under the tasks key."""
+    if tasks is None:
+        return json.dumps(metadata, ensure_ascii=False, separators=(',', ':')).encode()
+    return db.execute("SELECT CAST(json_set(?, '$.tasks', json(?)) AS BLOB)",
+                      (json.dumps(metadata, ensure_ascii=False), tasks)).fetchone()[0]
 
 
 def validate_task_rows(tasks, ApiError):
@@ -233,7 +254,7 @@ def validate_task_rows(tasks, ApiError):
 def write_tasks(db, uid, tasks, version):
     db.execute('''INSERT INTO workspace VALUES(?,'tasks',?,?)
         ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version''',
-        (uid, json.dumps(tasks), version))
+        (uid, json.dumps(tasks, ensure_ascii=False, separators=(',', ':')), version))
 
 
 def delta_targets(intent, ApiError):

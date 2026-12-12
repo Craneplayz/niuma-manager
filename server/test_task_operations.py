@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.cookiejar import CookieJar
 from urllib.request import build_opener, HTTPCookieProcessor, Request
 from urllib.error import HTTPError
@@ -47,6 +48,44 @@ class AccountHttpFixture:
 
 
 class TaskOperationTests(AccountHttpFixture, unittest.TestCase):
+    def test_workspace_and_updates_keep_json_types_and_account_scoped_sync_receipts(self):
+        values = [dict(self.task, title='引号 "、换行\n和表情 📚', extra=[True, False, 3.5, None, '{"x":1}'])]
+        self.assertEqual(self.write(tasks=values)[0], 200)
+        receipt = dict(state='succeeded', detail='检查完成')
+        with app.connection() as db:
+            db.execute('INSERT INTO source_sync_checks VALUES(?,?)', ('alice', json.dumps(receipt)))
+            db.execute('INSERT INTO source_sync_runs VALUES(?,?,?,?,?,?)',
+                       ('alice', 'run', 'request', 'fixture', 'queued', '{}'))
+            task_operations.write_tasks(db, 'bob', [dict(self.task, title='他人任务')], 1)
+        self.assertEqual(self.call('/workspace')[1], dict(taskWriteOwner='alice', taskWriteGeneration=0,
+            taskWriteDelta=True, taskUpdates=True, tasks=dict(value=values, version=1)))
+        path = '/workspace/task-updates?generation=0&version='
+        idle = dict(owner='alice', generation=0, version=1, active=True, last_check=receipt)
+        self.assertEqual(self.call(path+'1'), (200, idle))
+        self.assertEqual(self.call(path+'0'), (200, dict(idle, tasks=values)))
+        self.assertEqual(self.call(path+'1', user='bob')[1],
+                         dict(owner='bob', generation=0, version=1, active=False, last_check=None))
+
+    def test_full_workspace_pins_generation_and_rows_across_a_reset(self):
+        self.assertEqual(self.write()[0], 200)
+        with app.connection() as db:
+            db.execute('PRAGMA journal_mode=WAL')
+        read_generation = task_operations.generation
+
+        def reset_after_generation(db, uid):
+            epoch = read_generation(db, uid)
+            with app.connection() as writer:
+                task_operations.invalidate_pending(writer, uid)
+                task_operations.write_tasks(writer, uid, [], 1)
+            return epoch
+
+        with patch.object(task_operations, 'generation', reset_after_generation):
+            current = self.call('/workspace')[1]
+        self.assertEqual((current['taskWriteGeneration'], current['tasks']['value']), (0, [self.task]))
+        reset = self.call('/workspace/task-updates?version=1&generation=0')[1]
+        self.assertEqual((reset['generation'], reset['version'], reset['tasks']), (1, 1, []))
+        self.assertNotIn('tasks', self.call('/workspace/task-updates?version=1&generation=1')[1])
+
     def test_conditional_task_read_is_account_and_generation_scoped(self):
         self.assertTrue(self.call('/workspace')[1]['taskUpdates'])
         self.assertEqual(self.write()[0], 200)
