@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 const teachingTask = { id: "synced-1", title: "教学网同步来的作业", due: "2026-11-02", dueTime: "23:59", course: "高等数学", category: "课程作业", priority: "medium", status: "not_started", source: "教学网", subtasks: [], plans: [], createdAt: "2026-10-28T00:00:00Z" };
 
-async function workspace(page, { devices = [] } = {}) {
+async function workspace(page, { devices = [], tasks = [teachingTask] } = {}) {
   await page.clock.setFixedTime(new Date("2026-10-29T04:00:00Z"));
   const unknown = [], errors = [], submitted = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -16,7 +16,7 @@ async function workspace(page, { devices = [] } = {}) {
       expect(new URL(request.url()).searchParams.get("owner")).toBe("guide-browser-user");
       value = { owner: "guide-browser-user", service: "ready", devices };
     }
-    else if (path === "/api/workspace") value = { tasks: { version: 1, value: [teachingTask] }, trash: { version: 1, value: [] } };
+    else if (path === "/api/workspace") value = { tasks: { version: 1, value: tasks }, trash: { version: 1, value: [] } };
     else if (path === "/api/version") value = { environment: "test", revision: "guide-synthetic" };
     else if (path === "/api/usage/visit") value = { offerRating: false };
     else if (path === "/api/usage/guest-visit") value = { saved: true };
@@ -41,6 +41,26 @@ async function workspace(page, { devices = [] } = {}) {
   await expect(page.locator(".loading-state")).toHaveCount(0);
   return { unknown, errors, submitted };
 }
+
+test("empty accounts can reopen and dismiss the guide after switching to calendar", async ({ page }) => {
+  await workspace(page, { tasks: [] });
+  await expect(page.locator(".guide-full")).toBeVisible();
+  await page.locator('[data-task-view="calendar"]').click();
+  await expect(page.locator(".calendar-grid-wrap")).toBeVisible();
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await expect(page.locator(".guide-full")).toBeVisible();
+  await expect(page).toHaveURL(/view=list/);
+  await page.getByRole("button", { name: "关闭开始使用" }).click();
+  await expect(page.locator(".guide")).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".empty-panel")).toBeVisible();
+  await expect(page.locator(".guide")).toHaveCount(0);
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await expect(page.locator(".guide-full")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
 
 const taskStep = page => page.locator(".guide-step").nth(1);
 
