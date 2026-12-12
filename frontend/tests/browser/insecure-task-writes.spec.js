@@ -21,7 +21,7 @@ function deferred() {
   let resolve;
   return { promise: new Promise(done => { resolve = done; }), resolve: () => resolve() };
 }
-async function fixture(page, baseURL, { taskWriteDelta = false, rapid = false } = {}) {
+async function fixture(page, baseURL, { taskWriteDelta = false, rapid = false, failure = null } = {}) {
   let version = 1, dropReply = false, held = null, pendingJob = null, applied = 0;
   const acceptJob = deferred();
   const createdTaskId = 'synthetic-created';
@@ -95,14 +95,15 @@ async function fixture(page, baseURL, { taskWriteDelta = false, rapid = false } 
       }
       value = { jobs: pendingJob ? [pendingJob] : [] };
     }
-    else if (path === '/api/sources/credentials') value = { configured: false };
-    else if (path === '/api/sources/sync-runs') value = { contract_version: 'source-sync/0.1', runs: [] };
+    else if (path === '/api/sources/credentials') value = { configured: Boolean(failure) };
+    else if (path === '/api/sources/sync-runs') value = { contract_version: 'source-sync/0.1', runs: [], last_check: failure };
     else if (path === '/api/version') value = { environment: 'production', revision: 'synthetic-http' };
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/usage/guest-visit') value = {};
-    else if (path === '/api/mail/accounts') value = { accounts: [], limit: 3 };
-    else if (path === '/api/tasks/duplicates/summary') value = { items: [] };
+    else if (path === '/api/mail/accounts') value = { accounts: [], limit: 5 };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
     else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
+    else if (path === '/api/sources/public/imports') value = { contract_version: 'import-history/0.1', imports: [] };
     else throw new Error('Unexpected API: ' + path);
     return route.fulfill({ json: clone(value) });
   });
@@ -286,4 +287,17 @@ test('failed delta rolls back and offers retry, and step previews respect depend
   await expect(row(page, 'a')).toBeVisible();
   await expect(page.locator('.task-save-alert')).toContainText('修改未能确认');
   await expect(page.locator('[data-action="retry-save"]')).toBeVisible();
+});
+
+test('online-only save advice coexists with a dismissible teaching failure', async ({ page, baseURL }) => {
+  await fixture(page, baseURL, { failure: { run_id: 'failed-sync', state: 'failed', updated_at: '2026-12-10T10:00:00Z' } });
+  const status = page.locator('#sync-alert');
+  await expect(status).toContainText('在线保存');
+  await expect(status.locator('.teaching-sync-alert')).toBeVisible();
+  await status.getByRole('button', { name: '忽略' }).click();
+  await expect(status.locator('.teaching-sync-alert')).toHaveCount(0);
+  await expect(status).toContainText('在线保存');
+  await page.reload();
+  await expect(row(page, 'existing')).toBeVisible();
+  await expect(status.locator('.teaching-sync-alert')).toHaveCount(0);
 });

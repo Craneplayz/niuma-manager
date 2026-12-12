@@ -13,6 +13,7 @@ const REASONS = [
   [["action_overlap"], "课程和截止时间相符，行动对象或编号吻合"],
   [["native_action", "attachment_action", "repeated_evidence"], "原记录、附件或已确认的证据相同"],
   [["action_date", "course_number", "similar_title"], "日期、课程编号或标题相近"],
+  [["named_event"], "活动名称相同，只有一条带日期"],
   [["shared_source", "same_record", "distinct_records"], "来自同一份材料，可能包含多项行动"],
   [["change_target", "weak_reference"], "日期或要求有变化，请核对原任务"],
   [["date_conflict", "time_conflict", "conflicting_evidence"], "两处日期、时间或内容不一致"],
@@ -84,6 +85,10 @@ export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
   const parts = [];
   for (const item of possible) {
     const id = esc(item.task_id);
+    const singleDate = current.content_type !== "notice" && item.content_type !== "notice" &&
+      Boolean(current.due) !== Boolean(item.due);
+    const preferOther = singleDate && Boolean(item.due);
+    const warning = singleDate ? `<p class="duplicate-deadline">建议保留${preferOther ? "另一条" : "当前任务"}的日期。保留无日期的任务后，将不再按这个日期提醒。</p>` : "";
     parts.push(`<article class="duplicate-card" data-duplicate="${id}">
       <p class="duplicate-lead">请核对这两条任务 <span class="duplicate-reason">${esc(reasonText(item.reason))}</span></p>${suggestionMarkup(item.suggestion, esc)}
       <div class="duplicate-compare">
@@ -91,13 +96,13 @@ export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
           due: current.due ? { date: current.due, time: current.dueTime || "", precision: current.dueTime ? "datetime" : "date" } : null }, esc)}</div>
         <div><span class="duplicate-side">另一条</span>${summary(item, esc)}</div>
       </div>
-      <div class="duplicate-actions">
-        <button type="button" class="btn primary" data-dup-merge="${id}">合并，保留当前</button>
-        <button type="button" class="btn quiet" data-dup-keep-other="${id}">合并，保留另一条</button>
+      ${warning}<div class="duplicate-actions">
+        <button type="button" class="btn ${preferOther ? "quiet" : "primary"}" data-dup-merge="${id}">合并，保留当前</button>
+        <button type="button" class="btn ${preferOther ? "primary" : "quiet"}" data-dup-keep-other="${id}">合并，保留另一条</button>
         <button type="button" class="btn quiet" data-dup-different="${id}">不是同一件事</button>
         <button type="button" class="btn quiet" data-dup-open="${id}">查看另一条</button>
       </div>
-      <p class="field-hint">合并后只保留一条，提醒只发一次，来源都会保留；之后可以撤销。</p>
+      <p class="field-hint">合并后沿用所选任务的内容和进度，保留两边的来源。之后可以撤销。</p>
     </article>`);
   }
   for (const item of changes) {
@@ -128,8 +133,8 @@ export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
 
 const operationId = () => (globalThis.crypto?.randomUUID?.() || `op-${Date.now()}-${Math.random().toString(16).slice(2)}`);
 
-export function createDuplicateReview({ api, esc, flush, refresh, openTask, currentTask, tasks }) {
-  let loaded = null;
+export function createDuplicateReview({ api, commit = api, esc, flush, refresh, openTask, currentTask, tasks }) {
+  let loaded = null, reading = null;
   let busy = false;
   let visit = 0;
   // A decision whose answer was lost is retried with the same operation, so the server can recognise it.
@@ -156,19 +161,23 @@ export function createDuplicateReview({ api, esc, flush, refresh, openTask, curr
       paint(container);
       return;
     }
+    const key = JSON.stringify([taskId, guard?.owner, guard?.generation, guard?.version]);
+    if (reading?.key === key && reading.container === container) return reading.promise;
     const mine = ++visit;
     loaded = null;
     busy = false;
     container.hidden = true;
-    try {
-      const data = await api(path(taskId), undefined, "GET");
+    const pending = { key, container };
+    reading = pending;
+    pending.promise = api(path(taskId), undefined, "GET").then(data => {
       if (mine !== visit || data.task_id !== taskId) return;
       loaded = data;
       paint(container);
-    } catch (error) {
+    }, error => {
       // A missing route on an older server is not worth surfacing.
       if (mine === visit && error.status !== 404) paint(container, error);
-    }
+    }).finally(() => { if (reading === pending) reading = null; });
+    await pending.promise;
   }
 
   async function send(container, request, here) {
@@ -179,20 +188,20 @@ export function createDuplicateReview({ api, esc, flush, refresh, openTask, curr
       await flush();
       if (mine !== visit) return;
       unsent = request;
-      await api(request.path, request.body, "POST");
-      unsent = null;
-      if (mine !== visit) return;
-      busy = false;
-      await refresh(request.nextId);
+      const accepted = await commit(request.path, request.body, "POST");
+      if (unsent === request) unsent = null;
+      // A closed drawer does not cancel a committed change to the list.
+      if (mine === visit) busy = false;
+      await refresh(mine === visit ? request.nextId : null, accepted, () => mine === visit);
     } catch (error) {
+      if (mine !== visit) return;
       busy = false;
       // Only a lost answer (no status) is worth replaying; a refusal is final for this operation.
       if (error.status) unsent = null;
-      if (mine !== visit) return;
       if (error.status === 409) {
         // Stay on the task being looked at and keep the explanation visible after the reread.
         notice = { taskId: here, error };
-        await refresh(here).catch(() => {});
+        await refresh(here, false, () => mine === visit).catch(() => {});
         if (mine === visit) paint(container);
       } else paint(container, error);
     }
@@ -222,5 +231,5 @@ export function createDuplicateReview({ api, esc, flush, refresh, openTask, curr
     return true;
   }
 
-  return { load, handle, cancel: () => { visit++; loaded = null; unsent = null; notice = null; } };
+  return { load, handle, cancel: () => { visit++; loaded = reading = unsent = notice = null; busy = false; } };
 }

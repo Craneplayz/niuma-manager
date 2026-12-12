@@ -44,16 +44,15 @@ server.serve_forever()
   // Forward browser requests to a real isolated API, retaining its receipts/cookies.
   await page.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url());
-    // Background reads (mail guide, duplicate flags) may still be in flight when afterEach stops the API.
-    const response = await route.fetch({ url: backend + url.pathname + url.search }).catch(() => null);
-    if (!response) return route.abort().catch(() => {});
-    await route.fulfill({ response }).catch(() => {});
+    await route.continue({ url: backend + url.pathname + url.search });
   });
   await page.goto('/?view=calendar&anchor=2026-09-07&date=2026-09-07');
   await expect(page.locator('.loading-state')).toHaveCount(0);
   await login(page, 'owner');
 });
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
+  // Stop the browser's workspace watcher before stopping its isolated API.
+  await page.close();
   if (child && child.exitCode === null) { const exited = once(child, 'exit'); child.kill('SIGTERM'); await exited; }
   if (folder) await fs.rm(folder, { recursive: true, force: true });
 });

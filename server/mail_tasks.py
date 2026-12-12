@@ -51,6 +51,15 @@ def publication_source(acc, mail, mid, received):
     return dict(origin=origin, threads=sorted(thread_keys(mail)))
 
 
+def mark_rebuilt_mail(fact, origin, threads):
+    """An IMAP UID reset can replay the exact same dateless, unthreaded mail."""
+    if (not threads and not fact.get("due") and fact.get("proof") and
+            origin.get("accountId") and origin.get("senderAddress") and origin.get("receivedAt")):
+        fact["mail_replay"] = event_store.digest([
+            origin["accountId"], origin["senderAddress"], origin["receivedAt"], origin.get("subject"), fact["proof"],
+        ])
+
+
 def threshold():
     return float(os.environ.get("NIUMA_MAIL_DICE_THRESHOLD", "0.6"))
 
@@ -81,12 +90,16 @@ def prior_actions(db, user, task):
     return actions
 
 
-def match(db, user, fact, hashes, *, extra=(), thread=(), exclude=(), account_id=None, preview=False):
+def preview_matcher(db, user, hashes, *, extra, thread, account_id):
+    """One read-only workspace and thread lookup per trial message."""
     row = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (user,)).fetchone()
     registry = event_store.Registry(db, user, [*(json.loads(row[0]) if row else []), *extra])
-    return best_match(registry, fact, False,
-                      set(thread) | thread_targets(registry, db, user, account_id, hashes), exclude,
-                      preview=preview, history=lambda task: prior_actions(db, user, task))
+    targets = thread | thread_targets(registry, db, user, account_id, hashes)
+
+    def match(fact, exclude):
+        return best_match(registry, fact, False, targets, exclude,
+                          preview=True, history=lambda task: prior_actions(db, user, task))
+    return match
 
 
 def thread_targets(registry, db, user, account_id, hashes):
@@ -178,10 +191,15 @@ def select_matches(registry, tid, draft, change, thread, exclude, *, history=Non
             return "different", "date"
         # Replay needs equivalent action text. A shared thread alone cannot hide another task.
         activity = event_store.activity_time(right)
-        timed = (((activity and all(activity)) or (prior.clock and prior.clock == incoming.clock))
-                 and len(prior.text) >= 4 and not same_event.GENERIC.fullmatch(prior.text))
+        timed = (activity and all(activity)) or (prior.clock and prior.clock == incoming.clock)
         undated_task = not incoming.day and not activity and incoming.role == "deadline"
+        # "作业" and "提交报告" can recur even inside a single mail thread.
+        # The legacy replay path must never promote these generic subjects.
+        if (reason == "insufficient_context" and undated_task and left.get("mail_replay")
+                and left["mail_replay"] == right.get("mail_replay")):
+            return "same", "mail_replay"
         if (reason == "insufficient_context" and (undated_task or timed)
+                and all(len(a.text) >= 4 and not same_event.GENERIC.fullmatch(a.text) for a in (prior, incoming))
                 and (linked or title_score(right["title"], left.get("title", "")) >= minimum)):
             return "same", "mail_replay"
         return decision, reason
@@ -297,6 +315,9 @@ class PublishPlan:
         if self.decision == "missed" or self.decision is None and candidate["needs_review"]:
             fields["reviewPending"] = True
         return fields
+
+    def mark_replay(self, fact):
+        mark_rebuilt_mail(fact, self.origin, self.threads)
 
     def select(self, registry, tid, fact):
         thread = thread_targets(registry, self.db, self.user, self.origin["accountId"], self.threads)

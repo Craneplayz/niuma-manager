@@ -16,7 +16,11 @@ from server import event_store
 def ignored_items(db, user):
     # A skipped trial or a quiet check can have recoverable items without a visible run.
     # Trial members also exist before confirmation and for rounds superseded by a rerun.
-    rows = db.execute("""SELECT c.id,c.version,c.candidate FROM recognition_candidates c
+    rows = db.execute("""SELECT c.id,c.version,c.candidate,
+            coalesce(r.account_id,json_extract(b.request,'$.mail_source.origin.accountId')) account_id,
+            coalesce(r.address,json_extract(b.request,'$.mail_source.origin.address')) address
+        FROM recognition_candidates c
+        JOIN recognition_batches b USING(user_id,request_id)
         JOIN mail_import_members m USING(user_id,request_id)
         LEFT JOIN mail_import_runs r USING(user_id,import_id)
         LEFT JOIN recognition_import_records i ON i.user_id=c.user_id AND i.request_id=c.request_id
@@ -26,7 +30,13 @@ def ignored_items(db, user):
               SELECT 1 FROM mail_trials t WHERE t.user_id=c.user_id AND t.decision IS NOT NULL
                 AND m.import_id='mail:trial:' || t.trial_id || ':' || t.run))
         ORDER BY c.rowid DESC""", (user,))
-    return [dict(id=row["id"], version=row["version"], state="ignored", candidate=json.loads(row["candidate"])) for row in rows]
+    items = []
+    for row in rows:
+        item = dict(id=row["id"], version=row["version"], state="ignored", candidate=json.loads(row["candidate"]))
+        if row["account_id"]:
+            item["importMail"] = dict(accountId=row["account_id"], address=row["address"] or "")
+        items.append(item)
+    return items
 
 
 def stored_source(db, user, request, known=None):
@@ -69,6 +79,13 @@ def stored_source(db, user, request, known=None):
 
 
 def reopen(db, user, request, cid, ApiError):
+    # A second tab may have archived the run after the list was read. An
+    # already ignored candidate would not have changed its version on archive.
+    rid = request["request_id"]
+    recognition.require_unarchived_import(db, user, rid, ApiError)
+    if db.execute("""SELECT 1 FROM mail_import_members m JOIN mail_import_runs r USING(user_id,import_id)
+                     WHERE m.user_id=? AND m.request_id=? AND r.archived=1""", (user, rid)).fetchone():
+        raise ApiError(409, "这次导入已归档，请刷新导入记录")
     source = stored_source(db, user, request)
     if source is None:
         raise ApiError(409, '该邮件的来源记录已不可用')
@@ -85,26 +102,40 @@ def linked_sources(db, user, tasks):
     # Only read candidates actually linked from this user's workspace. A merged entry
     # has no mailOrigin on the task when its original creator was another source.
     ids = {h.get("storageId") for t in tasks for h in (t.get("recognitionHistory") or []) if isinstance(h, dict)}
+    if not ids:
+        return {}
     origins = {t["mailOrigin"].get("mailId"): t["mailOrigin"] for t in tasks if isinstance(t.get("mailOrigin"), dict)}
     rows = db.execute("""SELECT id,request_id,json_extract(candidate,'$.sources[0].platform') platform,
         json_extract(candidate,'$.sources[0].label') label,json_extract(candidate,'$.type') kind,
         json_extract(candidate,'$.content_type') content_type,json_extract(candidate,'$.input_id') input_id
         FROM recognition_candidates WHERE user_id=? AND id IN (SELECT value FROM json_each(?))""",
         (user, json.dumps(list(ids))))
-    linked, sources = {}, {}
+    linked, mail_rows = {}, {}
     for row in rows:
         rid = row["request_id"]
         if row["platform"] != "email" or not (row["input_id"] or "").startswith("mail:"):
             label = {"teaching_web": "教学网", "manual": "一句话添加", "wechat": "微信"}.get(row["platform"])
             linked[row["id"]] = dict(label=label or row["label"] or "文本识别")
             continue
-        if rid not in sources:
-            batch = db.execute("SELECT request FROM recognition_batches WHERE user_id=? AND request_id=?", (user, rid)).fetchone()
-            sources[rid] = stored_source(db, user, json.loads(batch[0]), origins.get(row["input_id"][5:])) if batch else None
-        source = sources[rid]
+        mail_rows.setdefault(rid, []).append(row)
+    if not mail_rows:
+        return linked
+    # The current snapshot is small, even when the original message is large.
+    # Only legacy requests need the original fields to reconstruct the source.
+    batches = db.execute("""SELECT request_id, json_extract(request,'$.mail_source') source,
+        CASE WHEN json_type(request,'$.mail_source') IS NULL THEN request END legacy
+        FROM recognition_batches WHERE user_id=? AND request_id IN (SELECT value FROM json_each(?))""",
+        (user, json.dumps(list(mail_rows))))
+    for batch in batches:
+        members = mail_rows[batch["request_id"]]
+        if batch["legacy"] is not None:
+            source = stored_source(db, user, json.loads(batch["legacy"]), origins.get(members[0]["input_id"][5:]))
+        else:
+            source = json.loads(batch["source"]) if batch["source"] else None
         if source:
-            kind = row["kind"] or mail_tasks.legacy_type(source.get("category"), row["content_type"])
-            linked[row["id"]] = dict(label="邮箱", origin=dict(source["origin"], type=kind), threads=source["threads"])
+            for row in members:
+                kind = row["kind"] or mail_tasks.legacy_type(source.get("category"), row["content_type"])
+                linked[row["id"]] = dict(label="邮箱", origin=dict(source["origin"], type=kind), threads=source["threads"])
     return linked
 
 

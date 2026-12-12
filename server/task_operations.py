@@ -205,8 +205,7 @@ def claim_proposal(db, uid, request_id, version, ApiError, *, task_id=None):
 
 
 def workspace_json(db, uid):
-    """Build the complete GET response without decoding and re-encoding every task in Python."""
-    db.execute('BEGIN')
+    """Encode the task rows and generation within the caller's workspace snapshot."""
     epoch = generation(db, uid)
     return db.execute("""
         SELECT CAST(json_set(

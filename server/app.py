@@ -522,8 +522,9 @@ class Handler(BaseHTTPRequestHandler):
                 panel = query.get('panel', [None])[0]
                 if panel == 'preferences':
                     return self.reply(200, completion_minutes.preferences(db, uid))
+                # A reset must not pair old task rows with a new write generation.
+                db.execute('BEGIN')
                 if panel in ('focus', 'availability'):
-                    db.execute('BEGIN')
                     names = ('focus', 'feedback') if panel == 'focus' else ('availability',)
                     rows = db.execute('SELECT name,value,version FROM workspace WHERE user_id=? AND name IN (' +
                                       ','.join('?' for _ in names) + ')', (uid, *names))

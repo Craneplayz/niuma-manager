@@ -70,17 +70,16 @@ export function shiftDay(date, days) {
 const idOrder = new Intl.Collator(undefined, { numeric: true });
 
 export function sortTasks(tasks) {
-  return [...(Array.isArray(tasks) ? tasks : [])].sort((a, b) => {
-    const statusOrder = Number(a.status === "done") - Number(b.status === "done");
-    if (statusOrder) return statusOrder;
-    const aDue = dueOf(a),
-      bDue = dueOf(b);
-    if (aDue !== bDue) return !aDue ? 1 : !bDue ? -1 : aDue.localeCompare(bDue);
-    return (
-      (taskDueTime(a) || "99:99").localeCompare(taskDueTime(b) || "99:99") ||
-      idOrder.compare(String(a.id ?? ""), String(b.id ?? ""))
-    );
+  // Parse each deadline once per sort, including mutable tasks edited in the calendar.
+  const rows = (Array.isArray(tasks) ? tasks : []).map(task => ({
+    task, done: task.status === "done", due: dueOf(task), time: taskDueTime(task) || "99:99",
+  }));
+  rows.sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    if (a.due !== b.due) return !a.due ? 1 : !b.due ? -1 : a.due.localeCompare(b.due);
+    return a.time.localeCompare(b.time) || idOrder.compare(String(a.task.id ?? ""), String(b.task.id ?? ""));
   });
+  return rows.map(row => row.task);
 }
 
 export function countTaskScopes(tasks, today = todayKey()) {
@@ -121,7 +120,6 @@ export function filterTasks(
   const result = (Array.isArray(tasks) ? tasks : []).filter((task) => {
     const notice = isNotice(task);
     const done = task.status === "done";
-    const due = dueOf(task);
     // Notices live in the same list as tasks: unread ones stay with open work,
     // read ones join the completed items. "notices" remains as a filter scope.
     if (scope === "notices") {
@@ -130,11 +128,12 @@ export function filterTasks(
       if (!notice && done) return false;
     } else if (scope === "done" ? !done : done) return false;
     if (kind === "notice" && !notice || kind === "task" && notice) return false;
-    if (scope === "near" && (!due || due > nearEnd)) return false;
+    if (scope === "near" || from || to) {
+      const due = dueOf(task);
+      if (!due || scope === "near" && due > nearEnd || from && due < from || to && due > to) return false;
+    }
     if (course && task.course !== course) return false;
     if (source && (task.source || "手动添加") !== source)
-      return false;
-    if ((from && (!due || due < from)) || (to && (!due || due > to)))
       return false;
     if (words.length) {
       const haystack = [task.title, task.course, task.source || "手动添加"]

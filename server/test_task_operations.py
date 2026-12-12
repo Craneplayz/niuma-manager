@@ -107,6 +107,29 @@ class TaskOperationTests(AccountHttpFixture, unittest.TestCase):
         self.assertEqual((reset['generation'], reset['version'], reset['tasks']), (1, 1, []))
         self.assertNotIn('tasks', self.call('/workspace/task-updates?version=1&generation=1')[1])
 
+    def test_reset_before_the_first_read_returns_only_the_new_generation(self):
+        self.assertEqual(self.write()[0], 200)
+        with app.connection() as db:
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+        generation = task_operations.generation
+
+        def reset_before_generation(reader, uid):
+            with app.connection() as writer:
+                writer.execute("DELETE FROM workspace WHERE user_id=?", (uid,))
+                task_operations.invalidate_pending(writer, uid)
+            return generation(reader, uid)
+
+        with patch.object(task_operations, 'generation', reset_before_generation):
+            status, snapshot = self.call('/workspace')
+        self.assertEqual(status, 200)
+        # The optimized path reads the generation before the rows. The reset
+        # here commits before either read; the preceding test covers the reverse.
+        self.assertNotIn('tasks', snapshot)
+        self.assertEqual(snapshot['taskWriteGeneration'], 1)
+        fresh = self.call('/workspace')[1]
+        self.assertNotIn('tasks', fresh)
+        self.assertEqual(fresh['taskWriteGeneration'], 1)
+
     def test_conditional_task_read_is_account_and_generation_scoped(self):
         self.assertTrue(self.call('/workspace')[1]['taskUpdates'])
         self.assertEqual(self.write()[0], 200)

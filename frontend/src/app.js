@@ -20,6 +20,7 @@ import {
   flushStore,
   taskWriteGuard,
   saveStoredStep,
+  applyStoredSteps,
   retrySave,
   trashStoredTasks,
   restoreStoredTasks,
@@ -260,6 +261,7 @@ const host = {
   isDemo: () => demo,
   getImportSource: () => ui.importSource,
   isImportVisible: () => ui.page === "import",
+  onTeachingStarted() { coach.refresh(); },
   onDeviceReminderChange(enabled) {
     guideReminderRead = null;
     if (guideReminder === enabled) return;
@@ -732,7 +734,7 @@ function guideStatus(saved) {
 // When a guide step turns done during this visit, walk the user to where that
 // feature lives so they can find it again. Each tour runs once per account;
 // the finished step keeps an "入口在哪？" link to replay it.
-const coach = createCoach({ escapeHtml: esc, mascot: mascotPeek });
+const coach = createCoach({ escapeHtml: esc, mascot: mascotPeek, onEnd: scheduleTour });
 let guideSeen = { owner: "", status: {} }, pendingTours = [], tourTimer = 0;
 function watchGuideProgress() {
   if (demo || loading || !session.user) return;
@@ -753,12 +755,23 @@ function queueTour(key) {
   const saved = readGuide(session.user.id);
   if (!saved.dismissed && !saved.toured?.[key] && !pendingTours.includes(key)) pendingTours.push(key);
 }
+function cancelTours() {
+  clearTimeout(tourTimer);
+  pendingTours = [];
+  coach.end();
+}
+drawer.addEventListener("close", scheduleTour);
 function scheduleTour() {
+  if (!pendingTours.length) return;
   clearTimeout(tourTimer);
   // Let a closing dialog or a page change settle before dimming the screen.
   tourTimer = setTimeout(() => {
     if (!pendingTours.length || coach.active() || dialog.open || drawer.open || !session.user) return;
-    startTour(pendingTours.shift(), { auto: true });
+    if (guideSeen.owner !== session.user.id) return cancelTours();
+    const saved = readGuide(session.user.id);
+    if (saved.dismissed) return cancelTours();
+    pendingTours = pendingTours.filter(key => !saved.toured?.[key]);
+    if (pendingTours.length) startTour(pendingTours.shift(), { auto: true });
   }, 600);
 }
 function startTour(key, { auto = false } = {}) {
@@ -777,7 +790,7 @@ function guideMarkup(full) {
   const saved = readGuide(session.user.id);
   if (saved.dismissed) return "";
   const status = guideStatus(saved);
-  const mode = guideComplete(status) ? "finished" : full ? "full" : "compact";
+  const mode = guideComplete(status) && !ui.guideOpen ? "finished" : full ? "full" : "compact";
   return renderGuide({ status, mode, expanded: ui.guideOpen, mobile: mobileLayout(), mascot: mascotPeek, escapeHtml: esc, icon });
 }
 function onboardingPanel() {
@@ -926,8 +939,8 @@ function syncAlert() {
     ? `<div class="connection-alert">${userErrorMarkup(loadError, "tasks_load")}<button type="button" class="btn quiet" data-action="reconnect">重新连接</button></div>`
     : session.sync === "error" && !demo
       ? `<div class="connection-alert task-save-alert"><div class="sync-error-message"><strong>修改未能确认，请核对后重试。</strong>${userErrorMarkup(session.failure || session.error, "tasks_save")}<p>${taskWritesAreOnlineOnly() ? '待保存操作仅保留在当前页面，刷新或关闭后无法自动恢复。' : '待保存操作保留在当前浏览器。'}${session.conflict ? '重新读取将放弃本页待保存的修改。' : '重试前会先核对服务器是否已经保存。'}</p></div><button type="button" class="btn quiet" data-action="${session.conflict ? "reload" : "retry-save"}">${session.conflict ? "重新读取" : "重试保存"}</button></div>`
-      : !demo && session.user && taskWritesAreOnlineOnly()
-        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : teachingAlert() + mailAlert();
+      : (!demo && session.user && taskWritesAreOnlineOnly()
+        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : '') + teachingAlert() + mailAlert();
 }
 function focusToken(el) {
   if (el?.id) return { id: el.id };
@@ -1155,6 +1168,7 @@ function anchorQuickEntry() {
 function openTask(id, editing = false, selectedDate = "", recovered = null, example = "") {
   hideSidebarTooltip();
   if (!requireAccount()) return;
+  taskSteps.reset();
   drawerVisit++;
   lastFocus = document.activeElement;
   drawerId = id;
@@ -1240,6 +1254,12 @@ const studyPlanner = createStudyPlanner({
 });
 const taskSteps = createStepsController({
   notify: (message) => toast(message),
+  apply: async body => {
+    if (!await applyStoredSteps(body)) return false;
+    state = readProjectedStore();
+    render();
+    return true;
+  },
   saveStep: async (...args) => {
     await saveStoredStep(...args);
     state = readProjectedStore();
@@ -1299,10 +1319,8 @@ function updateDrawer() {
   }).replace('id="task-evidence"', `id="task-evidence"${reuse ? ' data-preserve-content' : ''}`), { reset: !reuse });
   renderedDrawer = identity;
   const steps = drawer.querySelector("#task-steps");
-  if (steps) {
-    if (!reuse) taskSteps.reset();
-    taskSteps.mount(steps);
-  }
+  if (steps && !demo) taskSteps.mount(steps);
+  else if (steps) steps.hidden = true;
   const actionError = drawer.querySelector("#task-action-error");
   if (actionError) actionError.innerHTML = drawerError ? userErrorMarkup(drawerError.error, drawerError.action) : "";
   if (!reuse && !drawerEditing && task.id && !task.originalText && !task.quickRecognition?.text) {
@@ -1346,7 +1364,11 @@ async function saveTaskDeadline(id, next, expected) {
     if (epoch !== accountVersion()) throw new Error("账号已切换");
     const current = state.tasks.find(task => task.id === id);
     const updated = saved.tasks.find(task => task.id === id);
-    if (current && updated) Object.assign(current, taskDate(updated));
+    if (current && updated) {
+      Object.assign(current, taskDate(updated));
+      // A drag or undo can move a row across a date filter without replacing the task array.
+      lastFilter = null;
+    }
   }
 }
 async function dropTaskOnDate(id, date) {
@@ -1713,6 +1735,7 @@ const actions = {
   },
   "drawer-edit": () => {
     if (!canChangeTask(drawerId)) return;
+    taskSteps.reset();
     drawerEditing = true;
     updateDrawer();
     drawer.querySelector('[name="title"]').focus();
@@ -1771,6 +1794,7 @@ const actions = {
   },
   "guide-close": () => {
     if (!session.user) return;
+    cancelTours();
     writeGuide(session.user.id, { ...readGuide(session.user.id), dismissed: true });
     render();
   },
@@ -1779,6 +1803,7 @@ const actions = {
     writeGuide(session.user.id, { ...readGuide(session.user.id), dismissed: false });
     guideReminderRead = guideReminder = null;
     ui.guideOpen = true;
+    if (isFirstRun()) ui.view = "list";
     navigatePage("tasks", "all");
   },
   "guide-task": () => {
@@ -2246,9 +2271,12 @@ drawer.addEventListener("cancel", (e) => {
 window.addEventListener("niuma:account-reset", () => {
   weeklyReview.reset();
   completionMinutes.reset();
-  duplicateSummary.reset();
-  taskSteps.forget();
   studyPlanner.reset();
+  taskSteps.forget();
+  duplicateReview.cancel();
+  duplicateSummary.reset();
+  cancelTours();
+  guideSeen = { owner: "", status: {} };
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;
   clearBulkSelection(true);
@@ -2286,6 +2314,7 @@ window.addEventListener("niuma:account-reset", () => {
   render();
 });
 window.addEventListener("popstate", () => {
+  cancelTours();
   recentTaskId = "";
   clearBulkSelection(true);
   Object.assign(ui, readNavigation(new URLSearchParams(location.search), { today: todayKey(), preferences }));

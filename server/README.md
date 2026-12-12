@@ -484,4 +484,4 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 
 ### 去重与撤销
 
-入库使用本地规则，清单按账号和任务版本异步读取摘要。只有详情核对时可选用本地模型建议，默认关闭。接口见[重复项契约](../contracts/docs/same-event-v0.1.md)，邮件中的独立行动见[变更关联](../docs/mail-import/change-targets.md)。从仓库根目录运行 `PYTHONPATH=.:server python scripts/benchmark_event_publication.py --count 500 --span 60` 测量合成数据下单次去重及冷摘要耗时，不含识别请求、网络和整份任务序列化。
+入库使用本地规则，同批次只复用证据未变的标题分析，清单按账号和任务版本异步读取摘要。只有详情核对时可选用本地模型建议，默认关闭。接口见[重复项契约](../contracts/docs/same-event-v0.1.md)，邮件中的独立行动见[变更关联](../docs/mail-import/change-targets.md)。从仓库根目录运行 `PYTHONPATH=.:server python scripts/benchmark_event_publication.py --count 500 --span 60` 测量合成数据下单次去重及冷摘要耗时，不含识别请求、网络和整份任务序列化。

@@ -12,6 +12,7 @@ import {
 import { renderPageHeading } from "./page-layout.js";
 import { failureSources } from "./import-evidence.js";
 import { createPublicSourcesUI } from "./public-sources-ui.js";
+import { createIgnoredMail } from "./ignored-mail.js";
 import { createMailUI } from "./mail-ui.js";
 import { batchKind, buildSections, renderSections, focusKeys } from "./import-history-view.js";
 import { createSourceSyncUI } from "./source-sync-ui.js";
@@ -59,7 +60,7 @@ export function createImportUI(host) {
     controller = null,
     revision = 0,
     batchesRevision = 0;
-  let batchesRead = null, historyError = '', historyJobs = [], publicImports = [];
+  let batchesRead = null, historyError = '', historyJobs = [], publicImports = [], publicFailed = false;
   const historyOpen = new Map(), historyShown = new Map();
   let historyAccountsAsked = '', historyTarget = null;
   let credentialsLoading = false, credentialsLoaded = false, credentialsError = null, credentialsRead = null, credentialsRevision = 0;
@@ -70,14 +71,16 @@ export function createImportUI(host) {
   async function readHistory() {
     // Public activity imports are optional: a server without that list still shows the rest.
     const [next, text, pub] = await Promise.all([api('/api/recognition/batches'), api('/api/recognition/text-jobs'),
-      api('/api/sources/public/imports').catch(() => null)]);
+      api('/api/sources/public/imports').catch(cause => cause.status === 404 ? { imports: [] } : null)]);
     if (!Array.isArray(next) || !Array.isArray(text.jobs)) throw new Error('导入结果暂时无法读取');
-    return { batches: next, jobs: text.jobs, publicImports: Array.isArray(pub?.imports) ? pub.imports : [] };
+    return { batches: next, jobs: text.jobs, publicFailed: !Array.isArray(pub?.imports), publicImports: Array.isArray(pub?.imports) ? pub.imports : [] };
   }
   function acceptHistory(next) {
     acceptBatches(next.batches);
     historyJobs = next.jobs;
     publicImports = next.publicImports || [];
+    publicFailed = next.publicFailed;
+    void recovery.load();
   }
   const current = () => ({ epoch: accountVersion(), revision });
   const valid = (stamp) =>
@@ -144,7 +147,10 @@ export function createImportUI(host) {
     isStopping: () => stopping,
     start: async () => {
       const started = await sourceSync.start();
-      if (started) teachingStarts++;
+      if (started) {
+        teachingStarts++;
+        host.onTeachingStarted?.();
+      }
       return started;
     },
   });
@@ -166,21 +172,33 @@ export function createImportUI(host) {
   function addableStatus(group, status) {
     return group.kind === "mail" && status.label === "已忽略" ? { ...status, label: "已忽略 · 点击加入", addable: true } : status;
   }
-  async function addIgnored(item) {
-    const candidate = itemById(item.candidate_id);
-    if (!candidate || candidate.state !== "ignored" || historyBusy()) return;
-    const title = candidate.candidate?.title || item.label || "这一项";
-    if (!await host.confirm?.({ title: "加入任务？", message: `把「${title}」加入任务清单。会沿用当时识别的类型和时间，不会重新识别。`, confirmLabel: "加入" })) return;
+  const recovery = createIgnoredMail({ api, esc, render: refresh, add: addIgnored, busy: historyBusy });
+  async function addIgnored(candidate) {
+    if (!candidate || candidate.state !== "ignored" || historyBusy() || !allowed()) return;
+    const title = candidate.candidate?.title || "这一项";
     const stamp = current();
+    if (!await host.confirm?.({ title: "加入任务？", message: `把「${title}」加入任务清单。会沿用当时识别的类型和时间，不会重新识别。`, confirmLabel: "加入" })) return;
+    if (!valid(stamp) || historyBusy() || !allowed()) return;
     busy = true; error = ""; refresh();
     try {
+      await flushStore();
+      if (!valid(stamp)) return;
       const next = await api(`/api/recognition/candidates/${encodeURIComponent(candidate.id)}/resolve`, { action: "reopen", version: candidate.version });
       if (!valid(stamp)) return;
       acceptBatches(next.batches);
-      await host.refresh?.();
-      host.toast("已加入任务");
+      void recovery.load();
+      try {
+        await host.refresh?.();
+        if (valid(stamp)) host.toast("已加入任务");
+      } catch {
+        if (valid(stamp)) host.toast("已加入任务，清单暂时无法更新。请刷新页面查看。");
+      }
     } catch (cause) {
-      if (valid(stamp)) error = describeImportError(cause);
+      if (!valid(stamp)) return;
+      if (cause.status === 409) {
+        host.toast("这项记录已经变化，正在刷新");
+        await refreshHistory().catch(() => {});
+      } else host.toast("暂时无法加入任务，请刷新记录后重试");
     } finally {
       if (valid(stamp)) { busy = false; refresh(); }
     }
@@ -198,6 +216,9 @@ export function createImportUI(host) {
     controller = null;
     batches = [];
     historyJobs = [];
+    publicImports = []; publicFailed = false;
+    historyOpen.clear(); historyShown.clear(); historyAccountsAsked = "";
+    recovery.reset();
     candidatesById.clear();
     historyError = '';
     batchesRead = null;
@@ -394,8 +415,7 @@ export function createImportUI(host) {
         ${errorMarkup(error)}${notice && !busy ? `<p class="status-note" role="status">${esc(notice)}</p>` : ""}
       </section>`;
   }
-  function publicImportMarkup(record) {
-    const tasks = new Map((host.getState().tasks || []).map(task => [task.id, task]));
+  function publicImportMarkup(record, tasks) {
     const items = (record.added || []).map((item, index) => {
       const live = tasks.has(item.task_id);
       return `<li><button class="sync-result-name" type="button" data-import-history-public="${esc(item.task_id || "")}" ${live ? "" : 'aria-disabled="true"'}><span class="sync-result-title">${esc(item.title)}</span>${live ? "" : '<small class="sync-item-changes">已删除</small>'}</button></li>`;
@@ -425,14 +445,24 @@ export function createImportUI(host) {
       return false;
     };
     try {
+      const sharedRead = Boolean(batchesRead);
       const [teaching] = await Promise.all([focus === "teaching" ? sourceSync.locateResult(id) : true, loadHistory()]);
       if (!live()) return false;
       if (historyError) { clearHistoryTarget(); return false; }
       if (!teaching) return missing();
       if (focus !== "teaching" && target.receipt?.listed !== false) {
-        const group = independentHistory().find(group =>
+        const findGroup = () => independentHistory().find(group =>
           (account ? group.kind === "mail" && group.mail?.accountId === account : group.kind === "text") &&
           (group.id === id || !account && group.batches.some(batch => batch.request.request_id === id)));
+        let group = findGroup();
+        // An already pending read may have started before the import committed.
+        // Only re-read on a miss, once, and never fall back to a different run.
+        if (!group && sharedRead) {
+          await loadHistory();
+          if (!live()) return false;
+          if (historyError) { clearHistoryTarget(); return false; }
+          group = findGroup();
+        }
         if (!group) return missing();
         target.id = group.id;
         const category = group.problems.length ? "error" : ["added", "updated", "review"].find(key => group[key].length);
@@ -463,12 +493,13 @@ export function createImportUI(host) {
   // Every import is listed here, grouped by source: teaching site, mailboxes, text and files, public activities.
   function renderHistoryPage() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
+    let publicTaskIds;
     const entries = demo() ? [] : [
       ...independentHistory().map(group => ({ id: group.id, time: group.time, kind: group.kind, mail: group.mail,
         error: group.problems.length > 0, render: () => independentBatchMarkup(group) })),
       ...sourceSync.historyEntries().map(entry => ({ ...entry, kind: "teaching" })),
       ...publicImports.map(record => ({ id: record.import_id, time: record.imported_at, kind: "public", label: record.source_label,
-        render: () => publicImportMarkup(record) })),
+        render: () => publicImportMarkup(record, publicTaskIds ??= new Set((host.getState().tasks || []).map(task => task.id))) })),
     ];
     const target = historyTarget?.ready ? historyTarget : null;
     if (target) {
@@ -497,7 +528,7 @@ export function createImportUI(host) {
     if (session.user && !session.changing && !credentialsLoaded && !credentialsLoading && !credentialsError) queueMicrotask(() => loadCredentials());
     const bound = { teaching: Boolean(credentials?.configured), mail: mailAccounts || [] };
     // Empty sections only once the history was read, so a failed read never looks like "no records".
-    const list = session.user && !demo() && (loaded || entries.length) && !historyError ? `<div class="import-history-sources">${renderSections(buildSections(entries, bound), { esc, open: historyOpen, shown: historyShown })}</div>` : "";
+    const list = session.user && !demo() && (loaded || entries.length) && !historyError ? `<div class="import-history-sources">${renderSections(buildSections(entries, bound), { esc, open: historyOpen, shown: historyShown, recovery: recovery.markup, publicFailed })}</div>` : "";
     const empty = !list && !historyError && !loading
       ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、绑定邮箱、粘贴文本或上传文件、导入公开活动后，每次的结果都会按来源记录在这里。</p></div>' : "";
     return `<section class="import-input">${sourceSync.renderProgress(true)}${list}${empty}</section>
@@ -628,6 +659,7 @@ export function createImportUI(host) {
       return true;
     }
     if (d.syncScheduleAction) return schedule.click(button);
+    if (d.mailRecovery) { if (allowed()) await recovery.click(d); return true; }
     if (d.historyMore) {
       historyShown.set(d.historyMore, (historyShown.get(d.historyMore) || 10) + 20);
       refresh(); return true;
@@ -639,13 +671,13 @@ export function createImportUI(host) {
     }
     if (d.importHistoryArchive) {
       if (historyBusy() || !allowed()) return true;
+      const stamp = current();
       const group = independentHistory().find(item => item.id === d.importHistoryArchive);
       if (!group || ["queued", "recognizing"].includes(group.job?.state)) return true;
       const ids = group.batches.map(batch => batch.request.request_id);
       if (group.job && !ids.includes(group.job.request_id)) ids.push(group.job.request_id);
       if (!ids.length || !await host.confirm?.({ title: "归档本次导入？", message: "待核对的结果将标记为已忽略，已保存的任务仍然保留。", confirmLabel: "归档" })) return true;
-      if (historyBusy() || !allowed()) return true;
-      const stamp = current();
+      if (!valid(stamp) || historyBusy() || !allowed()) return true;
       busy = true;
       error = "";
       refresh();
@@ -657,6 +689,7 @@ export function createImportUI(host) {
         if (historyTarget?.id === group.id) clearHistoryTarget();
         acceptBatches(next);
         historyJobs = historyJobs.filter(job => !ids.includes(job.request_id));
+        if (group.kind === "mail") void recovery.load();
         host.toast("本次导入已归档");
       } catch (cause) {
         if (valid(stamp)) error = describeImportError(cause);
@@ -691,7 +724,7 @@ export function createImportUI(host) {
         } else {
           const status = addableStatus(group, importResultStatus(item, category, { ...host, getCandidate: itemById }));
           if (status.taskId) host.openTask?.(status.taskId);
-          else if (status.addable) await addIgnored(item);
+          else if (status.addable) await addIgnored(itemById(item.candidate_id));
           else if (status.message) host.toast(status.message);
         }
       }
@@ -825,7 +858,7 @@ export function createImportUI(host) {
     publicSources.schedule();
     mail.schedule();
   }
-  const input = event => publicSources.input(event.target) || mail.input(event.target) || schedule.input(event);
+  const input = event => recovery.input(event.target) || publicSources.input(event.target) || mail.input(event.target) || schedule.input(event);
   // Onboarding asks whether the teaching account is connected and can open the connect form directly.
   const teachingConnected = () => credentialsLoaded ? Boolean(credentials?.configured) : null;
   async function connectTeaching() {
@@ -841,7 +874,11 @@ export function createImportUI(host) {
     toggle(event) {
       const group = event.target?.dataset?.historyGroup;
       if (group) {
-        if (event.target.isConnected !== false) historyOpen.set(group, event.target.open);
+        if (historyOpen.get(group) !== event.target.open && event.target.isConnected !== false) {
+          historyOpen.set(group, event.target.open);
+          if (group === "mail" && !event.target.open) recovery.reset();
+          refresh();
+        }
         return true;
       }
       return sourceSync.toggle(event);

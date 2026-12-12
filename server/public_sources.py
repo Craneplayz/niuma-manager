@@ -143,6 +143,7 @@ def route(handler,db,uid,path,body,ApiError,database):
             if snapshot['version'] != body['tasks_version']:
                 raise ApiError(409, '任务已变化，请刷新后重试')
             tasks = snapshot['value']
+            prepared_cache = {} if len(pending) > 1 else None
             for eid in pending:
                 event=events[eid];tid=secrets.token_hex(16)
                 description='\n'.join(x for x in [event['description'],('活动时间：'+event['start_time']) if event['start_time'] else None,('地点：'+event['location']) if event['location'] else None] if x)
@@ -150,7 +151,7 @@ def route(handler,db,uid,path,body,ApiError,database):
                     due=None,status='not_started',source=contract.SOURCES[row['source']],sourceUrl=event['url'],course=None,
                     subtasks=[],plans=[],createdAt=datetime.now(timezone.utc).isoformat(),publicEvent=event)
                 fact = dict(event_store.projection(incoming), native_id=eid, url=event['url'])
-                target = event_store.publish(db, uid, tasks, incoming, fact)
+                target = event_store.publish(db, uid, tasks, incoming, fact, prepared_cache=prepared_cache)
                 db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,target['id']))
                 if target is incoming: added.append(dict(task_id=tid,title=event['title']))
             if added:

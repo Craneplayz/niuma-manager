@@ -61,6 +61,7 @@ for (const kind of ["no_split", "no_split_replan"]) {
 test("r3 #8 saved steps with a failed refresh need a visible receipt, not another apply", async t => {
   const f = await stepsApp(t);
   await f.click(start);
+  f.server.once(apply, ({ workspace }) => ({ version: ++workspace.tasks.version }));
   f.server.fail("GET /api/workspace", 500);
   await f.click(save);
   assert.equal(f.server.workspace.tasks.version, 2);
@@ -94,7 +95,10 @@ test("r3 #9 a redraw during apply does not submit the same proposal twice", asyn
   const gate = f.server.hold(apply, { value: f.server.workspace.tasks.value, version: 2 });
   const saving = f.click(save);
   await gate.received;
-  await redraw(f);
+  // A conditional read must wait for the write. A real parent redraw can still occur.
+  await f.revision();
+  assert.equal(f.store.taskWriteGuard().version, 1);
+  await f.win.emit("niuma:bulk-saved", { detail: { state: f.store.readProjectedStore() } });
   const second = f.doc.querySelector(save);
   const again = second && !second.disabled ? f.click(second) : null;
   gate.release();
@@ -108,12 +112,17 @@ test("r3 #9 A's late save cannot discard B's preview", async t => {
   const gate = f.server.hold(apply);
   const saving = f.click(save);
   await gate.received;
-  await f.click('[data-action="drawer-close"]');
-  await f.click('[data-task-open="task-2"]');
-  await f.click(start);
-  assert.ok(f.doc.querySelector(save));
-  gate.release();
-  await saving;
+  let preview;
+  try {
+    await f.click('[data-action="drawer-close"]');
+    await f.click('[data-task-open="task-2"]');
+    preview = f.click(start);
+    await f.settle();
+    assert.equal(f.server.calls(propose).length, 1);
+    assert.ok(f.doc.querySelector("[data-steps-cancel]"));
+  } finally { gate.release(); }
+  await Promise.all([saving, preview]);
+  assert.equal(f.server.calls(propose)[1].body.version, 2);
   assert.equal(f.get("#drawer-heading").textContent, "合成任务 2");
   assert.ok(f.doc.querySelector(save), "B's pending preview disappeared");
 });
@@ -189,4 +198,30 @@ test("a rejected step restores both the checkbox and the dependency lock with gu
   assert.equal(f.get('[data-step-toggle="s1"]').checked, false);
   assert.equal(f.get('[data-step-toggle="s2"]').disabled, true);
   assert.match(f.drawer.textContent, /步骤没有更新/);
+});
+
+test("cancelling a preview queued behind a pending save never starts the model", async t => {
+  const f = await stepsApp(t);
+  const status = "POST /api/decomposition/steps/status";
+  const gate = f.server.hold(status, { version: 2, value: f.server.workspace.tasks.value });
+  const writing = f.store.saveStoredStep("task-2", "s1", "completed");
+  await gate.received;
+  const request = f.click(start);
+  await f.settle();
+  try { await f.click("[data-steps-cancel]"); }
+  finally { gate.release(); }
+  await Promise.all([writing, request]);
+  assert.equal(f.server.calls(propose).length, 0);
+});
+
+test("another edit cannot upgrade the pinned version of an earlier plan", async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  await redraw(f);
+  f.server.fail(apply, 409);
+  await f.click(save);
+  assert.deepEqual(f.server.calls(apply).map(call => call.body.version), [1]);
+  assert.equal(f.store.taskWriteGuard().version, 2);
+  assert.equal(f.server.calls(propose).length, 1);
+  assert.equal(Boolean(f.doc.querySelector(save)), false);
 });

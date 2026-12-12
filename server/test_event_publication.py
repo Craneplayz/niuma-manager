@@ -402,6 +402,37 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(row[item['relation']], 1)
             self.assertEqual(row['change'] + row['possible_duplicate'], 1)
 
+    def test_batch_reuses_only_unchanged_evidence_and_not_the_match(self):
+        # The second source sees a larger group after the first source is added.
+        rows = [dict(self.task, id="lab", title="实验三", course="OS", due="2028-05-01")]
+        rows += [dict(rows[0], id="another", title="实验二")]
+        cache = {}
+        with app.connection() as db:
+            with patch.object(event_store.same_event, "features", wraps=event_store.same_event.features) as prepare:
+                for i, title in enumerate(("Lab 3: Storage", "Lab 3: Process Scheduling"), 1):
+                    item = dict(rows[0], id=str(i), title=title)
+                    event_store.publish(db, 'alice', rows, item, event_store.projection(item), prepared_cache=cache)
+            self.assertEqual([r['id'] for r in rows], ['lab', 'another', '2'])
+            self.assertEqual(sum(call.args[0]['title'] == '实验二' for call in prepare.call_args_list), 1)
+
+    def test_publication_filter_and_index_agree_with_full_comparison(self):
+        rows = [dict(self.task, id=str(i), title=title, course="数算", due=day)
+                for i, (title, day) in enumerate((
+                    ("实验一", "2030-05-01"), ("Lab 1", "2030-05-01"), ("实验二", "2030-05-01"),
+                    ("实验一", "2030-05-02"), ("实验一", None), ("实验一延期", "2030-05-04"),
+                    ("实验一 5月1日截止", "2030-05-01"), ("提交实验报告", None)))]
+        rows[5].update(notice_type="postpone", relatedTaskId="0")
+        registry = event_store.Registry(None, None, rows)
+        summary = {row['task_id']: row for row in registry.summary()}
+        for row in rows:
+            tid = row['id']
+            full = list(registry.matches(tid, registry.facts[tid]))
+            counts = summary.get(tid, {})
+            for key in ('change', 'possible_duplicate'):
+                self.assertEqual(counts.get(key, 0), sum(m['relation'] == key for m in full))
+            candidates = set(registry.publication_targets(row))
+            self.assertTrue(all(m['task_id'] in candidates for m in full if m['decision'] == 'same'))
+
     def test_advice_is_read_only_and_discarded_when_version_changes(self):
         from server import event_advice
         left = dict(self.task, title='第三次作业', course='离散数学', due=dict(date='2027-05-09', precision='date'))

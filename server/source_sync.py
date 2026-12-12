@@ -11,7 +11,6 @@ from pathlib import Path
 from text_contract import validate_request
 import teaching
 import teaching_assets
-from contracts.teaching_capture import check_capture
 from contracts.collection_failure import parse_failure, user_code, VERSION as FAILURE_VERSION
 
 CRAWLER = Path(__file__).resolve().parent.parent / 'crawler'
@@ -187,16 +186,9 @@ def _collect(db, uid, ApiError, key_path, *, guard=None, input_ids=None):
             try:
                 requests = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
                 if len(requests) > 1000 or any(len(json.dumps(item, ensure_ascii=False).encode()) > 1900000 for item in requests): raise ValueError()
-                for item in requests:
-                    if item.get('contract_version')=='teaching-capture/0.1': check_capture(item)
-                    else: teaching.check_request(item)
-                if input_ids is not None:
-                    selected = []
-                    for item in requests:
-                        payload = item['request'] if item.get('contract_version') == 'teaching-capture/0.1' else item
-                        payload['records'] = [entry for entry in payload['records'] if entry['record']['input_id'] in input_ids]
-                        if payload['records']: selected.append(item)
-                    requests = selected
+                # Validate every captured record before selecting recovery targets,
+                # and before taking the workspace write lock.
+                requests = teaching.CheckedCaptures(requests, input_ids=input_ids)
                 assets = teaching_assets.read_capture(attachment_dir,requests,**({'input_ids':input_ids} if input_ids is not None else {}))
             except Exception:
                 raise collection_exception(ApiError, 502, 'export') from None

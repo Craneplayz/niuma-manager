@@ -59,6 +59,15 @@ SCENARIOS = [
 
 
 class TargetTests(unittest.TestCase):
+    def test_short_undated_titles_are_not_proof_of_a_replay(self):
+        for title in ("作业", "提交报告", "实验一", "签到"):
+            old = dict(task(title, None, day=None), id="old")
+            self.assertIsNone(mail_tasks.best_match([old], old, False, set(), preview=True), title)
+            self.assertIsNone(mail_tasks.best_match([old], old, False, {"old"}), title)
+        # Existing concrete, unique matches are still eligible.
+        prior = dict(LAB, id="lab")
+        self.assertEqual(mail_tasks.best_match([prior], LAB, False, set()), "lab")
+
     def test_synthetic_changes_are_invariant_to_order_and_id(self):
         for name, tasks, incoming, thread, expected in SCENARIOS:
             for ids in (('a', 'z'), ('z', 'a')):
@@ -264,6 +273,37 @@ class MailChangePublicationTests(MailCase):
 
 class MailDecisionTests(MailCase):
     """Exercise actual mail ingestion, the shared decision API and account removal."""
+
+    def test_two_unthreaded_messages_with_different_delivery_times_stay_separate(self):
+        aid, now = self.bind(), time.time()
+        header = b"From: example@dept.edu.cn\r\nSubject: coursework\r\n\r\n"
+        for uid in (100, 101):
+            self.box.messages[uid] = now + uid - 100, header, "提交实验报告"
+            self.check(aid, now + uid - 100)
+        self.assertEqual(len(self.tasks()), 2)
+        self.assertEqual(len(self.view(self.tasks()[0]["id"])["items"]), 1)
+
+    def test_trial_keeps_both_generic_titles_for_confirmation(self):
+        now = time.time()
+        for uid, text in enumerate(("提交报告。采购", "提交报告。文献综述"), 95):
+            self.box.put(uid, now, text)
+        aid = self.bind()
+        mail_trial.run(self.path, aid, app.ApiError)
+        items = self.api(f"/mail/accounts/{aid}/trial")[1]["items"]
+        self.assertEqual([item["title"] for item in items], ["提交报告", "提交报告"])
+
+    def test_undated_generic_mail_in_another_check_is_kept_and_flagged(self):
+        aid, now = self.bind(), time.time()
+        for uid, text in enumerate(("提交报告。数学建模", "提交报告。软件工程"), 100):
+            self.box.put(uid, now, text)
+            self.check(aid, now)
+        self.assertEqual(len(self.tasks()), 2)
+        flags = self.api("/tasks/duplicates/summary")[1]["items"]
+        self.assertEqual([flag["possible_duplicate"] for flag in flags], [1, 1])
+        for task in self.tasks():
+            item, = self.view(task["id"])["items"]
+            self.assertEqual(item["decision"], "review")
+
 
     def view(self, tid):
         status, result = self.api(f'/tasks/{tid}/duplicates')

@@ -117,10 +117,10 @@ export function proposalMarkup(flow, task, esc) {
     <div class="steps-actions"><button type="button" class="btn quiet" data-steps-cancel>取消</button><button type="button" class="btn quiet" data-steps-refine>按补充重新拆解</button><button type="button" class="btn primary" data-steps-apply>${replaced.length ? "替换并保存" : "保存这些步骤"}</button></div></div>`;
 }
 
-export function createStepsController({ api, esc, flush, guard, refresh, currentTask, saveStep, notify }) {
+export function createStepsController({ api, apply, esc, flush, guard, refresh, currentTask, saveStep, notify }) {
   let flow = null; // { taskId, loading, proposal, error, conversation, answers, texts, draft }
   let visit = 0;
-  let container = null;
+  let container = null, drawnPanel = null, drawnFlow = null;
   let stepError = null;
   const pending = new Set();
   function preview(task) {
@@ -131,19 +131,23 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
   }
 
   // A workspace refresh redraws the drawer; whatever was typed or picked must survive it.
-  const captureInputs = () => [...container.querySelectorAll("input, textarea")]
+  const captureInputs = () => [...drawnPanel.querySelectorAll("input, textarea")]
     .filter(input => input.name && !input.dataset.stepToggle)
     .map(input => ({ name: input.name, value: input.value, checked: input.checked, type: input.type, focused: input === document.activeElement }));
   const paint = () => {
     if (!container?.isConnected) return;
     const task = currentTask();
     if (!task) return;
-    if (savedNote === task.id && usableSteps(task.subtasks).length) savedNote = null;
+    if (savedNote && guard().version !== savedNote.version) savedNote = null;
     const showingFlow = flow && flow.taskId === task.id;
-    const kept = showingFlow && container.dataset.stepsTask === task.id ? captureInputs() : [];
+    // A parent redraw patches the panel's attributes, but preserves its contents.
+    // Keep the same live controls, including IME, caret and selection.
+    if (showingFlow && flow === drawnFlow && drawnPanel === container && container.querySelector(".steps-flow")) return;
+    const kept = showingFlow && drawnFlow?.taskId === task.id ? captureInputs() : [];
+    drawnFlow = showingFlow ? flow : null;
+    drawnPanel = showingFlow ? container : null;
     container.innerHTML = showingFlow ? proposalMarkup(flow, task, esc)
-      : `${savedNote === task.id ? '<p class="status-note" role="status">步骤已保存，但页面没能刷新，请稍后重新读取。</p>' : ""}${stepError?.taskId === task.id ? userErrorMarkup(stepError.error, "task_steps") : ""}${stepsMarkup(preview(task), esc)}`;
-    container.dataset.stepsTask = task.id;
+      : `${savedNote?.taskId === task.id ? '<p class="status-note" role="status">步骤已保存，但页面没能刷新，请稍后重新读取。</p>' : ""}${stepError?.taskId === task.id ? userErrorMarkup(stepError.error, "task_steps") : ""}${stepsMarkup(preview(task), esc)}`;
     container.hidden = !container.innerHTML.trim();
     for (const entry of kept) {
       const input = [...container.querySelectorAll(`[name="${CSS.escape(entry.name)}"]`)]
@@ -153,7 +157,11 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
       else input.value = entry.value;
       if (entry.focused) input.focus();
     }
-    if (showingFlow && flow.applying) container.querySelectorAll("[data-steps-apply], [data-steps-answer], [data-steps-refine], [data-steps-start]").forEach(button => { button.disabled = true; });
+    if (showingFlow && flow.applying) {
+      container.querySelectorAll("button, textarea, input").forEach(control => { control.disabled = true; });
+      const save = container.querySelector("[data-steps-apply]");
+      if (save) save.textContent = "正在保存…";
+    }
   };
   let savedNote = null;
 
@@ -165,9 +173,11 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
     paint();
     try {
       await flush();
+      if (mine !== visit || currentTask()?.id !== task.id) return;
       const pinned = guard();
       const proposal = await api("/api/decomposition/proposals", { contract_version: "0.2", taskId: task.id, ...pinned, conversation }, "POST", { timeoutMs: 45000 });
-      if (mine !== visit || proposal.taskId !== task.id) return;
+      if (mine !== visit || currentTask()?.id !== task.id) return;
+      if (proposal.taskId !== task.id) throw new Error("拆解结果不匹配，请重新读取任务");
       flow = { taskId: task.id, proposal, conversation, pinned, answers: {}, texts: {}, draft: "" };
     } catch (error) {
       if (mine !== visit) return;
@@ -196,7 +206,7 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
   async function handle(button) {
     const data = button.dataset;
     const task = currentTask();
-    if (!task) return false;
+    if (!task || flow?.applying) return false;
     if ("stepsStart" in data) await propose([]);
     else if ("stepsCancel" in data) { visit++; flow = null; paint(); }
     else if ("stepsRetry" in data) await propose(flow?.conversation || []);
@@ -224,13 +234,14 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
       // Only the flow that sent this request may be cleared or changed by its answer.
       const ours = () => mine === visit && flow?.taskId === mineFlow.taskId;
       try {
-        await api("/api/decomposition/apply", { contract_version: "0.2", taskId: task.id, ...pinned, requestId: proposal.requestId,
-          replaceStepIds: (proposal.replacedSteps || []).map(step => step.id) }, "POST");
-        const current = ours();
-        if (current) flow = null;
-        let refreshed = true;
-        await refresh().catch(() => { refreshed = false; });
-        if (!refreshed && current) savedNote = task.id;
+        const accepted = await apply({ contract_version: "0.2", taskId: task.id, ...pinned, requestId: proposal.requestId,
+          replaceStepIds: (proposal.replacedSteps || []).map(step => step.id) });
+        if (ours()) flow = null;
+        savedNote = null;
+        if (!accepted) {
+          // An incomplete success receipt is still a committed write. Never resubmit it.
+          await refresh().catch(() => { if (mine === visit) savedNote = { taskId: task.id, version: guard().version }; });
+        }
         paint();
       } catch (error) {
         if (!ours()) return true;
@@ -260,13 +271,16 @@ export function createStepsController({ api, esc, flush, guard, refresh, current
     return true;
   }
 
+  function reset() {
+    visit++;
+    container = drawnPanel = drawnFlow = flow = stepError = null;
+  }
   return {
     mount(element) { container = element; paint(); },
     repaint: paint,
     handle,
-    // The saved-but-not-refreshed note outlives drawer redraws; it clears once the steps are read back.
-    reset() { visit++; flow = null; stepError = null; },
-    forget() { savedNote = null; pending.clear(); stepError = null; },
+    reset,
+    forget() { reset(); savedNote = null; pending.clear(); },
     busy: () => Boolean(flow),
   };
 }

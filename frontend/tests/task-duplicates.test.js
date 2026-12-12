@@ -152,3 +152,63 @@ test("list flags expire on task or generation changes and ignore late responses"
   await Promise.resolve();
   assert.equal(flags.get().size, 0);
 });
+
+test("a single reminder date is explained and its task is the recommended keeper", () => {
+  for (const dated of ["current", "other"]) {
+    const html = duplicatesMarkup({ ...base, items: [{ task_id: "b", title: "报名创作比赛", status: "not_started",
+      relation: "possible_duplicate", reason: "named_event", due: dated === "other" ? "2026-12-14" : null }] },
+    { current: { ...current, due: dated === "current" ? "2026-12-14" : "" }, esc });
+    assert.match(html, /保留无日期的任务后，将不再按这个日期提醒/);
+    assert.match(html, dated === "current" ? /btn primary" data-dup-merge/ : /btn primary" data-dup-keep-other/);
+  }
+});
+
+test("a committed decision still updates the list after leaving the drawer", async () => {
+  const container = { isConnected: true, hidden: true, innerHTML: "", querySelectorAll: () => [] };
+  let release, started;
+  const gate = new Promise(resolve => { release = resolve; });
+  const pending = new Promise(resolve => { started = resolve; });
+  const updates = [];
+  const review = createDuplicateReview({
+    api: async (_, body) => { if (!body) return base; started(); await gate; return { ok: true }; },
+    esc, flush: async () => {}, refresh: async id => updates.push(id), currentTask: () => current, tasks: () => [current],
+  });
+  await review.load("a", container);
+  const saving = review.handle({ dataset: { dupDifferent: "b" } }, container);
+  await pending;
+  review.cancel();
+  release();
+  await saving;
+  assert.deepEqual(updates, [null], "refresh the list without opening a drawer again");
+});
+
+test("repainting the same pending decision list shares one read", async () => {
+  const container = { isConnected: true, hidden: true, innerHTML: "", querySelectorAll: () => [] };
+  let reads = 0;
+  const review = createDuplicateReview({
+    api: async () => { reads++; return base; },
+    esc, currentTask: () => current, tasks: () => [current],
+  });
+  const guard = { owner: "u1", generation: 0, version: 3 };
+  await Promise.all([review.load("a", container, guard), review.load("a", container, guard)]);
+  assert.equal(reads, 1);
+});
+
+test("retry after lost response uses the same operation until the server confirms", async () => {
+  const container = { isConnected: true, hidden: true, innerHTML: "", querySelectorAll: () => [] };
+  const writes = [], updates = [];
+  const review = createDuplicateReview({
+    api: async () => base, commit: async (path, body) => {
+      writes.push({ path, body });
+      if (writes.length === 1) throw new Error("offline");
+      return true;
+    },
+    esc, flush: async () => {}, refresh: async id => updates.push(id), currentTask: () => current, tasks: () => [current],
+  });
+  await review.load("a", container);
+  await review.handle({ dataset: { dupMerge: "b" } }, container);
+  await review.handle({ dataset: { dupRetry: "" } }, container);
+  assert.deepEqual(writes[0], writes[1]);
+  assert.ok(writes[0].body.operation_id);
+  assert.deepEqual(updates, ["a"]);
+});
