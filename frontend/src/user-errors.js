@@ -114,6 +114,7 @@ export function describeUserError(error, action = "general") {
     tasks_restore: "暂时无法恢复任务，请稍后重试。",
     task_evidence: "暂时无法显示通知原文，请稍后重试。",
     task_steps: "步骤没有更新，请稍后重试。",
+    weekly_review: "暂时无法读取周回顾，请稍后重试。",
     study_plan: "暂时无法生成学习安排，请稍后重试；已有安排没有变化。",
     task_decompose: "暂时无法生成拆解建议，请稍后重试；任务本身没有变化。",
     account: "账号操作未完成，请稍后重试。",

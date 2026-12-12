@@ -70,6 +70,7 @@ import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
+import { createWeeklyReview } from "./review-page.js";
 import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
 
@@ -523,10 +524,12 @@ const navTargets = {
   near: { label: "临近截止", icon: "clock" },
   done: { label: "已完成", icon: "check" },
   trash: { label: "回收站", icon: "trash" },
+  review: { label: "周回顾", icon: "chart" },
 };
 function activeNav() {
   // Import sources are settings sub-pages.
   if (ui.page === "settings" || ui.page === "import") return "settings";
+  if (ui.page === "review") return "review";
   return ui.scope;
 }
 function taskCounts() {
@@ -544,7 +547,7 @@ function accountEntry() {
 }
 function sidebar(counts) {
   const toggleLabel = ui.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
-  return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务" data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group">${navItem("all", counts.all)}${navItem("near", counts.near)}${navItem("done", counts.done)}${navItem("trash", counts.trash)}</div></nav><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
+  return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务" data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group">${navItem("all", counts.all)}${navItem("near", counts.near)}${navItem("done", counts.done)}${navItem("trash", counts.trash)}</div>${demo || !session.user ? "" : `<div class="nav-group">${navItem("review", null)}</div>`}</nav><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
 }
 function tabBar() {
   const active = activeNav();
@@ -926,6 +929,7 @@ function render() {
   const page = loading ? `${workspaceHeading({ title: "全部任务" })}${loadingSkeleton()}`
     : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>`
     : ui.page === "settings" ? settingsPage()
+    : ui.page === "review" && !demo && session.user ? reviewPage()
     : tasksPage(counts);
   watchVisibleTasks();
   // Sync health only matters once a teaching account is connected.
@@ -1008,6 +1012,15 @@ function navigateTo(key) {
     navigatePage("import");
     void imports.load();
   } else if (key === "settings") navigatePage("settings");
+  else if (key === "review" && !demo) {
+    if (!requireAccount()) return;
+    navigatePage("review");
+    void weeklyReview.load();
+  }
+}
+function reviewPage() {
+  if (!weeklyReview.loaded()) queueMicrotask(() => { if (ui.page === "review") void weeklyReview.load(); });
+  return weeklyReview.render();
 }
 function settingsPage() {
   return renderSettingsPage({
@@ -1098,6 +1111,11 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
     if (example && !recovered) input.select();
   }
 }
+const weeklyReview = createWeeklyReview({
+  api, esc, today: () => today, heading: workspaceHeading,
+  rerender: () => { if (ui.page === "review") render(); },
+  isVisible: () => ui.page === "review",
+});
 const studyPlanner = createStudyPlanner({
   api,
   esc,
@@ -1731,6 +1749,7 @@ document.addEventListener("click", async (e) => {
       await actions[button.dataset.action]();
       return;
     }
+    if (ui.page === "review" && weeklyReview.click(button)) return;
     if (button.dataset.studyLock) {
       await studyPlanner.toggleLock(button.dataset.studyLock, button.dataset.studyBlock);
       return;
@@ -1822,6 +1841,7 @@ document.addEventListener("click", async (e) => {
   }
 });
 document.addEventListener("input", (e) => {
+  if (ui.page === "review") weeklyReview.input(e.target);
   imports.cancelRecoveryNavigation();
   if (e.target.id === "task-search") {
     recentTaskId = "";
@@ -1878,6 +1898,10 @@ document.addEventListener("toggle", (event) => {
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
+  if (form.dataset.reviewMinutesForm) {
+    await weeklyReview.submit(form);
+    return;
+  }
   if (form.id === 'bulk-deadline-form') {
     const date = String(new FormData(form).get('date') || '');
     if (date && !shiftDay(date, 0)) {
@@ -2035,6 +2059,7 @@ drawer.addEventListener("cancel", (e) => {
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  weeklyReview.reset();
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;
   clearBulkSelection(true);
