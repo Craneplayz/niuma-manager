@@ -97,6 +97,13 @@ class TargetTests(unittest.TestCase):
         self.assertIsNone(mail_tasks.best_match([dict(prior, due=None)],
                           task('校内外树种分布表签名页', day=None), False, {'a'}))
 
+    def test_reply_with_a_distinct_subject_cannot_borrow_the_thread_for_a_change(self):
+        prior = dict(task('校内外树种分布表'), id='a')
+        for kind, title in (('cancel', '校内外树种分布表签名页取消'),
+                            ('postpone', '校内外树种分布表英文版延期'),
+                            ('update', '昆虫行为观测结果更新')):
+            self.assertIsNone(mail_tasks.best_match([prior], change(title, kind=kind), True, {'a'}))
+
 
 class MailChangePublicationTests(MailCase):
     def test_trial_or_sync_plan_passes_target_and_course_without_overwriting_work(self):

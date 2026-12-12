@@ -140,9 +140,10 @@ def change_target(tasks, draft, thread):
                 continue
             same_course = bool(prior.course.name and prior.course.name == action.course.name)
             strong.append(((linked, same_course), task["id"]))
-        elif linked and reason == "shared_source" and not incoming.get("target_reference") and not action.numbers:
-            # A short reply may omit the original subject. Do not use this
-            # fallback with a conflicting fact or a competing explicit match.
+        elif (linked and reason == "shared_source" and not incoming.get("target_reference")
+              and not action.numbers and len(action.text) <= 3):
+            # A brief reply may omit the original subject. A longer,
+            # non-matching subject can instead name another deliverable.
             thread_only.append((True, task["id"]))
     if strong:
         if thread_only and not any(rank[0] for rank, _ in strong):
