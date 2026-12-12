@@ -5,7 +5,6 @@ to the configured paid API. Never accepts arbitrary private test input.
 """
 
 import argparse
-import importlib.util
 import json
 import os
 import sys
@@ -42,9 +41,10 @@ def main():
         parser.error("Frontend server/app.py is not available at that path")
     # Import the real consumer/validator; do not replace it with our snapshot.
     sys.path.insert(0, str(frontend / "server"))
-    spec = importlib.util.spec_from_file_location("frontend_app", frontend / "server/app.py")
-    app = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(app)
+    import app
+    from auth_test_support import registration_payload
+    if Path(app.__file__).resolve() != frontend / "server/app.py":
+        parser.error("Loaded server does not belong to the selected checkout")
     entries = json.loads((ROOT / "ddl_text/tests/fixtures/text-frontend-v02-drafts.json").read_text(encoding="utf-8"))
     request = json.loads((ROOT / "contracts/source-to-text/text-frontend-v02-request.json").read_text(encoding="utf-8"))
     if args.live:
@@ -83,8 +83,12 @@ def main():
                     "TEXT_HARNESS_URL": "http://127.0.0.1:%d/recognize" % harness.server_port,
                     "TEXT_HARNESS_TOKEN": "synthetic-integration-only"}):
                 a, b = client(), client()
-                call(a, "/auth/register", dict(name="Synthetic A", email="a@integration.test", password="Only-for-test-2026!"))
-                call(b, "/auth/register", dict(name="Synthetic B", email="b@integration.test", password="Only-for-test-2026!"))
+                for session, label in ((a, "a"), (b, "b")):
+                    account = dict(name="Synthetic " + label, email=label + "@integration.test",
+                                   password="Only-for-test-2026!")
+                    payload = registration_payload(account, lambda body: (200, call(session, "/auth/email-code", body)))
+                    call(session, "/auth/register", payload)
+                assert "tasks" not in call(a, "/workspace")
                 batches = call(a, "/recognition/batches", request)
                 assert len(batches) == 1 and not batches[0]["demo"]
                 batch = batches[0]
@@ -96,25 +100,29 @@ def main():
                 assert by_state["inferred"]["deadline"]["kind"] == "reference"
                 assert by_state["explicit"]["deadline"]["value"] == "2026-09-30T18:00:00+08:00"
                 checks.append("recognition_through_real_frontend_validator")
-                assert "tasks" not in call(a, "/workspace")
-                checks.append("no_tasks_written_before_confirmation")
+                published = call(a, "/workspace")["tasks"]
+                tasks = published["value"]
+                assert len(tasks) == 3 and all(i["state"] == "applied" for i in batch["items"])
+                assert sorted(h["storageId"] for t in tasks for h in t["recognitionHistory"]) == sorted(
+                    item["id"] for item in batch["items"])
+                checks.append("all_candidates_published_with_evidence")
                 assert call(a, "/recognition/batches", request) == batches
-                changed = dict(request, records=[])
+                changed = dict(request, records=request["records"][:1])
                 call(a, "/recognition/batches", changed, expected=409)
                 checks.append("request_replay_and_conflict")
-                assert call(b, "/recognition/batches") == []
+                assert call(b, "/recognition/batches") == [] and "tasks" not in call(b, "/workspace")
                 checks.append("account_isolation")
                 item = next(x for x in batch["items"] if x["candidate"]["deadline"]["status"] == "explicit")
-                resolution = dict(action="create", version=1, tasks_version=0, reviewed=True,
-                                  draft=dict(title=item["candidate"]["title"], description=item["candidate"]["description"],
-                                             due=dict(date="2026-09-30", time="18:00", precision="datetime")))
+                # Legacy clients can acknowledge an automatically published item.
+                resolution = dict(action="create", version=item["version"] - 1, auto_apply=True)
                 path = "/recognition/candidates/%s/resolve" % item["id"]
                 call(b, path, resolution, expected=404)
                 call(a, path, resolution)
                 call(a, path, resolution)
-                tasks = call(a, "/workspace")["tasks"]["value"]
-                assert len(tasks) == 1 and tasks[0]["due"] == resolution["draft"]["due"]
-                checks.append("confirmation_is_idempotent_and_preserves_deadline")
+                assert call(a, "/workspace")["tasks"] == published
+                explicit, = [t for t in tasks if any(h["storageId"] == item["id"] for h in t["recognitionHistory"])]
+                assert explicit["due"] == dict(date="2026-09-30", time="18:00", precision="datetime")
+                checks.append("publication_is_idempotent_and_preserves_deadline")
                 report = dict(mode=settings.mode, checks=checks, request=request, result=result,
                               frontend_validator_sha256=hashlib.sha256((frontend / "server/text_contract.py").read_bytes()).hexdigest(),
                               private_data_used=False, independent_recall_evaluation=False)
