@@ -14,7 +14,7 @@ const PAD = 6;
 const GAP = 14;
 
 export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) {
-  let root = null, steps = [], index = 0, frame = 0, lastRect = null, waiting = 0, invoker = null, permitted = null;
+  let root = null, steps = [], buildTour = null, entryTarget = null, index = 0, frame = 0, lastRect = null, waiting = 0, invoker = null, permitted = null;
 
   const active = () => Boolean(root);
   const current = () => steps[index];
@@ -48,6 +48,7 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     root.innerHTML = markup(step);
     lastRect = null;
     const target = targetOf(step);
+    entryTarget = step.responsive ? target : null;
     permitted = step.kind === "click" ? step : null;
     if (target) target.scrollIntoView({ block: "nearest", inline: "nearest" });
     place();
@@ -152,11 +153,12 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     allowed[next]?.focus({ preventScroll: true });
   }
 
-  function start(tour) {
+  function start(build) {
+    const tour = build();
     if (!tour?.length) return;
     end(false, true);
     invoker = document.activeElement;
-    steps = tour; index = 0;
+    steps = tour; index = 0; buildTour = build;
     root = document.createElement("div");
     root.className = "coach";
     document.body.append(root);
@@ -182,9 +184,24 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
         if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
       }
     }
-    invoker = permitted = null;
+    invoker = permitted = entryTarget = buildTour = null;
     if (!silent) onEnd({ finished });
   }
 
-  return { start, end: () => end(false), active, step: () => (root ? { index, kind: current().kind } : null) };
+  function retarget() {
+    if (!root) return;
+    const was = current();
+    steps = buildTour();
+    if (!was.responsive || permitted !== was) return;
+    // Keep the current step and its card; only refresh layout-dependent state.
+    permitted = current();
+    root.querySelector("#coach-body").textContent = permitted.body;
+    lastRect = null;
+    const focused = document.activeElement;
+    const moveFocus = entryTarget?.contains(focused) || focused === document.body;
+    entryTarget = targetOf(permitted);
+    if (moveFocus) (entryTarget || root.querySelector(".coach-card")).focus({ preventScroll: true });
+  }
+
+  return { start, retarget, end: () => end(false), active, step: () => (root ? { index, kind: current().kind } : null) };
 }

@@ -221,3 +221,78 @@ test("keyboard guiding permits the lit entry but not other controls, and restore
   await expect(page.locator(".coach")).toHaveCount(0);
   expect(state.errors).toEqual([]);
 });
+
+function settingsAt(page, width) {
+  return page.locator(width <= 700 ? ".tab-bar [data-nav='settings']" : ".sidebar .account-entry");
+}
+
+for (const [from, to, focusOld] of [[1440, 390, false], [390, 1440, true], [320, 1440, false]]) {
+  test(`viewport switch ${from}→${to} keeps the current guide usable`, async ({ page }) => {
+    await page.setViewportSize({ width: from, height: 900 });
+    const state = await workspace(page);
+    await page.locator('[data-action="guide-toggle"]').click();
+    const entry = page.locator(".guide-step").first().getByRole("button", { name: "连接教学网：入口在哪" });
+    const card = page.locator(".coach-card");
+    await entry.click();
+    await expect(card).toBeFocused();
+    if (focusOld) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(settingsAt(page,from)).toBeFocused();
+    }
+    const original = await card.elementHandle();
+    await page.setViewportSize({ width: to, height: 900 });
+    await expect(card).toContainText(to <= 700 ? "右下角" : "左下角");
+    await expect(card).toContainText("1 / 3");
+    expect(await original.evaluate(node => node.isConnected)).toBe(true);
+    const settings = settingsAt(page,to);
+    await expect.poll(async () => {
+      const spot = await page.locator(".coach-spot").boundingBox(), target = await settings.boundingBox();
+      return spot && target && Math.abs(spot.x - target.x + 6) < 1 && Math.abs(spot.y - target.y + 6) < 1;
+    }).toBe(true);
+    if (!focusOld) await page.keyboard.press("Shift+Tab");
+    await expect(settings).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+    await expect(entry).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Shift+Tab");
+    await expect(settings).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".settings-page")).toBeVisible();
+    await expect(card).toContainText("2 / 3");
+    expect(state.errors).toEqual([]);
+  });
+}
+
+test("first sync can start once across a viewport change", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = await workspace(page, { connected: false });
+  let starts = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/sources/sync-runs") starts++;
+  });
+  await page.locator('[data-action="guide-toggle"]').click();
+  await page.locator(".guide-step").first().locator(".guide-card").click();
+  const form = page.locator('form[data-import-form="credentials"]');
+  await form.locator('input[name="username"]').fill("2400000000");
+  await form.locator('input[name="password"]').fill("synthetic-password");
+  await form.getByRole("button", { name: "保存连接" }).click();
+  const card = page.locator(".coach-card");
+  await expect(card).toContainText("最后一步：开启同步");
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(card).toContainText("最后一步：开启同步");
+  expect(starts).toBe(0);
+  await page.locator("#teaching-frequency").selectOption("once");
+  await page.locator('.teaching-controls [data-import-action="sync"]').click();
+  await expect(card).toContainText("同步已开启");
+  expect(starts).toBe(1);
+  await card.getByRole("button", { name: "下一步" }).click();
+  await expect(card).toContainText("右下角");
+  await page.keyboard.press("Shift+Tab");
+  await expect(settingsAt(page,390)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".settings-page")).toBeVisible();
+  await expect(card).toContainText("教学网同步");
+  expect(starts).toBe(1);
+  expect(state.errors).toEqual([]);
+});

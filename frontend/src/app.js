@@ -712,7 +712,7 @@ function startTour(key, { auto = false } = {}) {
   const starts = imports.teachingStarts();
   const setup = key === "teaching" && auto && ui.page === "import" && ui.importSource === "teaching" &&
     document.querySelector(".teaching-controls") ? { started: () => imports.teachingStarts() > starts } : null;
-  coach.start(guideTour(key, { mobile: mobileLayout(), setup }));
+  coach.start(() => guideTour(key, { mobile: mobileLayout(), setup }));
 }
 function guideMarkup(full) {
   if (demo || !session.user || ui.scope !== "all") return "";
@@ -2062,6 +2062,7 @@ window.addEventListener('niuma:bulk-saved', event => {
 });
 matchMedia("(max-width: 700px)").addEventListener("change", () => {
   hideSidebarTooltip();
+  coach.retarget();
 });
 document.addEventListener("visibilitychange", () => {
   syncToday();
