@@ -4,6 +4,7 @@ import mail_profile
 import random
 import re
 import time
+from urllib.parse import parse_qs, urlsplit
 
 from contracts import mail_import as spec
 import mail_feedback
@@ -32,7 +33,7 @@ def can_bind(db, uid, address):
         raise store.MailError("limit_reached")
 
 
-def bind(db, uid, body, path, ApiError):
+def bind(db, uid, body, path, ApiError, *, check_owner=None):
     deadline = time.monotonic() + 25
     try:
         address, _ = mail_providers.resolve_address(body.get("address"))
@@ -46,7 +47,7 @@ def bind(db, uid, body, path, ApiError):
     can_bind(db, uid, address)
     validity, next_uid = mail_connection.verify(address, secret, deadline)
     bound = time.time()
-    write_before(db, deadline)
+    write_before(db, deadline, check_owner)
     can_bind(db, uid, address)
     encrypted = source_sync.cipher(path.parent / "credential.key", ApiError, create=True).encrypt(secret.encode())
     aid = store.new_id("ma")
@@ -63,15 +64,17 @@ def bind(db, uid, body, path, ApiError):
     return result
 
 
-def write_before(db, deadline):
+def write_before(db, deadline, check_owner):
     remaining = int((deadline - time.monotonic()) * 1000)
     if remaining <= 0:
         raise store.MailError("imap_unreachable")
     db.execute(f"PRAGMA busy_timeout={remaining}")
     db.execute("BEGIN IMMEDIATE")
+    if check_owner:
+        check_owner()
 
 
-def update(db, uid, aid, action, body, path, ApiError):
+def update(db, uid, aid, action, body, path, ApiError, *, check_owner=None):
     acc = store.account(db, uid, aid)
     allowed = {"credentials": {"password"}, "remove": {"delete_tasks"}}.get(action, set())
     if body.keys() - allowed or ("delete_tasks" in body and type(body["delete_tasks"]) is not bool):
@@ -81,13 +84,14 @@ def update(db, uid, aid, action, body, path, ApiError):
         secret = password(body)
         mail_connection.verify(acc["address"], secret, deadline)
         encrypted = source_sync.cipher(path.parent / "credential.key", ApiError).encrypt(secret.encode())
-        write_before(db, deadline)
+        write_before(db, deadline, check_owner)
         acc = store.account(db, uid, aid)
         db.execute("""UPDATE mail_accounts SET secret=?,credential_version=credential_version+1,
             next_check=CASE WHEN state='paused_auth' THEN ? ELSE next_check END,
             state=CASE WHEN state='paused_auth' THEN 'active' ELSE state END WHERE account_id=?""", (encrypted, time.time(), aid))
     else:
-        db.execute("BEGIN IMMEDIATE")
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         acc = store.account(db, uid, aid)
         if action == "resume" and acc["state"] == "paused_volume":
             day = datetime.fromtimestamp(time.time(), BEIJING).date().isoformat()
@@ -112,6 +116,22 @@ def route(handler, db, uid, path, body, ApiError, database):
     if not path.startswith("/api/mail/") and path != "/api/admin/mail-stats":
         return False
     method = handler.command
+    owners = parse_qs(urlsplit(handler.path).query, keep_blank_values=True).get("owner")
+
+    def check_owner():
+        if handler.user(db)[0]["id"] != uid or owners != [uid]:
+            raise ApiError(409, "账号已切换，请刷新页面")
+
+    # Pin reads to the checked snapshot and writes to the checked transaction.
+    # IMAP verification can take 25 seconds. Release its preflight read before
+    # contacting the mailbox and recheck under the eventual write lock.
+    verify = method == "POST" and (path == "/api/mail/accounts" or path.endswith("/credentials"))
+    if owners is not None:
+        db.execute("BEGIN" if method == "GET" or verify else "BEGIN IMMEDIATE")
+        check_owner()
+        if verify:
+            db.commit()
+    recheck = check_owner if owners is not None else None
     status = 200
     try:
         if path == "/api/admin/mail-stats" and method == "GET":
@@ -134,7 +154,7 @@ def route(handler, db, uid, path, body, ApiError, database):
             rows = db.execute("SELECT * FROM mail_accounts WHERE user_id=? ORDER BY bound_at", (uid,))
             result = dict(contract_version=spec.VERSION, accounts=[store.view(db, r) for r in rows], limit=5)
         elif path == "/api/mail/accounts" and method == "POST":
-            result, status = bind(db, uid, body, database, ApiError), 201
+            result, status = bind(db, uid, body, database, ApiError, check_owner=recheck), 201
             if result["trial"]["state"] == "running":
                 mail_sync.launch(database, result["account_id"], ApiError, mail_trial.run)
         elif (match := re.fullmatch(r"/api/mail/accounts/([^/]+)/trial(/decision|/rerun)?", path)):
@@ -151,7 +171,11 @@ def route(handler, db, uid, path, body, ApiError, database):
             match = re.fullmatch(r"/api/mail/accounts/([^/]+)/(credentials|resume|remove)", path)
             if not match or method != "POST":
                 raise store.MailError("not_found")
-            result = update(db, uid, match[1], match[2], body, database, ApiError)
+            result = update(db, uid, match[1], match[2], body, database, ApiError, check_owner=recheck)
+        # Enrich the response only, never the stored profile or decision receipt.
+        if (owners is not None or method == "GET" and path.startswith("/api/mail/")
+                or path == "/api/mail/profile" or "/trial/" in path):
+            result = dict(result, owner=uid)
     except store.MailError as error:
         db.rollback()
         if error.payload["code"] == "busy":

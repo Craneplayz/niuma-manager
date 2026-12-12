@@ -128,7 +128,8 @@ def ignored(db, user, method, remove, body):
     if set(body) != {"account_id", "sender_address"} or not isinstance(body["account_id"], str):
         raise MailError("invalid_request")
     aid, sender = body["account_id"], sender_key(body["sender_address"])
-    db.execute("BEGIN IMMEDIATE")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     account(db, user, aid)
     if not sender:
         raise MailError("invalid_request")

@@ -37,7 +37,8 @@ def stats(handler, db, uid, ApiError):
         period = {"from": timestamp(start), "to": timestamp(end)}
     except (OverflowError, OSError, ValueError):
         raise MailError("invalid_request") from None
-    db.execute("BEGIN")
+    if not db.in_transaction:
+        db.execute("BEGIN")
     states = dict(db.execute("SELECT state,count(*) FROM mail_accounts GROUP BY state"))
     accounts = {k: states.get(k, 0) for k in ("active", "paused_auth", "paused_volume")}
     accounts["bound"] = sum(accounts.values())

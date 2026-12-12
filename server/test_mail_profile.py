@@ -20,7 +20,7 @@ class ProfileTests(MailCase):
 
     def test_R50_R51_R52_R53_R58_defaults_partial_updates_multiple_bindings_and_owners(self):
         untouched = self.api("/mail/profile")[1]
-        self.assertEqual(untouched, dict(mail_profile.empty(), contract_version="mail-import/0.2",
+        self.assertEqual(untouched, dict(mail_profile.empty(), contract_version="mail-import/0.2", owner="a",
                                          updated_at=None, consent_version=None))
         types = self.api("/mail/types")[1]["types"]
         self.assertEqual(len(types), 14)
@@ -41,7 +41,7 @@ class ProfileTests(MailCase):
         first = self.bind()
         self.bind(address="Second@stu.pku.edu.cn")
         self.assertEqual(self.api("/mail/profile")[1], before)
-        self.assertEqual(self.api("/mail/profile", user="b")[1], untouched)
+        self.assertEqual(self.api("/mail/profile", user="b")[1], dict(untouched, owner="b"))
         self.assertEqual(self.api("/mail/categories")[0], 404)
         self.assertEqual(self.api(f"/mail/accounts/{first}/categories", {}, "PUT")[0], 404)
         self.assertEqual(self.save(identity=dict(stage=None, department=None, entry_year=2100), notes="")[0], 200)

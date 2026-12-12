@@ -81,7 +81,8 @@ def remaining(db, trial, now):
 def rerun(db, acc, body, path, ApiError):
     if body:
         raise store.MailError("invalid_request")
-    db.execute("BEGIN IMMEDIATE")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     acc = store.account(db, acc["user_id"], acc["account_id"])
     trial = store.trial(db, acc)
     if trial["decision"]:
@@ -362,7 +363,8 @@ def run(path, aid, ApiError):
 
 
 def decide(db, acc, body, path, ApiError):
-    db.execute("BEGIN IMMEDIATE")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     acc = store.account(db, acc["user_id"], acc["account_id"])
     trial = store.trial(db, acc)
     if trial["state"] != "ready":

@@ -165,6 +165,77 @@ class MailCase(unittest.TestCase):
 
 
 class MailAccountTests(MailCase):
+    def test_switched_tab_is_stopped_before_verifying_or_saving(self):
+        conflict = (409, {"error": "账号已切换，请刷新页面"})
+        for query in ("owner=a", "owner", "owner=", "owner=b&owner=b", "owner=b&owner=a"):
+            with self.subTest(query=query):
+                self.assertEqual(self.api("/mail/accounts?" + query, self.binding(), user="b"), conflict)
+        self.assertEqual(self.api("/mail/profile?owner=a", dict(notes="old", consent_version=spec.CONSENT),
+                                  "PUT", user="b"), conflict)
+        self.verify.assert_not_called()
+        self.launch.assert_not_called()
+        self.assertEqual(self.api("/mail/accounts", user="b")[1]["accounts"], [])
+        self.assertIsNone(self.api("/mail/profile", user="b")[1]["updated_at"])
+        self.assertEqual(self.api("/mail/accounts?owner=%62", user="b")[1]["owner"], "b")
+
+    def test_account_is_rechecked_under_lock_after_mailbox_verification(self):
+        # Simulate a different session result at the write boundary, without any real mailbox.
+        original = app.Handler.user
+        verified = []
+        def verify(*args):
+            with app.connection() as db:
+                db.execute("PRAGMA busy_timeout=0")
+                db.execute("BEGIN IMMEDIATE")
+            verified.append(True)
+            return self.box.watermark()
+        def current(handler, db):
+            user, token = original(handler, db)
+            if verified:
+                self.assertTrue(db.in_transaction)
+                return dict(user, id="b"), token
+            return user, token
+        aid = self.bind()
+        self.launch.reset_mock()
+        self.verify.side_effect = verify
+        with patch.object(app.Handler, "user", current):
+            for route, body in (("/mail/accounts", self.binding("other@pku.edu.cn")),
+                                (f"/mail/accounts/{aid}/credentials", {"password": "replacement"})):
+                verified.clear()
+                self.assertEqual(self.api(route + "?owner=a", body), (409, {"error": "账号已切换，请刷新页面"}))
+                self.assertTrue(verified)
+        self.launch.assert_not_called()
+        self.assertEqual([a["account_id"] for a in self.api("/mail/accounts")[1]["accounts"]], [aid])
+        with app.connection() as db:
+            self.assertEqual(mail_store.account(db, "a", aid)["credential_version"], 1)
+
+    def test_owner_bound_success_and_legacy_reads(self):
+        import mail_trial
+        def owned(route, body=None, method=None, status=200):
+            code, result = self.api(route + "?owner=a", body, method)
+            self.assertEqual((code, result.get("owner")), (status, "a"), result)
+            return result
+        aid = owned("/mail/accounts", self.binding(), status=201)["account_id"]
+        path = "/mail/accounts/" + aid
+        for route in ("/mail/accounts", "/mail/profile", "/mail/types", "/mail/providers",
+                      "/mail/ignored-senders", path + "/debug/recent", path + "/trial"):
+            self.assertEqual(owned(route), self.api(route)[1])
+        self.assertEqual(self.api("/admin/mail-stats?days=1&owner=admin", user="admin")[1]["owner"], "admin")
+        owned("/mail/profile", dict(consent_version=spec.CONSENT, notes="new"), "PUT")
+        self.assertEqual(owned("/mail/profile")["notes"], "new")
+        owned(path + "/credentials", {"password": "replacement"})
+        owned(path + "/resume", {})
+        sender = dict(account_id=aid, sender_address="sender@example.test")
+        owned("/mail/ignored-senders", sender)
+        owned("/mail/ignored-senders/remove", sender)
+        mail_trial.run(self.path, aid, app.ApiError)
+        owned(path + "/trial/rerun", {}, status=202)
+        mail_trial.run(self.path, aid, app.ApiError)
+        choice = dict(add_item_ids=[], missed_mail_ids=[])
+        receipt = owned(path + "/trial/decision", choice)
+        self.assertEqual(self.api(path + "/trial/decision", choice), (200, receipt))
+        owned(path + "/remove", {})
+        self.assertEqual(owned("/mail/accounts")["accounts"], [])
+
     def test_R90_development_lists_and_binds_each_provider_through_its_first_trial(self):
         from test_mail_probe import ImapPeer
         self.verify.side_effect = REAL_VERIFY

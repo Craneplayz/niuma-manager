@@ -120,7 +120,7 @@ class FeedbackTests(MailCase):
         self.assertFalse(self.api("/mail/ignored-senders")[1]["senders"])
         self.delete(remaining[3]["id"])
         data = self.api("/mail/ignored-senders")[1]
-        self.assertEqual(set(data), {"contract_version","senders"})
+        self.assertEqual(set(data), {"owner","contract_version","senders"})
         self.assertEqual(len(data["senders"]), 1)
         entry = data["senders"][0]
         self.assertEqual(set(entry), {"account_id","sender_address","source","created_at"})
@@ -145,7 +145,7 @@ class FeedbackTests(MailCase):
         code, entry = self.api("/mail/ignored-senders", addr)
         self.assertEqual((code, entry["source"], entry["sender_address"]), (200,"manual","Lectures@example.edu.cn"))
         self.assertEqual(self.api("/mail/ignored-senders", addr), (200,entry))
-        self.assertEqual(self.api("/mail/ignored-senders", user="b")[1], {"contract_version":"mail-import/0.2","senders":[]})
+        self.assertEqual(self.api("/mail/ignored-senders", user="b")[1], {"owner":"b","contract_version":"mail-import/0.2","senders":[]})
         for route in ("/mail/ignored-senders","/mail/ignored-senders/remove"):
             self.assertEqual(self.api(route, addr, user="b")[1]["error"],
                              dict(code="not_found", message="邮箱资源不存在", retryable=False))
@@ -201,7 +201,7 @@ class FeedbackTests(MailCase):
         for env in ("test", "development"):
             with patch.dict(os.environ, NIUMA_ENVIRONMENT=env):
                 code, value = self.api(path)
-            self.assertEqual((code, set(value)), (200, {"messages"}))
+            self.assertEqual((code, set(value)), (200, {"owner","messages"}))
             messages = value["messages"]
             self.assertEqual([m["subject"] for m in messages], [f"自动回复 {n}" for n in range(204,4,-1)])
             for n, msg in enumerate(messages):
@@ -242,16 +242,16 @@ class FeedbackTests(MailCase):
     def test_R1_R6_R7_R8_R9_R16_R17_R24_R35_R36_R41_R45_R46_all_routes_require_session_and_exact_envelopes(self):
         aid, base = self.bind(), "/mail/accounts"
         mine = base + "/" + aid
-        self.assertEqual(self.api(base)[1].keys(), {"contract_version","limit","accounts"})
+        self.assertEqual(self.api(base)[1].keys(), {"owner","contract_version","limit","accounts"})
         self.assertEqual(self.api(base)[1]["limit"], 5)
-        self.assertEqual(self.api("/mail/providers")[1].keys(), {"contract_version","consent_version","providers"})
-        self.assertEqual(self.api("/mail/types")[1].keys(), {"contract_version","types"})
-        self.assertEqual(self.api("/mail/providers",user="b"), self.api("/mail/providers"))
-        self.assertEqual(self.api("/mail/types",user="b"), self.api("/mail/types"))
+        self.assertEqual(self.api("/mail/providers")[1].keys(), {"owner","contract_version","consent_version","providers"})
+        self.assertEqual(self.api("/mail/types")[1].keys(), {"owner","contract_version","types"})
+        for route in ("/mail/providers", "/mail/types"):
+            self.assertEqual(self.api(route, user="b"), (200, dict(self.api(route)[1], owner="b")))
         ref = self.api(base)[1]["accounts"][0]
         for route, body, method in (("credentials", {"password":"replacement"}, "POST"), ("resume", {}, "POST")):
             self.assertEqual(self.api(mine+"/"+route, body, method), (200,ref))
-        self.assertEqual(self.api(base, user="b")[1], dict(contract_version="mail-import/0.2",limit=5,accounts=[]))
+        self.assertEqual(self.api(base, user="b")[1], dict(owner="b",contract_version="mail-import/0.2",limit=5,accounts=[]))
         routes = [
             ("/mail/providers",None,"GET"), ("/mail/types",None,"GET"), (base,None,"GET"), (base,self.binding(),"POST"),
             (mine+"/credentials",{"password":"new"},"POST"),("/mail/profile",{}, "PUT"),
@@ -264,6 +264,7 @@ class FeedbackTests(MailCase):
         self.assertEqual(len(routes), 17)
         for route, body, method in routes:
             with self.subTest(route=route, method=method):
+                self.assertEqual(self.api(route+"?owner=b", body, method), (409, {"error":"账号已切换，请刷新页面"}))
                 self.assertEqual(self.api(route,body,method,user="no-session"), (401,{"error":"登录已失效，请重新登录"}))
                 if method != "GET":
                     self.assertEqual(self.api(route,body,method,origin="https://untrusted.example"), (403,{"error":"不允许的请求来源"}))

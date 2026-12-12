@@ -308,7 +308,7 @@ class TrialTests(MailCase):
         with app.connection() as db:
             acc = mail_store.account(db, "a", aid)
             db.set_authorizer(deny_original)
-            self.assertEqual(mail_trial.view(db, acc), ready)
+            self.assertEqual(dict(mail_trial.view(db, acc), owner="a"), ready)
             db.rollback()
             running = mail_trial.rerun(db, acc, {}, self.path, app.ApiError)
             self.assertEqual((running["state"], running["run"]), ("running", 2))
@@ -453,7 +453,7 @@ class TrialTests(MailCase):
             return result
         self.model.side_effect = dated
         trial = self.run_trial(aid)
-        self.assertEqual(set(trial), {"contract_version","account_id","state","progress","summary","items","unextracted","decision","run","reruns_left"})
+        self.assertEqual(set(trial), {"owner","contract_version","account_id","state","progress","summary","items","unextracted","decision","run","reruns_left"})
         self.assertEqual(trial["contract_version"], "mail-import/0.2")
         self.assertEqual(trial["progress"], {"total":30, "done":30})
         self.assertEqual(trial["summary"], dict(scanned=30, filtered=21, sensitive=3, recognized=6, items=3, expired_items=1))
@@ -508,7 +508,7 @@ class TrialTests(MailCase):
         before = self.model.call_count
         code, receipt = self.api(path+"/decision", body)
         self.assertEqual(code, 200, receipt)
-        self.assertEqual(set(receipt), {"decision","added_task_ids","tasks_version"})
+        self.assertEqual(set(receipt), {"owner","decision","added_task_ids","tasks_version"})
         self.assertEqual(set(receipt["decision"]), {"added_item_ids","missed_mail_ids","skipped","selection_changed","decided_at"})
         self.assertEqual((receipt["decision"]["skipped"], receipt["decision"]["selection_changed"]), (False, True))
         self.assertEqual(set(receipt["added_task_ids"]), {t["id"] for t in self.tasks()})
