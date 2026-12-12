@@ -57,7 +57,8 @@ class ErrorReportTests(unittest.TestCase):
             response = self.client.open(request)
         except HTTPError as error:
             response = error
-        return response.status, json.load(response)
+        with response:
+            return response.status, json.load(response)
 
     def test_anonymous_submission_and_lost_response_retry_save_one_report(self):
         status, receipt = self.call('/error-reports', CASES[0])
@@ -69,6 +70,18 @@ class ErrorReportTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]['actor'], '')
             self.assertNotIn('127.0.0.1', json.dumps(dict(rows[0])))
+
+    def test_backup_feedback_saves_only_the_report(self):
+        for number, action in enumerate(('backup_export', 'backup_restore'), 1):
+            with self.subTest(action=action):
+                report = dict(CASES[1], action=action, incident_id=f'20000000-0000-4000-8000-{number:012d}')
+                self.assertEqual(self.call('/error-reports', dict(report, file='PRIVATE'))[0], 400)
+                status, receipt = self.call('/error-reports', report)
+                self.assertEqual(status, 200, receipt)
+                self.assertTrue(receipt['saved'])
+                with app.connection() as db:
+                    row = db.execute('SELECT report FROM error_reports WHERE id=?', (receipt['report_id'],)).fetchone()
+                    self.assertEqual(json.loads(row['report']), report)
 
     def test_validation_rejects_private_unknown_and_invalid_fields(self):
         for field, value in [('message', 'PRIVATE-CONTENT'), ('password', 'PRIVATE-SECRET'), ('action', 'private-task-title'), ('code', 'private-stack'), ('status', True), ('frontend_revision', 'https://private.test'), ('occurred_at', 'invalid')]:

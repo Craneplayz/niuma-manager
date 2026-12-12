@@ -16,6 +16,15 @@ class ErrorReportContractTests(unittest.TestCase):
         for case in CASES:
             validator.validate(case)
 
+    def test_backup_actions_carry_no_user_content(self):
+        validator = Draft202012Validator(SCHEMA, format_checker=FormatChecker())
+        for action in ('backup_export', 'backup_restore'):
+            with self.subTest(action=action):
+                report = dict(CASES[1], action=action)
+                validator.validate(report)
+                for field in ('file', 'previewToken', 'title', 'tasks', 'message'):
+                    self.assertFalse(validator.is_valid({**report, field: 'PRIVATE'}))
+
     def test_private_or_unbounded_fields_are_rejected(self):
         validator = Draft202012Validator(SCHEMA, format_checker=FormatChecker())
         for field, value in [('message', 'PRIVATE'), ('stack', 'PRIVATE'), ('url', 'https://private.test'), ('password', 'PRIVATE'), ('code', 'PRIVATE'), ('status', True), ('frontend_revision', 'PRIVATE'), ('occurred_at', 'yesterday')]:

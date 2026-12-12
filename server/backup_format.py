@@ -19,6 +19,8 @@ DEFS = SCHEMA['$defs']
 VERSION = DEFS['backup']['properties']['contract_version']['const']
 MAX_BYTES = DEFS['fileRequest']['properties']['file']['maxLength']
 MAX_TASKS = DEFS['backup']['properties']['tasks']['maxItems']
+INVALID_FILE = '无法读取这份备份，请选择牛马管理器导出的原始文件。'
+INVALID_REQUEST = '无法完成这次备份操作，请刷新页面后重试。'
 # JSON Schema normally accepts 30.0 as an integer. The scheduler requires int
 # minutes, so enforce the same rule on stored data, incoming files and responses.
 StrictValidator = validators.extend(
@@ -36,6 +38,7 @@ def validator(name):
 
 
 BACKUP = validator('backup')
+INSTANT = validator('time')
 
 
 def _fields(record, kind):
@@ -56,15 +59,48 @@ def _portable_due(value):
     return dict(date=stamp.date().isoformat(), precision='datetime', time=stamp.strftime('%H:%M'))
 
 
-def portable_tasks(tasks):
+def _completion(value):
+    """Mirror weekly review: a calendar date or an instant with a known offset."""
+    if not isinstance(value, str):
+        raise ValueError
+    if value == '' or len(value) == 10 and date.fromisoformat(value).isoformat() == value:
+        return value, None
+    stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if stamp.utcoffset() is None:
+        raise ValueError
+    local = stamp.astimezone(planning_api.TZ)
+    return local.date().isoformat(), value if INSTANT.is_valid(value) else local.isoformat()
+
+
+def _task_label(index, task):
+    title = ''.join(c if c.isprintable() else ' ' for c in task['title'])
+    title = ' '.join(title.split()) or '未命名'
+    if len(title) > 60:
+        title = title[:60] + '…'
+    return f'第 {index} 项任务「{title}」'
+
+
+def portable_tasks(tasks, *, export_error=None):
     # Fresh workspace IDs never resurrect old submission, focus or reminder bindings.
     # Keep the portable ID stable across edits and subsequent exports.
     ids = {row['id']: row.get('backupId', row['id']) for row in tasks}
     result = []
-    for row in tasks:
+    for index, row in enumerate(tasks, 1):
         task = _fields(row, 'task')
         task['id'] = ids[row['id']]
         task.setdefault('status', 'not_started')
+        # Only derive this file-only field from an actual workspace completion.
+        task.pop('completionInstant', None)
+        if 'completedAt' in task:
+            try:
+                task['completedAt'], instant = _completion(task['completedAt'])
+                if instant is not None:
+                    task['completionInstant'] = instant
+            except (ValueError, OverflowError):
+                # During comparison keep the invalid value as a mismatch. It must
+                # neither block unrelated additions nor match a valid backup.
+                if export_error:
+                    raise export_error(409, f'{_task_label(index, task)}的完成时间无法识别，请核对后再导出。') from None
         if task.get('dependsOn'):
             task['dependsOn'] = ids[task['dependsOn']]
         for key in ('due', 'eventAt'):
@@ -97,11 +133,18 @@ def _check_tasks(tasks):
         if dep and dep not in ids:
             raise ValueError(f'第 {index} 项任务的前置任务不在文件中')
         graph[task['id']] = [dep] if dep else []
-        steps = task_steps.index_steps(task, lambda _, message: ValueError(f'第 {index} 项任务的{message}'))
+        steps = task_steps.index_steps(task, lambda *_: ValueError(f'第 {index} 项任务的步骤编号、状态或先后顺序有误'))
         if any(step.get('completedAt') and step['status'] != 'completed' for step in steps.values()):
             raise ValueError(f'第 {index} 项任务的步骤完成状态与时间不符')
         if task.get('completedAt') and task['status'] in ('not_started', 'in_progress'):
             raise ValueError(f'第 {index} 项任务的完成状态与日期不符')
+        if 'completionInstant' in task:
+            try:
+                day, _ = _completion(task['completionInstant'])
+            except (ValueError, OverflowError):
+                raise ValueError(f'第 {index} 项任务的完成时间有误') from None
+            if day != task.get('completedAt'):
+                raise ValueError(f'第 {index} 项任务的完成时间与完成日期不符')
         if task.get('recycleBin'):
             expected = 'completed' if task['recycleBin']['status'] == 'completed' else 'cancelled'
             if task['status'] != expected:
@@ -119,13 +162,13 @@ def _check_tasks(tasks):
     try:
         return tuple(TopologicalSorter(graph).static_order())
     except CycleError:
-        raise ValueError('任务之间存在循环依赖') from None
+        raise ValueError('备份中的任务互为前置任务，无法确定先后顺序') from None
 
 
 def _check_tables(tables):
     if len({t['id'] for t in tables}) != len(tables):
         raise ValueError('课表编号重复')
-    for table in tables:
+    for index, table in enumerate(tables, 1):
         first, last = date.fromisoformat(table['firstMonday']), date.fromisoformat(table['lastDate'])
         meetings = table['meetings']
         if (first.weekday() != 0 or not 0 <= (last - first).days <= 279 or last.year == 9999
@@ -134,22 +177,37 @@ def _check_tables(tables):
                        or m['startPeriod'] > m['endPeriod'] or m['exam'] and m['exam']['date'] == '9999-12-31'
                        or any(len(m[key]) > 3000 for key in ('title', 'notes', 'location', 'examNote'))
                        for m in meetings)):
-            raise ValueError('课表学期、课程编号、节次或时刻无效')
+            raise ValueError(f'第 {index} 份课表的学期、课程编号或上课时间有误')
         if not any(event['kind'] == 'class' for event in timetable.occurrences([table])):
-            raise ValueError('课表日期范围内没有课程')
+            raise ValueError(f'第 {index} 份课表的日期范围内没有课程')
         if table['id'] != timetable.table_id(table):
-            raise ValueError('课表内容与编号不符')
+            raise ValueError(f'第 {index} 份课表的内容与原备份不符，请使用原始文件')
+
+
+def _file_problem(path):
+    # Only fixed labels and one-based positions can reach the restore dialog.
+    records = {'tasks': '项任务', 'subtasks': '个步骤', 'plans': '个学习安排',
+               'timetables': '份课表', 'meetings': '门课程'}
+    fields = {'title': '标题', 'due': '截止时间', 'eventAt': '活动时间', 'completedAt': '完成时间',
+              'startAt': '开始时间', 'endAt': '结束时间', 'estimatedMinutes': '预计用时',
+              'status': '状态', 'dependsOn': '前置关系', 'completionInstant': '完成时间'}
+    parts = []
+    while len(path) >= 2 and path[0] in records and isinstance(path[1], int):
+        parts.append(f'第 {path[1] + 1} {records[path[0]]}')
+        path = path[2:]
+    if not parts:
+        return INVALID_FILE
+    parts.append(fields.get(path[0], '信息') if path else '信息')
+    return '的'.join(parts) + '有误，请使用原始备份文件。'
 
 
 def validate(data):
     if not isinstance(data, dict) or data.get('contract_version') != VERSION:
-        raise ValueError('无法识别备份版本，需要 ' + VERSION)
+        raise ValueError('这不是牛马管理器导出的备份文件，或来自更新的版本，请更新后再试。')
     try:
         BACKUP.validate(data)
     except ValidationError as error:
-        # Do not echo file contents or an attacker-controlled field name.
-        location = '.'.join(str(p) for p in error.absolute_path) or '根对象'
-        raise ValueError('备份字段无效或存在额外字段（' + location + '）') from None
+        raise ValueError(_file_problem(list(error.absolute_path))) from None
     _check_tables(data['timetables'])
     return _check_tasks(data['tasks'])
 
@@ -166,9 +224,9 @@ def exceeds_capacity(portable, tables):
 
 def export(tasks, tables, Error):
     try:
-        portable = portable_tasks(tasks)
+        portable = portable_tasks(tasks, export_error=Error)
         if exceeds_capacity(portable, tables):
-            raise Error(413, '备份超过 2 MB 或 5000 条任务，未导出不完整的文件')
+            raise Error(413, '无法完整导出。每份备份最多包含 5000 项任务，大小不能超过 2 MB。')
         data = _document(portable, tables)
         validate(data)
     except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
@@ -183,22 +241,32 @@ def _unique_object(pairs):
     return record
 
 
-def parse_json(raw, Error):
+def parse_json(raw, Error, message=INVALID_REQUEST):
     try:
+        if isinstance(raw, bytes):
+            raw = raw.decode('utf-8')
         data = json.loads(raw, object_pairs_hook=_unique_object)
         # Reject lone escaped surrogates before a response or SQLite write.
         json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
     except (ValueError, RecursionError):
-        raise Error(400, '请提供有效的 UTF-8 JSON，避免重复字段、无效数字或嵌套过深') from None
+        raise Error(400, message) from None
     if not isinstance(data, dict):
-        raise Error(400, '请提供 JSON 对象')
+        raise Error(400, message)
     return data
 
 
 def parse_file(text, Error):
-    data = parse_json(text, Error)
+    data = parse_json(text, Error, INVALID_FILE)
     try:
         order = validate(data)
     except ValueError as error:
         raise Error(400, str(error)) from None
+    # Some 0.1 files stored the whole timestamp in completedAt. Compare a
+    # normalized copy while binding preview and confirmation to the raw text.
+    for index, task in enumerate(data['tasks'], 1):
+        if len(task.get('completedAt', '')) > 10:
+            try:
+                task['completedAt'], task['completionInstant'] = _completion(task['completedAt'])
+            except (ValueError, OverflowError):
+                raise Error(400, f'第 {index} 项任务的完成时间有误') from None
     return data, order

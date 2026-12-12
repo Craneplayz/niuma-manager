@@ -19,6 +19,10 @@ export function describeUserError(error, action = "general") {
     normalized.add(value);
     return value;
   };
+  // The export endpoint identifies the current user's task. Keep its title out of feedback.
+  if (action === "backup_export" && error?.status === 409 &&
+      /^第 [1-9]\d* 项任务「.{1,61}」的完成时间无法识别，请核对后再导出。$/u.test(text))
+    return report("validation", text);
   const reason = error?.failure?.reason;
   if (code === 'task_journal_unavailable')
     return report('service_connection', '本地待保存操作暂不可用，请检查浏览器存储权限、剩余空间及 HTTPS 连接。', '尚未成功暂存的操作不会修改任务；请勿清理站点数据后再尝试恢复。');

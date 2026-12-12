@@ -122,6 +122,81 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(self.call(path, dict(body, user_id='other'))[0], 400)
         self.assertEqual(self.call(path)[0], 405)
 
+    def test_export_normalizes_only_task_completions_and_compares_the_same_dates(self):
+        report, reading, notice = self.data['tasks']
+        original = [report, dict(reading, completedAt='2026-12-09T21:00:00+08:00'),
+                    dict(reading, id='utc', completedAt='2026-12-09T16:00:00.123Z'),
+                    dict(reading, id='date'), dict(notice, completedAt='')]
+        self.save(original)
+        before = self.call('/workspace')[1]
+        data = self.export()
+        self.assertEqual(data['tasks'], [
+            report, dict(reading, completionInstant=original[1]['completedAt']),
+            dict(reading, id='utc', completedAt='2026-12-10', completionInstant=original[2]['completedAt']),
+            dict(reading, id='date'), dict(notice, completedAt='')])
+        self.assertEqual(self.preview(data)['counts'], dict(new=0, duplicate=5, conflict=0))
+        self.assertEqual(self.call('/workspace')[1], before)
+        self.client, self.owner = self.register('second')
+        self.assertEqual(self.apply(self.preview(data), data)['imported']['tasks'], 5)
+        restored = self.call('/workspace')[1]['tasks']['value']
+        self.assertEqual([row.get('completedAt') for row in restored], [row.get('completedAt') for row in original])
+        self.assertFalse(any('completionInstant' in row for row in restored))
+        self.assertEqual(self.export()['tasks'], data['tasks'])
+        self.assertEqual(self.preview(data)['counts'], dict(new=0, duplicate=5, conflict=0))
+
+    def test_completion_instant_must_match_the_beijing_day_and_cannot_be_injected_by_workspace(self):
+        reading = self.data['tasks'][1]
+        self.save([dict(reading, completionInstant='2026-12-09T01:30:00Z')])
+        self.assertEqual(self.export()['tasks'], [reading])
+        before = self.call('/workspace')[1]
+        for invalid in ('2026-12-09T16:00:00Z', '2026-12-09T08:00:00', '9999-12-31T23:59:59Z', None):
+            with self.subTest(value=invalid):
+                reading['completionInstant'] = invalid
+                for path, token in [('/backup/preview', None), ('/backup/apply', '0' * 64)]:
+                    code, result = self.call(path, self.request(token=token))
+                    self.assertEqual(code, 400)
+                    self.assertIn('第 2 项任务', result['error'])
+                    self.assertNotIn('completionInstant', result['error'])
+        self.assertEqual(self.call('/workspace')[1], before)
+
+    def test_legacy_offset_with_seconds_exports_an_interoperable_instant(self):
+        self.save([dict(self.data['tasks'][1], completedAt='2026-12-09T16:00:01+00:00:01')])
+        data = self.export()
+        self.assertEqual(data['tasks'][0]['completedAt'], '2026-12-10')
+        self.assertEqual(data['tasks'][0]['completionInstant'], '2026-12-10T00:00:00+08:00')
+        self.assertEqual(self.preview(data)['counts']['duplicate'], 1)
+
+    def test_legacy_backup_instant_imports_once_and_reexports_as_a_day_and_instant(self):
+        stamp = '2025-12-08T16:30:01Z'
+        reading = self.data['tasks'][1]
+        old = dict(self.data, tasks=[dict(reading, completedAt=stamp)], timetables=[])
+        self.assertEqual(self.apply(self.preview(old), old)['imported']['tasks'], 1)
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'][0]['completedAt'], stamp)
+        new = self.export()
+        self.assertEqual(new['tasks'], [dict(reading, completedAt='2025-12-09', completionInstant=stamp)])
+        for data in (old, new):
+            self.assertEqual(self.preview(data)['counts'], dict(new=0, duplicate=1, conflict=0))
+        ambiguous = dict(old, tasks=[dict(old['tasks'][0], completionInstant=stamp)])
+        self.assertEqual(self.call('/backup/preview', self.request(ambiguous))[0], 400)
+
+    def test_unreadable_completion_identifies_only_the_stored_task_and_keeps_it(self):
+        report, reading, _ = self.data['tasks']
+        for version, invalid in enumerate(('private', '2026-02-29', '2026-12-09T21:00:00',
+                                           '9999-12-31T23:59:59Z', None, 123)):
+            with self.subTest(value=invalid):
+                tasks = [report, dict(reading, completedAt=invalid, description='private')]
+                self.save(tasks, version)
+                before = self.call('/workspace')[1]
+                code, result = self.call('/backup/export', dict(owner=self.owner))
+                self.assertEqual(code, 409)
+                self.assertEqual(set(result), {'error'})
+                self.assertIn(reading['title'], result['error'])
+                self.assertIn('完成时间', result['error'])
+                self.assertNotIn(report['title'], result['error'])
+                self.assertNotIn('private', result['error'])
+                self.assertEqual(self.preview()['counts'], dict(new=2, duplicate=0, conflict=2))
+                self.assertEqual(self.call('/workspace')[1], before)
+
     def test_invalid_stored_task_never_yields_partial_backup(self):
         self.data['tasks'][0]['subtasks'][1]['dependsOn'] = ['missing']
         self.save(self.data['tasks'])
@@ -204,12 +279,38 @@ class BackupTests(unittest.TestCase):
                 mutate(data)
                 code, result = self.call('/backup/preview', self.request(data))
                 self.assertEqual(code, 400, result)
-                self.assertNotIn('private', json.dumps(result))
+                self.assertNotRegex(result['error'], r'[A-Za-z_]|字段|根对象|契约|原步骤')
+                self.assertLess(len(result['error']), 220)
         for text in ('', '[]', '{', '{"a":1,"a":2}', '{"a":NaN}', '{"a":"\\ud800"}', '[' * 2000 + ']' * 2000):
             with self.subTest(prefix=text[:20]):
-                self.assertEqual(self.call('/backup/preview', dict(owner=self.owner, file=text))[0], 400)
-        self.assertEqual(self.call('/backup/preview', dict(owner=self.owner, file='界' * 666667))[0], 413)
+                code, result = self.call('/backup/preview', dict(owner=self.owner, file=text))
+                self.assertEqual(code, 400)
+                self.assertNotRegex(result['error'], r'[A-Za-z_]|字段|对象')
+        code, result = self.call('/backup/preview', dict(owner=self.owner, file='界' * 666667))
+        self.assertEqual(code, 413)
+        self.assertIn('2 MB', result['error'])
         self.assertEqual(self.call('/workspace')[1], before)
+
+    def test_restore_errors_locate_records_without_echoing_untrusted_fields_or_content(self):
+        cases = [
+            (lambda d: d.update(contract_version='新版本'), '牛马管理器导出的备份文件'),
+            (lambda d: d['tasks'][1].update(completedAt='2026-12-09T21:00:00'), '第 2 项任务的完成时间'),
+            (lambda d: d['tasks'][1].update(completedAt='9999-12-31T23:00:00Z'), '第 2 项任务的完成时间'),
+            (lambda d: d['tasks'][0]['subtasks'][1].update(estimatedMinutes=False), '第 1 项任务的第 2 个步骤'),
+            (lambda d: d['tasks'][0]['plans'][0].update(startAt='未公开'), '第 1 项任务的第 1 个学习安排'),
+            (lambda d: d['timetables'][0]['meetings'][1].update(未公开='不要显示'), '第 1 份课表的第 2 门课程'),
+        ]
+        for mutate, expected in cases:
+            data = deepcopy(self.data)
+            data['tasks'][1]['title'] = '不要显示'
+            mutate(data)
+            for path, token in [('/backup/preview', None), ('/backup/apply', '0' * 64)]:
+                with self.subTest(path=path, expected=expected):
+                    code, result = self.call(path, self.request(data, token))
+                    self.assertEqual(code, 400)
+                    self.assertIn(expected, result['error'])
+                    self.assertNotRegex(result['error'], r'[A-Za-z_]|未公开|不要显示')
+        self.assertNotIn('tasks', self.call('/workspace')[1])
 
     def test_running_and_future_bookings_protect_existing_calendar(self):
         self.data['timetables'] = []
@@ -358,7 +459,8 @@ class BackupTests(unittest.TestCase):
         path = '/review/weekly?week=2025-12-09'
         before = self.call(path, client=source)[1]
         data = self.export(source, uid)
-        self.assertEqual(data['tasks'][0]['completedAt'], rows[0]['completedAt'])
+        self.assertEqual(data['tasks'][0]['completedAt'], '2025-12-09')
+        self.assertEqual(data['tasks'][0]['completionInstant'], rows[0]['completedAt'])
         self.assertEqual(data['tasks'][0]['due'], dict(date='2025-12-09', precision='datetime', time='00:30'))
         self.assertEqual(data['tasks'][1]['due'], dict(date='2025-12-09', precision='date'))
         self.apply(self.preview(data), data)

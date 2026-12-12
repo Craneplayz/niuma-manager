@@ -1,6 +1,6 @@
 # 用户主动提交的错误报告
 
-任务详情、日历和周回顾的 `action` 分别使用 `task_duplicates`（核对重复项）、`task_steps`（保存步骤）、`task_decompose`（生成拆解建议）、`study_plan`（学习规划）和 `weekly_review`（周回顾）。备份下载使用 `backup_export`，恢复预览和确认使用 `backup_restore`。报告不含任务编号、步骤内容、原始证据、文件名或备份数据。
+任务详情、日历和周回顾的 `action` 分别使用 `task_duplicates`（核对重复项）、`task_steps`（保存步骤）、`task_decompose`（生成拆解建议）、`study_plan`（学习规划）和 `weekly_review`（周回顾）。备份下载使用 `backup_export`，恢复预览和确认使用 `backup_restore`。报告不含任务编号、步骤内容、原始证据、文件名、备份数据、预览明细或确认令牌。
 
 `POST /api/error-reports` 接收 [独立请求 Schema](../schemas/error-report-v0.1.schema.json)；[共享合成样例](../examples/error-reports-v01.json) 同时供前端和服务端测试使用。
 

@@ -56,6 +56,7 @@
         "due": {"$ref": "#/$defs/due"}, "eventAt": {"$ref": "#/$defs/due"},
         "status": {"$ref": "#/$defs/status"}, "createdAt": {"$ref": "#/$defs/time"},
         "completedAt": {"anyOf": [{"$ref": "#/$defs/date"}, {"$ref": "#/$defs/time"}, {"const": ""}]},
+        "completionInstant": {"$ref": "#/$defs/time"},
         "recycleBin": {"$ref": "#/$defs/recycleBin"},
         "dependsOn": {"anyOf": [{"$ref": "#/$defs/id"}, {"const": ""}]},
         "estimatedMinutes": {"type": "integer", "minimum": 0, "maximum": 100000},

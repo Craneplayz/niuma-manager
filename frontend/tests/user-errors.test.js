@@ -115,6 +115,24 @@ test("missing or invalid diagnostic IDs preserve legacy occurrence identity", ()
   assert.notEqual(diagnosed.match(/data-error-feedback="([^"]+)"/)[1], first.match(/data-error-feedback="([^"]+)"/)[1]);
 });
 
+test("only a known backup export error can identify a task with an unreadable completion", () => {
+  const message = "第 2 项任务「阅读讲义」的完成时间无法识别，请核对后再导出。";
+  const error = { status: 409, message };
+  const report = describeUserError(error, "backup_export");
+  assert.equal(report.kind, "validation");
+  assert.equal(report.message, message);
+  assert.equal(describeUserError(error, "backup_restore").kind, "conflict");
+  assert.equal(describeUserError({ ...error, message: "PRIVATE" }, "backup_export").kind, "conflict");
+  assert.doesNotMatch(describeUserError({ ...error, status: 502 }, "backup_export").message, /阅读讲义/);
+});
+
+test("backup reports have distinct operation labels", () => {
+  for (const [action, label] of [["backup_export", "导出备份"], ["backup_restore", "从备份恢复"]]) {
+    assert.ok(schema.properties.action.enum.includes(action));
+    assert.ok(renderErrorReports([{ ...examples[1], action }]).includes(label));
+  }
+});
+
 test("system failures explain user actions and unknown errors never echo internals", () => {
   const cases = [
     ["文本识别配置不可用，密钥 PRIVATE", /维护人员处理.*手动添加任务/],

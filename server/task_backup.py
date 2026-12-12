@@ -14,6 +14,7 @@ from server import event_store
 
 REQUESTS = {f'/api/backup/{name}': backup_format.validator(name + 'Request')
             for name in ('export', 'preview', 'apply')}
+TOO_LARGE = '文件太大，请选择不超过 2 MB 的备份文件。'
 
 
 def read_body(handler, Error):
@@ -21,8 +22,10 @@ def read_body(handler, Error):
     # JSON.stringify escapes quotes, backslashes and line breaks in the file string.
     if not 0 < size <= 2 * backup_format.MAX_BYTES + 1024:
         handler.close_connection = True
-        raise Error(413 if size > 0 else 400, '备份请求大小无效，文件上限为 2 MB')
-    return backup_format.parse_json(handler.rfile.read(size).decode('utf-8'), Error)
+        if size > 0:
+            raise Error(413, TOO_LARGE)
+        raise Error(400, backup_format.INVALID_REQUEST)
+    return backup_format.parse_json(handler.rfile.read(size), Error)
 
 
 def _busy(intervals):
@@ -166,6 +169,8 @@ def _restore_tasks(rows, incoming, items, reserved, Error):
         if item['status'] != 'new':
             continue
         restored = dict(task, id=item['localId'], backupId=task['id'], source='备份恢复')
+        if 'completionInstant' in restored:
+            restored['completedAt'] = restored.pop('completionInstant')
         if task.get('dependsOn'):
             restored['dependsOn'] = local[task['dependsOn']]
         for plan in restored['plans']:
@@ -202,11 +207,15 @@ def route(handler, db, uid, session, path, body, Error):
     if path not in REQUESTS:
         return False
     if handler.command != 'POST':
-        raise Error(405, '备份操作请使用 POST')
+        raise Error(405, '请从设置中的“数据与备份”进行操作。')
     if isinstance(body.get('file'), str) and len(body['file'].encode()) > backup_format.MAX_BYTES:
-        raise Error(413, '备份文件超过 2 MB')
+        raise Error(413, TOO_LARGE)
     if not REQUESTS[path].is_valid(body):
-        raise Error(400, '备份请求字段不正确，请重新选择文件')
+        if path == '/api/backup/apply':
+            raise Error(400, '无法确认这次恢复，请重新选择备份文件并预览。')
+        if path == '/api/backup/preview':
+            raise Error(400, backup_format.INVALID_FILE)
+        raise Error(400, backup_format.INVALID_REQUEST)
     if body['owner'] != uid:
         raise Error(409, '账号已切换，请重新打开备份面板')
     if path == '/api/backup/apply':
