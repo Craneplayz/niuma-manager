@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 
 const teachingTask = { id: "synced-1", title: "教学网同步来的作业", due: "2026-11-02", dueTime: "23:59", course: "高等数学", category: "课程作业", priority: "medium", status: "not_started", source: "教学网", subtasks: [], plans: [], createdAt: "2026-10-28T00:00:00Z" };
 
-async function workspace(page, { devices = [] } = {}) {
+async function workspace(page, { connected = true, devices = [] } = {}) {
+  const runs = [];
   await page.clock.setFixedTime(new Date("2026-10-29T04:00:00Z"));
   const unknown = [], errors = [], submitted = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -30,9 +31,16 @@ async function workspace(page, { devices = [] } = {}) {
       value = { contract_version: "text-import-jobs/0.1", jobs: [{ request_id: id, state: "queued" }] };
     } else if (path === "/api/recognition/text-jobs") value = { contract_version: "text-import-jobs/0.1", jobs: [] };
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
-    else if (path === "/api/sources/credentials") value = { configured: true };
-    else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs: [] };
-    else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: true, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
+    else if (path === "/api/sources/credentials" && request.method() === "POST") { connected = true; value = { configured: true, username: request.postDataJSON().username }; }
+    else if (path === "/api/sources/credentials") value = connected ? { configured: true, username: "2400000000" } : { configured: false };
+    else if (path === "/api/sources/sync-runs" && request.method() === "POST") {
+      value = { contract_version: "source-sync/0.1", run_id: "guide-run", state: "queued", revision: 0, skipped: 0, records: [], counts: { queued: 0, running: 0, succeeded: 0, failed: 0, incomplete: 0, cancelled: 0, interrupted: 0, total: 0, skipped: 0, added: 0 } };
+      runs.push(value);
+    }
+    else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs };
+    else if (path.startsWith("/api/sources/sync-runs/")) value = runs[0];
+    // A freshly connected account has not switched the sync on yet.
+    else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: connected, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/materials/imports") value = { jobs: [] };
     else { unknown.push(path); return route.fulfill({ status: 404, json: { error: "Unknown synthetic API" } }); }
     await route.fulfill({ json: value });
@@ -50,7 +58,7 @@ test("synced tasks do not tick the task step; the step opens a ready-to-add exam
   await expect(taskStep(page)).not.toHaveClass(/is-done/);
   await expect(taskStep(page)).toContainText("试着添加一个任务");
 
-  await taskStep(page).locator("button").click();
+  await taskStep(page).locator(".guide-card").click();
   const input = page.locator("#quick-text");
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("今天只做简单尝试，明天早晨8点我想仔细瞅瞅这个牛马管理器究竟有什么厉害的功能");
@@ -59,6 +67,18 @@ test("synced tasks do not tick the task step; the step opens a ready-to-add exam
   expect([start, end]).toEqual([0, length]);
 
   await page.locator(".quick-submit").click();
+  await expect(page.locator("#task-drawer")).not.toBeVisible();
+
+  // Having tried it once, the user is shown where adding lives from now on.
+  const coach = page.locator(".coach-card");
+  await expect(coach).toContainText("以后从这里添加任务");
+  await page.mouse.click(5, 5);
+  await expect(page.locator(".coach")).toHaveCount(1);
+  await expect(page.locator("#task-drawer")).not.toBeVisible();
+  await page.locator(".sidebar .sidebar-add:visible, .tab-bar .tab-add:visible").first().click();
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await expect(page.locator("#quick-text")).toHaveValue("");
+  await page.keyboard.press("Escape");
   await expect(page.locator("#task-drawer")).not.toBeVisible();
   expect(state.submitted).toHaveLength(1);
   expect(state.submitted[0].text ?? JSON.stringify(state.submitted[0])).toContain("牛马管理器究竟有什么厉害的功能");
@@ -69,12 +89,79 @@ test("synced tasks do not tick the task step; the step opens a ready-to-add exam
   await expect(page.locator(".loading-state")).toHaveCount(0);
   await page.locator('[data-action="guide-toggle"]').click();
   await expect(taskStep(page)).toHaveClass(/is-done/);
+  await expect(page.locator(".coach")).toHaveCount(0);
   await page.locator('[data-action="guide-close"]').click();
   await openNav(page, "settings");
   await page.locator('[data-action="guide-reset"]').click();
   await expect(taskStep(page)).toHaveClass(/is-done/);
-  await taskStep(page).locator("button").click();
+  await taskStep(page).locator(".guide-card").click();
   await expect(page.locator("#quick-text")).toHaveValue("");
+  expect(state.unknown).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("a finished step replays the walk to its entry in settings", async ({ page }) => {
+  const state = await workspace(page);
+  await page.locator('[data-action="guide-toggle"]').click();
+  const teaching = page.locator(".guide-step").first();
+  await expect(teaching).toHaveClass(/is-done/);
+  await teaching.getByRole("button", { name: "连接教学网：入口在哪" }).click();
+
+  const card = page.locator(".coach-card");
+  await expect(card).toContainText("以后去哪儿找教学网？");
+  await expect(card).toContainText("1 / 3");
+  // Only the lit entry is reachable while the tour waits for it.
+  await page.locator(".sidebar .account-entry:visible, .tab-bar [data-nav='settings']:visible").first().click();
+  await expect(page.locator(".settings-page")).toBeVisible();
+  await expect(card).toContainText("教学网同步");
+  await expect(card).toContainText("2 / 3");
+  await card.getByRole("button", { name: "下一步" }).click();
+  await expect(card).toContainText("教学网账号");
+  await card.getByRole("button", { name: "知道了" }).click();
+  await expect(page.locator(".coach")).toHaveCount(0);
+  expect(state.unknown).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("Escape skips a tour and leaves the page usable", async ({ page }) => {
+  const state = await workspace(page);
+  await page.locator('[data-action="guide-toggle"]').click();
+  await page.locator(".guide-step").first().getByRole("button", { name: "连接教学网：入口在哪" }).click();
+  await expect(page.locator(".coach-card")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await page.locator('[data-action="guide-toggle"]').click();
+  await expect(page.locator(".guide-steps")).toHaveCount(0);
+  expect(state.errors).toEqual([]);
+});
+
+test("connecting the teaching site first helps start the sync, then shows where it lives", async ({ page }) => {
+  const state = await workspace(page, { connected: false });
+  await page.locator('[data-action="guide-toggle"]').click();
+  await page.locator(".guide-step").first().locator(".guide-card").click();
+  const form = page.locator('form[data-import-form="credentials"]');
+  await form.locator('input[name="username"]').fill("2400000000");
+  await form.locator('input[name="password"]').fill("synthetic-password");
+  await form.getByRole("button", { name: "保存连接" }).click();
+  await expect(page.locator("#dialog")).not.toBeVisible();
+  // Saving the account does not finish the tour: the sync is still off.
+  const card = page.locator(".coach-card");
+  await expect(card).toContainText("最后一步：开启同步");
+  await expect(card).not.toContainText("以后去哪儿找教学网？");
+  // Choosing a frequency inside the lit controls keeps the step open.
+  await page.locator("#teaching-frequency").selectOption("once");
+  await expect(card).toContainText("最后一步：开启同步");
+  await page.locator('.teaching-controls [data-import-action="sync"]').click();
+  await expect(card).toContainText("同步已开启");
+  await card.getByRole("button", { name: "下一步" }).click();
+  await expect(card).toContainText("以后去哪儿找教学网？");
+  await page.keyboard.press("Escape");
+
+  // A tour runs once: reloading does not bring it back.
+  await page.reload();
+  await expect(page.locator(".loading-state")).toHaveCount(0);
+  await page.waitForTimeout(900);
+  await expect(page.locator(".coach")).toHaveCount(0);
   expect(state.unknown).toEqual([]);
   expect(state.errors).toEqual([]);
 });
@@ -99,5 +186,113 @@ test("the guide only counts a local subscription bound to this account and devic
   await page.locator('[data-action="guide-toggle"]').click();
   await expect(reminder).toHaveClass(/is-done/);
   await expect(page.locator(".guide-count")).toHaveText("2/3");
+  expect(state.errors).toEqual([]);
+});
+
+test("keyboard guiding permits the lit entry but not other controls, and restores focus", async ({ page }) => {
+  const state = await workspace(page);
+  await page.locator('[data-action="guide-toggle"]').click();
+  const entry = page.locator(".guide-step").first().getByRole("button", { name: "连接教学网：入口在哪" });
+  const card = page.locator(".coach-card"), skip = card.getByRole("button", { name: "跳过" });
+  const settings = page.locator(".sidebar .account-entry:visible, .tab-bar [data-nav='settings']:visible").first();
+  await entry.click();
+  await expect(card).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(settings).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(skip).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(settings).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await expect(entry).toBeFocused();
+  await expect(page.locator(".settings-page")).toHaveCount(0);
+  await expect(page.locator("#dialog")).not.toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(card).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(skip).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(settings).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".settings-page")).toBeVisible();
+  await expect(card).toContainText("2 / 3");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".coach")).toHaveCount(0);
+  expect(state.errors).toEqual([]);
+});
+
+function settingsAt(page, width) {
+  return page.locator(width <= 700 ? ".tab-bar [data-nav='settings']" : ".sidebar .account-entry");
+}
+
+for (const [from, to, focusOld] of [[1440, 390, false], [390, 1440, true], [320, 1440, false]]) {
+  test(`viewport switch ${from}→${to} keeps the current guide usable`, async ({ page }) => {
+    await page.setViewportSize({ width: from, height: 900 });
+    const state = await workspace(page);
+    await page.locator('[data-action="guide-toggle"]').click();
+    const entry = page.locator(".guide-step").first().getByRole("button", { name: "连接教学网：入口在哪" });
+    const card = page.locator(".coach-card");
+    await entry.click();
+    await expect(card).toBeFocused();
+    if (focusOld) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(settingsAt(page,from)).toBeFocused();
+    }
+    const original = await card.elementHandle();
+    await page.setViewportSize({ width: to, height: 900 });
+    await expect(card).toContainText(to <= 700 ? "右下角" : "左下角");
+    await expect(card).toContainText("1 / 3");
+    expect(await original.evaluate(node => node.isConnected)).toBe(true);
+    const settings = settingsAt(page,to);
+    await expect.poll(async () => {
+      const spot = await page.locator(".coach-spot").boundingBox(), target = await settings.boundingBox();
+      return spot && target && Math.abs(spot.x - target.x + 6) < 1 && Math.abs(spot.y - target.y + 6) < 1;
+    }).toBe(true);
+    if (!focusOld) await page.keyboard.press("Shift+Tab");
+    await expect(settings).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+    await expect(entry).toBeFocused();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Shift+Tab");
+    await expect(settings).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".settings-page")).toBeVisible();
+    await expect(card).toContainText("2 / 3");
+    expect(state.errors).toEqual([]);
+  });
+}
+
+test("first sync can start once across a viewport change", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = await workspace(page, { connected: false });
+  let starts = 0;
+  page.on("request", req => {
+    if (req.method() === "POST" && new URL(req.url()).pathname === "/api/sources/sync-runs") starts++;
+  });
+  await page.locator('[data-action="guide-toggle"]').click();
+  await page.locator(".guide-step").first().locator(".guide-card").click();
+  const form = page.locator('form[data-import-form="credentials"]');
+  await form.locator('input[name="username"]').fill("2400000000");
+  await form.locator('input[name="password"]').fill("synthetic-password");
+  await form.getByRole("button", { name: "保存连接" }).click();
+  const card = page.locator(".coach-card");
+  await expect(card).toContainText("最后一步：开启同步");
+  await page.setViewportSize({ width: 390, height: 900 });
+  await expect(card).toContainText("最后一步：开启同步");
+  expect(starts).toBe(0);
+  await page.locator("#teaching-frequency").selectOption("once");
+  await page.locator('.teaching-controls [data-import-action="sync"]').click();
+  await expect(card).toContainText("同步已开启");
+  expect(starts).toBe(1);
+  await card.getByRole("button", { name: "下一步" }).click();
+  await expect(card).toContainText("右下角");
+  await page.keyboard.press("Shift+Tab");
+  await expect(settingsAt(page,390)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".settings-page")).toBeVisible();
+  await expect(card).toContainText("教学网同步");
+  expect(starts).toBe(1);
   expect(state.errors).toEqual([]);
 });
