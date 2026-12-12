@@ -12,7 +12,7 @@ function openSettings(mobile, title, body) {
   };
 }
 
-export const GUIDE_TOURS = ["teaching", "task", "reminder"];
+export const GUIDE_TOURS = ["teaching", "mail", "task", "reminder"];
 
 export function guideTour(key, { mobile = false, setup = null } = {}) {
   // Right after the account is saved the service is not running yet: first
@@ -31,6 +31,11 @@ export function guideTour(key, { mobile = false, setup = null } = {}) {
       body: "在这里查看最近一次同步结果、立即同步，或者调整自动同步。" },
     { target: () => settingsRow('[data-import-action="credentials"]'), kind: "done", title: "教学网账号",
       body: "改了密码或想换账号，点这里的「管理连接」就行。" },
+  ];
+  if (key === "mail") return [
+    openSettings(mobile, "以后去哪儿管理邮箱？", "绑定的邮箱也收在「设置」里。"),
+    { target: () => settingsRow('[data-nav="mail"]'), kind: "done", title: "邮箱",
+      body: "在这里查看每个邮箱的检查状态、调整识别偏好、更新授权码或解绑。邮件里 AI 拿不准的事项会带「待核对」标签，有用就点一下标签保留，没用直接删除。" },
   ];
   if (key === "task") return [
     { target: () => (mobile ? ".tab-bar .tab-add" : ".sidebar .sidebar-add"), kind: "click", responsive: true, title: "以后从这里添加任务",

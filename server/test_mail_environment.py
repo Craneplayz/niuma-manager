@@ -85,6 +85,21 @@ assert not mail_delivery.configured({})
         self.assertNotIn('NIUMA_MAIL_ENV_FILE', native)
         self.assertNotIn('synthetic-production-secret', json.dumps(native))
 
+    def test_R90_import_provider_configuration_reaches_only_the_selected_environment(self):
+        key = 'NIUMA_MAIL_IMPORT_PROVIDERS'
+        with patch.dict(os.environ, {key: '126'}), patch.object(manager, 'git_revision', return_value='a' * 40):
+            for name in manager.ENVIRONMENTS:
+                folder = manager.initialize(name, self.root)
+                if name == 'production':
+                    with (folder / '.env.mail').open('a') as stream:
+                        stream.write(f'{key}=qq,163\n')
+                _, config = manager.read_config(name, self.root)
+                manager.compose_command(name, folder, config)
+                composed = manager.read_mail_config(folder / '.env.mail.compose')
+                self.assertEqual(composed.get(key), 'qq,163' if name == 'production' else None)
+                if name != 'production':
+                    self.assertNotIn(key, manager.local_environment(name, folder, config))
+
     def test_mail_file_rejects_duplicates_unknown_keys_and_control_characters_without_echoing_values(self):
         folder = manager.initialize('test', self.root)
         mail = folder / '.env.mail'

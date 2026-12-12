@@ -50,7 +50,12 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     const target = targetOf(step);
     entryTarget = step.responsive ? target : null;
     permitted = step.kind === "click" ? step : null;
-    if (target) target.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // Centre the target so a fixed bar (the phone's tab bar) cannot cover it; skip when it is already in view.
+    if (target) {
+      const rect = target.getBoundingClientRect(), bar = document.querySelector(".tab-bar")?.getBoundingClientRect();
+      const bottom = bar && bar.height && getComputedStyle(document.querySelector(".tab-bar")).display !== "none" ? bar.top : innerHeight;
+      if (rect.top < 0 || rect.bottom > bottom - 8) target.scrollIntoView({ block: "center", inline: "nearest" });
+    }
     place();
     root.querySelector(".coach-card").classList.add("is-entering");
     (root.querySelector(".coach-next") || root.querySelector(".coach-card")).focus({ preventScroll: true });

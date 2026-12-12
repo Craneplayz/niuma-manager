@@ -17,6 +17,8 @@ from .time_validation import validate_time
 from .draft_recovery import recover
 from . import diagnostics
 from contracts.recognition_errors import validation_detail
+from contracts import mail_import
+from . import mail_rules
 
 
 SKILL_DIR = Path(__file__).resolve().parent / "skills/text-task-extraction"
@@ -58,23 +60,67 @@ def _reference(ref, available, extra=()):
 
 def compile_drafts(response, record, *, spans=None):
     """Validate semantic proposals and evidence; copy source metadata ourselves."""
-    stage = 'draft_json'
     try:
         require(isinstance(response, str) and len(response.encode("utf-8")) <= MAX_DRAFT_BYTES)
         envelope = json.loads(response, object_pairs_hook=_object,
                               parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite")))
-        stage = 'draft_schema'
+    except (ValueError, RecursionError) as error:
+        diagnostics.failure(error, stage="draft_validation", reason="draft_json",
+                            line=getattr(error, "lineno", None), column=getattr(error, "colno", None))
+        raise AgentError("invalid_agent_output", True, "draft_json") from None
+    try:
+        from jsonschema import Draft202012Validator
+    except ImportError as error:
+        diagnostics.failure(error, stage="prepare", reason="recognition_dependency")
+        raise AgentError("agent_unavailable", False, "recognition_dependency") from None
+    from .draft_schema import draft_schema
+    schema_record = dict(record, evidence_catalog=spans) if spans is not None else record
+    validator = Draft202012Validator(draft_schema(schema_record, historical=spans is None))
+    if mail_import.is_import(record):
+        fields = validator.schema["properties"]["tasks"]["items"]["properties"]
+        excluded_items = []
+        time_validator = validator.evolve(schema=fields["times"]["items"])
+        envelope = mail_rules.normalize_envelope(envelope, record, spans, time_validator, excluded_items)
+        drafts = envelope.get("tasks") if isinstance(envelope, dict) else None
+        if isinstance(drafts, list) and 1 < len(drafts) <= 100:
+            tasks = _compile_mail_items(envelope, record, spans, validator, excluded_items)
+        else:
+            tasks = _compile_envelope(envelope, record, spans, validator, excluded_items=excluded_items)
+        if not tasks:
+            kind = mail_rules.dominant_closed_type(excluded_items, record)
+            if kind:
+                tasks.warnings.extend(("category_ignored", mail_import.IGNORED_TYPE_PREFIX + kind))
+        return tasks
+    return _compile_envelope(envelope, record, spans, validator)
+
+
+def _compile_mail_items(envelope, record, spans, validator, excluded_items):
+    tasks, first_error = CandidateTasks(), None
+    for index, draft in enumerate(envelope["tasks"], 1):
         try:
-            from jsonschema import Draft202012Validator, ValidationError
-        except ImportError as error:
-            diagnostics.failure(error,stage='prepare',reason='recognition_dependency')
-            raise AgentError('agent_unavailable',False,'recognition_dependency') from None
-        from .draft_schema import draft_schema
-        schema_record = dict(record, evidence_catalog=spans) if spans is not None else record
-        # Generation constraints are not retroactively applied to saved drafts.
-        schema = draft_schema(schema_record, historical=spans is None)
+            batch = _compile_envelope(dict(envelope, tasks=[draft]), record, spans, validator,
+                                      first_index=index, excluded_items=excluded_items)
+        except AgentError as error:
+            if error.code != "invalid_agent_output":
+                raise
+            first_error = first_error or error
+            continue
+        tasks.extend(batch)
+        tasks.warnings.extend(w for w in batch.warnings if w not in tasks.warnings)
+    if first_error:
+        if not tasks:
+            raise first_error  # No verified candidate. Preserve the normal correction and failure path.
+        tasks.warnings.append("部分候选未通过事项或证据校验，已保留通过校验的事项。")
+    return validate_tasks(tasks, record)
+
+
+def _compile_envelope(envelope, record, spans, validator, *, first_index=1, excluded_items=None):
+    from jsonschema import ValidationError
+    stage = 'draft_schema'
+    mail = mail_import.is_import(record)
+    try:
         try:
-            Draft202012Validator(schema).validate(envelope)
+            validator.validate(envelope)
         except ValidationError as error:
             failure = AgentError('invalid_agent_output', True, stage)
             failure.detail = validation_detail(error)
@@ -83,6 +129,8 @@ def compile_drafts(response, record, *, spans=None):
             from .evidence_spans import expand
             envelope = expand(envelope, spans)
         stage = 'draft_semantics'
+        if mail:
+            envelope.pop("excluded_types", None)
         require(isinstance(envelope, dict) and set(envelope) == {"tasks"})
         drafts = envelope["tasks"]
         require(isinstance(drafts, list) and len(drafts) <= 100)
@@ -91,9 +139,16 @@ def compile_drafts(response, record, *, spans=None):
         tasks = CandidateTasks()
         windows = (record.get("quick_reference") or {}).get("daily_windows", {})
         repeated = set()
-        if not drafts and v02:
+        if not drafts and v02 and not excluded_items:
             tasks.warnings.append("no_action: 未识别到需要执行的行动或变更。")
-        for index, draft in enumerate(drafts, 1):
+        for index, draft in enumerate(drafts, first_index):
+            if mail:
+                require(nonempty(draft["title"]) and any(ref["input_id"] == record["input_id"] for ref in draft["evidence"]))
+                kind = mail_rules.classify(draft, record, excluded_items)
+                if kind is None:
+                    continue
+                no_time_reason = draft.pop("no_time_reason")
+                events = {}
             require(isinstance(draft, dict) and set(draft) - {"relevance", "repeat_window"} == {"title", "description", "prerequisites",
                     "notice_type", "target", "course", "evidence", "times", "review_reasons"})
             require(nonempty(draft["title"]) and isinstance(draft["description"], str))
@@ -118,9 +173,11 @@ def compile_drafts(response, record, *, spans=None):
                     if any(step in ref["quote"] for step in draft["prerequisites"]):
                         ref["supports"].append("prerequisites")
             require(any(ref["input_id"] == record["input_id"] for ref in evidence))
-            # Prerequisites are quotations, unlike the summarized title/description.
-            require(all(any(step in ref["quote"] for ref in evidence)
-                        for step in draft["prerequisites"]))
+            quoted_steps = [step for step in draft["prerequisites"] if any(step in ref["quote"] for ref in evidence)]
+            if mail:
+                draft["prerequisites"] = quoted_steps
+            else:
+                require(len(quoted_steps) == len(draft["prerequisites"]))
             reasons = list(draft["review_reasons"])
             target = draft["target"]
             require(draft["notice_type"] != "create" or target is None)
@@ -157,7 +214,14 @@ def compile_drafts(response, record, *, spans=None):
                 evidence.append(time_evidence)
                 # Keep the v0.2 reference time shape, with its specific role for the calendar.
                 normalized_ref = dict(ref, kind="reference") if ref["kind"] in ("event_start", "event_end") else ref
-                value = validate_time(normalized_ref, available[ref["input_id"]])
+                source = available[ref["input_id"]]
+                if mail:
+                    normalized_ref = mail_rules.time_reference(normalized_ref, source)
+                value = validate_time(normalized_ref, source)
+                if mail and ref["kind"] in ("event_start", "event_end"):
+                    if value["value"] is not None:
+                        events[ref["kind"]] = value["value"]
+                    continue
                 (ends if ref["kind"] == "event_end" else times).append(value)
             deadline = combine_times(times, record.get("timezone"))
             if v02:
@@ -204,8 +268,15 @@ def compile_drafts(response, record, *, spans=None):
                           "evidence": unique_evidence}
             # Validate even a discarded task, so an invented time/source cannot
             # silently turn an invalid response into successful filtering.
+            if mail:
+                task.update(type=kind, content_type=mail_import.TYPES[kind][3],
+                            valid_until=mail_rules.validity(deadline, events, no_time_reason),
+                            needs_review=bool(draft["review_reasons"]), review_reasons=draft["review_reasons"])
+                if task["valid_until"] is None and deadline["basis"] not in task["description"]:
+                    task["description"] = (task["description"] + "\n" + deadline["basis"]).strip()
             validate_tasks([task], record)
-            keep, extra_reasons, filtered = classify(task, draft, record)
+            # Mail expiration and uncertain items are handled when publishing or displaying a trial.
+            keep, extra_reasons, filtered = (True, [], None) if mail else classify(task, draft, record)
             if not keep:
                 tasks.warnings.append(filter_audit(task, draft, filtered))
                 continue
@@ -228,7 +299,7 @@ def compile_drafts(response, record, *, spans=None):
             raise error
         return validate_tasks(tasks, record)
     except (ContractError, ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError) as error:
-        if stage != 'draft_json' and isinstance(error,(TypeError,KeyError,AttributeError)):
+        if isinstance(error,(TypeError,KeyError,AttributeError)):
             diagnostics.failure(error,stage='draft_validation',reason='internal_error')
             raise AgentError('agent_unavailable',False,'internal_error') from None
         diagnostics.failure(error, stage='draft_validation', reason=stage,
@@ -241,13 +312,18 @@ class ExtractionAdapter:
     client: DraftClient
 
     def extract(self, record, settings, attempt):
-        instructions = load_instructions()
+        data = dict(record)
+        profile = data.pop("mail_profile", None)
+        instructions = (mail_rules.instructions(profile, (data.get("upstream_hints") or {}).get("force_missed"))
+                        if profile is not None else load_instructions())
         # Exact-input offline replays deliberately retain their historical wire shape.
         if settings is None or settings.mode != 'real' or isinstance(self.client, OfflineDraftClient):
-            response = self.client.generate(instructions, json.dumps(record, ensure_ascii=False), settings, attempt)
+            response = self.client.generate(instructions, json.dumps(data, ensure_ascii=False), settings, attempt)
             return compile_drafts(response, record)
         from .evidence_spans import model_record, catalog
-        payload = model_record(record)
+        payload = model_record(data)
+        if profile is not None:
+            mail_rules.add_calendar(payload, record)
         instructions += ('\n本次使用证据编号：evidence、target、course、times、relevance.evidence 中的引用'
             '以 span_id 替代 input_id/quote。只能选择 evidence_catalog 中的编号；不要抄写引文。'
             'course.value 和 prerequisites 仍须逐字来自所选证据，不扩写课程缩写。'
@@ -266,8 +342,8 @@ class OfflineDraftClient:
 
     def generate(self, instructions, record_json, settings, attempt):
         record = json.loads(record_json)
-        matches = [entry for entry in self.entries if normalize_record(
-            entry["record"], record.get("contract_version", "0.1")) == record]
+        matches = [entry for entry in self.entries if {k: v for k, v in normalize_record(
+            entry["record"], record.get("contract_version", "0.1")).items() if k != "mail_profile"} == record]
         if len(matches) != 1:
             raise AgentError("agent_unavailable", False)
         return json.dumps(matches[0]["response"], ensure_ascii=False, allow_nan=False)

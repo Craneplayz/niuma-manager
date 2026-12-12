@@ -62,13 +62,14 @@ import { loadTaskEvidence } from "./task-evidence.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
+import { ignoreSender, mailAdditions } from "./mail-ui.js";
 import { createAccountUI } from "./account-ui.js";
 import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
-import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
+import { describeUserError, userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
 
 const esc = (value) =>
   String(value ?? "").replace(
@@ -341,14 +342,24 @@ function remember() {
     );
   } catch {}
 }
-function toast(message, undo) {
+function toast(message, undo, extra) {
   const epoch = accountVersion();
   clearTimeout(toastTimer);
   const el = document.querySelector("#toast");
-  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">撤销</button>' : ""}`;
+  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">撤销</button>' : ""}${extra ? `<button type="button" id="toast-extra">${esc(extra.label)}</button>` : ""}`;
   el.classList.add("visible");
+  if (extra)
+    el.querySelector("#toast-extra").onclick = async () => {
+      if (epoch !== accountVersion()) return;
+      el.classList.remove("visible");
+      try {
+        await extra.run();
+      } catch (e) {
+        toastError(e);
+      }
+    };
   if (undo)
-    el.querySelector("button").onclick = async () => {
+    el.querySelector("#toast-undo").onclick = async () => {
       if (epoch !== accountVersion()) return;
       try {
         await undo();
@@ -359,7 +370,7 @@ function toast(message, undo) {
     };
   toastTimer = setTimeout(
     () => el.classList.remove("visible"),
-    undo ? 7000 : 4000,
+    undo || extra ? 7000 : 4000,
   );
 }
 function toastError(error, action = "general") {
@@ -652,13 +663,19 @@ function listEmptyState() {
   return `<div class="empty-panel" role="status"><p class="empty-title">${title}</p><p class="empty-copy">${copy}</p></div>`;
 }
 // "开始使用" guide state lives per account in localStorage; step status is derived.
-let guideReminder = null, guideReminderRead = null, teachingStateRequested = "";
+let guideReminder = null, guideReminderRead = null, teachingStateRequested = "", mailStateRequested = "";
 // Read the teaching connection once per account, outside the render that asked for it.
 function requestTeachingState() {
   const owner = session.user?.id;
   if (!owner || session.changing || demo || teachingStateRequested === owner || imports.teachingConnected() !== null) return;
   teachingStateRequested = owner;
   queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureCredentials(); });
+}
+function requestMailState() {
+  const owner = session.user?.id;
+  if (!owner || session.changing || demo || mailStateRequested === owner || imports.mailGuideDone() !== null) return;
+  mailStateRequested = owner;
+  queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureMail(); });
 }
 function guideStatus(saved) {
   if (!guideReminderRead && guideReminder === null && !session.changing) {
@@ -668,8 +685,9 @@ function guideStatus(saved) {
       if (guideReminderRead === read) host.onDeviceReminderChange(enabled);
     });
   }
+  requestMailState();
   const tried = saved.taskTried || state.tasks.some(manualTask) || state.trash.some(manualTask);
-  return { teaching: imports.teachingConnected(), task: tried, reminder: guideReminder };
+  return { teaching: imports.teachingConnected(), mail: imports.mailGuideDone(), task: tried, reminder: guideReminder };
 }
 // When a guide step turns done during this visit, walk the user to where that
 // feature lives so they can find it again. Each tour runs once per account;
@@ -683,7 +701,7 @@ function watchGuideProgress() {
   // The task step is queued by the quick entry itself: task lists arrive and
   // change for many reasons, so a status change there says nothing.
   const status = guideStatus(readGuide(owner));
-  for (const key of ["teaching", "reminder"]) {
+  for (const key of ["teaching", "mail", "reminder"]) {
     if (status[key] === null || status[key] === undefined) continue;
     if (guideSeen.status[key] === false && status[key] === true) queueTour(key);
     guideSeen.status[key] = status[key];
@@ -728,6 +746,7 @@ function onboardingPanel() {
 function welcomePage() {
   const features = [
     ["import", "教学网同步", "连接账号后自动整理课程作业与通知"],
+    ["mail", "邮件自动整理", "绑定邮箱后每小时从新邮件中提取任务与通知"],
     ["plus", "粘贴即识别", "粘贴通知或拖入文件，自动提取任务和截止时间"],
     ["bell", "日历与提醒", "在日历中安排，截止前通过系统通知提醒"],
   ].map(([name, title, copy]) => `<li>${icon(name)}<div><strong>${title}</strong><span>${copy}</span></div></li>`).join("");
@@ -824,13 +843,51 @@ function teachingAlert() {
   const failure = !demo && session.user && ui.page === "tasks" ? syncHealth.alert() : null;
   return failure ? `<div class="connection-alert teaching-sync-alert" role="alert"><div class="sync-error-message"><strong>教学网同步出现问题</strong><p>${esc(failure.message)}</p></div><div class="alert-actions"><button type="button" class="btn" data-nav="history">查看详情</button><button type="button" class="btn quiet" data-action="sync-alert-dismiss">忽略</button></div></div>` : "";
 }
+const MAIL_ALERT_KEY = "niuma.mail-alert-dismissed";
+const mailAlertDismissed = () => { try { return new Set(JSON.parse(localStorage.getItem(MAIL_ALERT_KEY) || "[]")); } catch { return new Set(); } };
+function mailAlert() {
+  if (demo || !session.user || ui.page !== "tasks") return "";
+  const alert = imports.mailPauseAlert(mailAlertDismissed());
+  if (alert === null) requestMailState();
+  return alert ? `<div class="connection-alert mail-pause-alert" role="alert"><div class="sync-error-message"><strong>邮箱暂停检查</strong><p>${esc(alert.message)}</p></div><div class="alert-actions"><button type="button" class="btn" data-nav="mail">去处理</button><button type="button" class="btn quiet" data-action="mail-alert-dismiss" data-mail-alert-keys="${esc(alert.keys.join(" "))}">忽略</button></div></div>` : "";
+}
+// After a flagged mail task is deleted: ignore its sender, or stop extracting its type.
+async function openMailFollowUp(origin, epoch) {
+  const type = await imports.mailTypeChoice(origin.type).catch(() => null);
+  if (epoch !== accountVersion()) return;
+  const choices = [
+    type && `<button type="button" class="btn" data-follow-up="type"><strong>不再提取「${esc(type.label)}」</strong><small>所有邮箱都不再自动加入这一类，可以随时在识别偏好里打开</small></button>`,
+    origin.senderAddress && `<button type="button" class="btn" data-follow-up="sender"><strong>忽略 ${esc(origin.senderAddress)}</strong><small>这个发件人以后的邮件都不再识别</small></button>`,
+  ].filter(Boolean).join("");
+  if (!choices) return;
+  openDialog(`<header class="dialog-header"><h2>以后少收到这类内容</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭">${icon("close")}</button></header><p class="status-note">刚删除的任务来自邮件${origin.subject ? `「${esc(origin.subject)}」` : ""}。选一种方式，以后少加入类似内容：</p><div class="mail-follow-up">${choices}</div><p class="error" data-follow-up-error role="alert"></p>`);
+  for (const button of dialog.querySelectorAll("[data-follow-up]")) button.onclick = async () => {
+    const kind = button.dataset.followUp;
+    for (const other of dialog.querySelectorAll("[data-follow-up]")) other.disabled = true;
+    try {
+      if (kind === "type") {
+        closeDialog();
+        if (await imports.disableMailType(type.id) && epoch === accountVersion()) toast(`以后不再提取「${type.label}」，可在识别偏好里重新打开`);
+      } else {
+        await ignoreSender(origin.accountId, origin.senderAddress);
+        closeDialog();
+        if (epoch === accountVersion()) toast(`以后不再识别 ${origin.senderAddress} 的邮件`);
+      }
+    } catch (error) {
+      if (dialog.open) {
+        dialog.querySelector("[data-follow-up-error]").textContent = describeUserError(error).message;
+        for (const other of dialog.querySelectorAll("[data-follow-up]")) other.disabled = false;
+      } else toastError(error);
+    }
+  };
+}
 function syncAlert() {
   return loadError
     ? `<div class="connection-alert">${userErrorMarkup(loadError, "tasks_load")}<button type="button" class="btn quiet" data-action="reconnect">重新连接</button></div>`
     : session.sync === "error" && !demo
       ? `<div class="connection-alert task-save-alert"><div class="sync-error-message">${userErrorMarkup(session.failure || session.error, "tasks_save")}<p>${taskWritesAreOnlineOnly() ? '待保存操作仅保留在当前页面，刷新或关闭后无法自动恢复。' : '待保存操作保留在当前浏览器。'}${session.conflict ? '重新读取将放弃本页待保存的修改。' : '重试前会先核对服务器是否已经保存。'}</p></div><button type="button" class="btn quiet" data-action="${session.conflict ? "reload" : "retry-save"}">${session.conflict ? "重新读取" : "重试保存"}</button></div>`
       : !demo && session.user && taskWritesAreOnlineOnly()
-        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : teachingAlert();
+        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : teachingAlert() + mailAlert();
 }
 function focusToken(el) {
   if (el?.id) return { id: el.id };
@@ -999,7 +1056,7 @@ function navigateTo(key) {
     remember();
     navigatePage("tasks", "all");
   } else if (["all", "near", "done", "trash"].includes(key)) navigatePage("tasks", key);
-  else if (key === "teaching" || key === "public" || key === "history") {
+  else if (key === "teaching" || key === "public" || key === "history" || key === "mail") {
     if (ui.page === "import" && ui.importSource !== key) imports.dismissRecoveryHighlight();
     ui.importSource = key;
     navigatePage("import");
@@ -1196,6 +1253,27 @@ async function dropTaskOnDate(id, date) {
     finishTask(id, epoch, true);
   }
 }
+// Clearing the review mark is a plain save of the unchanged task (team-store drops the flag).
+async function keepTask(id) {
+  if (!canChangeTask(id) || !requireAccount()) return;
+  const task = editableTask(id);
+  if (!task?.reviewPending) return;
+  const epoch = accountVersion();
+  busyTasks.add(id);
+  const saving = demo ? Promise.resolve() : saveStoredTask(task, taskEditSnapshot(task));
+  try {
+    if (!await stageTaskSave(saving, id, epoch)) return;
+    if (demo) delete task.reviewPending;
+    else state = readProjectedStore();
+    render();
+    await saving;
+    if (epoch === accountVersion()) toast("已保留，去掉待核对标记");
+  } catch (error) {
+    if (epoch === accountVersion() && session.sync !== "error") toastError(error, "tasks_save");
+  } finally {
+    finishTask(id, epoch);
+  }
+}
 async function toggleTask(id) {
   if (!canChangeTask(id) || !requireAccount()) return;
   const task = editableTask(id);
@@ -1278,7 +1356,11 @@ async function trashTask() {
   try {
     await saving;
     if (epoch !== accountVersion()) return;
-    toast("已移入回收站", () => restoreTask(id));
+    // Deleting a still-flagged mail item may mean the sender or the whole type is noise (R41, R92).
+    const origin = task.reviewPending && task.mailOrigin?.accountId ? task.mailOrigin : null;
+    toast("已移入回收站", () => restoreTask(id), origin && (origin.senderAddress || origin.type) && {
+      label: "以后少收到这类", run: () => openMailFollowUp(origin, epoch),
+    });
   } catch (error) {
     if (epoch === accountVersion() && session.sync !== "error") {
       state.trash = state.trash.filter(item => item.id !== id);
@@ -1567,12 +1649,22 @@ const actions = {
     if (ui.page !== "tasks") navigatePage("tasks");
     openTask(null, true, "", null, GUIDE_TASK_EXAMPLE);
   },
+  "guide-mail": async () => {
+    if (!requireAccount()) return;
+    navigateTo("mail");
+    await imports.connectMail();
+  },
   "guide-teaching": async () => {
     if (!requireAccount()) return;
     navigateTo("teaching");
     await imports.connectTeaching();
   },
   "sync-alert-dismiss": () => syncHealth.dismiss(),
+  "mail-alert-dismiss": () => {
+    const keys = document.querySelector("[data-mail-alert-keys]")?.dataset.mailAlertKeys.split(" ").filter(Boolean) || [];
+    try { localStorage.setItem(MAIL_ALERT_KEY, JSON.stringify([...new Set([...mailAlertDismissed(), ...keys])].slice(-50))); } catch {}
+    render();
+  },
   "open-study-availability": () => {
     if (!session.user || session.changing) return;
     openDialog(`<header class="dialog-header"><h2>学习时间</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭学习时间">${icon("close")}</button></header>${studyAvailabilityForm()}`);
@@ -1702,6 +1794,10 @@ document.addEventListener("click", async (e) => {
     }
     if (button.dataset.taskOpen) {
       openTask(button.dataset.taskOpen);
+      return;
+    }
+    if (button.dataset.taskKeep) {
+      await keepTask(button.dataset.taskKeep);
       return;
     }
     if (button.dataset.taskComplete) {
@@ -2001,7 +2097,7 @@ window.addEventListener("niuma:account-reset", () => {
   busyTasks.clear();
   syncHealth.reset();
   teachingSummary = null;
-  teachingStateRequested = "";
+  teachingStateRequested = mailStateRequested = "";
   guideReminderRead = guideReminder = null;
   ui.guideOpen = ui.feedbackOpen = false;
   timetable.reset();
@@ -2032,6 +2128,7 @@ window.addEventListener("niuma:session-ready", () => {
   if (demo || loading || !session.user) return;
   state = readProjectedStore();
   render();
+  announceMailAdditions();
 });
 window.addEventListener("niuma:sync", () => {
   const label = document.querySelector("#save-status");
@@ -2103,6 +2200,14 @@ async function openReminder() {
     }
   }
 }
+function announceMailAdditions() {
+  if (demo || !session.user) return;
+  const key = "niuma.mail.seen:" + session.user.id;
+  let since = null;
+  try { since = localStorage.getItem(key); localStorage.setItem(key, new Date().toISOString()); } catch { return; }
+  const added = mailAdditions(state.tasks, since);
+  if (added?.count) toast(`邮件新增了 ${added.count} 项${added.flagged ? `，其中 ${added.flagged} 项待核对` : ""}`);
+}
 async function initialize() {
   if (!demo) {
     try {
@@ -2113,6 +2218,7 @@ async function initialize() {
       loading = false;
       render();
       void openReminder();
+      if (!loadError) announceMailAdditions();
       if (ui.page === "import") void imports.load();
     }
   }

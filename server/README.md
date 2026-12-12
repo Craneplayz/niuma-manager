@@ -32,6 +32,32 @@ server/
 ├── account_avatar.py         当前账号头像的 PNG 校验、去除元数据与 SQLite 保存。
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
 ├── email_verification.py     邮箱验证码、密码版本绑定、一次性消费、持久限流及验证状态。
+├── mail_providers.py         邮箱导入的服务商配置、授权码帮助与地址规范化。
+├── mail_imap.py              只读访问收件箱，按 UID 读取邮件头和正文段。
+├── mail_connection.py        共享四个 IMAP 连接名额并限制凭据校验耗时。
+├── mail_mime.py              从 MIME 结构选择正文段并统计附件。
+├── mail_filters.py           邮件头规则、本地敏感检查和模型输入清洗。
+├── mail_profile.py           应用账号画像、偏好生效时间和旧设置迁移。
+├── test_mail_profile.py      偏好接口、迁移及延迟收信回归。
+├── test_mail_rules.py        邮件判断原则、时间、证据和按项分类回归。
+├── mail_store.py             邮箱归属、处理水位、统计和接口对象。
+├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
+├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
+├── mail_reuse.py             复用已忽略的邮件识别结果，解绑时按任务来源移入回收站。
+├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
+├── mail_trial.py             首次试跑、基于原文的重跑、决定和确认入库。
+├── mail_feedback.py          工作区反馈与精确发件地址的忽略名单。
+├── mail_admin.py             管理员汇总及当前账号的测试环境排查列表。
+├── mail_eval.py              按 mail-label 数据集运行识别并统计配对指标。
+├── mail_eval_data/dev-v1.json 自编合成开发集，覆盖类型、主要事项和时间边界。
+├── test_mail_feedback.py     反馈、忽略、推送、运维接口及账号隔离回归。
+├── test_mail_eval.py         评测分母、逐项配对、隐私及数据集重放回归。
+├── test_mail_trial.py        试跑边界、敏感数据清除和决定幂等回归。
+├── test_mail_reuse.py        验证多来源解绑、回收站恢复与历史邮件项加入。
+├── test_mail_import.py       邮箱契约、隔离、增量检查、识别与事务入库测试。
+├── mail_probe.py             在测试服务器终端验证真实邮箱的 IMAP 连通性。
+├── mail_acceptance.py        在独立终端进程中，用真实邮箱验证绑定和首次试跑。
+├── test_mail_probe.py        服务商、只读协议、探针脱敏及禁止命令扫描测试。
 ├── mail_delivery.py          阿里云邮件推送 TLS SMTP 适配，不记录凭据或验证码。
 ├── mail_budget.py            多进程共享发信预算，预占后不退款，累计额度不自动恢复。
 ├── test_mail_budget.py       跨环境并发、重启、耗尽与 SMTP 失败停发回归。
@@ -148,6 +174,37 @@ server/
 测试环境导入错误附带可展开的诊断详情，记录失败阶段、版本、耗时、附件摘要、缓存/页码进度及安全的输出校验位置；生产和开发环境不记录或返回此详情。每用户最多保留 200 次尝试，接口见 [后台同步约定](../contracts/docs/source-sync-v0.1.md)。
 
 同来源指纹使用附件原件字节，忽略引用排序和读取状态漂移；真正变更且已有任务或处理决定的来源将差异保存为独立通知，已有任务与用户决定保留。新附件引用先绑定，再清理淘汰文件并核算配额，保留未变附件的读取缓存；超出配额的新附件直接略过，其他来源内容照常保存。测试环境同步回执沿调用链绑定本次尝试 ID，读取时按账号和保留上限附加对应详情；无精确 ID、已被清理或本次结果被并发结果取代时不附加诊断，不回退到“最新一次”。采集回滚后独立保存失败诊断。
+
+## 邮箱导入连通验证
+
+在仓库根目录使用七牛配置运行 `python server/mail_eval.py --dataset server/mail_eval_data/dev-v1.json`。评测使用数据集的画像和参考时间，只输出汇总，零分母为 `null`。合成集可加 `--details` 查看配对；真实集使用 `source: "real"`，脚本拒绝输出详情。`by_reason.failed` 大于零时退出码为 1。
+
+加 `--failure-summary` 可按公开错误类别和校验字段统计整封失败数，适用于真实或合成评测。邮箱识别保留有正文证据的事项及有效时间，所有候选均无有效依据时走原有的纠错与失败流程。
+
+增量检查、试跑、缓存重跑和漏提补识别都在模型调用前检查账号安全通知。主题或正文出现中英文凭据签发与到期、应用获准访问、新设备或位置登录、密码或多因素验证变更时，按敏感邮件处理。
+
+试跑中，邮件头命中已关闭类型或全部事项均因类型关闭而被排除时，`unextracted[].reason` 为 `category_ignored`，`type` 给出过滤类型。多种类型按事项数取最多的一种，同数按类型表顺序选取。旧试跑已有的邮件头类型可直接回读，旧模型结果在重跑后生成该字段。
+
+试跑遇到可重试的模型服务故障或超时，最多退避重试两次。定时检查首次遇到同类故障时当轮重试一次，保留最后一次给后续检查。单封最终失败列入 `unextracted`，失败占全批至少 80% 时整次为 `failed`，仍可按当天额度重跑。[试跑状态与接口](../contracts/docs/mail-import-v0.2.md)
+
+在测试服务器仓库根目录运行 `python server/mail_probe.py <邮箱地址>`，按隐藏提示输入客户端授权密码。探针只需 Python 3.10+ 和项目已有的 `idna` 依赖，只输出登录、ID、EXAMINE 和读取最近五封邮件头的状态与耗时。服务端未声明 ID 时跳过该步，空收件箱会跳过读取并以非零状态退出。在 `server/` 下运行 `python -m unittest -v test_mail_probe` 可执行合成回归。
+
+最终验收时，在本机开发环境的邮箱绑定页分别绑定 QQ、网易 163、网易 126 和 Gmail，使用有邮件的收件箱，确认各自首次试跑读到邮件并达到 `ready`。QQ 和网易邮箱使用开启 IMAP 后生成的授权码。Gmail 使用开启两步验证后生成的 16 位应用专用密码，输入时去掉分组空格。
+
+开发环境默认列出上述四种邮箱及两个北大邮箱域名。测试和生产默认仅开放北大邮箱。验收成功后，在对应环境的 `.env.mail` 中设置 `NIUMA_MAIL_IMPORT_PROVIDERS`，逗号分隔要开放的服务商 ID（`qq`、`163`、`126`、`gmail`），例如 `NIUMA_MAIL_IMPORT_PROVIDERS=qq,163`，再重新创建 API 容器使配置生效。显式空值仅保留北大邮箱。配置只接受服务商表中的 ID，撤下服务商后已绑定账号仍可查看和解绑。
+
+绑定收到明确的 IMAP 停用答复时返回 `imap_disabled`（401），普通登录拒绝返回 `auth_failed`（401）。部分服务商将授权码错误和客户端访问未开通合并返回，页面需提示用户检查这两项。网络、TLS 连接失败或服务暂不可用时返回 `imap_unreachable`（502）。
+
+需要单独排查时，可在已配置七牛的 API 环境从仓库根目录运行备用命令。
+
+```sh
+python server/mail_acceptance.py qq
+python server/mail_acceptance.py 163
+python server/mail_acceptance.py 126
+python server/mail_acceptance.py gmail
+```
+
+备用命令仅在自身进程内放行指定服务商。授权码隐藏输入，绑定密文与试跑数据写入临时私有目录，退出时清理。它只读检查最近最多 30 封邮件，使用环境配置的模型识别。绑定完成、读到邮件且首次试跑达到 `ready` 时退出码为 0。
 
 ## 邮箱注册与验证
 

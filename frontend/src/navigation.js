@@ -19,7 +19,7 @@ export function readNavigation(params, { today = todayKey(), preferences = {} } 
     mode: choice("mode", params.get("mode"), choice("mode", preferences?.mode, "month")),
     anchor: date(params.get("anchor"), today),
     selectedDate: date(params.get("date"), today),
-    importSource: ["public", "history"].includes(params.get("importSource")) ? params.get("importSource") : "teaching",
+    importSource: ["public", "history", "mail"].includes(params.get("importSource")) ? params.get("importSource") : "teaching",
     pane: choice("pane", params.get("pane"), "day"),
   };
 }
