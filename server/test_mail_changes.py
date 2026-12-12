@@ -104,6 +104,15 @@ class TargetTests(unittest.TestCase):
                             ('update', '昆虫行为观测结果更新')):
             self.assertIsNone(mail_tasks.best_match([prior], change(title, kind=kind), True, {'a'}))
 
+    def test_one_dated_event_accepts_an_undated_reminder_without_losing_the_only_deadline(self):
+        dated = dict(task('报名校园诗歌创作大赛', None), id='dated')
+        reminder = dict(task('校园诗歌创作大赛报名截止', None, day=None), id='unknown')
+        second = dict(task(dated['title'], None, day='2027-04-15'), id='other')
+        self.assertEqual(mail_tasks.best_match([dated], reminder, False, set()), 'dated')
+        self.assertIsNone(mail_tasks.best_match([dated, second], reminder, False, set()))
+        self.assertIsNone(mail_tasks.best_match([reminder], dated, False, set()))
+        self.assertIsNone(mail_tasks.best_match([dated], dict(reminder, title='参加校园诗歌创作大赛'), False, {'dated'}))
+
 
 class MailChangePublicationTests(MailCase):
     def test_trial_or_sync_plan_passes_target_and_course_without_overwriting_work(self):

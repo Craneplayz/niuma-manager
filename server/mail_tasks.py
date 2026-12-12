@@ -51,10 +51,6 @@ def publication_source(acc, mail, mid, received):
     return dict(origin=origin, threads=sorted(thread_keys(mail)))
 
 
-def same_date(left, right):
-    return same_event.when(left.get("due"))[0] == same_event.when(right.get("due"))[0]
-
-
 def threshold():
     return float(os.environ.get("NIUMA_MAIL_DICE_THRESHOLD", "0.6"))
 
@@ -162,12 +158,19 @@ def best_match(tasks, draft, change, thread):
     incoming = same_event.features(draft)
     candidates = []
     for task in active:
-        if not same_date(task, draft) or previous_change(task):
+        if previous_change(task):
             continue
+        existing = same_event.features(task)
+        if existing.day and incoming.day and existing.day != incoming.day:
+            continue
+        decision, reason = same_event.compare_actions(existing, incoming, task, draft)
+        if existing.day != incoming.day:
+            # A unique named event can absorb an undated reminder, never
+            # discard the only deadline when the saved task has none.
+            if reason != "named_event" or (incoming.day and draft.get("content_type", "task") == "task"):
+                continue
         same_thread = task["id"] in thread
         score = title_score(draft["title"], task.get("title", ""))
-        existing = same_event.features(task)
-        decision, reason = same_event.compare_actions(existing, incoming, task, draft)
         # R11 replay can lack Message-IDs. A dated short title that lacks
         # a course also needs the same exact clock and a specific subject.
         timed = (existing.clock and existing.clock == incoming.clock
