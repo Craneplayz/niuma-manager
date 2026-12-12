@@ -45,7 +45,8 @@ def compact(value):
 
 COURSES = {compact(name): group[0] for group in ALIASES for name in group}
 PREFIXES = sorted(COURSES, key=len, reverse=True)
-NUM = r'[0-9零〇一二两三四五六七八九十百]{1,8}'
+HAN_NUMERALS = '零〇一二两三四五六七八九十百'
+NUM = rf'[0-9{HAN_NUMERALS}]{{1,8}}'
 DIGITS = '零一二三四五六七八九'
 SECTION = re.compile(rf'(?:第?({NUM}|[a-z])班|(?:班号|section|class)\s*[:#]?\s*([0-9]+|[a-z])'
                      r'|\(\s*([0-9]{1,3}|[a-z])\s*\)$)')
@@ -175,6 +176,10 @@ ENGLISH_NUMBERS = {
     ) for i, word in enumerate(words.split()) if i
 }
 LABELS = '作业|实验|练习|测验|报告|周|章|题|组|讲|轮|期(?!末|中)|单元|部分|场|项目|册|任务'
+# Preserve the break before a noun starting with a numeral, not spaces
+# inside a number or before its unit (e.g. 第 十 一 章).
+NUMBER_BREAK = re.compile(rf'(?<=[0-9{HAN_NUMERALS}])[\W_]+(?=[{HAN_NUMERALS}])'
+                          rf'(?!{NUM}(?:[\W_]|$|次|份|个|{LABELS}))')
 EN_ORDINAL = re.compile(rf'({LABELS})\s*#?\s*([a-z]+)(?![a-z])|(?<![a-z])([a-z]+)\s*({LABELS})')
 NUMBERED = re.compile(
     rf'第?({NUM})(?:次|份|个)?({LABELS})|({LABELS})(?!第{NUM}(?:次)?(?:{LABELS}))第?({NUM}|[a-z](?![a-z]))(?:次)?')
@@ -200,10 +205,7 @@ def action_title(raw, course):
     raw = TIME_WORDS.sub('', raw)
     raw = TRANSLATE.sub(lambda m: TRANSLATIONS[m.lastindex-1], raw)
     raw = EN_ORDINAL.sub(english_ordinal, raw)
-    # Keep boundaries between two numbers until the typed ordinal is parsed.
-    # Otherwise a noun beginning with 百 after a numbered assignment changes its ID.
-    boundary = r'(?<=[0-9零〇一二两三四五六七八九十百])[\W_]+(?=[零〇一二两三四五六七八九十百])'
-    text = LEADING.sub('', ' '.join(compact(part) for part in re.split(boundary, raw)))
+    text = LEADING.sub('', ' '.join(compact(part) for part in NUMBER_BREAK.split(raw)))
     for prefix in ([course.name] if course.name else []) + PREFIXES:
         if not text.startswith(prefix) or (course.name and COURSES.get(prefix, prefix) != course.name):
             continue
@@ -385,11 +387,11 @@ def framing(before, after):
 
 
 def object_text(action):
-    """Compare the payload separately from its already checked typed ordinals."""
-    text = action.text
-    for label, value in action.numbers:
-        text = text.replace(label + value, '', 1)
-    return core(text.lstrip('的') if action.numbers else text)
+    """One ordinal can move. With multiple units keep each next to its subject."""
+    if len(action.numbers) != 1:
+        return core(action.text)
+    marker = ''.join(action.numbers[0])
+    return core(action.text.replace(marker, '', 1).lstrip('的'))
 
 
 def framed_number(action):
@@ -424,7 +426,7 @@ def overlap_evidence(a, b):
     if numbered and not x:
         # Do not allow removing the ordinal to fuse a prefix and a subject
         # into what looks like an innocent suffix.
-        covered = (framed_number(a) and framed_number(b)) if len(a.numbers) == 1 else not y
+        covered = framed_number(a) and framed_number(b)
     concrete = size >= (3 if same_course and same_minute else 4) and not GENERIC.fullmatch(common)
     if numbered and x and size < 2:
         covered = False

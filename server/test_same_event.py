@@ -149,3 +149,15 @@ class EventContractTests(unittest.TestCase):
         self.assertNotEqual(compare(large, dict(large, title=large['title']+'呀'),
                                     diagnostics=diagnostics)[0], 'same')
         self.assertEqual(diagnostics, {})
+
+    def test_spaced_ordinals_do_not_lose_digits_or_swap_subjects(self):
+        from server.same_event import compare, features
+        base = dict(title='第 十 一 章 随堂反馈', course='材料化学', due='2028-12-01')
+        for zh, en in (('第 十 一 章 随堂反馈', 'Chapter 11 随堂反馈'),
+                       ('第 十 一 次 作 业', 'HW 11'), ('实验 十 一', 'Lab 11')):
+            self.assertEqual(compare(dict(base, title=zh), dict(base, title=en))[0], 'same')
+        self.assertEqual(features(dict(base, title='实验八 百叶窗结构')).numbers, (('实验', '8'),))
+        a = dict(base, title='实验一 气体扩散，实验二 反应动力学')
+        b = dict(base, title='实验二 气体扩散，实验一 反应动力学')
+        self.assertNotEqual(compare(a, b)[0], 'same')
+        self.assertNotEqual(compare(b, a)[0], 'same')
