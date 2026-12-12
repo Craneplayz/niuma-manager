@@ -427,6 +427,6 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 
 清单按任务版本读取 `GET /api/tasks/duplicates/summary`。详情 `GET /api/tasks/{id}/duplicates` 返回 `decisions[].other_title` 和可选 `items[].suggestion`。模型建议默认关闭。仅当本机有受信任的兼容服务时设置 `NIUMA_DEDUP_MODEL` 为本地模型名，可配 `NIUMA_DEDUP_MODEL_PORT`（默认 11434）和 `NIUMA_DEDUP_MODEL_BUDGET`（每次详情默认 3 对，上限 5）。服务仅连接回环地址，失败时返回规则结果。
 
-离线评测不读取模型配置。加 `--id-prefix s3- --details` 单看 100 对聊天、混排和易混对象，进入打分的配对会输出 `overlap`。加 `--model stub` 或 `--model /path/to/recorded.json` 查看受规则保护的组合判定。
+离线评测不读取模型配置。加 `--id-prefix s3-` 查看聊天、混排和易混对象，`--id-prefix s4-` 查看编号、转发、课程和单侧缺日期的 80 对。用 `python -m server.eval_same_event cases.json --check-forms --details` 核对等价时间和空课程表示，输出规则文件摘要、逐对证据状态与可选打分。发现不一致时退出 1，格式错误退出 2。加 `--model stub` 或 `--model /path/to/recorded.json` 查看受规则保护的组合判定。
 
 回归可用 `PYTHONPATH=.:server python -m unittest server.test_same_event server.test_event_advice server.test_event_publication server.test_push_reminders -q`，使用临时数据库和合成识别、推送替身。入库前的各层键见[现状](../docs/dedup/current-state.md)，三张新增表、评测数字和保护条件见[设计](../docs/dedup/design.md)。
