@@ -37,6 +37,7 @@ function minutes({ workspace, query, body }) {
 
 function defaults(server) {
   server.on("GET /api/auth/me", ({ owner }) => ({ user: { id: owner, name: "合成账号", emailVerified: true } }));
+  server.on("POST /api/auth/logout", {});
   server.on("GET /api/workspace", ({ workspace, owner, query }) => query.get("panel") === "preferences"
     ? { taskWriteOwner: owner, preferences: workspace.preferences } : workspace);
   server.on("GET /api/workspace/task-updates", ({ workspace, query }) => {
