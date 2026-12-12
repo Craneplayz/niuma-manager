@@ -11,6 +11,22 @@ import task_operations
 import usage
 
 
+def ignored_items(db, user):
+    # A skipped trial or a quiet check can have recoverable items without a visible run.
+    # Trial members also exist before confirmation and for rounds superseded by a rerun.
+    rows = db.execute("""SELECT c.id,c.version,c.candidate FROM recognition_candidates c
+        JOIN mail_import_members m USING(user_id,request_id)
+        LEFT JOIN mail_import_runs r USING(user_id,import_id)
+        LEFT JOIN recognition_import_records i ON i.user_id=c.user_id AND i.request_id=c.request_id
+        WHERE c.user_id=? AND c.state='ignored' AND m.import_id IS NOT NULL
+          AND coalesce(r.archived,0)=0 AND coalesce(i.archived,0)=0
+          AND (r.import_id IS NOT NULL OR m.import_id NOT LIKE 'mail:trial:%' OR EXISTS (
+              SELECT 1 FROM mail_trials t WHERE t.user_id=c.user_id AND t.decision IS NOT NULL
+                AND m.import_id='mail:trial:' || t.trial_id || ':' || t.run))
+        ORDER BY c.rowid DESC""", (user,))
+    return [dict(id=row["id"], version=row["version"], state="ignored", candidate=json.loads(row["candidate"])) for row in rows]
+
+
 def stored_source(db, user, request, known=None):
     """Read the private delivery snapshot. Older imports have separate trial or sync records."""
     if "mail_source" in request:

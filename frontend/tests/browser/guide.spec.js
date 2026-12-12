@@ -42,6 +42,7 @@ async function workspace(page, { connected = true, devices = [], mailAccounts = 
     // A freshly connected account has not switched the sync on yet.
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: connected, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/materials/imports") value = { jobs: [] };
+    else if (path === "/api/sources/public/imports") value = { imports: [] };
     else if (path === "/api/mail/accounts") value = { accounts: mailAccounts, limit: 5 };
     else { unknown.push(path); return route.fulfill({ status: 404, json: { error: "Unknown synthetic API" } }); }
     if (beforeReply) await beforeReply(path);

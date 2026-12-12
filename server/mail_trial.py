@@ -12,6 +12,7 @@ import mail_sync as sync
 import recognition
 import source_sync
 import usage
+from server import mail_history
 from contracts import mail_import as spec
 from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_imap import MessageVanished
@@ -165,6 +166,7 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
         at = run_time(db, trial)
         profile = mail_profile.get(db, user, at)
         req = request(row, profile, trial["run"], missed)
+        group = mail_history.trial_id(trial)
         source = publication_source(acc, json.loads(row["header"]), mid, row["received"])
         def admitted():
             with db:
@@ -182,9 +184,16 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
                 db.execute("UPDATE mail_trial_messages SET reason='failed' WHERE mail_id=?", (mid,))
         def publish(db, request_data, result):
             if result["status"] == "failed":
+                if missed:
+                    mail_history.attach(db, user, request_data["request_id"], None)
+                    mail_history.save_error(db, user, group, mid, next(iter(result["errors"]), None))
+                else:
+                    mail_history.attach(db, user, request_data["request_id"], group)
                 fail()
                 return
+            mail_history.attach(db, user, request_data["request_id"], group)
             if missed:
+                mail_history.clear_trial_error(db, user, group, mid)
                 plan = PublishPlan(db, user, source, time.time(), decision="missed")
                 recognition.publish_results(db, user, request_data, ApiError, source="邮箱", mail_plan=plan)
                 plan.record_trial_counts()
@@ -206,12 +215,13 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
             db.commit()
         except sync.Detached:
             db.rollback()
-        except Exception:
+        except Exception as exc:
             db.rollback()
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 try:
                     fail()
+                    mail_history.save_error(db, user, group, mid, getattr(exc, "_recognition_failure", None))
                 except sync.Detached:
                     pass
         finally:
@@ -404,6 +414,8 @@ def decide(db, acc, body, path, ApiError):
     receipt = dict(decision=decision, added_task_ids=saved, tasks_version=version[0] if version else 0)
     db.execute("UPDATE mail_trials SET decision=?,receipt=? WHERE trial_id=?",
                (json.dumps(decision), json.dumps(receipt), trial["trial_id"]))
+    if not skipped:
+        mail_history.save_run(db, acc, mail_history.trial_id(trial), "trial", decision["decided_at"])
     db.commit()
     if missed:
         sync.launch(path, acc["account_id"], ApiError, force_missed)

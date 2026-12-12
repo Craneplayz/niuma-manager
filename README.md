@@ -64,7 +64,7 @@
 | 数据契约 | `contracts/` | 模块之间的数据格式与样例 | [契约说明](contracts/README.md) |
 | 任务规划 | `task_planning/`（建立中，#65） | 任务拆解、作业排程规则与排程提案 | [任务规划说明](task_planning/README.md) |
 | 前端 | `frontend/` | 文本 / 教学网导入、任务清单、截止日历与错误反馈 | [前端说明与启动指南](frontend/README.md) |
-| 后端 | `server/` | 账号、SQLite 存储、候选确认、错误报告与规划 API | [后端说明](server/README.md) |
+| 后端 | `server/` | 账号、SQLite 存储、按来源归组的导入记录、候选确认、错误报告与规划 API | [后端说明](server/README.md) |
 
 - 前端命令在 `frontend/` 中使用 npm；爬虫命令在 `crawler/` 中使用 pnpm。
 - 模块之间的数据格式以 `contracts/` 为准，当前业务入口见[前端说明](frontend/README.md)和[后端说明](server/README.md)；模型字段与旧业务接口参见[协作协议及历史说明](docs/backend-harness-alignment.md)。

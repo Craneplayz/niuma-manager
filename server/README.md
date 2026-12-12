@@ -41,9 +41,10 @@ server/
 ├── test_mail_profile.py      偏好接口、迁移及延迟收信回归。
 ├── test_mail_rules.py        邮件判断原则、时间、证据和按项分类回归。
 ├── mail_store.py             邮箱归属、处理水位、统计和接口对象。
+├── mail_history.py           邮箱试跑与定时检查的导入回执、整组归档和旧批次归并。
 ├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
 ├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
-├── mail_reuse.py             复用已忽略的邮件识别结果，解绑时按任务来源移入回收站。
+├── mail_reuse.py             查找和补加已忽略的邮件识别项，解绑时按任务来源移入回收站。
 ├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
 ├── mail_trial.py             首次试跑、基于原文的重跑、决定和确认入库。
 ├── mail_feedback.py          工作区反馈与精确发件地址的忽略名单。
@@ -451,6 +452,8 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 提交控制路由见 [submission-operations/0.1](../contracts/docs/submission-operations-v0.1.md)：原生状态只影响已精确关联的提交行动，独立行动、删除/忽略和手改内容保留。每次同步在增量缓存前处理状态；正文或附件摘要变化会解除整份来源确认，新行动不按标题猜测关联；控制变化时拒绝迟到模型结果。原文条件读取在同一事务中核对快照与控制版本，变化时返回 409；自动完成日期使用北京时间，审计保留 UTC。完整来源无法提供时不接受整份 `submission_only` 确认，逐项控制仍可用。
 
 公开活动路由见 [public-import/0.1](../contracts/docs/public-import-v0.1.md)：仅开放三个现有网站，不接受任意 URL；最多 2 轮公开采集并行、每账号 1 轮，每轮最多 6 页/150 秒。采集中读取当前轮次的轻量状态，初始和终态仍从运行列表获取活动。预览不建任务，用户选中后按任务版本原子写入通知；重复导入不复制、不复活回收站记录。
+
+邮箱批次按已确认的试跑或有结果的定时检查归组。公开活动确认导入时保存本次新增的任务 ID 和标题，最近 50 条可通过 `GET /api/sources/public/imports` 查询。字段见 [import-history/0.1](../contracts/docs/import-history-v0.1.md)。
 
 接线回归：`python -m unittest server.test_submission_runtime server.test_public_sources server.test_source_jobs server.test_source_schedule server.test_teaching_reprocessing server.test_manual_materials -q`（`PYTHONPATH` 包含仓库根及 `server`）；浏览器完整入口验收按 [前端说明](../frontend/README.md) 执行，合成外部服务与真实模型联调须分别记录。
 

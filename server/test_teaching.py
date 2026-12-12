@@ -251,7 +251,9 @@ class TeachingIntegrationTests(unittest.TestCase):
         view=self.sync_native(capture)['requests'][0]
         item=self.run_request(view)['items'][0]
         self.assertEqual(self.call('/recognition/imports',dict(import_id='teaching-import',created_at='2026-10-10T02:00:00Z',source='教学网',request_ids=[view['request_id']]))[0],200)
-        self.assertEqual(self.call('/recognition/batches')[1][0]['importId'],'teaching-import')
+        batch=self.call('/recognition/batches')[1][0]
+        self.assertEqual((batch['importKind'],batch['importId']),('teaching','teaching-import'))
+        self.assertNotIn('importMail',batch)
         self.assertEqual(self.call('/recognition/candidates/'+item['id']+'/resolve',dict(action='create',auto_apply=True,version=1))[0],200)
         task=self.call('/workspace')[1]['tasks']['value'][0]
         self.assertEqual(self.call('/recognition/imports/archive',dict(request_ids=[view['request_id']]))[0],200)

@@ -58,14 +58,15 @@ function fixture(t, overrides = {}) {
     if (!value) throw new Error("Unexpected request: " + path);
     return { ok: true, status: 200, json: async () => structuredClone(value) };
   });
-  const toasts = [], dialogs = [];
+  const toasts = [], dialogs = [], confirms = [];
+  let answer = false;
   const ui = createMailUI({
     escapeHtml: esc, icon: () => "", isVisible: () => true, isDemo: () => false,
     render: () => { html = ui.render(); }, refresh: async () => { refreshes++; }, toast: message => toasts.push(message),
-    openDialog: html => dialogs.push(html), closeDialog() {},
+    openDialog: html => dialogs.push(html), closeDialog() {}, confirm: async options => { confirms.push(options); return answer; },
   });
   t.after(() => { ui.reset(); session.user = null; });
-  return { ui, calls, toasts, dialogs, get html() { return html; }, get refreshes() { return refreshes; } };
+  return { ui, calls, toasts, dialogs, confirms, answer: value => { answer = value; }, get html() { return html; }, get refreshes() { return refreshes; } };
 }
 const button = (data) => ({ dataset: data });
 // A detached form whose FormData, like the browser's, skips disabled controls.
@@ -133,6 +134,8 @@ test("paused mailboxes explain the pause and offer the matching action", async t
   assert.match(f.html, /data-mail-action="resume" data-account="a2"/);
   assert.match(f.html, /最多绑定 2 个邮箱/);
   assert.match(f.html, /data-mail-action="add" disabled/);
+  assert.match(f.html, /data-nav="history:mail:a1">导入记录/);
+  assert.match(f.html, /data-nav="history:mail:a2">导入记录/);
 });
 
 test("flagged mail tasks show a keep chip until they are done, and the drawer names the mail", () => {
@@ -393,6 +396,32 @@ test("without a mailbox the add button stays the main action under the empty sta
   await f.ui.load();
   assert.ok(f.html.indexOf("还没有绑定邮箱") < f.html.indexOf('class="mail-toolbar"'));
   assert.match(f.html, /class="btn primary" data-mail-action="add"/);
+});
+
+test("unbinding asks in the app's own dialog and only removes after confirming", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": {} });
+  await f.ui.load();
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.confirms.length, 1);
+  assert.match(f.confirms[0].title, /解绑/);
+  assert.equal(f.confirms[0].danger, true);
+  assert.ok(!f.calls.some(call => call.path.endsWith("/remove")), "cancel keeps the mailbox");
+  assert.match(f.confirms[0].option, /移入回收站/);
+  f.answer({ checked: false });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  const call = f.calls.find(call => call.path === "/api/mail/accounts/ma_1/remove");
+  assert.deepEqual(call.body, {});
+  assert.match(f.toasts.at(-1), /已解绑/);
+});
+
+test("unbinding can move the mailbox's tasks to the trash", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 3 } });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.deepEqual(f.calls.find(call => call.path === "/api/mail/accounts/ma_1/remove").body, { delete_tasks: true });
+  assert.equal(f.toasts.at(-1), "邮箱已解绑，3 项任务和通知已移入回收站");
+  assert.ok(f.refreshes >= 1, "the task list reloads");
 });
 
 test("a failed trial offers a rerun while today's reruns last", async t => {

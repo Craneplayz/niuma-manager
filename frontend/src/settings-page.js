@@ -16,7 +16,7 @@ export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, dem
     row({ icon, name: "settings", title: "教学网账号", copy: "修改或移除用于获取课程作业与通知的账号", action: `data-import-action="credentials" aria-haspopup="dialog"${readingCredentials ? " disabled" : ""}`, label: readingCredentials ? "正在读取…" : "管理连接" }),
     row({ icon, name: "megaphone", title: "公开活动", copy: "获取学校公开讲座与活动，加入任务清单", action: 'data-nav="public"', label: "打开" }),
     row({ icon, name: "mail", title: "邮箱", copy: "绑定邮箱后，每小时自动从新邮件中提取任务与通知", action: 'data-nav="mail"', label: "管理" }),
-    row({ icon, name: "tasks", title: "导入记录", copy: "教学网同步、公开活动和粘贴识别的每次导入结果", action: 'data-nav="history"', label: "查看" }),
+    row({ icon, name: "tasks", title: "导入记录", copy: "教学网、邮箱、文本与文件和公开活动的每次导入结果", action: 'data-nav="history"', label: "查看" }),
   ].join("");
   const study = [
     row({ icon, name: "bell", title: "作业提醒", copy: "截止前通过系统通知提醒，关闭网页也能收到", action: 'data-account-action="system-push" aria-haspopup="dialog"', label: "设置提醒" }),

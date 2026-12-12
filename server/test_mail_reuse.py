@@ -218,14 +218,75 @@ class MailReuseTests(MailCase):
                           task["mailOrigin"]["subject"]), ("Archives", "", "装订截止"))
         self.assertEqual((task["mailOrigin"]["accountId"], task["due"]["date"]), (aid, "2020-01-02"))
 
-    def test_R106_history_add_followed_by_trial_confirmation_counts_once(self):
+    def test_R106_skipped_trial_and_quiet_check_can_be_recovered_without_an_import_receipt(self):
+        now = time.time()
+        aid = self.bind()
+        self.box.put(99, now, "装订舞台图纸")
+        url = f"/mail/accounts/{aid}/trial"
+        lookup = "/mail/ignored-items"
+        mail_trial.run(self.path, aid, app.ApiError)
+        self.assertEqual(self.api(url + "/rerun", {})[0], 202)
+        mail_trial.run(self.path, aid, app.ApiError)
+        self.assertEqual(self.api(lookup), (200, {"items": []}))
+        self.assertEqual(self.api(url + "/decision", dict(add_item_ids=[], missed_mail_ids=[], skipped=True))[0], 200)
+        self.box.put(100, now, "过期报名")
+        self.check(aid, now + 3600)
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {})[0], 200)
+        self.assertEqual(self.api("/recognition/batches"), (200, []))
+        self.assertEqual(self.api(lookup, user="b"), (200, {"items": []}))
+        code, results = self.api(lookup)
+        self.assertEqual(code, 200, results)
+        self.assertCountEqual([i["candidate"]["title"] for i in results["items"]], ["装订舞台图纸", "过期报名"])
+        self.model.reset_mock()
+        for item in results["items"]:
+            self.assertEqual(item["state"], "ignored")
+            status, _ = self.api(f"/recognition/candidates/{item['id']}/resolve", dict(action="reopen", version=item["version"]))
+            self.assertEqual(status, 200)
+        self.assertEqual(self.api(lookup), (200, {"items": []}))
+        self.assertEqual({t["title"] for t in self.tasks()}, {"装订舞台图纸", "过期报名"})
+        self.model.assert_not_called()
+
+    def test_unbound_check_keeps_its_group_and_can_add_an_ignored_item_until_archived(self):
+        aid, now = self.bind(), time.time()
+        for uid, title in enumerate(("提交录音笔记", "过期借阅申请", "过期入场券"), 100):
+            self.box.put(uid, now, title)
+        self.check(aid)
+        before = self.api("/recognition/batches")[1]
+        group, = {batch["importId"] for batch in before}
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {"delete_tasks": True}),
+                         (200, {"removed": True, "trashed": 1}))
+        history = self.api("/recognition/batches")[1]
+        self.assertEqual(len(history), 3)
+        for batch in history:
+            self.assertEqual(batch["importId"], group)
+            self.assertEqual(batch["importMail"], dict(accountId=aid, address="Student@pku.edu.cn", run="check", unbound=True))
+        ignored = [i for b in history for i in b["items"] if i["state"] == "ignored"]
+        listed = self.api("/mail/ignored-items")[1]["items"]
+        self.assertCountEqual([i["id"] for i in listed], [i["id"] for i in ignored])
+        item = next(i for i in ignored if i["candidate"]["title"] == "过期借阅申请")
+        self.model.reset_mock()
+        status, _ = self.api(f"/recognition/candidates/{item['id']}/resolve", dict(action="reopen", version=item["version"]))
+        self.assertEqual(status, 200)
+        added, = [task for task in self.tasks() if not task.get("recycleBin")]
+        self.assertEqual((added["title"], added["due"]["date"]), ("过期借阅申请", "2020-01-02"))
+        self.assertEqual(self.api("/recognition/imports/archive", dict(request_ids=[group])), (200, []))
+        self.assertEqual(self.api("/mail/ignored-items"), (200, {"items": []}))
+        self.model.assert_not_called()
+
+    def test_R106_pre_upgrade_history_add_followed_by_trial_confirmation_counts_once(self):
         self.box.put(94, time.time(), "核对装帧页码")
         aid = self.bind()
-        mail_trial.run(self.path, aid, app.ApiError)
+        # The previous server exposed preview candidates before it had grouped import records.
+        with patch.object(mail_trial.mail_history, "attach"):
+            mail_trial.run(self.path, aid, app.ApiError)
         trial_url = f"/mail/accounts/{aid}/trial"
         trial_item, = self.api(trial_url)[1]["items"]
         batch, = self.api("/recognition/batches")[1]
         item, = batch["items"]
+        with app.connection() as db:
+            db.execute("DELETE FROM import_history_migrations WHERE version=1")
+        app.initialize(recover=False)
+        self.assertEqual(self.api("/recognition/batches"), (200, []))
         target = f"/recognition/candidates/{item['id']}/resolve"
         self.assertEqual(self.api(target, dict(action="reopen", version=item["version"]))[0], 200)
         created, = self.tasks()
@@ -233,6 +294,9 @@ class MailReuseTests(MailCase):
         self.assertEqual(status, 200, receipt)
         self.assertEqual(receipt["added_task_ids"], [])
         self.assertEqual(self.tasks(), [created])
+        confirmed, = self.api("/recognition/batches")[1]
+        applied, = confirmed["items"]
+        self.assertEqual((confirmed["importMail"]["run"], applied["id"], applied["state"]), ("trial", item["id"], "applied"))
         account, = self.api("/mail/accounts")[1]["accounts"]
         self.assertEqual(account["counts"]["added_tasks"], 1)
         self.assertEqual(self.model.call_count, 1)

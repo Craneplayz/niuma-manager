@@ -30,9 +30,11 @@ if str(ROOT) not in sys.path:
 from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR, cancel_if
 from server import operations
 from server import recognition_diagnostics as diagnostics
+from server import mail_history
 from ddl_text.codex_client import live_options
 from server import model_experiment
 from contracts.mail_import import is_import as is_mail_import
+from contracts.public_import import SOURCES as PUBLIC_SOURCES
 from ddl_text.config import Settings
 from ddl_text.extraction import ExtractionAdapter
 from ddl_text.pipeline import process_request
@@ -133,6 +135,7 @@ def initialize(db):
     ''')
     if not db.execute("SELECT 1 FROM pragma_table_info('recognition_batches') WHERE name='attempt_id'").fetchone():
         db.execute('ALTER TABLE recognition_batches ADD COLUMN attempt_id TEXT')
+    mail_history.initialize(db)
 
 def was_automatically_withdrawn(candidate):
     """A first system withdrawal or history-only migration is replaceable on reprocessing."""
@@ -161,19 +164,26 @@ def batches(db,uid):
             sync_requests.update(item['request_id'] for item in json.loads(row['snapshot'])['records'])
         sync_requests.update(row['request_id'] for row in db.execute('''SELECT i.request_id FROM recognition_import_records i
             JOIN source_sync_runs r ON r.user_id=i.user_id AND r.run_id=i.import_id WHERE i.user_id=?''',(uid,)))
+    # A raw mail batch may still be needed for evidence or a retry even when
+    # its trial was never confirmed or its check had nothing to report.
+    visible = """FROM recognition_batches b
+        LEFT JOIN recognition_import_records m USING(user_id,request_id)
+        LEFT JOIN mail_import_members h USING(user_id,request_id)
+        LEFT JOIN mail_import_runs r ON r.user_id=h.user_id AND r.import_id=h.import_id"""
+    owner = """WHERE b.user_id=? AND coalesce(m.archived,0)=0
+        AND (h.request_id IS NULL OR r.archived=0)"""
     # Keep candidate order within each batch without a query for every receipt.
     by_request = {}
-    for candidate in db.execute("""SELECT c.request_id,c.id,c.candidate,c.state,c.version,c.resolution
-            FROM recognition_candidates c JOIN recognition_batches b USING(user_id,request_id)
-            LEFT JOIN recognition_import_records m USING(user_id,request_id)
-            WHERE c.user_id=? AND coalesce(m.archived,0)=0 ORDER BY c.rowid""", (uid,)):
+    for candidate in db.execute(f"""SELECT c.request_id,c.id,c.candidate,c.state,c.version,c.resolution
+            {visible} JOIN recognition_candidates c ON c.user_id=b.user_id AND c.request_id=b.request_id
+            {owner} ORDER BY c.rowid""", (uid,)):
         by_request.setdefault(candidate['request_id'], []).append(dict(
             id=candidate['id'], candidate=json.loads(candidate['candidate']), state=candidate['state'],
             version=candidate['version'], autoApplied=was_auto_applied(candidate['resolution'])))
-    for row in db.execute('''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
-            m.import_id,m.created_at,m.source AS import_source
-        FROM recognition_batches b LEFT JOIN recognition_import_records m USING(user_id,request_id)
-        WHERE b.user_id=? AND coalesce(m.archived,0)=0 ORDER BY b.rowid DESC''',(uid,)):
+    for row in db.execute(f'''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
+            m.import_id AS original_import_id,m.created_at,m.source AS import_source,
+            r.import_id,r.imported_at,r.run,r.account_id,r.address,r.unbound
+        {visible} {owner} ORDER BY b.rowid DESC''',(uid,)):
         items = by_request.pop(row['request_id'], [])
         request, output = json.loads(row['request']), json.loads(row['result'])
         if request.get('contract_version')=='0.4':
@@ -198,7 +208,20 @@ def batches(db,uid):
         elif request.get('contract_version') == '0.2':
             request.pop('mail_source', None)
             output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
-        result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=row['import_id'] if row['import_id'] is not None else row['request_id'],importedAt=row['created_at'],importSource=row['import_source'],sourceSyncManaged=row['request_id'] in sync_requests))
+        sync_managed = row['request_id'] in sync_requests
+        if row['run']:
+            history = mail_history.fields(row)
+        else:
+            teaching_source = (sync_managed or row['import_source'] == '教学网'
+                               or any(r.get('platform') == 'teaching_web' for r in request.get('records', [])))
+            kind = 'teaching' if teaching_source else 'text'
+            if row['import_source'] == '公开活动' or row['import_source'] in PUBLIC_SOURCES.values():
+                kind = 'public'
+            history = dict(importId=row['original_import_id'] or row['request_id'], importedAt=row['created_at'],
+                           importSource=row['import_source'], importKind=kind)
+        result.append(dict(request=request, result=output, demo=bool(row['demo']), items=items,
+                           sourceSyncManaged=sync_managed, **history))
+    result.extend(mail_history.extra_batches(db, uid))
     return result
 
 def due(value):
@@ -387,9 +410,14 @@ def route(handler,db,uid,path,body,ApiError):
         handler.reply(200,dict(saved=True));return True
     if path=='/api/recognition/imports/archive' and handler.command=='POST':
         ids=body.get('request_ids')
-        if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')
+        if not isinstance(ids,list) or not ids or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')
         db.execute('BEGIN IMMEDIATE')
+        archived_mail = mail_history.archive(db, uid, ids)
+        if len(ids)>1000 and set(ids) != archived_mail:
+            raise ApiError(400,'导入批次格式不正确')
         for request_id in ids:
+            if request_id in archived_mail:
+                continue
             job = db.execute('SELECT state,created_at FROM text_import_jobs WHERE user_id=? AND request_id=?',
                              (uid,request_id)).fetchone()
             if job and job['state'] in ('queued','recognizing'):

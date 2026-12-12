@@ -65,6 +65,7 @@ def _account_barrier(database, uid):
 
 
 OWNER_TABLES = (
+    'mail_import_members', 'mail_import_runs', 'public_import_history',
     'mail_reruns', 'mail_profiles', 'mail_accounts', 'mail_messages', 'mail_admissions', 'mail_threads', 'mail_ignored', 'mail_feedback_items', 'mail_debug', 'mail_trials', 'mail_trial_messages',
     'push_devices', 'push_expirations', 'task_bulk_undo',
     'proposals', 'decomposition_proposals', 'recognition_candidates',

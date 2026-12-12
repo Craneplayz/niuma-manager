@@ -3,7 +3,7 @@
 import { api, session } from "./team-store.js";
 import { newId } from "./id.js";
 
-export function createQuickAddJobs({ render, refreshTasks, updateProgress, escapeHtml, toast }) {
+export function createQuickAddJobs({ render, refreshTasks, updateProgress, escapeHtml, toast, openHistory }) {
   let owner, jobs = [], timer, checking = false, generation = 0;
   let delay = 400;
   const progressLabel = job => job.queued ? "已收到，正在排队等待识别…" : "正在识别，完成后将自动加入清单…";
@@ -76,7 +76,8 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
           const count = counts.get(job.requestId) || 0;
           if (["success","succeeded","no_tasks"].includes(status)) {
             jobs = jobs.filter(j => j !== job);
-            toast(count ? "已加入 " + count + " 条" : "未识别出可加入的任务");
+            toast(count ? "已加入 " + count + " 条" : "未识别出可加入的任务", undefined,
+              openHistory ? { label: "导入记录", run: openHistory } : undefined);
           } else {
             job.attempt = receipt.attempt;
             job.failed = true;
