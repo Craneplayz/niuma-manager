@@ -1,5 +1,6 @@
 """Pairwise action identity. No storage, wall clock, model or user feedback."""
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 import re
 import unicodedata
@@ -82,6 +83,7 @@ class Course:
     year: str
     semester: str
     level: str
+    initials: str
 
 
 def course_of(value):
@@ -94,9 +96,10 @@ def course_of(value):
     semester = re.sub('季|第|学期', '', term[0]) if term else ''
     semester = {'spring': '春', 'fall': '秋', 'autumn': '秋', 'summer': '夏', 'winter': '冬',
                 '一': '1', '二': '2'}.get(semester, semester)
-    literal = compact(LEVEL.sub('', YEAR.sub('', SEMESTER.sub('', SECTION.sub('', raw)))))
+    subject = LEVEL.sub('', YEAR.sub('', SEMESTER.sub('', SECTION.sub('', raw))))
+    literal = compact(subject)
     return Course(COURSES.get(literal, literal), section_id, year[0][:4] if year else '',
-                  semester, level[0] if level else '')
+                  semester, level[0] if level else '', ''.join(w[0] for w in re.findall('[a-z]+', subject)))
 
 
 def course_conflict(a, b):
@@ -139,11 +142,13 @@ def when(due):
 
 CHANGES_TEXT = re.compile(r'延期|延迟|推迟|延后|延长|调整|变更|更改|更新|改期|取消|撤销|postponed|cancelled|canceled|rescheduled|updated')
 REMINDER = re.compile(
-    r'(?<![a-z])(?:(?:fw|fwd|re|urgent)\s*:|(?:final |friendly )?reminder\b)'
-    r'|转发|回复|催交|催缴|(?:最后(?:一次)?|再次|温馨|友情|特别|截止|提交|逾期)(?:提醒|提示)|提醒'
+    r'(?<![a-z])(?:(?:fw|fwd|re|urgent)\s*:|(?:final |friendly |quick |gentle )?reminder\b)'
+    r'|^\s*[\[【](?:re|fw|fwd)[\]】]|^\s*heads\s+up\s*:|\blast\s+call\s*[!。！]*$'
+    r'|转发|回复|催交|催缴|(?:最后(?:一次)?|再次|温馨|友情|特别|截止|提交|逾期)(?:提醒|提示)|提醒(?:一?下)?'
     rf'|(?:还剩|还有|仅剩|剩余|倒计时)\s*{NUM}\s*(?:天|小时|分钟|日)'
     r'|\b(?:due\s+in\s+\d+\s+(?:days?|hours?)|(?:(?:due|by)\s+)?(?:tonight|tomorrow|today))\b'
     r'|(?:请)?(?:及时|尽快|按时|务必)|即将截止')
+DEADLINE_CLOCK = re.compile(r'(?<![a-z])(?:ddl|due(?: by)?|截止(?:时间)?)\s*[:为]?\s*(\d{1,2}):(\d{2})(?![\d:])')
 # Remove relative wrappers only. The upstream timestamp is the sole time evidence.
 TIME_WORDS = re.compile(
     r'(?:截止时间为?|请?在|请于)?(?:今天|今日|今早|今晚|明天|明日|明早|明晚|后天|本日)'
@@ -185,17 +190,20 @@ def english_ordinal(match):
 
 
 def action_title(raw, course):
-    raw = re.sub(r'[【】\[\]（）()]', ' ', fold(raw)).strip()
+    raw = re.sub(r'[【】\[\]（）()]', ' ', REMINDER.sub('', raw)).strip()
     section = TITLE_SECTION.search(raw)
     if section:
         label = number(section[1] or section[2])
         if not course.section or course.section == label:
             course = replace(course, section=label)
             raw = raw[:section.start()] + ' ' + raw[section.end():]
-    raw = TIME_WORDS.sub('', REMINDER.sub('', raw))
+    raw = TIME_WORDS.sub('', raw)
     raw = TRANSLATE.sub(lambda m: TRANSLATIONS[m.lastindex-1], raw)
     raw = EN_ORDINAL.sub(english_ordinal, raw)
-    text = LEADING.sub('', compact(raw))
+    # Keep boundaries between two numbers until the typed ordinal is parsed.
+    # Otherwise a noun beginning with 百 after a numbered assignment changes its ID.
+    boundary = r'(?<=[0-9零〇一二两三四五六七八九十百])[\W_]+(?=[零〇一二两三四五六七八九十百])'
+    text = LEADING.sub('', ' '.join(compact(part) for part in re.split(boundary, raw)))
     for prefix in ([course.name] if course.name else []) + PREFIXES:
         if not text.startswith(prefix) or (course.name and COURSES.get(prefix, prefix) != course.name):
             continue
@@ -225,7 +233,7 @@ def action_title(raw, course):
         slots.append(slot)
         return ''.join(slot)
 
-    text = NUMBERED.sub(ordinal, text)
+    text = NUMBERED.sub(ordinal, text).replace(' ', '')
     return text, course, tuple(sorted(slots))
 
 
@@ -254,13 +262,17 @@ class Action:
 
 def features(event):
     change = event.get('notice_type') in CHANGES + ('uncertain',)
-    raw = (event.get('target_reference') if change else None) or event.get('title')
-    if change:
-        raw = CHANGES_TEXT.sub('', fold(raw))
-    text, course, slots = action_title(raw, course_of(event.get('course')))
+    raw = fold((event.get('target_reference') if change else None) or event.get('title'))
     day, clock = when(event.get('due'))
-    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change,
-                  bool(REMINDER.search(fold(raw)) or TIME_WORDS.search(fold(raw))))
+    reminder = bool(REMINDER.search(raw) or TIME_WORDS.search(raw))
+    if change:
+        raw = CHANGES_TEXT.sub('', raw)
+    elif clock:
+        stripped = DEADLINE_CLOCK.sub(lambda m: '' if f'{m[1].zfill(2)}:{m[2]}' == clock else m[0], raw)
+        reminder |= stripped != raw
+        raw = stripped
+    text, course, slots = action_title(raw, course_of(event.get('course')))
+    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder)
 
 
 def similarity(a, b):
@@ -268,8 +280,8 @@ def similarity(a, b):
     return 2 * len(left & right) / max(1, len(left) + len(right))
 
 
-def compare(left, right):
-    return compare_actions(features(left), features(right), left, right)
+def compare(left, right, *, diagnostics=None):
+    return compare_actions(features(left), features(right), left, right, diagnostics=diagnostics)
 
 
 # A shared handout can describe multiple phases and required artifacts.
@@ -329,7 +341,109 @@ def ordinal_conflict(a, b):
     return bool(x and y and not a.numbers and not b.numbers and x != y)
 
 
-def compare_actions(a, b, left, right):
+# New evidence is local to this pair. No corpus statistics, global learned aliases
+# or domain-specific synonyms. The score is a rank, not a probability.
+MIN_OVERLAP = 76
+MAX_OVERLAP_LENGTH = 96
+
+
+def abbreviation(a, b):
+    """Evidence of shortening, not just two unknown course names."""
+    if not a.name or not b.name:
+        return False
+    short, long = sorted((a, b), key=lambda c: (len(c.name), c.name))
+    name = short.name
+    if name.isascii():
+        return len(name) >= 3 and name == long.initials
+    if not (3 <= len(name) < len(long.name) and long.name.startswith(name[0])):
+        return False
+    # A contiguous prefix can denote a separate subfield (or a follow-up course).
+    letters = iter(long.name)
+    return name not in long.name and all(c in letters for c in name)
+
+
+# Consume *all* unmatched characters as speech tokens. In particular, a
+# request followed by an extra noun and a polite ending is not harmless.
+ADDRESS = re.compile(r'各位|所有人|大家|同学们?|群转|转发?|请|麻烦|把|别忘了?|记得|做完|都来|再|'
+                     r'[\u4e00-\u9fff]一下|看下|提交|上传|交|传|发|收')
+REQUEST = re.compile(r'[啊哈啦哦呀吧呢了]+|一下|请|麻烦|辛苦|各位|大家|别忘|记得|抓紧|快|就要|'
+                     r'还(?:没|有(?:人)?)|没|漏|过|的|忽略|截止前?|提交|上传|交|收|传|发|做|补上|'
+                     r'给?我(?:邮箱)?|就好|别(?:鸽|落下)(?=了)|搞定|ddl|due')
+
+
+def framing(before, after):
+    for fragment, tokens in ((before, ADDRESS), (after, REQUEST)):
+        if len(fragment) > 16:
+            return False
+        offset = 0
+        while offset < len(fragment):
+            match = tokens.match(fragment, offset)
+            if not match:
+                return False
+            offset = match.end()
+    return True
+
+
+def object_text(action):
+    """Compare the payload separately from its already checked typed ordinals."""
+    text = action.text
+    for label, value in action.numbers:
+        text = text.replace(label + value, '', 1)
+    return core(text.lstrip('的') if action.numbers else text)
+
+
+def framed_number(action):
+    before, marker, after = action.text.partition(''.join(action.numbers[0]))
+    return bool(marker) and framing(before, after)
+
+
+def overlap_evidence(a, b):
+    """Symmetric, bounded comparison after hard gates. Returns an auditable score."""
+    if (max(len(a.text), len(b.text)) > MAX_OVERLAP_LENGTH or a.numbers != b.numbers
+            or not a.day or a.day != b.day or (a.clock and b.clock and a.clock != b.clock)
+            or a.change or b.change):
+        return None
+    same_course = bool(a.course.name and a.course.name == b.course.name)
+    alias = not same_course and abbreviation(a.course, b.course)
+    same_minute = bool(a.clock and a.clock == b.clock)
+    numbered = bool(a.numbers and a.numbers == b.numbers)
+    # A bounded longest common span matches phrases even with decoration at
+    # both ends. Sorting also makes equal-length tie breaking symmetric.
+    x, y = sorted((object_text(a), object_text(b)), key=lambda t: (len(t), t))
+    # Collapse one accidental repeated glyph only if the other spelling
+    # actually supports it. Never erase variant numbers or Latin identifiers.
+    if len(x) >= 6:
+        simple = re.sub(r'([\u4e00-\u9fff])\1', r'\1', y, count=1)
+        if x in simple:
+            y = simple
+    i, j, size = SequenceMatcher(None, x, y, autojunk=False).find_longest_match()
+    common = x[i:i+size]
+    covered = framing(x[:i], x[i+size:]) and framing(y[:j], y[j+size:])
+    # With only an ordinal, both residuals must be speech, not two short
+    # conflicting subjects. Do not credit accidental shared particles.
+    if numbered and not x:
+        # Do not allow removing the ordinal to fuse a prefix and a subject
+        # into what looks like an innocent suffix.
+        covered = (framed_number(a) and framed_number(b)) if len(a.numbers) == 1 else not y
+    concrete = size >= (3 if same_course and same_minute else 4) and not GENERIC.fullmatch(common)
+    if numbered and x and size < 2:
+        covered = False
+    anchored = concrete or numbered
+    wrapped = a.reminder or b.reminder or (covered and x != y)
+    if not x and numbered:
+        lexical = 1.0 if covered else 0.0
+    else:
+        lexical = .4 * size / max(1, len(x)) + .3 * size / max(1, len(y)) + .3 * similarity(x, y)
+    points = ((22 if same_course else 14 if alias else 0) + (22 if same_minute else 16)
+              + 9 * int(numbered) + 7 * int(wrapped) + 10 * int(anchored) + round(30 * lexical))
+    supported = (anchored and covered and (same_course or alias and concrete)
+                 and (not alias or same_minute or numbered))
+    return dict(score=points, supported=bool(supported), common_chars=size, lexical_points=round(30 * lexical),
+                same_minute=same_minute, same_course=same_course, abbreviation=alias,
+                numbered=numbered, framing=bool(wrapped), covered=covered)
+
+
+def compare_actions(a, b, left, right, *, diagnostics=None):
     """Return (same|review|different, stable reason code). Conflict gates come first."""
     a, b = with_course_hint(a, b), with_course_hint(b, a)
     scoped = bool(left.get('source')) and left.get('source') == right.get('source')
@@ -366,25 +480,38 @@ def compare_actions(a, b, left, right):
         return 'different', 'date'
     same_number = a.numbers and a.numbers == b.numbers
     similar = similarity(a.text, b.text)
-    if conflict:
-        if exact or attachment or native or thread or (same_number and (same_day or change)) or similar >= .6:
-            return 'review', conflict
-        return 'different', 'title'
     if a.clock and b.clock and a.clock != b.clock and same_day and not change:
         if a.role == 'event_start':
             return 'different', 'session'
         if exact or attachment or native or similar >= .6:
             return 'review', 'time_conflict'
         return 'different', 'date'
+    distinct = ids and not native and left['source'] in ('teaching_web', 'public')
     if not exact and course and same_day and a.clock and a.clock == b.clock and (a.reminder or b.reminder):
         obj = reminder_object(a.text)
         if (len(obj) >= 4 and not GENERIC.fullmatch(obj) and obj == reminder_object(b.text)
                 and a.numbers == b.numbers and not change):
-            if ids and not native and left['source'] in ('teaching_web', 'public'):
+            if distinct:
                 return 'review', 'distinct_records'
             return 'same', 'reminder_object'
+    evidence = None
+    if (same_day and not change and not distinct and (not exact or conflict)
+            and (similar >= .25 or same_number or exact)):
+        evidence = overlap_evidence(a, b)
+        if evidence and diagnostics is not None:
+            diagnostics.update(evidence)
+        if evidence and evidence['supported'] and evidence['score'] >= MIN_OVERLAP:
+            return 'same', 'action_overlap'
+    if conflict:
+        if exact or attachment or native or thread or (same_number and (same_day or change)) or similar >= .6:
+            return 'review', conflict
+        return 'different', 'title'
     if not exact:
         if attachment:
+            # A single handout may list variants with a shared name. Avoid
+            # overriding an unmatched qualifier on a near-identical subject.
+            if evidence and not evidence['covered'] and similar >= .60:
+                return 'review', 'shared_source'
             if (course and same_day and a.numbers == b.numbers and not recurring
                     and not (ids and not native) and not change):
                 return 'same', 'attachment_action'
@@ -393,10 +520,10 @@ def compare_actions(a, b, left, right):
             return 'review', 'shared_source'
         if (same_day or change or course) and (similar >= .60 or (course and similar >= .35)):
             return 'review', 'similar_title'
-        if course and (same_day or change) and same_number:
+        if (same_day or (course and change)) and same_number:
             return 'review', 'course_number'
         return 'different', 'title'
-    if ids and not native and left['source'] in ('teaching_web', 'public'):
+    if distinct:
         return 'review', 'distinct_records'
     if not change and not same_day and recurring:
         return 'review', 'recurrence_without_date'

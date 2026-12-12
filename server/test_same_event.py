@@ -84,3 +84,68 @@ class EventContractTests(unittest.TestCase):
         for x, y in [('第三次课堂小测', 'Quiz 3'), ('提交检索系统说明书', '转发：检索系统说明书今天上午8:50前交')]:
             self.assertEqual(compare(dict(title=x, course='量子信息', due=evidence['due']),
                                      dict(title=y, course='量子信息', due=evidence['due']))[0], 'same')
+
+    def test_conversational_pairs_and_only_numeric_diagnostics(self):
+        from server.same_event import compare, MIN_OVERLAP
+        cases = [row for row in evaluation.parse(evaluation.DEFAULT.read_text(encoding='utf-8'))
+                 if row['id'].startswith('s3-')]
+        report = evaluation.score(cases, details=True)
+        self.assertGreaterEqual(min(report['positives'], report['negatives']), 50)
+        self.assertGreaterEqual(report['auto_matched_rate'], .60)
+        self.assertLessEqual(report['missed_rate'], .05)
+        self.assertEqual(report['false_merges'], 0)
+        for row, result in zip(cases, report['details']):
+            evidence = {}
+            reverse = compare(row['right'], row['left'], diagnostics=evidence)
+            self.assertEqual(reverse, (result['decision'], result['reason']))
+            self.assertEqual(evidence, result.get('overlap', {}), row['id'])
+            self.assertTrue(all(type(v) in (bool, int) for v in evidence.values()))
+            if result['reason'] == 'action_overlap':
+                self.assertTrue(evidence['supported'] and evidence['covered'])
+                self.assertTrue(MIN_OVERLAP <= evidence['score'] <= 100)
+
+    def test_new_object_and_deadline_confirm_each_other_but_never_override_a_conflict(self):
+        from server.same_event import compare, features
+        orig = dict(title='香气盲测分组记录', course='嗅觉感知', due='2028-03-23T01:05:00Z')
+        nudge = dict(orig, title='各位～香气盲测分组记录记得发呀！', due='2028-03-23T09:05:00+08:00')
+        self.assertEqual(compare(orig, nudge), ('same', 'action_overlap'))
+        self.assertEqual(compare(orig, dict(nudge, due='2028-03-23'))[0], 'same')
+        self.assertEqual(compare(orig, dict(orig, title='香气盲测分组记录 DDL ９：０５'))[0], 'same')
+        self.assertEqual(features(dict(orig, title='练习五 / 三角测距')).numbers, (('练习', '5'),))
+        for other in (dict(nudge, due=None), dict(nudge, course=None),
+                      dict(nudge, due='2028-03-23T09:06:00+08:00'),
+                      dict(nudge, course='艺术感知'), dict(nudge, content_type='notice'),
+                      dict(nudge, title='香气盲测分组记录 DDL 09:50'),
+                      dict(nudge, title='香气盲测分组记录，请另交扫描件哦'),
+                      dict(nudge, title='香气盲测分组记录别交了'),
+                      dict(nudge, title='香气盲测分组记录（上午场）'),
+                      dict(nudge, title='香气盲测分组记录，记得交附件呀')):
+            self.assertNotEqual(compare(orig, other)[0], 'same', other)
+        for source in ('teaching_web', 'public'):
+            self.assertNotEqual(compare(dict(orig, source=source, native_id='x'),
+                                        dict(nudge, source=source, native_id='y'))[0], 'same')
+        for suffix in ('签字页', '示例图', '补写心得'):
+            common = dict(orig, attachment_sha256='0'*64)
+            self.assertNotEqual(compare(common, dict(common, title=orig['title']+suffix))[0], 'same')
+
+    def test_abbreviations_require_more_than_generic_numbers_or_date_alone(self):
+        from server.same_event import compare
+        left = dict(title='露天测绘用地边界图', course='Urban Land Planning', due='2028-03-23T15:35:00Z')
+        right = dict(left, course='ULP')
+        self.assertEqual(compare(left, right), ('same', 'action_overlap'))
+        for other in (dict(right, due='2028-03-23'), dict(right, course='UL'),
+                      dict(right, course='UPL'), dict(right, course='Urban Land')):
+            self.assertNotEqual(compare(left, other)[0], 'same')
+        self.assertNotEqual(compare(dict(left, title='Lab 4'), dict(right, title='实验四'))[0], 'same')
+
+    def test_long_and_nearly_equal_but_distinct_objects_do_not_get_absorbed(self):
+        from server.same_event import compare, MAX_OVERLAP_LENGTH
+        raw = dict(title='Lab 2 橙色滤光片透射谱', course='光电实践', due='2028-03-23T12:30:00Z')
+        self.assertEqual(compare(raw, dict(raw, title='橙色滤光片透射谱 / 实验二'))[0], 'same')
+        for obj in ('橙色滤光片反射谱', '蓝色滤光片透射谱', '橙色滤光片透射谱翻译'):
+            self.assertNotEqual(compare(raw, dict(raw, title=obj + ' 实验二记得交！'))[0], 'same')
+        large = dict(raw, title='长' * MAX_OVERLAP_LENGTH + '测量汇总')
+        diagnostics = {}
+        self.assertNotEqual(compare(large, dict(large, title=large['title']+'呀'),
+                                    diagnostics=diagnostics)[0], 'same')
+        self.assertEqual(diagnostics, {})
