@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 const teachingTask = { id: "synced-1", title: "教学网同步来的作业", due: "2026-11-02", dueTime: "23:59", course: "高等数学", category: "课程作业", priority: "medium", status: "not_started", source: "教学网", subtasks: [], plans: [], createdAt: "2026-10-28T00:00:00Z" };
 
-async function workspace(page, { connected = true, devices = [], mailAccounts = [], beforeReply } = {}) {
+async function workspace(page, { connected = true, devices = [], tasks = [teachingTask], mailAccounts = [], beforeReply } = {}) {
   const runs = [];
   await page.clock.setFixedTime(new Date("2026-10-29T04:00:00Z"));
   const unknown = [], errors = [], submitted = [];
@@ -17,7 +17,7 @@ async function workspace(page, { connected = true, devices = [], mailAccounts = 
       expect(new URL(request.url()).searchParams.get("owner")).toBe("guide-browser-user");
       value = { owner: "guide-browser-user", service: "ready", devices };
     }
-    else if (path === "/api/workspace") value = { tasks: { version: 1, value: [teachingTask] }, trash: { version: 1, value: [] } };
+    else if (path === "/api/workspace") value = { tasks: { version: 1, value: tasks }, trash: { version: 1, value: [] } };
     else if (path === "/api/version") value = { environment: "test", revision: "guide-synthetic" };
     else if (path === "/api/usage/visit") value = { offerRating: false };
     else if (path === "/api/usage/guest-visit") value = { saved: true };
@@ -86,6 +86,26 @@ test("first paint and other steps stay available while mailbox and teaching stat
   await expect(page.locator(".coach")).toHaveCount(0);
   expect(reads).toEqual({ "/api/mail/accounts": 1, "/api/sources/credentials": 1 });
   expect(state.errors).toEqual([]);
+});
+
+test("empty accounts can reopen and dismiss the guide after switching to calendar", async ({ page }) => {
+  await workspace(page, { tasks: [] });
+  await expect(page.locator(".guide-full")).toBeVisible();
+  await page.locator('[data-task-view="calendar"]').click();
+  await expect(page.locator(".calendar-grid-wrap")).toBeVisible();
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await expect(page.locator(".guide-full")).toBeVisible();
+  await expect(page).toHaveURL(/view=list/);
+  await page.getByRole("button", { name: "关闭开始使用" }).click();
+  await expect(page.locator(".guide")).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".empty-panel")).toBeVisible();
+  await expect(page.locator(".guide")).toHaveCount(0);
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await expect(page.locator(".guide-full")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
 test("synced tasks do not tick the task step; the step opens a ready-to-add example", async ({ page }) => {
@@ -347,4 +367,59 @@ test("first sync can start once across a viewport change", async ({ page }) => {
   await expect(card).toContainText("教学网同步");
   expect(starts).toBe(1);
   expect(state.errors).toEqual([]);
+});
+
+test("dismissing the checklist cancels a queued automatic entry tour", async ({ page }) => {
+  await page.clock.install();
+  await workspace(page);
+  await page.locator('[data-action="guide-toggle"]').click();
+  await taskStep(page).locator(".guide-card").click();
+  await page.locator(".quick-submit").click();
+  await expect(page.locator("#task-drawer")).not.toBeVisible();
+  await page.locator('[data-action="guide-close"]').click();
+  await expect(page.locator(".guide")).toHaveCount(0);
+  await page.clock.fastForward(1000);
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await page.clock.fastForward(1000);
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await taskStep(page).getByRole("button", { name: /入口在哪/ }).click();
+  await expect(page.locator(".coach-card")).toContainText("以后从这里添加任务");
+});
+
+test("browser Back leaves the tour when its settings target goes away", async ({ page }) => {
+  await workspace(page);
+  await page.locator('[data-action="guide-toggle"]').click();
+  await page.getByRole("button", { name: "连接教学网：入口在哪" }).click();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".coach-card")).toContainText("2 / 3");
+  await page.goBack();
+  await expect(page.locator(".task-page")).toBeVisible();
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await openNav(page, "settings");
+  await expect(page.locator(".settings-page")).toBeVisible();
+});
+
+test("reopening a fully completed checklist still offers the individual tours", async ({ page }) => {
+  const endpoint = "https://push.example.test/complete";
+  await page.addInitScript(endpoint => {
+    localStorage.setItem("niuma.guide.v1:guide-browser-user", JSON.stringify({ taskTried: true }));
+    Object.defineProperty(Notification, "permission", { value: "granted" });
+    navigator.serviceWorker.getRegistration = async () => ({
+      pushManager: { getSubscription: async () => ({ endpoint }) },
+    });
+  }, endpoint);
+  const devices = [{ current: true, endpointHash: createHash("sha256").update(endpoint).digest("hex") }];
+  const mailAccounts = [{ account_id: "ma_guide", trial: { state: "ready", decided: true } }];
+  await workspace(page, { devices, mailAccounts });
+  await expect(page.locator(".guide-finished")).toBeVisible();
+  await page.locator('[data-action="guide-close"]').click();
+  await openNav(page, "settings");
+  await page.locator('[data-action="guide-reset"]').click();
+  await page.getByRole("button", { name: "连接教学网：入口在哪" }).click();
+  await expect(page.locator(".coach-card")).toContainText("1 / 3");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".coach")).toHaveCount(0);
 });

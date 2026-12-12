@@ -21,7 +21,7 @@ function deferred() {
   let resolve;
   return { promise: new Promise(done => { resolve = done; }), resolve: () => resolve() };
 }
-async function fixture(page, baseURL, { taskWriteDelta = false } = {}) {
+async function fixture(page, baseURL, { taskWriteDelta = false, failure = null } = {}) {
   let version = 1, dropReply = false, held = null, pendingJob = null, applied = 0;
   const acceptJob = deferred();
   const createdTaskId = 'synthetic-created';
@@ -93,8 +93,8 @@ async function fixture(page, baseURL, { taskWriteDelta = false } = {}) {
       }
       value = { jobs: pendingJob ? [pendingJob] : [] };
     }
-    else if (path === '/api/sources/credentials') value = { configured: false };
-    else if (path === '/api/sources/sync-runs') value = { contract_version: 'source-sync/0.1', runs: [] };
+    else if (path === '/api/sources/credentials') value = { configured: Boolean(failure) };
+    else if (path === '/api/sources/sync-runs') value = { contract_version: 'source-sync/0.1', runs: [], last_check: failure };
     else if (path === '/api/version') value = { environment: 'production', revision: 'synthetic-http' };
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/usage/guest-visit') value = {};
@@ -219,3 +219,16 @@ test('ordinary HTTP retries a lost reply with the original operation identity an
     expect(f.tasks[0].status).toBe('completed');
     await noLocalOperationContent(page);
   });
+
+test('online-only save advice coexists with a dismissible teaching failure', async ({ page, baseURL }) => {
+  await fixture(page, baseURL, { failure: { run_id: 'failed-sync', state: 'failed', updated_at: '2026-12-10T10:00:00Z' } });
+  const status = page.locator('#sync-alert');
+  await expect(status).toContainText('在线保存');
+  await expect(status.locator('.teaching-sync-alert')).toBeVisible();
+  await status.getByRole('button', { name: '忽略' }).click();
+  await expect(status.locator('.teaching-sync-alert')).toHaveCount(0);
+  await expect(status).toContainText('在线保存');
+  await page.reload();
+  await expect(row(page, 'existing')).toBeVisible();
+  await expect(status.locator('.teaching-sync-alert')).toHaveCount(0);
+});
