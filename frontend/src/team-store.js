@@ -1160,16 +1160,16 @@ export async function logout() {
     session.changing = false;
   }
 }
-// Step changes, accepted plans and locks return a full task snapshot. Serialize
+// Step changes, duplicate decisions, plans and locks return a full task snapshot. Serialize
 // them with ordinary writes, including when the drawer has already closed.
-function writeTaskSnapshot(path, payload) {
+function writeTaskSnapshot(path, payload, snapshot = result => result) {
   const epoch = accountEpoch, generation = taskGeneration;
   if (!session.user || session.changing || failed) return Promise.reject(new Error("请先处理未保存的任务"));
   snapshotWrites++;
   editRevision++;
   const update = queue.then(async () => {
     if (epoch !== accountEpoch || generation !== taskGeneration || failed) throw new Error("任务已变化，请重新读取");
-    const result = await api(path, payload());
+    const result = snapshot(await api(path, payload()));
     if (epoch !== accountEpoch || generation !== taskGeneration) throw new Error("任务已变化，请重新读取");
     if (!Array.isArray(result?.value) || !Number.isSafeInteger(result.version) || result.version < taskVersion) return false;
     canonicalTasks = result.value;
@@ -1188,6 +1188,17 @@ export async function saveStoredStep(taskId, stepId, status) {
 export function applyStoredSteps(body) {
   // Never upgrade the version of a preview when another edit finishes first.
   return writeTaskSnapshot("/api/decomposition/apply", () => body);
+}
+export function saveDuplicateDecision(path, body) {
+  // Replays return the latest tasks, not necessarily the version at first commit.
+  // A missing or unrelated receipt calls for a read, never a second submission.
+  return writeTaskSnapshot(path, () => body, result => {
+    if (result?.contract_version !== "same-event/0.1" || result.owner !== body.owner ||
+        result.generation !== body.generation || result.operation_id !== body.operation_id ||
+        !result.task_id || !path.startsWith(`/api/tasks/${encodeURIComponent(result.task_id)}/duplicates/`) ||
+        !(result.tasks?.version > body.tasks_version)) return null;
+    return result.tasks;
+  });
 }
 export function applyStudyPlan(body) {
   return writeTaskSnapshot("/api/planning/apply", () => body);

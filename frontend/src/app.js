@@ -21,6 +21,7 @@ import {
   taskWriteGuard,
   saveStoredStep,
   applyStoredSteps,
+  saveDuplicateDecision,
   applyStudyPlan,
   setStudyLock,
   retrySave,
@@ -1306,15 +1307,14 @@ const duplicateReview = createDuplicateReview({
   api,
   esc,
   flush: flushStore,
-  refresh: async nextId => {
-    state = await refreshStore();
+  commit: saveDuplicateDecision,
+  refresh: async (nextId, accepted, stillHere) => {
+    state = accepted ? readProjectedStore() : await refreshStore();
     render();
     if (!drawer.open || drawerEditing) return;
-    if (nextId !== drawerId && editableTask(nextId)) openTask(nextId);
-    else if (editableTask(drawerId)) {
-      renderedDrawer = null;
-      updateDrawer();
-    } else closeDrawer();
+    if (stillHere() && nextId !== drawerId && editableTask(nextId)) openTask(nextId);
+    else if (editableTask(drawerId)) updateDrawer();
+    else closeDrawer();
   },
   openTask: id => { if (editableTask(id)) openTask(id); },
   currentTask: () => editableTask(drawerId),
@@ -1353,7 +1353,7 @@ function updateDrawer() {
     else void loadTaskEvidence(task.id, evidence, api);
   }
   const duplicates = drawer.querySelector("#task-duplicates");
-  if (duplicates && !demo) void duplicateReview.load(task.id, duplicates, reuse ? taskWriteGuard() : null);
+  if (duplicates && !demo) void duplicateReview.load(task.id, duplicates, taskWriteGuard());
   if (taskBusy(drawerId))
     drawer.querySelectorAll("button,input,textarea,select").forEach(el => {
       if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action)) el.disabled = true;

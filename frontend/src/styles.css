@@ -2438,6 +2438,10 @@ dialog p {
 }
 #task-drawer .drawer-footer { padding: 14px 16px 14px 12px; border-top: 1px solid var(--line); background: var(--surface); }
 #task-drawer .drawer-footer .btn { min-height: 40px; border-radius: 10px; }
+@media (max-width: 360px) {
+  #task-drawer .drawer-footer { gap: 6px; padding-inline: 10px; flex-wrap: wrap; }
+  #task-drawer .drawer-footer .btn { gap: 4px; padding-inline: 7px; }
+}
 
 /* Mail imports (mail-ui.js) and the review mark they leave on uncertain tasks. */
 .task-row.has-review { grid-template-columns: 44px minmax(0, 1fr) auto auto; }
