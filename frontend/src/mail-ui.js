@@ -126,7 +126,25 @@ export function createMailUI(host) {
   const esc = host.escapeHtml, api = host.api || storeApi;
   let providers = [], consentVersion = "", types = [], profile = null, accounts = [], limit = 5, ignored = [];
   let bindWhenEmpty = false, loaded = false, summaryLoaded = false, reading = false, failure = "", busy = "", revision = 0, timer = null;
-  const trials = new Map(), picks = new Map(), notes = new Map();
+  const trials = new Map(), picks = new Map(), notes = new Map(), trialErrors = new Set();
+  let summaryRequest = null;
+
+  function readAccounts() {
+    if (summaryRequest) return summaryRequest;
+    const pending = api(root + "/accounts", undefined, "GET").finally(() => {
+      if (summaryRequest === pending) summaryRequest = null;
+    });
+    summaryRequest = pending;
+    return pending;
+  }
+
+  // A write supersedes reads started before it, even within the same account.
+  function invalidateReads() {
+    revision++;
+    reading = false;
+    summaryRequest = null;
+    clearTimeout(timer);
+  }
 
   const current = (epoch, generation) => generation === revision && epoch === accountVersion() &&
     Boolean(session.user) && !session.changing && !host.isDemo();
@@ -143,7 +161,8 @@ export function createMailUI(host) {
   function schedule() {
     clearTimeout(timer);
     if (!visible()) return;
-    const running = accounts.some(account => !account.trial.decided && trials.get(account.account_id)?.state !== "ready" &&
+    const running = !failure && accounts.some(account => !account.trial.decided &&
+      !trialErrors.has(account.account_id) && trials.get(account.account_id)?.state !== "ready" &&
       trials.get(account.account_id)?.state !== "failed");
     timer = setTimeout(() => load(true), running ? 2000 : 60000);
   }
@@ -157,29 +176,37 @@ export function createMailUI(host) {
         providers.length ? null : api(root + "/providers", undefined, "GET"),
         types.length ? null : api(root + "/types", undefined, "GET"),
         profile ? null : api(root + "/profile", undefined, "GET"),
-        api(root + "/accounts", undefined, "GET"),
+        readAccounts(),
         api(root + "/ignored-senders", undefined, "GET"),
       ]);
       if (!current(epoch, generation)) return;
       if (catalogue) { providers = catalogue.providers; consentVersion = catalogue.consent_version; }
       if (catalogueTypes) types = catalogueTypes.types;
       if (savedProfile) profile = savedProfile;
-      accounts = list.accounts;
-      limit = list.limit ?? limit;
-      ignored = senders.senders;
-      const pending = accounts.filter(account => !account.trial.decided);
+      const pending = list.accounts.filter(account => !account.trial.decided);
       const results = await Promise.all(pending.map(account =>
         api(`${root}/accounts/${encodeURIComponent(account.account_id)}/trial`, undefined, "GET").catch(() => null)));
       if (!current(epoch, generation)) return;
+      accounts = list.accounts;
+      limit = list.limit ?? limit;
+      ignored = senders.senders;
+      trialErrors.clear();
       for (const [index, account] of pending.entries()) {
-        const trial = results[index];
-        if (!trial) continue;
-        const id = account.account_id;
-        if (trial.state === "ready" && trials.get(id)?.state !== "ready" && !picks.has(id))
+        const trial = results[index], id = account.account_id;
+        if (!trial) { trialErrors.add(id); continue; }
+        if (trial.decision) { account.trial.decided = true; continue; }
+        // Another tab can complete a rerun between polls, without us seeing "running".
+        if (trials.get(id)?.run !== trial.run || trial.state !== "ready") picks.delete(id);
+        if (trial.state === "ready" && !picks.has(id))
           picks.set(id, { items: defaultSelection(trial), missed: new Set() });
         trials.set(id, trial);
       }
-      for (const id of trials.keys()) if (!accounts.some(account => account.account_id === id)) trials.delete(id);
+      for (const id of trials.keys()) {
+        if (!accounts.some(account => account.account_id === id && !account.trial.decided)) {
+          trials.delete(id);
+          picks.delete(id);
+        }
+      }
       failure = "";
       loaded = true;
       if (bindWhenEmpty) {
@@ -199,10 +226,10 @@ export function createMailUI(host) {
 
   // The guide reads the account list from any page, without the page being open.
   async function ensureAccounts() {
-    if (loaded || !session.user || session.changing || host.isDemo()) return;
+    if (loaded || busy || !session.user || session.changing || host.isDemo()) return;
     const epoch = accountVersion(), generation = revision;
     try {
-      const list = await api(root + "/accounts", undefined, "GET");
+      const list = await readAccounts();
       if (!current(epoch, generation) || loaded) return;
       accounts = list.accounts;
       limit = list.limit ?? limit;
@@ -222,30 +249,32 @@ export function createMailUI(host) {
   const guideDone = () => loaded || summaryLoaded ? mailGuideDone(accounts) : null;
   // Deleting a flagged mail task can turn its type off without opening the mail page.
   async function ensurePreferences() {
+    const epoch = accountVersion(), generation = revision;
     const [catalogue, catalogueTypes, savedProfile] = await Promise.all([
       consentVersion ? null : api(root + "/providers", undefined, "GET"),
       types.length ? null : api(root + "/types", undefined, "GET"),
       profile ? null : api(root + "/profile", undefined, "GET"),
     ]);
+    if (!current(epoch, generation)) return false;
     if (catalogue) { providers = catalogue.providers; consentVersion = catalogue.consent_version; }
     if (catalogueTypes) types = catalogueTypes.types;
     if (savedProfile) profile = savedProfile;
+    return true;
   }
   async function typeChoice(id) {
-    if (!id) return null;
-    await ensurePreferences();
+    if (!id || !await ensurePreferences()) return null;
     const type = configurable().find(item => item.id === id);
     return type && (profile.types[type.id] ?? type.default) ? { id: type.id, label: type.label } : null;
   }
   // Returns false when the saved preferences predate the current consent: the dialog then asks for it.
   async function disableType(id) {
-    await ensurePreferences();
+    if (!await ensurePreferences()) return false;
     if (profile.consent_version !== consentVersion) { openProfile(); return false; }
-    const body = {
-      identity: profile.identity, notes: profile.notes || "", consent_version: consentVersion,
-      types: Object.fromEntries(configurable().map(type => [type.id, type.id === id ? false : Boolean(profile.types[type.id] ?? type.default)])),
-    };
-    profile = await api(root + "/profile", body, "PUT");
+    // The API accepts partial changes. Leave other tabs' edits to identity and notes intact.
+    const epoch = accountVersion(), generation = revision;
+    const saved = await api(root + "/profile", { types: { [id]: false }, consent_version: consentVersion }, "PUT");
+    if (!current(epoch, generation)) return false;
+    profile = saved;
     host.render();
     return true;
   }
@@ -254,8 +283,8 @@ export function createMailUI(host) {
 
   function reset() {
     summaryLoaded = bindWhenEmpty = false;
-    revision++;
-    clearTimeout(timer);
+    invalidateReads();
+    trialErrors.clear();
     providers = []; types = []; profile = null; accounts = []; ignored = [];
     consentVersion = failure = busy = "";
     loaded = reading = false;
@@ -343,11 +372,13 @@ export function createMailUI(host) {
     const kind = form.dataset.mailForm;
     if (!kind) return false;
     if (busy || !current(accountVersion(), revision)) return true;
-    const epoch = accountVersion(), generation = revision, id = form.dataset.account;
+    const id = form.dataset.account;
     // Read the fields before locking them: disabled inputs drop out of FormData.
     const values = new FormData(form);
     const choice = kind === "profile" ? profileBody(values, configurable(), consentVersion) : null;
     if (choice?.error) { formError(form, choice.error); return true; }
+    invalidateReads();
+    const epoch = accountVersion(), generation = revision;
     busy = kind;
     formError(form, "");
     lock(form, true, kind === "profile" ? "正在保存…" : "正在验证邮箱…");
@@ -442,7 +473,9 @@ export function createMailUI(host) {
       deleteTasks = answer.checked === true;
       if (busy || revision !== generation || !accountById(id) || !current(accountVersion(), revision)) return true;
     }
+    invalidateReads();
     const epoch = accountVersion(), generation = revision;
+    let reload = false;
     busy = action;
     host.render();
     const path = `${root}/accounts/${encodeURIComponent(id)}`;
@@ -457,8 +490,10 @@ export function createMailUI(host) {
         host.toast(deleteTasks ? `邮箱已解绑，${trashed} 项任务和通知已移入回收站` : "邮箱已解绑，授权码已删除");
         if (deleteTasks && trashed) await host.refresh?.();
       } else if (action === "resume") {
-        replace(await api(path + "/resume", {}));
-        if (current(epoch, generation)) host.toast("已继续处理暂停的邮件");
+        const resumed = await api(path + "/resume", {});
+        if (!current(epoch, generation)) return true;
+        replace(resumed);
+        host.toast("已继续处理暂停的邮件");
       } else if (action === "unignore") {
         await api(root + "/ignored-senders/remove", { account_id: id, sender_address: button.dataset.sender });
         if (!current(epoch, generation)) return true;
@@ -467,7 +502,7 @@ export function createMailUI(host) {
       } else if (action === "rerun") {
         const trial = await api(path + "/trial/rerun", {});
         if (!current(epoch, generation)) return true;
-        trials.set(id, trial); picks.delete(id); notes.delete(id);
+        trials.set(id, trial); picks.delete(id); notes.delete(id); trialErrors.delete(id);
         account.trial = { ...account.trial, state: trial.state };
       } else if (action === "decide" || action === "skip") {
         const pick = picks.get(id);
@@ -482,18 +517,23 @@ export function createMailUI(host) {
         const added = receipt.added_task_ids.length, missed = receipt.decision.missed_mail_ids.length;
         if (missed) notes.set(id, `标记的 ${missed} 封邮件正在重新识别，识别出的事项会带“待核对”标记出现在任务里。`);
         host.toast(skipped ? "已跳过试跑结果，之后的新邮件仍会自动识别" : added ? `已加入 ${added} 项` : "已保存你的选择");
-        await host.refresh();
+        try { await host.refresh(); }
+        catch {
+          if (current(epoch, generation))
+            notes.set(id, "已保存试跑选择，暂时无法更新任务清单。请刷新页面查看，无需重新提交。");
+        }
       }
     } catch (error) {
       if (current(epoch, generation)) {
-        if (error.code === "decision_conflict" || error.code === "trial_not_ready") { trials.delete(id); picks.delete(id); void load(true); }
+        if (error.code === "decision_conflict" || error.code === "trial_not_ready") { trials.delete(id); picks.delete(id); reload = true; }
         notes.set(id, describe(error));
       }
     } finally {
       if (current(epoch, generation)) {
         busy = "";
         host.render();
-        schedule();
+        if (reload) await load(true);
+        else schedule();
       }
     }
     return true;
@@ -512,6 +552,8 @@ export function createMailUI(host) {
 
   function renderTrial(account) {
     const trial = trials.get(account.account_id), id = esc(account.account_id);
+    if (trialErrors.has(account.account_id))
+      return `<section class="mail-trial" role="status"><p>暂时无法读取试跑结果，请稍后重试。</p><button type="button" class="btn quiet" data-mail-action="retry" data-account="${id}">重试</button></section>`;
     if (!trial || trial.state === "running") {
       const progress = trial?.progress;
       return `<section class="mail-trial" aria-live="polite"><h4>${trial?.run > 1 ? "正在按当前偏好重新识别" : "正在试跑最近 30 封邮件"}</h4><p class="status-note">${progress ? `已处理 ${progress.done} / ${progress.total} 封，` : ""}通常几分钟内完成，可以先离开这个页面。</p></section>`;
@@ -527,7 +569,7 @@ export function createMailUI(host) {
     const items = trial.items.length
       ? `<ul class="mail-trial-list">${trial.items.map(item => renderItem(account, item, pick)).join("")}</ul>` : "";
     const quiet = trial.unextracted.length + (s.sensitive || 0);
-    const privateNote = s.sensitive ? `<p class="status-note">另有 ${s.sensitive} 封验证码、登录与安全提醒类邮件，为保护隐私没有读取内容。</p>` : "";
+    const privateNote = s.sensitive ? `<p class="status-note">另有 ${s.sensitive} 封验证码、登录与安全提醒类邮件，已由系统筛除，未发送给 AI。</p>` : "";
     const rest = quiet ? `<details class="mail-unextracted"><summary>没有提取任务的 ${quiet} 封邮件</summary>
       <p class="status-note">如果其中有需要处理的事，勾选“这封其实有事要做”，提交后会重新识别并加入任务。</p>${privateNote}
       <ul>${trial.unextracted.map(mail => `<li><label><input type="checkbox" data-mail-trial-missed="${esc(mail.mail_id)}" data-account="${id}" ${pick.missed.has(mail.mail_id) ? "checked" : ""} ${busy ? "disabled" : ""}>

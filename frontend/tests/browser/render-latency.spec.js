@@ -40,6 +40,7 @@ async function fixture(page, { calendar = false, holdReviews = false, updates = 
     else if (path === '/api/version') value = { environment: 'test', revision: 'synthetic' };
     else if (path === '/api/usage/guest-visit') value = {};
     else if (path === '/api/usage/visit') value = { offerRating: false };
+    else if (path === '/api/mail/accounts') value = { accounts: [], limit: 5 };
     else throw new Error('Unexpected API: ' + path);
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) });
   });
