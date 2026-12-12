@@ -23,6 +23,7 @@
     "vite": "^6.0.0"
   },
   "dependencies": {
-    "pinyin-pro": "3.29.5"
+    "pinyin-pro": "3.29.5",
+    "qrcode": "^1.5.4"
   }
 }

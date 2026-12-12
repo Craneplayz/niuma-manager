@@ -96,6 +96,16 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
   }
   const scopeLabel = key => ["截止日期", key.includeStudyPlans && "学习安排", key.includeActivities && "活动"].filter(Boolean).join(" · ");
   const scopeBody = () => ({ includeStudyPlans, includeActivities });
+  // A computer shows a one-time code; the phone opens it and claims its own read-only address.
+  function subscriptionPairing() {
+    if (!pairing) return button("pair", "扫码订阅", "primary", state?.secure ? "" : "disabled");
+    const claimed = state.connections.find(key => key.id === pairing.id);
+    if (claimed) return `<p class="status-note" role="status">手机已领取订阅（${esc(scopeLabel(claimed))}）。${readStatus(claimed)}</p>${button("pair", "生成新订阅码", "quiet")}${button("refresh","查看订阅状态","quiet")}`;
+    const expired = pairing.expires * 1000 <= Date.now();
+    return `<div class="phone-subscribe-code">${expired ? '<p role="status">订阅码已过期，请更新后再扫码。</p>' :
+      '<canvas data-phone-subscribe-code role="img" aria-label="只读日历订阅二维码"></canvas><p>用手机相机扫码，在手机上领取订阅地址。订阅码 10 分钟内有效，只能用一次。</p>'}
+      ${button("pair", "更新订阅码", "quiet")}${button("refresh","查看订阅状态","quiet")}</div>`;
+  }
   const exportUrl = () => owned(base + "/export.ics") + `&includeStudyPlans=${includeStudyPlans ? 1 : 0}&includeActivities=${includeActivities ? 1 : 0}`;
   function connectionForm() {
     const apple = platform !== "android";
@@ -135,12 +145,12 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     }
     return `<section class="phone-section" aria-label="只读订阅或一次导入">
       <p>订阅后，任务和通知会随本站更新。刷新间隔由日历应用决定。</p>
-      ${macGuide()}${feedKey ? "" : scopeOptions("phone-create-scope", scopeBody(), !state?.secure)}<div class="phone-subscribe-actions">${feed}</div>${feedback("feed")}
+      ${macGuide()}${feedKey || pairing ? "" : scopeOptions("phone-create-scope", scopeBody(), !state?.secure)}<div class="phone-subscribe-actions">${feedKey ? "" : subscriptionPairing()}${feed}</div>${feedback("pair")}${feedback("feed")}${pairing ? feedback("list") : ""}
       <div class="phone-download"><strong>无法添加网址订阅？</strong><a class="btn" data-phone-export href="${esc(exportUrl())}" download="assignments.ics">下载 .ics 文件</a><small>按上面勾选的范围导入当前内容。可导入到一个单独的日历，以后需要时可整组移除。重复导入可能产生副本。</small></div></section>`;
   }
   function connections() {
     if (!state?.connections.length) return "";
-    const checkingNewConnection = mode === "dav" && dav && !appleNeedsHttps();
+    const checkingNewConnection = mode === "dav" && dav && !appleNeedsHttps() || mode === "feed" && pairing;
     return `<section class="phone-connections"><div class="phone-row"><h3>已有连接</h3>${checkingNewConnection ? "" : button("refresh","查看连接状态","quiet")}</div>${checkingNewConnection ? "" : feedback("list")}
       ${state.connections.map(key => {
         const attrs = `data-key="${esc(key.id)}"`;
@@ -194,6 +204,7 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
         : busy ? '<p class="status-note" role="status">正在读取日历连接…</p>' : stale ? button("reload","刷新页面") : button("refresh","重新读取")}
       <span data-phone-status class="status-note" role="status"></span></div>`);
     const panel = document.querySelector("[data-phone-calendar]");
+    drawPairing(panel);
     panel.addEventListener("change", ({target}) => {
       if (target.name === "phone-create-deletion") syncDeletions = target.value === "trash";
       if (target.name === "phone-edit-deletion") editedSyncDeletions = target.value === "trash";
@@ -220,6 +231,38 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
     } else if (!panel.contains(document.activeElement)) {
       panel.querySelector("h2").focus({preventScroll:true});
     }
+  }
+  function drawPairing(panel) {
+    clearTimeout(expiryTimer);
+    if (!pairing || state?.connections.some(key => key.id === pairing.id)) return;
+    if (pairing.expires * 1000 <= Date.now()) return;
+    watchPairing(pairing);
+    const canvas = panel.querySelector("[data-phone-subscribe-code]");
+    if (!canvas) return;
+    const shown = pairing;
+    import("qrcode").then(({default: QRCode}) => QRCode.toCanvas(canvas, shown.url, {width:176, margin:4})).catch(() => {
+      if (!canvas.isConnected || pairing !== shown) return;
+      error = "二维码没能显示，请刷新页面后重试。";
+      errorAt = "pair";
+      paint();
+    });
+  }
+  // While the code shows, quietly look for the phone's claim and redraw when the code expires.
+  function watchPairing(shown) {
+    clearTimeout(expiryTimer);
+    const left = shown.expires * 1000 - Date.now();
+    expiryTimer = setTimeout(async () => {
+      if (pairing !== shown || !host.isDialogOpen("[data-phone-calendar]")) return;
+      if (shown.expires * 1000 <= Date.now()) { if (!busy) paint(); return; }
+      if (busy || document.hidden) { watchPairing(shown); return; }
+      const attempt = serial, epoch = accountVersion();
+      try {
+        const result = await api(owned(base));
+        if (!same(attempt, epoch) || pairing !== shown || busy) return;
+        if (result.connections.some(key => key.id === shown.id)) { state = result; paint(); return; }
+      } catch {}
+      if (same(attempt, epoch) && pairing === shown) watchPairing(shown);
+    }, Math.max(0, Math.min(left, 5000)));
   }
   let refreshAfter = false;
   async function perform(action, key, trigger) {
@@ -253,6 +296,9 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
             if (!updated || errorAt === editingScope) editingScope = "";
           }
         }
+      } else if (action === "pair") {
+        const result = await api(owned(base + "/pair"), scopeBody());
+        if (same(attempt,epoch)) pairing = result;
       } else if (action === "save-scope") {
         const updated = await api(owned(base + "/scope"), { id:key, ...editedScope, expectedScopeVersion:scopeVersion });
         if (same(attempt,epoch)) {
@@ -303,7 +349,8 @@ export function createPhoneCalendar(host, {api, session, accountVersion}) {
           {action:"phone-copy", field:action === "dav" ? platform === "android" ? "server" : "password" : "url"} :
           action === "remove" ? {fold:"cleanup"} :
           action === "save-deletion" ? {action:"phone-edit-deletion", key} :
-          action === "save-scope" ? {action:"phone-edit-scope", key} : previousFocus;
+          action === "save-scope" ? {action:"phone-edit-scope", key} :
+          action === "pair" ? {action:"phone-pair"} : previousFocus;
         const showFold = action === "remove" && !error ? "cleanup" : null;
         paint(focus, showFold);
         if (refreshAfter) {

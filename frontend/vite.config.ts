@@ -21,7 +21,7 @@ const apiProxy: ProxyOptions = {
 }
 
 export default defineConfig({
-  build: { rollupOptions: { input: { app: 'index.html', admin: 'admin.html' } } },
+  build: { rollupOptions: { input: { app: 'index.html', admin: 'admin.html', calendarSubscribe: 'calendar-subscribe.html' } } },
   server: {
     port: Number(process.env.NIUMA_WEB_PORT || 1331),
     strictPort: true,
