@@ -14,7 +14,11 @@ import usage
 def ignored_items(db, user):
     # A skipped trial or a quiet check can have recoverable items without a visible run.
     # Trial members also exist before confirmation and for rounds superseded by a rerun.
-    rows = db.execute("""SELECT c.id,c.version,c.candidate FROM recognition_candidates c
+    rows = db.execute("""SELECT c.id,c.version,c.candidate,
+            coalesce(r.account_id,json_extract(b.request,'$.mail_source.origin.accountId')) account_id,
+            coalesce(r.address,json_extract(b.request,'$.mail_source.origin.address')) address
+        FROM recognition_candidates c
+        JOIN recognition_batches b USING(user_id,request_id)
         JOIN mail_import_members m USING(user_id,request_id)
         LEFT JOIN mail_import_runs r USING(user_id,import_id)
         LEFT JOIN recognition_import_records i ON i.user_id=c.user_id AND i.request_id=c.request_id
@@ -24,7 +28,13 @@ def ignored_items(db, user):
               SELECT 1 FROM mail_trials t WHERE t.user_id=c.user_id AND t.decision IS NOT NULL
                 AND m.import_id='mail:trial:' || t.trial_id || ':' || t.run))
         ORDER BY c.rowid DESC""", (user,))
-    return [dict(id=row["id"], version=row["version"], state="ignored", candidate=json.loads(row["candidate"])) for row in rows]
+    items = []
+    for row in rows:
+        item = dict(id=row["id"], version=row["version"], state="ignored", candidate=json.loads(row["candidate"]))
+        if row["account_id"]:
+            item["importMail"] = dict(accountId=row["account_id"], address=row["address"] or "")
+        items.append(item)
+    return items
 
 
 def stored_source(db, user, request, known=None):
@@ -67,6 +77,13 @@ def stored_source(db, user, request, known=None):
 
 
 def reopen(db, user, request, cid, ApiError):
+    # A second tab may have archived the run after the list was read. An
+    # already ignored candidate would not have changed its version on archive.
+    rid = request["request_id"]
+    recognition.require_unarchived_import(db, user, rid, ApiError)
+    if db.execute("""SELECT 1 FROM mail_import_members m JOIN mail_import_runs r USING(user_id,import_id)
+                     WHERE m.user_id=? AND m.request_id=? AND r.archived=1""", (user, rid)).fetchone():
+        raise ApiError(409, "这次导入已归档，请刷新导入记录")
     source = stored_source(db, user, request)
     if source is None:
         raise ApiError(409, '该邮件的来源记录已不可用')

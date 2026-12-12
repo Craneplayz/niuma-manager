@@ -240,6 +240,7 @@ class MailReuseTests(MailCase):
         self.model.reset_mock()
         for item in results["items"]:
             self.assertEqual(item["state"], "ignored")
+            self.assertEqual(item["importMail"], {"accountId": aid, "address": "Student@pku.edu.cn"})
             status, _ = self.api(f"/recognition/candidates/{item['id']}/resolve", dict(action="reopen", version=item["version"]))
             self.assertEqual(status, 200)
         self.assertEqual(self.api(lookup), (200, {"items": []}))
@@ -271,6 +272,11 @@ class MailReuseTests(MailCase):
         self.assertEqual((added["title"], added["due"]["date"]), ("过期借阅申请", "2020-01-02"))
         self.assertEqual(self.api("/recognition/imports/archive", dict(request_ids=[group])), (200, []))
         self.assertEqual(self.api("/mail/ignored-items"), (200, {"items": []}))
+        stale = next(i for i in ignored if i["candidate"]["title"] == "过期入场券")
+        before = self.tasks()
+        status, _ = self.api(f"/recognition/candidates/{stale['id']}/resolve", dict(action="reopen", version=stale["version"]))
+        self.assertEqual(status, 409)
+        self.assertEqual(self.tasks(), before)
         self.model.assert_not_called()
 
     def test_R106_pre_upgrade_history_add_followed_by_trial_confirmation_counts_once(self):
