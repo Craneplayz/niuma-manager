@@ -2610,3 +2610,30 @@ dialog p {
 .confirm-option input { margin-top: 4px; flex-shrink: 0; }
 .btn.primary.danger { background: var(--danger); border-color: var(--danger); color: #fff; box-shadow: none; }
 .btn.primary.danger:not(:disabled):hover, .btn.primary.danger:not(:disabled):active { background: #964546; border-color: #964546; }
+
+/* Kept outside individual receipts, including when a mailbox was removed. */
+.mail-recovery { padding: 12px 18px 12px 42px; border-bottom: 1px solid var(--line); }
+.mail-recovery select { margin-block: 8px; max-width: 100%; }
+.mail-recovery ul { padding: 0; margin-block: 6px; list-style: none; }
+.mail-recovery li { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding-block: 12px; }
+.mail-recovery li + li { border-top: 1px solid var(--line); }
+.mail-recovery li > div { overflow-wrap: anywhere; min-width: 0; }
+.mail-recovery li > button { flex-shrink: 0; }
+.mail-recovery .status-note { display: block; margin: 4px 0; }
+.mail-recovery blockquote { margin: 6px 0; padding: 6px 12px; border-left: 2px solid var(--line); }
+@media (max-width: 700px) {
+  .mail-recovery { padding-inline: 16px; }
+}
+.history-section-mail > .history-group-body > .history-empty { padding: 2px 18px 10px 42px; }
+.mail-recovery time { display: inline-block; }
+@media (max-width: 380px) {
+  .import-page .page-heading:has([data-import-action="reprocessing"]) > .page-heading-actions {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    justify-self: start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .history-section-mail > .history-group-body > .history-empty { padding-inline: 16px; }
+  .mail-recovery li { flex-direction: column; gap: 4px; }
+}

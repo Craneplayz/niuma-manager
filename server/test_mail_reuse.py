@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import app
 import mail_filters
+import mail_reuse
 import mail_sync
 import mail_trial
 import task_bulk
@@ -14,6 +15,31 @@ from test_mail_import import MailCase, model_result
 
 
 class MailReuseTests(MailCase):
+    def test_linked_sources_batch_reads_only_this_users_linked_mail(self):
+        tasks = []
+        with app.connection() as db:
+            for i in range(12):
+                rid, mid = f"batch-{i}", f"mid-{i}"
+                for user in ("a", "b"):
+                    source = dict(origin=dict(accountId=user, mailId=mid), threads=[mid])
+                    request = dict(mail_source=source, records=[dict(text="合成正文")])
+                    db.execute("""INSERT INTO recognition_batches(user_id,request_id,fingerprint,request,result,demo)
+                                  VALUES(?,?,'',?,'{}',0)""", (user, rid, json.dumps(request)))
+                for suffix in ("first", "second"):
+                    cid = f"candidate-{i}-{suffix}"
+                    candidate = dict(sources=[dict(platform="email")], type="course_work", input_id="mail:" + mid)
+                    db.execute("""INSERT INTO recognition_candidates(id,user_id,request_id,candidate,state)
+                                  VALUES(?,'a',?,?,'applied')""", (cid, rid, json.dumps(candidate)))
+                    tasks.append(dict(recognitionHistory=[dict(storageId=cid)]))
+            queries = []
+            db.set_trace_callback(lambda sql: queries.append(sql.split()[0]))
+            linked = mail_reuse.linked_sources(db, "a", tasks)
+            db.set_trace_callback(None)
+            self.assertEqual(len(linked), 24)
+            self.assertEqual({info["origin"]["accountId"] for info in linked.values()}, {"a"})
+            self.assertLessEqual(queries.count("SELECT"), 2)
+            self.assertEqual(mail_reuse.linked_sources(db, "b", tasks), {})
+
     def test_R103_unbind_trashes_only_exclusive_items_and_can_restore_completed_items(self):
         now = time.time()
         a = self.bind()
@@ -240,6 +266,7 @@ class MailReuseTests(MailCase):
         self.model.reset_mock()
         for item in results["items"]:
             self.assertEqual(item["state"], "ignored")
+            self.assertEqual(item["importMail"], {"accountId": aid, "address": "Student@pku.edu.cn"})
             status, _ = self.api(f"/recognition/candidates/{item['id']}/resolve", dict(action="reopen", version=item["version"]))
             self.assertEqual(status, 200)
         self.assertEqual(self.api(lookup), (200, {"items": []}))
@@ -271,6 +298,11 @@ class MailReuseTests(MailCase):
         self.assertEqual((added["title"], added["due"]["date"]), ("过期借阅申请", "2020-01-02"))
         self.assertEqual(self.api("/recognition/imports/archive", dict(request_ids=[group])), (200, []))
         self.assertEqual(self.api("/mail/ignored-items"), (200, {"items": []}))
+        stale = next(i for i in ignored if i["candidate"]["title"] == "过期入场券")
+        before = self.tasks()
+        status, _ = self.api(f"/recognition/candidates/{stale['id']}/resolve", dict(action="reopen", version=stale["version"]))
+        self.assertEqual(status, 409)
+        self.assertEqual(self.tasks(), before)
         self.model.assert_not_called()
 
     def test_R106_pre_upgrade_history_add_followed_by_trial_confirmation_counts_once(self):

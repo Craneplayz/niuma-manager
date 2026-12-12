@@ -45,7 +45,7 @@ export function renderGuide({ status, mode, expanded = false, mobile = false, ma
   const cards = mode === "full" || expanded
     ? `<ol class="guide-steps">${STEPS.map(step => card(step, status[step.key], icon)).join("")}</ol>` : "";
   if (mode === "full") {
-    return `<section class="guide guide-full" aria-labelledby="guide-title">${mascot ? `<img class="onboarding-mascot" src="${esc(mascot)}" width="156" height="84" alt="" aria-hidden="true" decoding="async">` : ""}<h2 id="guide-title">当前还没有任务</h2><p class="guide-lead">试试下面几件事，让牛马管理器帮你盯住截止日期：</p>${cards}<p class="guide-foot">这些设置以后都可以在${settingsHint}里修改。</p></section>`;
+    return `<section class="guide guide-full" aria-labelledby="guide-title">${mascot ? `<img class="onboarding-mascot" src="${esc(mascot)}" width="156" height="84" alt="" aria-hidden="true" decoding="async">` : ""}<h2 id="guide-title">当前还没有任务</h2><p class="guide-lead">试试下面几件事，让牛马管理器帮你盯住截止日期：</p>${cards}<p class="guide-foot">这些设置以后都可以在${settingsHint}里修改。</p><button type="button" class="btn quiet" data-action="guide-close">关闭开始使用</button></section>`;
   }
   const done = STEPS.filter(step => status[step.key] === true).length;
   const progress = STEPS.every(step => status[step.key] != null)

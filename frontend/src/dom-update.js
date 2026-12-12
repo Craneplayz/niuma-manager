@@ -1,7 +1,7 @@
 // Preserve live controls and disclosure state while updating changed regions.
 const bound = new WeakSet(), composing = new WeakSet();
 export const isComposing = node => Boolean(node && composing.has(node));
-const keys = ['id', 'data-task-id', 'data-import-history-batch-entry', 'data-history-group', 'data-source-sync-history', 'data-calendar-day'];
+const keys = ['id', 'data-task-id', 'data-history-group', 'data-recovery-evidence', 'data-import-history-batch-entry', 'data-source-sync-history', 'data-calendar-day'];
 function key(node) {
   if (node.nodeType !== 1) return null;
   for (const name of keys) if (node.hasAttribute(name)) return `${node.tagName}:${name}:${node.getAttribute(name)}`;
@@ -19,7 +19,7 @@ function patch(current, next) {
   // avoids walking every icon/attribute in JS. Bulk rows have live checkboxes.
   if (current.hasAttribute('data-task-id') && next.firstElementChild?.hasAttribute('data-task-complete') &&
       current.isEqualNode(next)) return;
-  const disclosure = current.tagName === 'DETAILS' && !next.hasAttribute('data-material-history') &&
+  const disclosure = current.tagName === 'DETAILS' && !next.hasAttribute('data-history-group') && !next.hasAttribute('data-material-history') &&
     current.getAttribute('data-sync-disclosure-open') === next.getAttribute('data-sync-disclosure-open');
   const typing = isComposing(current);
   for (const attr of [...current.attributes]) {

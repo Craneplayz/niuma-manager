@@ -41,6 +41,8 @@ async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {})
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/version') value = { environment: 'test', revision: 'synthetic' };
     else if (path === '/api/sources/credentials') value = { configured: false };
+    else if (path === '/api/mail/accounts') value = { accounts: [], limit: 5 };
+    else if (path === '/api/sources/public/imports') value = { contract_version: 'import-history/0.1', imports: [] };
     else throw new Error('Unexpected API ' + path);
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
   });

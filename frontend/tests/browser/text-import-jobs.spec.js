@@ -200,11 +200,11 @@ test('archiving task-page imports keeps saved tasks and evidence across reload',
   expect(saved).toBeTruthy();
   await page.goto('/?page=import&importSource=history');
   const row = page.locator(`[data-import-history-batch-entry="${job.request_id}"]`);
-  await expect(row).toContainText('识别完成');
   await expect(page.locator('#import-text')).toHaveCount(0);
   const history = page.locator('[data-history-group="text"]');
   if (!(await history.evaluate(element => element.open))) await history.locator(':scope > summary').click();
   await expect(history).toHaveJSProperty('open', true);
+  await expect(row).toContainText('识别完成');
   const archive = row.getByRole('button',{name:'归档本次导入'});
   await archive.click();
   await page.locator('[data-confirm-answer="no"]').click();
