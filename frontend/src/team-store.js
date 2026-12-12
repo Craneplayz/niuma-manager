@@ -200,6 +200,8 @@ function toView(task) {
       entry => entry.action === "create" && entry.requestId?.startsWith("material:"),
     ) ? "图片与文件" : task.source,
     due: (task.due || task.eventAt)?.date || "",
+    // An event time alone is not a deadline: planning needs a real due date.
+    ...(task.eventAt && !task.due ? { eventOnly: true } : {}),
     dueTime: (task.due || task.eventAt)?.time || "",
     course: task.course || "",
     notes: task.description || "",
@@ -235,6 +237,7 @@ function toCanonical(task, previous = {}) {
     subtasks: previous.subtasks || [],
   };
   delete next.estimatedMinutesInput;
+  delete next.eventOnly;
   // A task-level estimate only applies while the task has no steps; steps own their own minutes.
   if (Object.hasOwn(task, "estimatedMinutesInput") && !(previous.subtasks || []).length) {
     const minutes = Number(task.estimatedMinutesInput);

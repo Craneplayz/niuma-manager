@@ -72,7 +72,7 @@ import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
-import { createWeeklyReview } from "./review-page.js";
+import { createWeeklyReview, beijingToday } from "./review-page.js";
 import { createBackup } from "./backup-ui.js";
 import { createCompletionMinutes } from "./completion-minutes.js";
 import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
@@ -1125,7 +1125,7 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
   }
 }
 const weeklyReview = createWeeklyReview({
-  api, esc, today: () => today, heading: workspaceHeading,
+  api, esc, today: () => beijingToday(), heading: workspaceHeading,
   rerender: () => { if (ui.page === "review") render(); },
   isVisible: () => ui.page === "review",
 });
@@ -1133,6 +1133,7 @@ const completionMinutes = createCompletionMinutes({ api, esc, owner: () => sessi
 const backup = createBackup({
   api, esc, icon, flush: flushStore,
   owner: () => session.user?.id,
+  account: accountVersion,
   refresh: async () => { state = await refreshStore(); render(); },
   toast: (message, action) => typeof message === "string" ? toast(message) : toastError(message, action),
 });
@@ -1339,6 +1340,7 @@ async function saveStatus(id, next, expected) {
     if (drawer.open && drawerId === id && !drawerEditing) updateDrawer();
     await saving;
     if (epoch !== accountVersion()) return;
+    if (!demo) weeklyReview.invalidate();
     if (!demo && !notice && next.status === "done") void completionMinutes.afterComplete(task);
     else completionMinutes.forget(id);
     toast(notice
@@ -2118,6 +2120,8 @@ drawer.addEventListener("cancel", (e) => {
 window.addEventListener("niuma:account-reset", () => {
   weeklyReview.reset();
   completionMinutes.reset();
+  backup.close();
+  studyPlanner.reset();
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;
   clearBulkSelection(true);
@@ -2205,7 +2209,7 @@ matchMedia("(max-width: 700px)").addEventListener("change", () => {
 document.addEventListener("visibilitychange", () => {
   syncToday();
 });
-window.addEventListener("niuma:task-revision", () => watchVisibleTasks("revision"));
+window.addEventListener("niuma:task-revision", () => { watchVisibleTasks("revision"); weeklyReview.invalidate(); });
 window.addEventListener("focus", syncToday);
 window.addEventListener("pageshow", syncToday);
 syncNavigation("replace");

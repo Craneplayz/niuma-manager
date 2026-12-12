@@ -12,6 +12,10 @@ function parseDay(key) {
 function dayKey(date) {
   return date.toISOString().slice(0, 10);
 }
+// Weeks are counted in Beijing time on the server, whatever the device's time zone.
+export function beijingToday(now = new Date()) {
+  return new Date(now.getTime() + 8 * 3_600_000).toISOString().slice(0, 10);
+}
 export function shiftWeek(weekStart, weeks) {
   return dayKey(new Date(parseDay(weekStart).getTime() + weeks * 7 * DAY_MS));
 }
@@ -97,7 +101,7 @@ export function reviewMarkup(data, { esc, editing = "", draft = "", saving = fal
 }
 
 export function createWeeklyReview({ api, esc, today, heading, rerender, isVisible }) {
-  let week = "", data = null, error = null, loading = false, token = 0;
+  let week = "", data = null, error = null, loading = false, token = 0, stale = false;
   let editing = "", draft = "", saving = false, editError = "", record = null, editToken = 0;
   const currentWeek = () => week || today();
   async function load(next = currentWeek()) {
@@ -108,7 +112,7 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     try {
       const result = await api(`/api/review/weekly?week=${encodeURIComponent(next)}`);
       if (mine !== token) return;
-      data = result; week = result.weekStart;
+      data = result; week = result.weekStart; stale = false;
     } catch (cause) {
       if (mine !== token) return;
       error = cause;
@@ -117,7 +121,12 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     }
   }
   function reset() {
-    token++; week = ""; data = null; error = null; loading = false; cancelEdit();
+    token++; week = ""; data = null; error = null; loading = false; stale = false; cancelEdit();
+  }
+  // Tasks changed elsewhere: reload the week the next time it is shown, unless a form is open.
+  function invalidate() {
+    stale = true;
+    if (isVisible() && !editing && !loading) void load(week || today());
   }
   function cancelEdit() {
     editToken++;
@@ -212,5 +221,6 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
   function input(target) {
     if (target.closest?.("[data-review-minutes-form]") && target.name === "minutes") draft = target.value;
   }
-  return { load, reset, render, click, input, submit: saveEdit, loaded: () => data !== null || loading || error !== null };
+  return { load, reset, render, click, input, invalidate, submit: saveEdit,
+    loaded: () => (data !== null && !(stale && !editing)) || loading || error !== null };
 }

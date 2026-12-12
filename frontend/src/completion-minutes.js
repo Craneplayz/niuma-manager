@@ -3,13 +3,14 @@
 import { userErrorMarkup } from "./user-errors.js";
 
 export function completionCardMarkup({ title, draft = "", saving = false, error = null, esc }) {
-  return `<form class="completion-card" data-completion-form aria-labelledby="completion-title"><p id="completion-title" class="completion-title">完成了！「${esc(title)}」大概用了多久？</p><div class="completion-row"><label><span class="sr-only">实际用时（分钟）</span><input name="minutes" type="number" min="0.1" max="100000" step="any" inputmode="decimal" placeholder="分钟" value="${esc(draft)}"${saving ? " disabled" : ""}></label><span class="completion-unit">分钟</span><button type="submit" class="btn primary small"${saving ? " disabled" : ""}>${saving ? "保存中…" : "记下"}</button><button type="button" class="btn quiet small" data-completion-skip${saving ? " disabled" : ""}>跳过</button></div>${error ? userErrorMarkup(error, "tasks_save") : ""}<p class="completion-hint">只用于周回顾，可在设置里关闭。</p></form>`;
+  return `<form class="completion-card" data-completion-form aria-labelledby="completion-title"><p id="completion-title" class="completion-title">完成了！「${esc(title)}」大概用了多久？</p><div class="completion-row"><label><span class="sr-only">实际用时（分钟）</span><input name="minutes" type="number" min="0.1" max="100000" step="any" inputmode="decimal" placeholder="分钟" value="${esc(draft)}"${saving ? " disabled" : ""}></label><span class="completion-unit">分钟</span><button type="submit" class="btn primary small"${saving ? " disabled" : ""}>${saving ? "保存中…" : "记下"}</button><button type="button" class="btn quiet small" data-completion-skip${saving ? " disabled" : ""}>跳过</button></div>${error ? userErrorMarkup(error, "tasks_save") : ""}<p class="completion-hint">用于周回顾，也会帮助估算你以后类似任务的用时；可在设置里关闭。</p></form>`;
 }
 
 export function createCompletionMinutes({ api, esc, owner }) {
   let prefs = null, prefsLoading = null, prefsBusy = false, prefsError = null;
   let current = null; // { taskId, title, record, draft, saving, error }
   let host = null, token = 0;
+  const asking = new Map(); // taskId → ask id, so undoing a completion cancels its pending prompt
 
   function mount() {
     if (host?.isConnected) return host;
@@ -31,6 +32,12 @@ export function createCompletionMinutes({ api, esc, owner }) {
   }
   function dismiss() {
     token++; current = null; paint();
+  }
+  // A modal (such as the task drawer) makes the rest of the page inert, so wait until it closes.
+  function showWhenFree(show) {
+    const modal = [...document.querySelectorAll("dialog[open]")].find(dialog => dialog.matches(":modal"));
+    if (!modal) { show(); return; }
+    modal.addEventListener("close", () => showWhenFree(show), { once: true });
   }
   async function loadPrefs(force = false) {
     if (prefs && !force) return prefs;
@@ -58,14 +65,22 @@ export function createCompletionMinutes({ api, esc, owner }) {
   }
   // Called once a single task's completion has been saved. Failures stay quiet: the task is already done.
   async function afterComplete(task) {
-    const mine = ++token;
+    const ask = Symbol(task.id), epoch = token;
+    asking.set(task.id, ask);
+    const live = () => asking.get(task.id) === ask && token >= epoch;
     try {
       const settings = await loadPrefs();
-      if (mine !== token || !settings.value.askCompletionMinutes) return;
+      if (!live() || !settings.value.askCompletionMinutes) return;
       const record = await api(`/api/completion-minutes?taskId=${encodeURIComponent(task.id)}`);
-      if (mine !== token || record.actualMinutes != null) return;
-      current = { taskId: task.id, title: task.title, record, draft: "", saving: false, error: null };
-      paint(true);
+      if (!live() || record.taskId !== task.id || record.actualMinutes != null) return;
+      showWhenFree(() => {
+        // Never replace a card that is still saving, and never show a prompt that was undone meanwhile.
+        if (!live() || current?.saving) return;
+        asking.delete(task.id);
+        token++;
+        current = { taskId: task.id, title: task.title, record, draft: "", saving: false, error: null };
+        paint(true);
+      });
     } catch {
       // The prompt is optional; never block or alarm after a successful completion.
     }
@@ -96,12 +111,13 @@ export function createCompletionMinutes({ api, esc, owner }) {
     return { enabled: prefs?.value?.askCompletionMinutes === true, loaded: prefs !== null, busy: prefsBusy, error: prefsError };
   }
   function reset() {
-    token++; current = null; prefs = null; prefsLoading = null; prefsBusy = false; prefsError = null;
+    token++; current = null; prefs = null; prefsLoading = null; prefsBusy = false; prefsError = null; asking.clear();
     if (host) host.innerHTML = "";
   }
   // Leaving the task (reopening it, switching account) drops a pending prompt.
   function forget(taskId) {
-    if (current?.taskId === taskId) dismiss();
+    asking.delete(taskId);
+    if (current?.taskId === taskId && !current.saving) dismiss();
   }
   return { afterComplete, loadPrefs, setAsk, settingsState, reset, forget, dismiss };
 }
