@@ -1,4 +1,5 @@
 """Read one Beijing calendar week of the current user's saved work and focus history."""
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import json
@@ -94,43 +95,49 @@ def weekly(db, uid, path, ApiError):
         if completion_minutes.valid_minutes(item.get('actualMinutes')):
             feedback.setdefault(item['taskId'], item['actualMinutes'])
 
-    courses = {}
+    courses = defaultdict(_counts)
     completed, overdue = [], []
     undated = 0
     for task in snapshot['value']:
         if task.get('content_type') == 'notice' or task.get('recycleBin') or task.get('status') == 'cancelled':
             continue
-        due_day, deadline = _deadline(task.get('due'))
-        course = focus_history.course_name(task)
-        detail = dict(taskId=task['id'], title=task['title'], course=course,
-                      due=deadline.isoformat() if deadline else due_day.isoformat() if due_day else None)
-        if task.get('status') == 'completed':
+        done = task.get('status') == 'completed'
+        if done:
             day, stamp = _completion(task.get('completedAt'))
             if not day:
                 undated += 1
                 continue
             if not start <= day < end or day > now.date() or (stamp and stamp > now):
                 continue
+        due_day, deadline = _deadline(task.get('due'))
+        if not done and not (due_day and start <= due_day < end and
+                             (now > deadline if deadline else now.date() > due_day)):
+            continue
+        # Only materialize details and course buckets for rows in this week's report.
+        course = focus_history.course_name(task)
+        bucket = courses[course]
+        detail = dict(taskId=task['id'], title=task['title'], course=course,
+                      due=deadline.isoformat() if deadline else due_day.isoformat() if due_day else None)
+        if done:
             late = _late(day, stamp, due_day, deadline)
             minutes = feedback.get(task['id'])
             completed.append(dict(detail, completedAt=stamp.isoformat() if stamp else day.isoformat(),
                                   late=late, actualMinutes=minutes))
-            bucket = courses.setdefault(course, _counts())
             bucket['completed'] += 1
             bucket['lateCompleted'] += int(late is True)
             if minutes is not None:
                 bucket['actualCount'] += 1
                 bucket['actualMinutes'] += Decimal(str(minutes))
-        elif due_day and start <= due_day < end and (now > deadline if deadline else now.date() > due_day):
+        else:
             overdue.append(detail)
-            courses.setdefault(course, _counts())['stillOverdue'] += 1
+            bucket['stillOverdue'] += 1
 
     unlinked = 0
     for segment, seconds in focus_history.intervals(db, uid, left, right, now_ms):
         if segment['task_id'] is None:
             unlinked += seconds
         else:
-            courses.setdefault(segment['course'], _counts())['focusSeconds'] += seconds
+            courses[segment['course']]['focusSeconds'] += seconds
 
     totals = _counts()
     totals['focusSeconds'] = unlinked
