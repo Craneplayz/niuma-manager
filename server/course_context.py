@@ -272,7 +272,7 @@ def prepare(request, selected, load_files, client, settings, save_cache, guard, 
     coverage gap, not a failed primary record. The normal reader's safe PDF
     visibility checks, cancellation, page checkpoints and cache are reused.
     """
-    from server import teaching_assets
+    from server import teaching_assets, operations
     materials=[]; omitted=0; deadline=time.monotonic()+READ_BUDGET_SECONDS
     locked=False
     try:
@@ -299,10 +299,16 @@ def prepare(request, selected, load_files, client, settings, save_cache, guard, 
                     next(r for r in refs if r['ref_id']==ref_id).update(value)
             expected=len(refs)
             unread_refs={r['ref_id'] for r in refs if r['kind'] in ('attachment','content_image') and r['read_state']!='complete'}
+            if 'available_refs' in item:
+                unread_refs.intersection_update(item['available_refs'])
             unread=bool(unread_refs)
-            while unread and not locked and time.monotonic()<deadline:
-                guard()
-                locked=_READ_LOCK.acquire(timeout=min(.1,max(0,deadline-time.monotonic())))
+            if unread and not locked and time.monotonic()<deadline:
+                with operations.span('context_wait') as waiting:
+                    while not locked and time.monotonic()<deadline:
+                        guard()
+                        locked=_READ_LOCK.acquire(timeout=min(.1,max(0,deadline-time.monotonic())))
+                    if not locked:
+                        waiting.update(result='failed',code='queue_timeout')
             files=([a for a in load_files(item) if a['ref_id'] in unread_refs]
                    if unread and locked and time.monotonic()<deadline else [])
             teaching_assets.enrich(current,files,client,settings,save_cache,guard=guard,read_deadline=deadline)

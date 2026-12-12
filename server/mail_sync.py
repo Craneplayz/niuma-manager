@@ -259,15 +259,17 @@ def check(path, aid, ApiError, now=None):
             return
         password = source_sync.cipher(path.parent / "credential.key", ApiError).decrypt(acc["secret"]).decode()
         jobs = []
+        check_run = (new_id("mc"), timestamp(started))
         try:
             try:
                 with session(acc["address"], password, wait=True, check_binding=lambda: guard(db, acc)) as inbox:
-                    scan(path, acc, inbox, clock, ApiError, jobs, (new_id("mc"), timestamp(started)))
+                    scan(path, acc, inbox, clock, ApiError, jobs, check_run)
             finally:
                 for job in jobs:
                     job.join()
             db.execute("BEGIN IMMEDIATE")
             guard(db, acc)
+            mail_history.remember(db, acc, check_run[0], "check", check_run[1])
             db.execute("""UPDATE mail_accounts SET last_check=?,next_check=?,last_error=NULL,first_error=NULL
                 WHERE account_id=?""", (started, started + 3600, aid))
         except Detached:
@@ -278,6 +280,7 @@ def check(path, aid, ApiError, now=None):
                 guard(db, acc)
             except Detached:
                 return
+            mail_history.remember(db, acc, check_run[0], "check", check_run[1], error.payload["code"])
             if error.payload["code"] in ("auth_failed", "imap_disabled"):
                 db.execute("UPDATE mail_accounts SET state='paused_auth',last_check=?,first_error=NULL,last_error=NULL WHERE account_id=?", (started, aid))
             else:

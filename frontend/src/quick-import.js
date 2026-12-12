@@ -1,3 +1,4 @@
+import { importErrorMessage } from "./user-errors.js";
 import { newId } from "./id.js";
 import { buildTextImport, materialAccept, newMaterialDraft } from "./quick-import-data.js";
 
@@ -97,7 +98,7 @@ export function bindQuickImport(form, options, refresh) {
         }
         receipt = await options.submitNotice(textBody, signal);
       }
-    } catch (cause) { if (!signal.aborted) error.textContent = cause.message || "提交失败，请重试。"; }
+    } catch (cause) { if (!signal.aborted) error.textContent = importErrorMessage(cause); }
     finally {
       busy = false; form.removeAttribute("aria-busy");
       if (!signal.aborted) {

@@ -55,7 +55,7 @@ test('sampling expires strictly after 180 seconds and unavailable resources neve
  assert.doesNotMatch(unavailable,/12\.5%|1\.00 GB|2\.00 GB|<strong>9<\/strong>|采样已过期/);
 });
 test('all backend stages, operation verbs, outcomes and states have Chinese labels',()=>{
- const stages=['http','sync_queue','model_queue','collection','attachment_download','attachment_read','model_call','recognition','validation','save','database_lock','commit','outcome','run'];
+ const stages=['http','sync_queue','model_queue','context_wait','collection','attachment_download','attachment_read','model_call','recognition','validation','save','database_lock','commit','outcome','run'];
  const codes=['ok','http_400','unauthorized','forbidden','not_found','conflict','too_large','rate_limited','queue_unavailable','model_configuration','agent_timeout','agent_unavailable','invalid_agent_output','collection_failed','source_changed','source_incomplete','save_failed','database_busy','cache_hit','cache_miss','retry','no_tasks','filtered','succeeded','partial_success','failed','stopped','interrupted','upstream_error','internal_error','cancelled','output_truncated'];
  const operations=['auth.login','auth.email_code','auth.reset_password','sync.get','materials.post','workspace.put','sources.delete'];
  const html=renderOperations({stages:stages.map(stage=>({stage,count:0})),requests:operations.map(operation=>({operation,count:0,success:0,failures:0})),outcomes:codes.map(code=>({code,count:0})),trace:[{stage:'model_queue',operation:'auth.login',result:'cancelled',code:'agent_timeout'}],alerts:[{code:'database_busy',state:'resolved'}]});

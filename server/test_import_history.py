@@ -110,6 +110,9 @@ class TaskEvidenceTests(ImportHistoryTests):
 
 
 class MailHistoryTests(MailCase):
+    def latest(self):
+        return self.api("/mail/accounts")[1]["accounts"][0]["last_import"]
+
     def history(self, user="a"):
         status, batches = self.api("/recognition/batches", user=user)
         self.assertEqual(status, 200, batches)
@@ -123,6 +126,8 @@ class MailHistoryTests(MailCase):
         self.check(aid, started)
         first = self.history()
         self.assertEqual(len(first), 3)
+        status = self.latest()
+        self.assertEqual((status["import_id"], status["added"], status["listed"]), (first[0]["importId"], 2, True))
         self.assertEqual(len({b["importId"] for b in first}), 1)
         self.assertEqual({b["importedAt"] for b in first}, {mail_store.timestamp(started)})
         for batch in first:
@@ -133,10 +138,14 @@ class MailHistoryTests(MailCase):
             self.box.put(uid, started, text)
         self.check(aid, started + 3600)
         self.assertEqual(self.history(), first)
+        quiet = self.latest()
+        self.assertNotEqual(quiet["import_id"], status["import_id"])
+        self.assertEqual((quiet["added"], quiet["failed"], quiet["listed"]), (0, 0, False))
         self.box.put(106, started, "游泳课延期")
         self.check(aid, started + 7200)
         latest = [b for b in self.history() if b["importId"] != first[0]["importId"]]
         self.assertEqual(len(latest), 1)
+        self.assertEqual(self.latest()["import_id"], latest[0]["importId"])
         self.assertEqual(latest[0]["importedAt"], mail_store.timestamp(started + 7200))
         self.assertEqual(self.history("b"), [])
 
@@ -153,6 +162,7 @@ class MailHistoryTests(MailCase):
         mail_trial.run(self.path, aid, app.ApiError)
         trial = self.api(url)[1]
         self.assertEqual(trial["run"], 2)
+        self.assertIsNone(self.latest())
         body = dict(add_item_ids=[item["item_id"] for item in trial["items"]],
                     missed_mail_ids=[item["mail_id"] for item in trial["unextracted"]])
         status, decision = self.api(url + "/decision", body)
@@ -164,12 +174,14 @@ class MailHistoryTests(MailCase):
         self.assertEqual(len({b["importId"] for b in first}), 1)
         self.assertTrue(all(b["importedAt"] == decision["decision"]["decided_at"] for b in first))
         self.assertTrue(all(b["importMail"]["run"] == "trial" for b in first))
+        self.assertEqual(self.latest()["import_id"], first[0]["importId"])
         archive = "/recognition/imports/archive"
         member = first[0]["request"]["request_id"]
         self.assertEqual(self.api(archive, dict(request_ids=[member]), user="b")[0], 404)
         self.assertEqual(self.api(archive, dict(request_ids=[member, "missing"]))[0], 404)
         self.assertEqual(self.history(), first)
         self.assertEqual(self.api(archive, dict(request_ids=[member])), (200, []))
+        self.assertIsNone(self.latest())
         mail_trial.force_missed(self.path, aid, app.ApiError)
         self.assertEqual(self.history(), [])
         self.assertEqual(len(self.tasks()), 3)
@@ -206,6 +218,7 @@ class MailHistoryTests(MailCase):
         self.check(aid, now)
         error, = self.history()
         self.assertEqual(error["result"]["status"], "failed")
+        self.assertEqual((self.latest()["import_id"], self.latest()["failed"]), (error["importId"], 1))
         self.assertTrue(error["result"]["errors"])
         self.assertNotIn("synthetic provider detail", json.dumps(error))
         recognition.validate_result(error["request"], error["result"])

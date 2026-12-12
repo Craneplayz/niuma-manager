@@ -156,9 +156,9 @@ export async function api(path, body, method = "POST", options = {}) {
       error.status = response.status;
       error.code = typeof data.error === "object" ? data.error?.code : data.code;
       error.failure = typeof data.error === "object" ? data.error?.failure : data.failure;
-      error.diagnostic = typeof data.error === "object" ? data.error?.diagnostic : data.diagnostic;
+      error.user_code = typeof data.error === "object" ? data.error?.user_code : data.user_code;
+      error.collection_failure = typeof data.error === "object" ? data.error?.collection_failure : data.collection_failure;
       error.diagnostic_id = typeof data.error === "object" ? data.error?.diagnostic_id : data.diagnostic_id;
-      error.diagnostics = typeof data.error === "object" ? data.error?.diagnostics : data.diagnostics;
       if (Number.isFinite(data.retryAfter)) error.retryAfter = data.retryAfter;
       throw error;
     }

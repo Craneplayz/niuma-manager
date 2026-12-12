@@ -7,19 +7,66 @@ let errorIdentities = new WeakMap();
 const normalized = new WeakSet();
 const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "weekly_review", "study_plan", "task_duplicates", "task_steps", "task_decompose", "account", "feedback", "general"]);
 
+const teachingErrors = {
+  teaching_login_failed: ["teaching_connection", "教学网登录没有成功。", "请先在学校网站确认能登录，再回来点「管理连接」重新保存。"],
+  teaching_verification_required: ["teaching_connection", "学校网站需要验证码或二次验证。", "请先到学校网站完成验证。仍需验证时，可以粘贴通知正文导入。"],
+  teaching_unreachable: ["teaching_connection", "暂时连不上学校网站。", "请确认学校网站能打开，稍后重新获取。"],
+  teaching_page_failed: ["teaching_connection", "教学网页面没有正常打开。", "请稍后重新获取，或粘贴通知正文导入。"],
+  teaching_timeout: ["timeout", "从教学网获取内容超时了。", "请稍后重新获取，已保存的任务会保留。"],
+  teaching_export_failed: ["crawler_runtime", "教学网返回的内容暂时无法读取。", "请反馈此问题，也可以先粘贴通知正文导入。"],
+  collection_failed: ["teaching_connection", "没有取到教学网内容。", "请检查教学网连接，稍后重新获取。"],
+};
+const legacyStages = { login: "teaching_login_failed", credentials: "teaching_credentials", browser: "crawler_dependency",
+  navigation: "teaching_page_failed", export: "teaching_export_failed", collection: "collection_failed" };
+const legacyCauses = { timeout: "teaching_timeout", http_error: "teaching_page_failed", session_expired: "teaching_login_failed",
+  site_unreachable: "teaching_unreachable", verification_required: "teaching_verification_required" };
+
+const mailErrors = {
+  auth_failed: "邮箱登录失败。请填写客户端授权码（不是邮箱登录密码），失效后请重新生成。",
+  imap_disabled: "这个邮箱还没开启 IMAP。请到邮箱网页版开启 IMAP，再生成授权码重试。",
+  imap_unreachable: "暂时连不上邮箱服务器，可能是网络问题。请稍后重试。",
+  busy: "邮箱服务繁忙。请稍后重试。",
+  rerun_limited: "今天的重跑次数已用完，明天再试。",
+  trial_not_ready: "试跑还没完成。请等试跑结束后再操作。",
+  invalid_request: "邮箱信息不完整或格式有误。请检查后重试。",
+  unsupported_domain: "暂不支持这个邮箱。请从支持的邮箱中选择。",
+  consent_required: "邮箱绑定声明尚未确认。请阅读并勾选后再提交。",
+  not_found: "找不到这条邮箱记录。请刷新邮箱页面。",
+  already_bound: "此邮箱已绑定。请在邮箱列表中管理连接。",
+  limit_reached: "最多绑定五个邮箱。请先解绑不用的邮箱。",
+  decision_conflict: "这次试跑结果已提交。请刷新后查看导入记录。",
+};
+
+export function mailErrorMessage(error) {
+  if (Object.hasOwn(mailErrors, error?.code)) return mailErrors[error.code];
+  const result = describeUserError(error);
+  return result.kind === "unknown" ? "邮箱操作没有完成。请刷新邮箱页面后重试。" : result.message;
+}
+
+export function importErrorMessage(error) {
+  const result = describeUserError(error, "text_import");
+  return result.message + result.details;
+}
+
 export function describeUserError(error, action = "general") {
   if (error && typeof error === "object" && normalized.has(error)) return error;
   const text = String(error?.message || error || "");
-  const code = error?.code || error?.kind;
+  const cause = error?.collection_failure;
+  const code = error?.user_code || (cause && (legacyCauses[cause.code] || legacyStages[cause.stage])) || error?.code || error?.kind;
   const report = (kind, message, details = "") => {
     const id = /^[0-9a-f]{24}$/.test(error?.diagnostic_id || '') ? error.diagnostic_id : '';
-    const value = { kind, message, details: details + (id ? ` 诊断编号：${id}。` : ''), status: error?.status };
+    const value = { kind, message, details, status: error?.status };
     if (id) value.diagnostic_id = id;
-    if (typeof error?.diagnostics === 'string' && error.diagnostics.length <= 65536) value.diagnostics = error.diagnostics;
     normalized.add(value);
     return value;
   };
-  const reason = error?.failure?.reason;
+  if (Object.hasOwn(teachingErrors, code)) return report(...teachingErrors[code]);
+  if (code === "teaching_credentials") return report("teaching_credentials", "请填写并保存教学网账号和密码后获取通知。");
+  if (code === "crawler_dependency") return report("crawler_dependency", "暂时无法从教学网获取通知，请反馈此问题。可在任务页的「＋」粘贴通知内容。");
+  if (["partial_failure", "partial_success"].includes(code))
+    return report("unknown", "部分内容没有导入。", "请在导入记录里查看失败原因，已加入的任务会保留。");
+  if (["queue_timeout", "queue_full"].includes(code)) return report("model_busy", "识别服务繁忙，请稍后重试。");
+  const reason = error?.failure?.reason || (["model_unavailable", "model_timeout", "model_rate_limited"].includes(code) ? code : null);
   if (code === 'task_journal_unavailable')
     return report('service_connection', '本地待保存操作暂不可用，请检查浏览器存储权限、剩余空间及 HTTPS 连接。', '尚未成功暂存的操作不会修改任务；请勿清理站点数据后再尝试恢复。');
   if (/服务器未提供有效的保存回执|服务器未确认操作编号/.test(text))
@@ -30,18 +77,7 @@ export function describeUserError(error, action = "general") {
     return report('conflict', '其他页面还有未保存操作，请先保存后再退出或切换账号。');
   if (typeof reason === "string" && Object.hasOwn(recognitionErrors, reason)) {
     const description = recognitionErrors[reason];
-    const diagnostic = error.diagnostic;
-    const location = diagnostic && typeof diagnostic.schema_path === "string" && diagnostic.schema_path.length <= 512 &&
-      /^[A-Za-z0-9_$/]*$/.test(diagnostic.schema_path) &&
-      /^(type|enum|const|required|additionalProperties|maxLength|minLength|maxItems|minItems|format|pattern|anyOf|allOf|oneOf|maximum|minimum)$/.test(diagnostic.rule)
-      ? ` 校验位置：${diagnostic.schema_path || "结果"}；规则：${diagnostic.rule}。` : "";
-    const missing = Array.isArray(diagnostic?.missing_fields) ? diagnostic.missing_fields.filter(v => typeof v === 'string' && /^[A-Za-z_]{1,100}$/.test(v)).slice(0,20) : [];
-    const types = new Set(['object','array','string','number','integer','boolean','null','unknown']);
-    const shape = types.has(diagnostic?.expected_type) && types.has(diagnostic?.actual_type)
-      ? ` 预期类型：${diagnostic.expected_type}；实际类型：${diagnostic.actual_type}。` : '';
-    const instance = typeof diagnostic?.instance_path === 'string' && diagnostic.instance_path.length <= 512 && /^[A-Za-z0-9_$/]*$/.test(diagnostic.instance_path)
-      ? ` 字段位置：${diagnostic.instance_path || '结果'}。` : '';
-    return report(reason, description.message, description.action + location + instance + (missing.length ? ` 缺失字段：${missing.join('、')}。` : '') + shape);
+    return report(reason, description.message, description.action);
   }
   const emailMessages = {
     email_not_configured: "邮件服务暂未启用，请稍后再试。",
@@ -108,6 +144,8 @@ export function describeUserError(error, action = "general") {
       /^(?:请(?:填写|选择|确认|核对|输入|先)|每次最多|填写时刻前|新增任务无需|处理方式已经改变|只能|最多)/.test(text))
     return report("validation", text);
   const fallback = {
+    teaching_sync: "教学网导入没有完成，请检查连接后重试。",
+    text_import: "识别未完成，请先查看导入记录，再重试失败的内容。",
     tasks_load: "暂时无法读取任务，请稍后重试。",
     tasks_save: "无法确认修改是否已保存，请重试保存。",
     tasks_delete: "暂时无法删除任务，请稍后重试。",
@@ -142,16 +180,11 @@ function incidentFor(error, action, context) {
 }
 
 const buttonLabel = state => ({ pending: "正在提交…", sent: "已反馈", failed: "重试反馈" })[state] || "反馈此问题";
-export function diagnosticMarkup(error) {
-  return typeof error?.diagnostics === 'string' && error.diagnostics.length <= 65536
-    ? `<details class="test-error-diagnostics"><summary>识别诊断详情</summary><pre>${esc(error.diagnostics)}</pre></details>` : '';
-}
-
 export function userErrorMarkup(error, action = "general", context) {
   if (!error) return "";
   if (!actions.has(action)) action = "general";
   const { report, incident } = incidentFor(error, action, context);
-  return `<div class="user-error" role="alert"><p class="user-error-message">${esc(report.message)}</p>${report.details ? `<p class="user-error-help">${esc(report.details)}</p>` : ""}${diagnosticMarkup(report)}${report.kind === "validation" ? "" : `<div class="error-feedback"><button type="button" class="btn quiet" data-error-feedback="${esc(incident.id)}" ${["pending", "sent"].includes(incident.state) ? "disabled" : ""}>${buttonLabel(incident.state)}</button><span class="error-feedback-status" role="status" data-error-feedback-status="${esc(incident.id)}">${esc(incident.result)}</span></div>`}</div>`;
+  return `<div class="user-error" role="alert"><p class="user-error-message">${esc(report.message)}</p>${report.details || report.diagnostic_id ? `<p class="user-error-help">${esc(report.details)}${report.diagnostic_id ? ` 诊断编号：${esc(report.diagnostic_id)}。` : ""}</p>` : ""}${report.kind === "validation" ? "" : `<div class="error-feedback"><button type="button" class="btn quiet" data-error-feedback="${esc(incident.id)}" ${["pending", "sent"].includes(incident.state) ? "disabled" : ""}>${buttonLabel(incident.state)}</button><span class="error-feedback-status" role="status" data-error-feedback-status="${esc(incident.id)}">${esc(incident.result)}</span></div>`}</div>`;
 }
 
 function updateIncident(incident) {
