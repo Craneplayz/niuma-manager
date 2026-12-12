@@ -760,6 +760,11 @@ class Handler(BaseHTTPRequestHandler):
             if getattr(e,'_recognition_failure',None):
                 value = dict(self.recognition_failure(e))
                 self.reply(e.status,dict(error=value.pop('message'), **value))
+            elif getattr(e, 'code', None) == 'collection_failed':
+                value = dict(error=e.message, code=e.code)
+                if hasattr(e, 'collection_failure'):
+                    value.update(collection_failure=e.collection_failure, user_code=e.user_code)
+                self.reply(e.status, value)
             elif e.status==400 and self.path.startswith('/api/mail/'):
                 self.reply(400,dict(error=mail_store.MailError('invalid_request').payload))
             elif self.path.startswith('/api/sources/submissions'):

@@ -416,6 +416,7 @@ def decide(db, acc, body, path, ApiError):
                (json.dumps(decision), json.dumps(receipt), trial["trial_id"]))
     if not skipped:
         mail_history.save_run(db, acc, mail_history.trial_id(trial), "trial", decision["decided_at"])
+        mail_history.remember(db, acc, mail_history.trial_id(trial), "trial", decision["decided_at"])
     db.commit()
     if missed:
         sync.launch(path, acc["account_id"], ApiError, force_missed)

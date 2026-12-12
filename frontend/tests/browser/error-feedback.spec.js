@@ -151,11 +151,11 @@ test("recognition diagnosis reaches the browser and feedback keeps only its iden
     diagnostics:'{"stage":"validation","attempt":2,"escaped":"<script>PRIVATE-DETAIL</script>"}'}});
   await openNav(page, "teaching");
   await page.locator('[data-import-action="sync"]').click();
-  const alert=page.getByRole('alert').filter({hasText:'prerequisites'});
+  const alert=page.getByRole('alert').filter({hasText:diagnostic_id});
   await expect(alert).toBeVisible();
   await expect(alert).toContainText(diagnostic_id);
-  await alert.getByText('识别诊断详情',{exact:true}).click();
-  await expect(alert.locator('pre')).toContainText('validation');
+  await expect(alert).not.toContainText(/识别诊断详情|prerequisites|PRIVATE-DETAIL|validation/);
+  await expect(alert.locator('pre')).toHaveCount(0);
   await expect(alert.locator('script')).toHaveCount(0);
   await alert.getByRole('button',{name:'反馈此问题'}).click();
   await expect(alert.getByText('已提交，感谢反馈。')).toBeVisible();

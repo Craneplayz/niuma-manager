@@ -49,6 +49,9 @@ class SourceSyncTests(unittest.TestCase):
             receipt = collection_error(caught.exception, app.ApiError)
             self.assertEqual(receipt['code'], 'collection_failed')
             self.assertEqual(receipt['collection_failure'], event)
+            self.assertEqual(receipt['user_code'], caught.exception.user_code)
+            if event['code'] == 'verification_required':
+                self.assertEqual(receipt['user_code'], 'teaching_verification_required')
             self.assertNotIn('PRIVATE', json.dumps(receipt))
         for stderr in ('PRIVATE_ACCOUNT_PASSWORD', json.dumps(dict(EXAMPLES[0], body='PRIVATE'))):
             result = SimpleNamespace(returncode=1, stdout='', stderr=stderr)

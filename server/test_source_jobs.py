@@ -190,6 +190,28 @@ class SourceJobsTests(unittest.TestCase):
     call = fixture.TeachingIntegrationTests.call
     model = fixture.TeachingIntegrationTests.model
 
+    def test_incremental_sync_preserves_skip_counts_and_only_recognizes_changes(self):
+        request, drafts = example(('explicit-complete',) * 4)
+        self.drafts.update(drafts)
+        for index in range(3):
+            for i, entry in enumerate(request['records']):
+                params = f'course_id=abc&content_id={i}' if not index else f'content_id={i}&course_id=abc'
+                entry['source']['url'] = 'https://course.pku.edu.cn/content?' + params
+            if index == 2:
+                request['records'][1]['record']['text'] += ' 提交时注明学号。'
+            capture = dict(request, records=request['records'][:3 if index < 2 else 4])
+            with patch.object(app.source_sync.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout=json.dumps(capture))), \
+                    patch.object(jobs.teaching, 'recognize', side_effect=self.model) as model:
+                run = self.start('incremental:' + str(index))
+                jobs.wait_for_jobs(app.DB)
+            result = self.call('/sources/sync-runs/' + run['run_id'])[1]
+            check('run', result)
+            self.assertEqual(result['state'], 'succeeded')
+            self.assertEqual(model.call_count, (3, 0, 2)[index])
+            skipped = (0, 3, 2)[index]
+            self.assertEqual((result['counts']['skipped'], result['skipped']), (skipped, skipped))
+            self.assertEqual(self.call('/sources/sync-runs')[1]['last_check']['skipped'], skipped)
+
     def test_repeated_collection_and_changed_source_do_not_auto_duplicate(self):
         request,drafts=example();self.drafts.update(drafts)
         for index,version in enumerate((0,0,1,0)):

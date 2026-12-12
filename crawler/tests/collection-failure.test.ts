@@ -3,7 +3,20 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { collectionStage, collectionFailureEvent, CollectionFailure } from "../src/collection-failure.js";
 
+import { checkLoginChallenge } from "../src/pku-homework.js";
+import type { Page } from "playwright";
+
 describe("safe collection failures", () => {
+  it("tags a visible login challenge only and distinguishes connection failures", async () => {
+    const page = (visible: boolean) => ({ locator: (selector: string) => ({
+      count: async () => selector.includes("captcha") ? 1 : 0,
+      nth: () => ({ isVisible: async () => visible }),
+    }) }) as unknown as Page;
+    await expect(checkLoginChallenge(page(true))).rejects.toMatchObject({ stage: "login", code: "verification_required" });
+    await expect(checkLoginChallenge(page(false))).resolves.toBeUndefined();
+    await expect(collectionStage("login", async () => { throw new Error("page.goto: net::ERR_NAME_NOT_RESOLVED"); }))
+      .rejects.toMatchObject({ stage: "login", code: "site_unreachable" });
+  });
   it("preserves stage without leaking provider exception or URL", async () => {
     const events = [];
     for (const stage of ["credentials", "browser", "login", "navigation", "export", "collection"] as const) {
