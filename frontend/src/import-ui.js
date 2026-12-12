@@ -425,14 +425,24 @@ export function createImportUI(host) {
       return false;
     };
     try {
+      const sharedRead = Boolean(batchesRead);
       const [teaching] = await Promise.all([focus === "teaching" ? sourceSync.locateResult(id) : true, loadHistory()]);
       if (!live()) return false;
       if (historyError) { clearHistoryTarget(); return false; }
       if (!teaching) return missing();
       if (focus !== "teaching" && target.receipt?.listed !== false) {
-        const group = independentHistory().find(group =>
+        const findGroup = () => independentHistory().find(group =>
           (account ? group.kind === "mail" && group.mail?.accountId === account : group.kind === "text") &&
           (group.id === id || !account && group.batches.some(batch => batch.request.request_id === id)));
+        let group = findGroup();
+        // An already pending read may have started before the import committed.
+        // Only re-read on a miss, once, and never fall back to a different run.
+        if (!group && sharedRead) {
+          await loadHistory();
+          if (!live()) return false;
+          if (historyError) { clearHistoryTarget(); return false; }
+          group = findGroup();
+        }
         if (!group) return missing();
         target.id = group.id;
         const category = group.problems.length ? "error" : ["added", "updated", "review"].find(key => group[key].length);

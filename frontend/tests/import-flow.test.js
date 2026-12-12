@@ -562,3 +562,32 @@ test('a pasted request opens the enclosing batch, while leaving the page cancels
  assert.equal(await next,false);f.host.importSource='history';
  assert.doesNotMatch(ui.render(),/data-history-highlight/);
 });
+
+test("jumping to a new paste while a previous history read is in flight obtains its receipt",async t=>{
+ const f=fixture();f.host.importSource="history";
+ f.batches.A=[];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ const hold=f.defer(), first=ui.load();
+ await hold.entered;
+ f.batches.A=[{...f.batch("A","paste:late"),importId:"latest",items:[{...structuredClone(item),state:"applied"}]}];
+ const jump=ui.locateHistory("text","paste:late");
+ hold.release(); await first;
+ assert.equal(await jump,true);
+ assert.match(ui.render(),/data-history-entry="latest" id="history-target"/);
+ assert.equal(f.calls.filter(c=>c.path==="/api/recognition/batches").length,2);
+});
+
+test("leaving history while locating an older teaching run cannot pin a stale result",async t=>{
+ const hold=heldRequest(), run=syncRun({id:"outside:stale",state:"succeeded",states:[]});
+ const f=fixture({async intercept(path){
+  if(path.endsWith("outside%3Astale")) { await hold.wait(); return run; }
+ }});
+ f.host.importSource="history";
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ const jump=ui.locateHistory("teaching",run.run_id);
+ await hold.entered;
+ f.host.importSource="mail";ui.setVisible(false);
+ hold.release();assert.equal(await jump,false);
+ f.host.importSource="history";ui.focusHistory("teaching");
+ assert.doesNotMatch(ui.render(),/outside:stale/);
+});
