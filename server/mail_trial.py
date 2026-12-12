@@ -15,7 +15,8 @@ import usage
 from contracts import mail_import as spec
 from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_imap import MessageVanished
-from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, publication_source, request_for, result_outcome, thread_keys
+from mail_tasks import (BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, matching_action,
+                        publication_source, request_for, result_outcome, thread_keys)
 from source_jobs import connection
 
 
@@ -141,8 +142,8 @@ def preview_items(db, acc, row, req, result, now):
         change = candidate["notice_type"] in CHANGES
         draft["content_type"] = candidate["content_type"]
         if not change:
-            target = match(db, acc["user_id"], draft, thread_keys(mail), extra=extra, thread=thread, exclude=matched,
-                           account_id=acc["account_id"])
+            target = match(db, acc["user_id"], matching_action(draft, candidate), thread_keys(mail), extra=extra,
+                           thread=thread, exclude=matched, account_id=acc["account_id"])
             if target:
                 matched.add(target)
                 continue

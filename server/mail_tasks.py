@@ -17,6 +17,7 @@ from mail_store import digest, timestamp
 
 BEIJING = timezone(timedelta(hours=8))
 CHANGES = ("update", "postpone", "cancel")
+CHANNELS = {"教学网": "teaching_web", "微信": "wechat", "一句话添加": "manual", "邮箱": "email"}
 
 
 def due_at(due):
@@ -59,6 +60,21 @@ def thread_binding(account_id, message_hash):
     return digest(json.dumps([account_id, message_hash]))
 
 
+def matching_action(draft, candidate):
+    """Trial and publication use the same evidence without extending the stored draft."""
+    return dict(draft, source="email", notice_type=candidate["notice_type"],
+                target_reference=candidate.get("target_reference"), role=candidate["deadline"].get("role"),
+                valid_until=candidate.get("valid_until"))
+
+
+def saved_action(task):
+    # Workspace source labels are for display. An unfamiliar label must
+    # not count as independent confirmation from another channel.
+    label = task.get("source")
+    source = CHANNELS.get(label) if isinstance(label, str) else None
+    return dict(task, source="email" if task.get("mailOrigin") else source)
+
+
 def match(db, user, draft, hashes, change=False, extra=(), thread=(), exclude=(), request_id=None, account_id=None):
     thread = set(thread)
     legacy = set()
@@ -72,7 +88,7 @@ def match(db, user, draft, hashes, change=False, extra=(), thread=(), exclude=()
     # Old indexes lacked a mailbox scope. Only use legacy rows with a known matching origin.
     thread.update(t["id"] for t in tasks if t["id"] in legacy and account_id and
                   isinstance(t.get("mailOrigin"), dict) and t["mailOrigin"].get("accountId") == account_id)
-    eligible = (t for t in tasks if t["id"] not in exclude and not (request_id and any(
+    eligible = (saved_action(t) for t in tasks if t["id"] not in exclude and not (request_id and any(
         h.get("requestId") == request_id for h in (t.get("recognitionHistory") or []) if isinstance(h, dict))))
     return best_match(eligible, draft, change, thread)
 
@@ -148,6 +164,15 @@ def change_target(tasks, draft, thread):
     return unique_best(thread_only)
 
 
+def activity_time(item):
+    # Without a deadline, the trial's validity limit becomes eventAt on
+    # publication. It may represent the end of an event. Never use it as due.
+    if not item.get("due"):
+        value = item.get("eventAt") or item.get("valid_until")
+        if value:
+            return same_event.when(value)
+
+
 def best_match(tasks, draft, change, thread):
     active = (task for task in tasks if not task.get("recycleBin") and task.get("status") != "cancelled")
     if change:
@@ -156,9 +181,10 @@ def best_match(tasks, draft, change, thread):
     # consider legacy replay for the same normalized action or a short reply.
     minimum = threshold()
     incoming = same_event.features(draft)
+    activity = activity_time(draft)
     candidates = []
     for task in active:
-        if previous_change(task):
+        if previous_change(task) or activity_time(task) != activity:
             continue
         existing = same_event.features(task)
         if existing.day and incoming.day and existing.day != incoming.day:
@@ -173,11 +199,11 @@ def best_match(tasks, draft, change, thread):
         score = title_score(draft["title"], task.get("title", ""))
         # R11 replay can lack Message-IDs. A dated short title that lacks
         # a course also needs the same exact clock and a specific subject.
-        timed = (existing.clock and existing.clock == incoming.clock
+        timed = (((activity and all(activity)) or (existing.clock and existing.clock == incoming.clock))
                  and len(existing.text) >= 4 and not same_event.GENERIC.fullmatch(existing.text))
         # Two undated registrations or appearances can be different sessions.
         # An identical mail subject cannot supply the missing occurrence.
-        undated_task = not incoming.day and incoming.role == "deadline"
+        undated_task = not incoming.day and not activity and incoming.role == "deadline"
         replay = (reason == "insufficient_context" and (undated_task or timed)
                   and (score >= minimum or same_thread))
         reply = (undated_task and same_thread and reason == "title"
@@ -245,8 +271,7 @@ class PublishPlan:
             self.expired += 1
             return None
         change = candidate["notice_type"] in CHANGES
-        action = dict(draft, notice_type=candidate["notice_type"], target_reference=candidate.get("target_reference"),
-                      role=candidate["deadline"].get("role"))
+        action = matching_action(draft, candidate)
         target = match(self.db, self.user, action, self.threads, change,
                        exclude=self.matched, request_id=row["request_id"], account_id=self.origin["accountId"])
         category = candidate.get("type") or legacy_type(self.legacy_category, candidate["content_type"])
