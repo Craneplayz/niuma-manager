@@ -427,6 +427,8 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 
 ## 跨来源同一事件判定
 
+`python -m server.eval_same_event --isolated` 按组统计隔离单对集。`python -m server.eval_same_event --workspace` 回放单候选、多候选、无正确目标和不同到达顺序。可追加工作区 JSON 文件路径，见[输入格式、分母与结果](../contracts/docs/same-event-workspace-v0.1.md)。
+
 从仓库根目录运行 `python -m server.eval_same_event`，追加外部 JSON 路径和 `--details` 查看逐对结果，`--validate-only` 只校验输入。按 [输入与 HTTP 契约](../contracts/docs/same-event-v0.1.md) 接入重复项列表、保留指定任务、标记不同和撤销。
 
 清单按任务版本读取 `GET /api/tasks/duplicates/summary`。详情 `GET /api/tasks/{id}/duplicates` 返回 `decisions[].other_title` 和可选 `items[].suggestion`。模型建议默认关闭。仅当本机有受信任的兼容服务时设置 `NIUMA_DEDUP_MODEL` 为本地模型名，可配 `NIUMA_DEDUP_MODEL_PORT`（默认 11434）和 `NIUMA_DEDUP_MODEL_BUDGET`（每次详情默认 3 对，上限 5）。服务仅连接回环地址，失败时返回规则结果。
