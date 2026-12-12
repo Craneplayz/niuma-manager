@@ -92,6 +92,8 @@ test("r3 #6 changing the local session dismisses a private planning preview", as
 test("r3 #8 adoption followed by a failed refresh reports success where the student can see it", async t => {
   const f = await planner(t);
   await f.click(generate);
+  // An older provider can acknowledge a write without returning a usable list.
+  f.server.on(apply, ({ workspace }) => ({ version: ++workspace.tasks.version }));
   f.server.fail("GET /api/workspace", 500);
   await f.click(adopt);
   assert.equal(f.server.calls(apply).length, 1);
@@ -99,6 +101,13 @@ test("r3 #8 adoption followed by a failed refresh reports success where the stud
   const visible = f.doc.querySelectorAll("#toast.visible,dialog[open],#main [role=alert],#main [role=status]");
   assert.ok(visible.some(el => /已(?:保存|采纳|写入|安排)/.test(el.textContent) && /刷新|重新读取/.test(el.textContent)),
     "report the successful write and failed refresh outside any closed dialog");
+  f.server.fail("GET /api/workspace", 500);
+  await f.click("[data-planner-reload]");
+  assert.ok(f.doc.querySelector("[data-planner-reload]"));
+  assert.equal(Boolean(f.doc.querySelector(adopt)), false);
+  await f.click("[data-planner-reload]");
+  assert.equal(f.store.taskWriteGuard().version, 2);
+  assert.equal(f.server.calls(apply).length, 1);
 });
 
 test("r3 #10 planner retries after 409 read the new version before generating again", async t => {
@@ -124,4 +133,57 @@ test("r3 #23 changing planner scope keeps keyboard focus on the active option", 
   await f.change(all);
   assert.ok(f.get(all).checked);
   assert.ok(f.doc.activeElement === f.get(all), "selected radio lost focus on repaint");
+});
+
+test("adopting a complete planning receipt updates the calendar without re-reading the account", async t => {
+  const f = await planner(t);
+  await f.click(generate);
+  const reads = () => ["GET /api/auth/me", "GET /api/workspace"].map(key => f.server.calls(key).length);
+  const before = reads();
+  f.server.on(apply, ({ workspace }) => {
+    workspace.tasks.value[1].plans = [{ id: "fresh", startAt: "2026-12-15T19:00:00+08:00", endAt: "2026-12-15T19:30:00+08:00" }];
+    return { value: workspace.tasks.value, version: ++workspace.tasks.version };
+  });
+  await f.click(adopt);
+  await f.settle();
+  assert.equal(f.store.taskWriteGuard().version, 2);
+  assert.equal(f.store.readSavedTasks()[1].plans[0].id, "fresh");
+  assert.deepEqual(reads(), before);
+});
+
+test("a lock receipt updates the selected day once and does not reload the workspace", async t => {
+  const server = createServer(makeWorkspace({ tasks: 1, plans: 1 }));
+  const f = await loadApp(t, { server, url: "/?view=calendar&anchor=2026-12-14&date=2026-12-14" });
+  const endpoint = "POST /api/planning/blocks/lock", button = '[data-study-block="block-1-1"]';
+  const reads = server.calls("GET /api/workspace").length;
+  server.on(endpoint, ({ body, workspace }) => {
+    assert.equal(body.version, 1);
+    workspace.tasks.value[0].plans[0].isLocked = body.isLocked;
+    return { value: workspace.tasks.value, version: ++workspace.tasks.version };
+  });
+  const gate = server.hold(endpoint);
+  const first = f.click(button);
+  await gate.received;
+  const second = f.click(button);
+  await f.settle();
+  gate.release();
+  await Promise.all([first, second]);
+  await f.store.flushStore();
+  assert.equal(server.calls(endpoint).length, 1);
+  assert.equal(f.get(button).getAttribute("aria-pressed"), "true");
+  assert.equal(f.store.taskWriteGuard().version, 2);
+  assert.equal(server.calls("GET /api/workspace").length, reads);
+});
+
+test("a preview stays on its original version when another task changes before adoption", async t => {
+  const f = await planner(t);
+  await f.click(generate);
+  f.server.workspace.tasks.version++;
+  await f.store.refreshStore();
+  f.server.fail(apply, 409);
+  await f.click(adopt);
+  assert.deepEqual(f.server.calls(apply).map(call => call.body.version), [1]);
+  assert.equal(f.store.taskWriteGuard().version, 2);
+  await f.click(generate);
+  assert.deepEqual(f.server.calls(propose).map(call => call.body.version), [1, 2]);
 });

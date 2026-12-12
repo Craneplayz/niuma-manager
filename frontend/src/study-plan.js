@@ -71,7 +71,8 @@ export function studyDayMarkup(blocks, day, esc, icon = () => "") {
 }
 
 function previewMarkup(proposal, tasks, esc) {
-  const titleOf = id => tasks.find(task => task.id === id)?.title || "任务";
+  const titles = new Map(tasks.map(task => [task.id, task.title]));
+  const titleOf = id => titles.get(id) || "任务";
   const byDay = new Map();
   for (const block of proposal.blocks || []) {
     const start = partsOf(block.startAt), end = partsOf(block.endAt);
@@ -95,17 +96,18 @@ function previewMarkup(proposal, tasks, esc) {
     ${priorities ? `<details class="planner-priority"><summary>为什么这样排</summary><ol>${priorities}</ol></details>` : ""}`;
 }
 
-export function createStudyPlanner({ api, esc, flush, guard, refresh, tasks, icon }) {
+export function createStudyPlanner({ api, apply, lock, esc, flush, guard, refresh, tasks, icon }) {
   const dialog = document.createElement("dialog");
   dialog.className = "planner-dialog";
   dialog.setAttribute("aria-labelledby", "planner-title");
   document.body.append(dialog);
+  const locking = new Set();
   let scope = null; // { key?, fixed?, taskIds?, body, label }
   let proposal = null, pinned = null, error = null, busy = false, adopting = false, saved = false, visit = 0;
 
   const isOpenTask = task => !["done", "completed"].includes(task.status) && task.content_type !== "notice" && !task.recycleBin;
   const scopes = () => {
-    const planned = tasks().filter(isOpenTask).some(task => (task.plans || []).length);
+    const planned = tasks().some(task => isOpenTask(task) && task.plans?.length);
     return [
       { key: "new", label: "还没有安排的任务", hint: "只为尚未安排学习时间、且有截止日期的任务排时间", body: {} },
       ...(planned ? [{ key: "all", label: "全部重新安排", hint: "已锁定或已经开始的安排保持不动", body: { replan: true } }] : []),
@@ -116,7 +118,7 @@ export function createStudyPlanner({ api, esc, flush, guard, refresh, tasks, ico
   function paint(focus) {
     const locked = busy || adopting;
     const choices = scope?.fixed || saved ? "" : `<fieldset class="planner-scope"${adopting ? " disabled" : ""}><legend>安排哪些任务</legend>${scopes().map(choice => `<label><input type="radio" name="planner-scope" value="${choice.key}" ${currentChoice().key === choice.key ? "checked" : ""}><span><strong>${esc(choice.label)}</strong><small>${esc(choice.hint)}</small></span></label>`).join("")}</fieldset>`;
-    const body = saved ? `<p class="planner-summary" role="status">已写入日历，但页面没能刷新。</p><p class="planner-intro">安排已经保存，不需要重新采纳。</p>`
+    const body = saved ? `<p class="planner-summary" role="status">已写入日历，但页面没能刷新。</p><p class="planner-intro">安排已经保存，不需要重新采纳。</p>${error ? userErrorMarkup(error, "study_plan") : ""}`
       : busy ? '<p class="planner-loading" role="status">正在计算可用时间并安排…</p>'
       : `${error ? userErrorMarkup(error, "study_plan") : ""}${proposal ? previewMarkup(proposal, tasks(), esc)
         : error ? "" : '<p class="planner-intro">根据「设置 → 学习时间」、课表和截止日期，把剩余工作排进空闲时间。生成后先预览，确认后才写入日历。</p>'}`;
@@ -164,14 +166,16 @@ export function createStudyPlanner({ api, esc, flush, guard, refresh, tasks, ico
     paint();
     let written = false;
     try {
-      await api("/api/planning/apply", request, "POST");
+      const accepted = await apply(request);
       written = true;
-      await refresh();
-      adopting = false;
-      if (mine === visit && dialog.open) dialog.close();
-    } catch (failure) {
-      adopting = false;
+      // The write queue installs the returned snapshot even after this dialog closes.
+      if (!accepted) await refresh();
       if (mine !== visit) return;
+      adopting = false;
+      if (dialog.open) dialog.close();
+    } catch (failure) {
+      if (mine !== visit) return;
+      adopting = false;
       if (written) { saved = true; proposal = null; paint("[data-planner-reload]"); return; }
       error = failure; proposal = null;
       if (failure.status === 409) await refresh().catch(() => {});
@@ -192,7 +196,11 @@ export function createStudyPlanner({ api, esc, flush, guard, refresh, tasks, ico
     if ("plannerGenerate" in button.dataset) void generate();
     else if ("plannerApply" in button.dataset) void adopt();
     else if ("plannerReload" in button.dataset) {
-      void refresh().then(() => close(), failure => { error = failure; saved = false; paint(); });
+      const mine = visit;
+      void refresh().then(() => { if (mine === visit) close(); }, failure => {
+        if (mine !== visit) return;
+        error = failure; paint("[data-planner-reload]");
+      });
     }
   });
   dialog.addEventListener("cancel", () => { visit++; busy = false; adopting = false; });
@@ -223,11 +231,18 @@ export function createStudyPlanner({ api, esc, flush, guard, refresh, tasks, ico
       const task = tasks().find(item => item.id === taskId);
       const plan = (task?.plans || []).find(item => item.id === blockId);
       if (!plan) return;
+      const pinned = guard();
+      const key = JSON.stringify([pinned.owner, pinned.generation, taskId, blockId]);
+      if (locking.has(key)) return;
+      locking.add(key);
       try {
-        await flush();
-        await api("/api/planning/blocks/lock", { taskId, blockId, isLocked: !plan.isLocked, ...guard() }, "POST");
+        const accepted = await lock({ taskId, blockId, isLocked: !plan.isLocked, ...pinned });
+        if (!accepted) await refresh();
+      } catch (failure) {
+        if (failure.status === 409 || !failure.status) await refresh().catch(() => {});
+        throw failure;
       } finally {
-        await refresh();
+        locking.delete(key);
       }
     },
   };

@@ -135,6 +135,13 @@ export class Element extends Surface {
   set textContent(value) { this.innerHTML = String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;"); }
   set innerHTML(html) { this.replaceChildren(); parse(this, html); }
   get innerHTML() { return this.childNodes.map(node => node.outerHTML).join(""); }
+  set outerHTML(html) {
+    if (!this.parentNode) return;
+    const fragment = new Element("template");
+    fragment.innerHTML = html;
+    while (fragment.firstChild) this.parentNode.insertBefore(fragment.firstChild, this);
+    this.remove();
+  }
   get outerHTML() {
     if (this.nodeType === 3) return this.nodeValue;
     const tag = this.tagName.toLowerCase();

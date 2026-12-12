@@ -21,6 +21,8 @@ import {
   taskWriteGuard,
   saveStoredStep,
   applyStoredSteps,
+  applyStudyPlan,
+  setStudyLock,
   retrySave,
   trashStoredTasks,
   restoreStoredTasks,
@@ -1241,6 +1243,8 @@ const weeklyReview = createWeeklyReview({
 const completionMinutes = createCompletionMinutes({ api, esc, owner: () => session.user?.id, onRecorded: () => weeklyReview.invalidate() });
 const studyPlanner = createStudyPlanner({
   api,
+  apply: applyStudyPlan,
+  lock: setStudyLock,
   esc,
   icon,
   flush: flushStore,
