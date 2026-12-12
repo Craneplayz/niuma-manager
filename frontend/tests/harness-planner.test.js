@@ -118,3 +118,10 @@ test("r3 #17 preview counts the 30 scheduled minutes separately from 180 estimat
   assert.match(f.get(".planner-shortfall").textContent, /2 小时 30 分钟|150 分钟/);
   assert.match(f.get(".planner-summary").textContent, /30\s*分钟/);
 });
+
+test("r3 #23 changing planner scope keeps keyboard focus on the active option", { todo: true }, async t => {
+  const f = await planner(t);
+  await f.change(all);
+  assert.ok(f.get(all).checked);
+  assert.ok(f.doc.activeElement === f.get(all), "selected radio lost focus on repaint");
+});
