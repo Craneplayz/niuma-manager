@@ -8,10 +8,12 @@ import {
 import { describeUserError, userErrorMarkup } from "./user-errors.js";
 import { createPushPanel } from "./system-push.js";
 import { avatarContent, readAvatarFile, drawAvatar } from "./account-avatar.js";
+import { createPhoneCalendar } from "./phone-calendar.js";
 
 export function createAccountUI(host) {
   const esc = host.escapeHtml;
   const push = createPushPanel(host);
+  const phone = createPhoneCalendar(host, { api, session, accountVersion });
   const formIsOpen = (form) => form?.isConnected !== false && form?.closest?.("dialog")?.open !== false;
   const normalizedEmail = value => String(value || "").trim().toLowerCase();
   let mode = "login",
@@ -44,6 +46,7 @@ export function createAccountUI(host) {
   }
   function reset() {
     push.close();
+    phone.reset();
     clearAvatarDraft();
     if (!registering) clearVerification();
     email = "";
@@ -217,6 +220,12 @@ export function createAccountUI(host) {
       if (!session.user) { show("login"); return true; }
       mode = "system-push";
       push.open();
+      return true;
+    }
+    if (action.startsWith("phone-")) {
+      if (!session.user) { show("login"); return true; }
+      // The calendar panel keeps its own busy state; it never blocks other account forms.
+      await phone.click(button);
       return true;
     }
     if (action.startsWith("push-")) {
@@ -491,6 +500,7 @@ export function createAccountUI(host) {
   }
   function closed() {
     push.close();
+    phone.reset();
     if (mode === "avatar") {
       clearAvatarDraft();
       // Escape may dismiss an in-flight save; its response may update the user,
