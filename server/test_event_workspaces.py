@@ -81,6 +81,18 @@ class WorkspaceTests(unittest.TestCase):
         self.assertLess(result['groups']['arrival']['auto_matched'] +
                         result['groups']['arrival']['false_merges'], 6)
 
+    def test_mail_selection_uses_the_shared_publisher_and_real_review_links(self):
+        short = event('a', '实验五', source='email', thread_id='same')
+        full = event('a', '实验五 频率变化', source='email', thread_id='same')
+        other = event('b', '实验五 和声训练', source='email')
+        rows = parse(scenario('ambiguous', full, other, short),
+                     scenario('collision', short, full, other, mode='arrival'))
+        report = eval_workspaces.score(rows, mail=True)
+        self.assertEqual(report['engine'], 'mail_tasks')
+        self.assertEqual(report['groups']['multiple']['review_positive'], 1)
+        self.assertEqual(report['groups']['arrival'], eval_workspaces.score(rows)['groups']['arrival'])
+        self.assertEqual(report['order_sensitive'], 1)
+
     def test_no_course_is_review_even_in_a_workspace_of_one(self):
         rows = parse(scenario('review', event('a', '房卡登记', course=None),
                               event('a', '房卡登记 11月20日前交', course='')))

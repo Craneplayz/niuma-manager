@@ -234,6 +234,21 @@ class MailChangePublicationTests(MailCase):
         self.assertEqual(notification['content_type'], 'notice')
         self.assertNotIn('relatedTaskId', notification)
 
+    def test_topics_need_an_unambiguous_target_even_with_a_thread(self):
+        a = dict(task('Lab 3: File Systems'), id='a')
+        b = dict(task('Lab 3: Page Tables'), id='b')
+        for candidates in ([a, b], [b, a]):
+            self.assertIsNone(mail_tasks.best_match(candidates, LAB, False, {'a'}))
+        self.assertEqual(mail_tasks.best_match([a], LAB, False, set(), preview=True), 'a')
+        self.assertIsNone(mail_tasks.best_match([dict(LAB, id='c')], a, False, set(), preview=True))
+        self.assertIsNone(mail_tasks.best_match([a], LAB, False, set(), history=lambda _: None))
+
+    def test_confirmed_date_phrase_does_not_trigger_legacy_replay(self):
+        old = dict(id='work', course='', due='2031-05-01T00:30:00+08:00', title='换领调研工作证')
+        draft = dict(old, title='换领调研工作证（5月1日前交）', due='2031-04-30T16:30:00Z')
+        self.assertEqual(mail_tasks.same_event.compare(old, draft), ('review', 'dated_reminder'))
+        self.assertIsNone(mail_tasks.best_match([old], draft, False, {'work'}))
+
 
 class MailDecisionTests(MailCase):
     """Exercise actual mail ingestion, the shared decision API and account removal."""
@@ -254,6 +269,76 @@ class MailDecisionTests(MailCase):
     def seed(self, title):
         item = dict(id='seed', title=title, due=None, status='not_started', plans=[], subtasks=[])
         self.assertEqual(self.api('/data/tasks', dict(value=[item], version=0), 'PUT')[0], 200)
+
+    def use_lab_model(self):
+        def fake(request, error, **kwargs):
+            out = model_result(request, error, **kwargs)
+            card, = out['tasks']
+            card.update(course_or_project='OS', course_basis='inferred', valid_until='2038-04-09T15:59:00Z')
+            card['deadline'].update(value='2038-04-09', precision='date', kind='deadline',
+                                    status='explicit', raw=card['description'])
+            card['evidence'][0]['supports'].extend(['course_or_project', 'deadline'])
+            return out
+
+        self.model.side_effect = fake
+
+    def test_trial_keeps_the_subject_and_confirmation_can_be_undone(self):
+        self.use_lab_model()
+        self.box.put(96, time.time(), 'Lab 8: Scheduling')
+        aid = self.bind()
+        original = dict(task('实验八', day='2038-04-09'), id='seed', status='not_started', plans=[], subtasks=[])
+        status, _ = self.api('/data/tasks', dict(value=[original], version=0), 'PUT')
+        self.assertEqual(status, 200)
+        mail_trial.run(self.path, aid, app.ApiError)
+        url = f'/mail/accounts/{aid}/trial'
+        item, = self.api(url)[1]['items']
+        self.assertEqual(item['title'], 'Lab 8: Scheduling')
+        self.assertEqual(self.view('seed')['decisions'], [])
+        status, receipt = self.api(url + '/decision', dict(add_item_ids=[item['item_id']], missed_mail_ids=[]))
+        self.assertEqual(status, 200, receipt)
+        self.assertEqual(receipt['added_task_ids'], [])
+        decision, = self.view('seed')['decisions']
+        self.assertEqual(decision['action'], 'auto')
+        self.decide('seed', 'undo', decision_id=decision['decision_id'])
+        restored, mail = self.tasks()
+        self.assertEqual(restored, original)
+        self.assertEqual((mail['id'], mail['title']), (decision['other_id'], item['title']))
+        self.assertEqual(mail['mailOrigin']['accountId'], aid)
+
+    def test_previous_subject_blocks_a_second_topic_even_after_the_mail_is_imported(self):
+        self.use_lab_model()
+        aid = self.bind()
+        now = time.time()
+        for uid, title in enumerate(('实验五', 'Fwd: Lab 5: Process Isolation', 'Lab 5: Paging'), 100):
+            self.box.put(uid, now, title)
+            self.check(aid, now)
+        a, b = self.tasks()
+        self.assertEqual((a['title'], len(a['recognitionHistory'])), ('实验五', 2))
+        self.assertEqual(b['title'], 'Lab 5: Paging')
+        view = self.view(a['id'])
+        decision, = view['decisions']
+        self.assertEqual((decision['action'], decision['other_title']), ('auto', 'Fwd: Lab 5: Process Isolation'))
+        self.assertEqual([s['storage_id'] for s in view['sources']],
+                         [entry['storageId'] for entry in a['recognitionHistory']])
+        body = {k: view[k] for k in ('owner', 'generation', 'tasks_version')}
+        body.update(operation_id='undo-numbered-mail', decision_id=decision['decision_id'])
+        for retry in (False, True):
+            code, result = self.api(f"/tasks/{a['id']}/duplicates/undo", body)
+            self.assertEqual(code, 200, result)
+            self.assertEqual(result['replayed'], retry)
+            bare, restored, untouched = self.tasks()
+            self.assertEqual(bare, dict(a, recognitionHistory=a['recognitionHistory'][:1]))
+            self.assertEqual((restored['id'], restored['title']), (decision['other_id'], decision['other_title']))
+            self.assertEqual(restored['recognitionHistory'], a['recognitionHistory'][1:])
+            self.assertEqual(untouched, b)
+            self.assertEqual(self.view(bare['id'])['sources'] + self.view(restored['id'])['sources'], view['sources'])
+            self.assertEqual(self.view(bare['id'])['decisions'], [])
+        self.decide(bare['id'], 'different', other_id=restored['id'])
+        self.box.put(103, now, restored['title'])
+        self.check(aid, now)
+        bare_again, replayed, untouched = self.tasks()
+        self.assertEqual((bare_again, untouched), (bare, b))
+        self.assertEqual((replayed['id'], len(replayed['recognitionHistory'])), (restored['id'], 2))
 
     def test_undo_different_and_replayed_mail_follow_the_original_source(self):
         aid = self.bind()

@@ -7,7 +7,7 @@ from pathlib import Path
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 
-from server.eval_publisher import ENGINE, Publisher
+from server.eval_publisher import Publisher, mail_selector
 
 
 def parse(text, unique_object):
@@ -33,12 +33,12 @@ def counts():
                 wrong_target=0, missed=0, review=0, review_positive=0, review_negative=0, different=0)
 
 
-def replay(events, order, seed_count, out):
+def replay(events, order, seed_count, out, select=None):
     # An initial workspace can already contain independent tasks with equal
     # titles. Do not deduplicate seeds, or feed expected labels to the publisher.
     groups = {}
     out['runs'] += 1
-    with closing(Publisher()) as pub:
+    with closing(Publisher(select)) as pub:
         for step, index in enumerate(order):
             key = str(index)
             action = events[index]['action']
@@ -68,7 +68,8 @@ def replay(events, order, seed_count, out):
     return frozenset(frozenset(members) for members in groups.values())
 
 
-def score(rows):
+def score(rows, *, mail=False):
+    select = mail_selector() if mail else None
     groups = {name: counts() for name in ('single', 'multiple', 'no_target', 'arrival')}
     unstable = 0
     for row in rows:
@@ -76,17 +77,18 @@ def score(rows):
         order = range(len(events))
         if row['mode'] == 'arrival':
             out = groups['arrival']
-            partitions = {replay(events, perm, 1, out) for perm in permutations(order)}
+            partitions = {replay(events, perm, 1, out, select) for perm in permutations(order)}
             unstable += len(partitions) > 1
         else:
             found = any(e['identity'] == events[-1]['identity'] for e in events[:-1])
             group = 'no_target' if not found else 'single' if len(events) == 2 else 'multiple'
             out = groups[group]
-            replay(events, order, len(events) - 1, out)
+            replay(events, order, len(events) - 1, out, select)
         out['scenarios'] += 1
     for out in groups.values():
         for name, denom in [('auto_matched', 'positives'), ('missed', 'positives'),
                             ('false_merges', 'steps'), ('review', 'steps')]:
             rate = 'false_merge_rate' if name == 'false_merges' else name + '_rate'
             out[rate] = out[name] / out[denom] if out[denom] else None
-    return dict(engine=ENGINE, total=len(rows), order_sensitive=unstable, groups=groups)
+    return dict(engine='mail_tasks' if mail else 'event_store', total=len(rows),
+                order_sensitive=unstable, groups=groups)

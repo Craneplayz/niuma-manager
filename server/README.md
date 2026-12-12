@@ -67,11 +67,6 @@ server/
 ├── test_mail_rules.py        邮件判断原则、时间、证据和按项分类回归。
 ├── mail_store.py             邮箱归属、处理水位、统计和接口对象。
 ├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
-├── same_event.py             邮件变更与跨来源复用的行动判定。
-├── eval_same_event.py        结构化行动对的离线校验、评测和回放。
-├── event_advice.py           与去重分支共用的建议保护，邮件仅使用离线回放。
-├── test_same_event.py        双语、编号和冲突保护回归。
-├── test_event_advice.py      建议预算、降级和回放回归。
 ├── test_mail_changes.py      邮件变更多目标、顺序无关性和线程隔离回归。
 ├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
 ├── mail_reuse.py             复用已忽略的邮件识别结果，解绑时按任务来源移入回收站。
@@ -222,6 +217,8 @@ server/
 ## 邮箱导入连通验证
 
 邮件变更关联的离线评测与模型识别分开。用 `python -m server.eval_same_event` 评估结构化行动对，追加 `--id-prefix s4- --check-forms --details` 查看编号、转发、课程和缺日期活动在等价输入下的结果与依据。用 `PYTHONPATH=.:server python -m pytest -q server/test_mail_changes.py` 复跑[普通新建和多目标变更验收](../docs/mail-import/change-targets.md)。
+
+`python -m server.eval_same_event --workspace --mail` 在内存中使用邮件目标选择逻辑与统一发布事务回放已有任务和新来源，按任务详情可见的候选统计待确认项。详见[工作区评测](../contracts/docs/same-event-workspace-v0.1.md)。
 
 在仓库根目录使用七牛配置运行 `python server/mail_eval.py --dataset server/mail_eval_data/dev-v1.json`。评测使用数据集的画像和参考时间，只输出汇总，零分母为 `null`。合成集可加 `--details` 查看配对；真实集使用 `source: "real"`，脚本拒绝输出详情。`by_reason.failed` 大于零时退出码为 1。
 

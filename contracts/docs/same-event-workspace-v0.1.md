@@ -5,6 +5,7 @@
 ```sh
 python -m server.eval_same_event --isolated
 python -m server.eval_same_event --workspace
+python -m server.eval_same_event --workspace --mail
 python -m server.eval_same_event --workspace cases.json --validate-only
 python -m server.eval_same_event --workspace cases.json
 python -m server.event_suites --workspace | python -m server.eval_same_event --workspace -
@@ -40,7 +41,7 @@ python -m server.event_suites --workspace | python -m server.eval_same_event --w
 
 ## 输出和计分
 
-`total` 是场景数。`engine=event_store` 在内存 SQLite 中调用发布逻辑，用实际详情候选判断是否提示。`engine=mail_tasks` 调用普通新建的 `best_match`，传入同来源线程、已存事实和固定兼容阈值 0.6。邮件线没有重复项 HTTP，保留新项后的 review 只统计规则能找回的候选。收件提取、历史查询、预览和用户决定另有集成测试。
+`total` 是场景数。`--workspace` 默认使用 `engine=event_store`。仅在此模式下可加 `--mail` 选择 `engine=mail_tasks`，传入同来源线程、已存事实和固定兼容阈值 0.6。两者都在内存 SQLite 中调用 `event_store.publish`，保留自动合并决定，用实际详情候选判断是否提示。收件提取、历史查询、预览和撤销另有集成测试。
 
 `groups` 固定含 single、multiple、no_target、arrival。每组分别统计场景数 `scenarios`、执行次数 `runs`、计分步数 `steps`。初始存入的任务不计步。有相同身份的既有来源即为正例，只有组内全部来源身份都正确才能作为正确目标。
 

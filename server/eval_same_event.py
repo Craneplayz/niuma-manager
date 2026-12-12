@@ -151,12 +151,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--workspace', action='store_true', help='Replay workspaces from a file or built-in scenarios')
     mode.add_argument('--isolated', action='store_true', help='Score the separate synthetic suite by family')
+    parser.add_argument('--mail', action='store_true', help='Use mail selection in workspace replay')
     parser.add_argument('--validate-only', action='store_true')
     parser.add_argument('--details', action='store_true')
     parser.add_argument('--check-forms', action='store_true', help='Check rule invariance across equivalent JSON forms')
     parser.add_argument('--id-prefix', help='Score a subset after validating the whole file')
     parser.add_argument('--model', metavar='stub|FILE', help='Offline constant stub or recorded decisions by case ID')
     args = parser.parse_args()
+    if args.mail and not args.workspace:
+        parser.error('--mail requires --workspace')
     if args.validate_only and args.check_forms:
         parser.error('--check-forms requires scoring')
     if args.workspace and (args.model or args.details or args.check_forms):
@@ -189,7 +192,7 @@ def main():
         if args.validate_only:
             result = dict(valid=True, total=len(cases))
         elif args.workspace:
-            result = eval_workspaces.score(cases)
+            result = eval_workspaces.score(cases, mail=args.mail)
         elif args.isolated:
             result = score_groups(cases)
         else:

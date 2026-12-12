@@ -59,11 +59,34 @@ def thread_binding(account_id, message_hash):
     return digest(json.dumps([account_id, message_hash]))
 
 
-def match(db, user, fact, hashes, *, extra=(), thread=(), exclude=(), account_id=None):
+def prior_actions(db, user, task):
+    """Original titles may contain a topic missing from the surviving short title."""
+    ids = {h["storageId"] for h in task.get("recognitionHistory") or []
+           if isinstance(h, dict) and isinstance(h.get("storageId"), str)}
+    if not ids:
+        return []
+    rows = db.execute("""SELECT candidate FROM recognition_candidates
+        WHERE user_id=? AND state='applied' AND id IN (SELECT value FROM json_each(?))""",
+                      (user, json.dumps(sorted(ids)))).fetchall()
+    if len(rows) != len(ids):
+        return None
+    actions = []
+    for row in rows:
+        card = json.loads(row[0])
+        deadline = card.get("deadline") or {}
+        actions.append(dict(title=card.get("title"), course=card.get("course_or_project"),
+                            due=deadline.get("value"), role=deadline.get("role"),
+                            content_type=card.get("content_type", "task"),
+                            notice_type=card.get("notice_type", "create")))
+    return actions
+
+
+def match(db, user, fact, hashes, *, extra=(), thread=(), exclude=(), account_id=None, preview=False):
     row = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'", (user,)).fetchone()
     registry = event_store.Registry(db, user, [*(json.loads(row[0]) if row else []), *extra])
     return best_match(registry, fact, False,
-                      set(thread) | thread_targets(registry, db, user, account_id, hashes), exclude)
+                      set(thread) | thread_targets(registry, db, user, account_id, hashes), exclude,
+                      preview=preview, history=lambda task: prior_actions(db, user, task))
 
 
 def thread_targets(registry, db, user, account_id, hashes):
@@ -112,7 +135,7 @@ def event_at(due, valid_until):
         return dict(date=local.date().isoformat(), precision="datetime", time=local.strftime("%H:%M"))
 
 
-def select_matches(registry, tid, draft, change, thread, exclude):
+def select_matches(registry, tid, draft, change, thread, exclude, *, history=None, preview=False, minimum=None):
     """Supply trusted mail context to the same grouped facts and decisions used by all publishers."""
     reference, original_day = change_reference(draft) if change else (draft, None)
     if reference is None:
@@ -121,6 +144,11 @@ def select_matches(registry, tid, draft, change, thread, exclude):
         reference = dict(reference, notice_type="update")
     eligible = [key for key, task in registry.tasks.items() if key not in exclude and not (
         draft.get("request_id") and any(h.get("requestId") == draft["request_id"] for h in event_store.history(task)))]
+
+    minimum = threshold() if minimum is None else minimum
+    # A group can also match a later fact with a different reason. Remember
+    # every numbered link before the registry chooses its best evidence.
+    topic_targets = set()
 
     def compare(other, prior, incoming, left, right):
         linked = other in thread
@@ -144,6 +172,8 @@ def select_matches(registry, tid, draft, change, thread, exclude):
         if prior.day and incoming.day and prior.day != incoming.day:
             return "different", "date"
         decision, reason = same_event.compare_actions(prior, incoming, left, right)
+        if reason == "numbered_topic":
+            topic_targets.add(other)
         if prior.day != incoming.day and reason != "named_event":
             return "different", "date"
         # Only ordinary undated tasks can use the legacy short reply rule.
@@ -152,7 +182,7 @@ def select_matches(registry, tid, draft, change, thread, exclude):
                  and len(prior.text) >= 4 and not same_event.GENERIC.fullmatch(prior.text))
         undated_task = not incoming.day and not activity and incoming.role == "deadline"
         if (reason == "insufficient_context" and (undated_task or timed)
-                and (linked or title_score(right["title"], left.get("title", "")) >= threshold())):
+                and (linked or title_score(right["title"], left.get("title", "")) >= minimum)):
             return "same", "mail_replay"
         if (undated_task and linked and reason == "title" and not prior.numbers and not incoming.numbers
                 and not prior.course.name and not incoming.course.name):
@@ -164,6 +194,20 @@ def select_matches(registry, tid, draft, change, thread, exclude):
     replay = [item for item in candidates if item["reason"] == "repeated_evidence"]
     if replay:
         return replay
+    topics = topic_targets.intersection(item["task_id"] for item in candidates)
+    if topics:
+        # Thread affinity cannot disambiguate different topics sharing a number.
+        strong = [item for item in candidates if item["reason"] not in ("mail_replay", "mail_reply")]
+        if len(strong) > 1:
+            return []
+        # A discarded preview would lose the only detailed subject.
+        if preview and same_event.numbered_subject(same_event.features(reference), reference) == "topic":
+            return []
+        if history:
+            for key in topics:
+                prior = history(registry.tasks[key])
+                if prior is None or any(same_event.compare(fact, reference)[0] != "same" for fact in prior):
+                    return []
     direct = [item for item in candidates if item["reason"] != "short_reply"]
     if direct and len(direct) < len(candidates) and not any(item["task_id"] in thread for item in direct):
         return []
@@ -179,10 +223,11 @@ def select_matches(registry, tid, draft, change, thread, exclude):
     return [item for item in ranked if rank(item) == highest]
 
 
-def best_match(tasks, draft, change, thread, exclude=()):
+def best_match(tasks, draft, change, thread, exclude=(), *, history=None, preview=False, minimum=None):
     """Preview and offline evaluation share publication eligibility and ambiguity handling."""
     registry = tasks if isinstance(tasks, event_store.Registry) else event_store.Registry(None, None, tasks)
-    choices = select_matches(registry, None, draft, change, thread, exclude)
+    choices = select_matches(registry, None, draft, change, thread, exclude,
+                             history=history, preview=preview, minimum=minimum)
     if len(choices) != 1:
         return None
     choice = choices[0]
@@ -258,7 +303,8 @@ class PublishPlan:
 
     def select(self, registry, tid, fact):
         thread = thread_targets(registry, self.db, self.user, self.origin["accountId"], self.threads)
-        return select_matches(registry, tid, fact, fact.get("notice_type") in CHANGES, thread, self.matched)
+        return select_matches(registry, tid, fact, fact.get("notice_type") in CHANGES, thread, self.matched,
+                              history=lambda task: prior_actions(self.db, self.user, task))
 
     def record_trial_counts(self):
         self.db.execute("""UPDATE mail_trial_messages SET added_account=?,tasks=tasks+?,notices=notices+?,

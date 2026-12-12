@@ -148,7 +148,7 @@ def preview_items(db, acc, row, req, result, now):
             preview = dict(draft, eventAt=event_at(draft.get("due"), candidate.get("valid_until")))
             fact = event_store.recognized(db, acc["user_id"], preview, candidate, entry, None)
             target = match(db, acc["user_id"], fact, thread_keys(mail), extra=extra, thread=thread, exclude=matched,
-                           account_id=acc["account_id"])
+                           account_id=acc["account_id"], preview=True)
             if target:
                 matched.add(target)
                 continue
