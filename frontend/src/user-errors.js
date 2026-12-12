@@ -5,7 +5,7 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;
 const incidents = new Map();
 let errorIdentities = new WeakMap();
 const normalized = new WeakSet();
-const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "task_duplicates", "task_steps", "task_decompose", "study_plan", "weekly_review", "account", "feedback", "general"]);
+const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "task_duplicates", "task_steps", "task_decompose", "study_plan", "weekly_review", "backup_export", "backup_restore", "account", "feedback", "general"]);
 
 export function describeUserError(error, action = "general") {
   if (error && typeof error === "object" && normalized.has(error)) return error;
@@ -101,6 +101,10 @@ export function describeUserError(error, action = "general") {
     return report("service_connection", "暂时无法连接服务，请检查网络后重试。如仍失败，请提交问题反馈。");
   if (code === "timeout" || /请求超时|等待已超时/.test(text) || error?.name === "AbortError")
     return report("timeout", "请求超时，请重新读取结果，确认操作是否完成后再重试。");
+  // Backup files are checked on the server, which explains in plain words what is wrong with them.
+  if (action === "backup_restore" && [400, 413].includes(error?.status) && text.length < 220 && /[\u4e00-\u9fff]/.test(text) &&
+      !/(api[_-]?key|authorization|bearer|password|secret|token|server\/)/i.test(text))
+    return report("validation", text);
   if (["invalid_result", "invalid_agent_output"].includes(code) || /v0\.|契约|协议|JSON|contract|request_id|结果未通过.*校验/i.test(text))
     return report("invalid_result", "任务识别结果异常，请重试或手动添加任务。");
   // Only known input validation is echoed; raw system exceptions never reach users.
@@ -115,6 +119,8 @@ export function describeUserError(error, action = "general") {
     task_evidence: "暂时无法显示通知原文，请稍后重试。",
     task_steps: "步骤没有更新，请稍后重试。",
     weekly_review: "暂时无法读取周回顾，请稍后重试。",
+    backup_export: "暂时无法下载备份，请稍后重试。",
+    backup_restore: "没有恢复任何内容，请检查文件后重试。",
     study_plan: "暂时无法生成学习安排，请稍后重试；已有安排没有变化。",
     task_decompose: "暂时无法生成拆解建议，请稍后重试；任务本身没有变化。",
     task_duplicates: "暂时无法处理重复项，请稍后重试。",

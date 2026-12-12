@@ -72,6 +72,8 @@ import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { createWeeklyReview } from "./review-page.js";
+import { createBackup } from "./backup-ui.js";
+import { createCompletionMinutes } from "./completion-minutes.js";
 import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
 
@@ -1025,12 +1027,19 @@ function reviewPage() {
   });
   return weeklyReview.render();
 }
+function settingsCompletionPrompt() {
+  const prompt = completionMinutes.settingsState();
+  if (!prompt.loaded && !prompt.busy && !prompt.error && session.user && !demo)
+    void completionMinutes.loadPrefs().then(() => { if (ui.page === "settings") render(); }, () => { if (ui.page === "settings") render(); });
+  return prompt;
+}
 function settingsPage() {
   return renderSettingsPage({
     heading: workspaceHeading, escapeHtml: esc, icon, mascot: mascotPeek, demo, user: session.user,
     profile: () => account.profile(), tools: () => host.accountTools?.render(account.isBusy()) || "",
     feedback: feedbackBox, feedbackOpen: ui.feedbackOpen, signingOut: account.isSigningOut(), accountBusy: account.isBusy(),
     teaching: imports.teachingConnected(), readingCredentials: imports.credentialsBusy(),
+    completionPrompt: settingsCompletionPrompt(),
   });
 }
 function requireAccount() {
@@ -1118,6 +1127,13 @@ const weeklyReview = createWeeklyReview({
   api, esc, today: () => today, heading: workspaceHeading,
   rerender: () => { if (ui.page === "review") render(); },
   isVisible: () => ui.page === "review",
+});
+const completionMinutes = createCompletionMinutes({ api, esc, owner: () => session.user?.id });
+const backup = createBackup({
+  api, esc, icon, flush: flushStore,
+  owner: () => session.user?.id,
+  refresh: async () => { state = await refreshStore(); render(); },
+  toast: (message, action) => typeof message === "string" ? toast(message) : toastError(message, action),
 });
 const studyPlanner = createStudyPlanner({
   api,
@@ -1322,6 +1338,8 @@ async function saveStatus(id, next, expected) {
     if (drawer.open && drawerId === id && !drawerEditing) updateDrawer();
     await saving;
     if (epoch !== accountVersion()) return;
+    if (!demo && !notice && next.status === "done") void completionMinutes.afterComplete(task);
+    else completionMinutes.forget(id);
     toast(notice
       ? next.status === "done" ? "通知已标记为已阅读" : "通知已标记为未阅读"
       : next.status === "done" ? "任务已完成" : "任务已重新打开",
@@ -1650,6 +1668,13 @@ const actions = {
     await imports.connectTeaching();
   },
   "sync-alert-dismiss": () => syncHealth.dismiss(),
+  "completion-ask-toggle": () => {
+    if (!session.user || session.changing) return;
+    const { enabled } = completionMinutes.settingsState();
+    return completionMinutes.setAsk(!enabled, () => { if (ui.page === "settings") render(); });
+  },
+  "backup-export": () => { if (session.user && !session.changing) return backup.download(); },
+  "backup-import": () => { if (session.user && !session.changing) backup.open(); },
   "open-study-availability": () => {
     if (!session.user || session.changing) return;
     openDialog(`<header class="dialog-header"><h2>学习时间</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭学习时间">${icon("close")}</button></header>${studyAvailabilityForm()}`);
@@ -2088,6 +2113,7 @@ drawer.addEventListener("cancel", (e) => {
 });
 window.addEventListener("niuma:account-reset", () => {
   weeklyReview.reset();
+  completionMinutes.reset();
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;
   clearBulkSelection(true);
