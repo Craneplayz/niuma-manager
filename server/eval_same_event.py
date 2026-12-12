@@ -56,7 +56,8 @@ def score(cases, *, details=False, model=None):
     rows = []
     assisted = 0
     for case in cases:
-        rule = same_event.compare(case['left'], case['right'])
+        evidence = {} if details else None
+        rule = same_event.compare(case['left'], case['right'], diagnostics=evidence)
         decision, reason = rule
         if model is not None:
             suggestion = event_advice.advise(case['left'], case['right'], rule,
@@ -67,6 +68,8 @@ def score(cases, *, details=False, model=None):
         confusion[case['expected']][decision] += 1
         if details:
             rows.append(dict(id=case['id'], expected=case['expected'], decision=decision, reason=reason))
+            if evidence:
+                rows[-1]['overlap'] = evidence
             if model is not None:
                 rows[-1].update(rule_decision=rule[0], rule_reason=rule[1], assisted=bool(suggestion))
     positive, negative = confusion['same'], confusion['different']
