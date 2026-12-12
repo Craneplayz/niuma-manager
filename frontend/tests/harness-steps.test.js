@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { loadApp } from "./harness/app.js";
+import { createServer, guard } from "./harness/fetch.js";
+import { example, makeWorkspace } from "./harness/workspace.js";
+import { stepsMarkup } from "../src/task-steps.js";
+
+const propose = "POST /api/decomposition/proposals", apply = "POST /api/decomposition/apply";
+const start = "[data-steps-start]", save = "[data-steps-apply]", extra = '[name="steps-extra"]';
+const question = '[name="qtext-progress"]', choice = '[name="q-progress"][value="已有初稿"]';
+
+async function stepsApp(t, kind = "ready") {
+  const samples = example("task-decomposition/examples-v0.2");
+  const ws = makeWorkspace();
+  if (kind === "no_split_replan") ws.tasks.value[0] = samples.before;
+  const server = createServer(ws);
+  server.on(propose, ({ body, workspace }) => {
+    const key = body.conversation.length ? "ready" : kind;
+    return { ...samples[key].response, ...guard(workspace), taskId: body.taskId };
+  });
+  server.on(apply, ({ workspace }) => ({ version: ++workspace.tasks.version, value: workspace.tasks.value }));
+  const f = await loadApp(t, { server });
+  await f.click('[data-task-open="' + ws.tasks.value[0].id + '"]');
+  return f;
+}
+
+async function redraw(f) {
+  const { tasks } = f.server.workspace;
+  tasks.value[1].title = "另一项任务已更新";
+  tasks.version++;
+  await f.revision();
+  assert.equal(f.store.taskWriteGuard().version, tasks.version);
+}
+
+test("answering a contract clarification passes the choice and typed explanation to the next proposal", async t => {
+  const f = await stepsApp(t, "clarification");
+  await f.click(start);
+  await f.change(choice);
+  await f.input(question, "只剩附录");
+  await f.click("[data-steps-answer]");
+  const { conversation } = f.server.calls(propose)[1].body;
+  assert.deepEqual(conversation.at(-1), { role: "user", content: "目前完成到哪一步？ 已有初稿；只剩附录" });
+  assert.ok(f.doc.querySelector(save));
+});
+
+for (const kind of ["no_split", "no_split_replan"]) {
+  test("contract " + kind + " only offers replacement when there are unfinished steps", async t => {
+    const f = await stepsApp(t, kind);
+    await f.click(start);
+    if (kind === "no_split") {
+      assert.match(f.get("#task-steps").textContent, /不需要拆分/);
+      assert.equal(Boolean(f.doc.querySelector(save)), false);
+    } else {
+      assert.match(f.get(".steps-replace").textContent, /修改报告/);
+      await f.click(save);
+      assert.deepEqual(f.server.calls(apply)[0].body.replaceStepIds, ["old"]);
+    }
+  });
+}
+
+test("r3 #8 saved steps with a failed refresh need a visible receipt, not another apply", { todo: true }, async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  f.server.fail("GET /api/workspace", 500);
+  await f.click(save);
+  assert.equal(f.server.workspace.tasks.version, 2);
+  assert.equal(f.server.calls(apply).length, 1);
+  const visible = f.drawer.textContent + f.get("#toast").textContent;
+  assert.ok(/已保存|保存成功/.test(visible) && /刷新|重新读取/.test(visible), "no visible saved-but-refresh-failed message");
+  assert.ok(!f.doc.querySelector(save) || f.get(save).disabled);
+});
+
+test("r3 #9 a drawer redraw keeps both an answer choice and the typed clarification", { todo: true }, async t => {
+  const f = await stepsApp(t, "clarification");
+  await f.click(start);
+  await f.change(choice);
+  await f.input(question, "已写完实验部分");
+  assert.ok(f.get(choice).checked);
+  await redraw(f);
+  assert.deepEqual([f.get(choice).checked, f.get(question).value], [true, "已写完实验部分"]);
+});
+
+test("r3 #9 a background update preserves an unsent refinement", { todo: true }, async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  await f.input(extra, "还差插图");
+  await redraw(f);
+  assert.equal(f.get(extra).value, "还差插图");
+});
+
+test("r3 #9 a redraw during apply does not submit the same proposal twice", { todo: true }, async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  const gate = f.server.hold(apply, { value: f.server.workspace.tasks.value, version: 2 });
+  const saving = f.click(save);
+  await gate.received;
+  await redraw(f);
+  const second = f.doc.querySelector(save);
+  const again = second && !second.disabled ? f.click(second) : null;
+  gate.release();
+  await Promise.all([saving, again]);
+  assert.deepEqual(f.server.calls(apply).map(r => r.body.requestId), ["synthetic-proposal"]);
+});
+
+test("r3 #9 A's late save cannot discard B's preview", { todo: true }, async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  const gate = f.server.hold(apply);
+  const saving = f.click(save);
+  await gate.received;
+  await f.click('[data-action="drawer-close"]');
+  await f.click('[data-task-open="task-2"]');
+  await f.click(start);
+  assert.ok(f.doc.querySelector(save));
+  gate.release();
+  await saving;
+  assert.equal(f.get("#drawer-heading").textContent, "合成任务 2");
+  assert.ok(f.doc.querySelector(save), "B's pending preview disappeared");
+});
+
+test("r3 #10 a decomposition conflict refreshes before manual retry", { todo: true }, async t => {
+  const f = await stepsApp(t);
+  f.server.workspace.tasks.version++;
+  f.server.fail(propose, 409);
+  await f.click(start);
+  assert.equal(f.server.calls(propose).length, 1, "do not automatically ask for another proposal");
+  await f.click("[data-steps-retry]");
+  assert.deepEqual(f.server.calls(propose).map(r => r.body.version), [1, 2]);
+});
+
+test("r3 #23 keyboard focus moves into the new clarification after the trigger is removed", { todo: true }, async t => {
+  const f = await stepsApp(t, "clarification");
+  await f.click(start);
+  assert.ok(f.doc.querySelector(question));
+  assert.ok(f.get("#task-steps").contains(f.doc.activeElement), "focus left the steps panel");
+});
+
+for (const id of ["null-step", "bad-dependency"]) {
+  test("r3 #24 malformed history still allows task details and editing: " + id, { todo: true }, async t => {
+    const ws = makeWorkspace({ tasks: 0, edges: true });
+    const f = await loadApp(t, { server: createServer(ws) });
+    const task = f.store.readSavedTasks().find(row => row.id === id);
+    assert.doesNotThrow(() => stepsMarkup(task, String));
+    await f.click('[data-task-open="' + id + '"]');
+    assert.equal(f.drawer.open, true);
+    assert.equal(f.get("#drawer-heading").textContent, task.title);
+    assert.equal(f.drawer.querySelectorAll("[data-step-toggle]").filter(node => !node.disabled).length, 0);
+    await f.click('[data-action="drawer-edit"]');
+    assert.equal(f.get('#task-edit-form [name="title"]').value, task.title);
+    assert.equal(f.server.calls("PUT /api/tasks/delta").length, 0);
+  });
+}
