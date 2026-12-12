@@ -437,7 +437,7 @@ class TrialTests(MailCase):
         self.box.put(93, now, "无事项")
         self.box.put(92, now, "推广活动")
         self.box.put(91, now, "广播通知")
-        self.box.put(90, now, "同一事项的另一封信", **{"References":"<m95@example.test>"})
+        self.box.put(90, now, "提交作业核对。另一封提醒", **{"References":"<m95@example.test>"})
         aid = self.bind()
         with app.connection() as db:
             db.execute("INSERT INTO mail_ignored VALUES(?,?,?,?,?)", ("a", aid, "hidden@example.test", "manual", now))

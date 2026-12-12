@@ -194,3 +194,5 @@ python -m unittest discover -s contracts/tests -p 'test_*.py' -v
 ```
 
 这些检查验证格式、引用和状态一致性；文字块引用可核对子串，直接文件引用为 model_reported 且必须待审核。它们不验证真实读取、模型语义、鉴权或持久化幂等；后续各模块需读取共享样例验证相应行为。URL 抓取还需真实 DNS/连接校验，文件 TTL/删除须有存储层测试。
+
+[同一行动判据](docs/same-event-criteria.md) · [去重接口与撤销](docs/same-event-v0.1.md) · [工作区回放](docs/same-event-workspace-v0.1.md)

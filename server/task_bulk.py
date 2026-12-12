@@ -69,9 +69,7 @@ def due(day, clock):
 
 
 def write(db, uid, tasks, version):
-    db.execute('''INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name)
-                  DO UPDATE SET value=excluded.value,version=excluded.version''',
-               (uid, 'tasks', json.dumps(tasks), version))
+    task_operations.write_tasks(db, uid, tasks, version)
 
 
 def selected_candidate(db, uid, entry, ApiError):

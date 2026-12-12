@@ -14,7 +14,8 @@ from jsonschema import ValidationError
 
 from contracts import public_import as contract
 from source_sync import CRAWLER
-from server import operations
+import task_operations
+from server import operations, event_store
 
 ORIGINS={'cs':'cs.pku.edu.cn','bio':'web.bio.pku.edu.cn','gse':'www.gse.pku.edu.cn'}
 _lock=threading.Lock();_workers=set()
@@ -133,23 +134,28 @@ def route(handler,db,uid,path,body,ApiError,database):
         if row['state']!='succeeded':raise ApiError(409,'请等待采集完成')
         events={e['id']:e for e in json.loads(row['result'])['events']}
         if any(i not in events for i in body['event_ids']):raise ApiError(400,'活动不属于该采集记录')
-        saved=db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-        tasks=json.loads(saved['value']) if saved else [];version=saved['version'] if saved else 0
-        if version!=body['tasks_version']:raise ApiError(409,'任务已变化，请刷新后重试')
-        added=[]
-        for eid in body['event_ids']:
-            if db.execute('SELECT 1 FROM public_source_imports WHERE user_id=? AND event_id=?',(uid,eid)).fetchone():continue
-            event=events[eid];tid=secrets.token_hex(16)
-            description='\n'.join(x for x in [event['description'],('活动时间：'+event['start_time']) if event['start_time'] else None,('地点：'+event['location']) if event['location'] else None] if x)
-            tasks.append(dict(id=tid,title=event['title'],description=description,content_type='notice',planningExcluded=True,
-                due=None,status='not_started',source=contract.SOURCES[row['source']],sourceUrl=event['url'],course=None,
-                subtasks=[],plans=[],createdAt=datetime.now(timezone.utc).isoformat(),publicEvent=event))
-            db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,tid))
-            added.append(dict(task_id=tid,title=event['title']))
-        if added:
-            db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),version+1))
-            imported_at=datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
-            db.execute('INSERT INTO public_import_history(user_id,import_id,imported_at,source_label,added) VALUES(?,?,?,?,?)',
-                       (uid,'pi_'+secrets.token_hex(16),imported_at,contract.SOURCES[row['source']],json.dumps(added)))
+        pending = [eid for eid in body['event_ids'] if not db.execute(
+            'SELECT 1 FROM public_source_imports WHERE user_id=? AND event_id=?', (uid, eid)).fetchone()]
+        added = []
+        # Attaching a new source also changes the review list. Re-importing
+        # only previously imported IDs must not invalidate a planning preview.
+        with task_operations.task_write(db, uid, ApiError, advance_on_noop=bool(pending)) as (snapshot, _):
+            if snapshot['version'] != body['tasks_version']:
+                raise ApiError(409, '任务已变化，请刷新后重试')
+            tasks = snapshot['value']
+            for eid in pending:
+                event=events[eid];tid=secrets.token_hex(16)
+                description='\n'.join(x for x in [event['description'],('活动时间：'+event['start_time']) if event['start_time'] else None,('地点：'+event['location']) if event['location'] else None] if x)
+                incoming=dict(id=tid,title=event['title'],description=description,content_type='notice',planningExcluded=True,
+                    due=None,status='not_started',source=contract.SOURCES[row['source']],sourceUrl=event['url'],course=None,
+                    subtasks=[],plans=[],createdAt=datetime.now(timezone.utc).isoformat(),publicEvent=event)
+                fact = dict(event_store.projection(incoming), native_id=eid, url=event['url'])
+                target = event_store.publish(db, uid, tasks, incoming, fact)
+                db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,target['id']))
+                if target is incoming: added.append(dict(task_id=tid,title=event['title']))
+            if added:
+                imported_at=datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
+                db.execute('INSERT INTO public_import_history(user_id,import_id,imported_at,source_label,added) VALUES(?,?,?,?,?)',
+                           (uid,'pi_'+secrets.token_hex(16),imported_at,contract.SOURCES[row['source']],json.dumps(added)))
         handler.reply(200,dict(added=[item['task_id'] for item in added],already_imported=len(body['event_ids'])-len(added)));return True
     raise ApiError(404,'公开网站接口不存在')

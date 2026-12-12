@@ -61,6 +61,7 @@ import { createCoach } from "./coach.js";
 import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
+import { createDuplicateReview, createDuplicateSummary } from "./task-duplicates.js";
 import { createStepsController } from "./task-steps.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
@@ -791,7 +792,7 @@ function taskResults(tasks) {
     const recent = recentTaskId && !tasks.some(task => task.id === recentTaskId)
       ? state.tasks.find(task => task.id === recentTaskId && task.status !== "done" && !task.recycleBin) : null;
     const outsideView = recent ? `<section class="quick-outside-result"><h3>刚添加 · 当前列表之外</h3>${renderTaskRow(recent, { escapeHtml: esc, icon, today, now })}</section>` : "";
-    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, sorted: true, noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: bulkMode ? taskLocks() : null } }) : listEmptyState()}`;
+    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, sorted: true, flags: duplicateSummary.ensure(), noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: bulkMode ? taskLocks() : null } }) : listEmptyState()}`;
   }
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
@@ -1204,6 +1205,28 @@ const taskSteps = createStepsController({
   },
   currentTask: () => editableTask(drawerId),
 });
+const duplicateSummary = createDuplicateSummary({
+  api, guard: () => demo || loading ? null : taskWriteGuard(),
+  onChange: () => { if (ui.page === "tasks") render(); },
+});
+const duplicateReview = createDuplicateReview({
+  api,
+  esc,
+  flush: flushStore,
+  refresh: async nextId => {
+    state = await refreshStore();
+    render();
+    if (!drawer.open || drawerEditing) return;
+    if (nextId !== drawerId && editableTask(nextId)) openTask(nextId);
+    else if (editableTask(drawerId)) {
+      renderedDrawer = null;
+      updateDrawer();
+    } else closeDrawer();
+  },
+  openTask: id => { if (editableTask(id)) openTask(id); },
+  currentTask: () => editableTask(drawerId),
+  tasks: () => state.tasks,
+});
 function updateDrawer() {
   syncCourseIdentity();
   const task = editableTask(drawerId) || {
@@ -1238,12 +1261,15 @@ function updateDrawer() {
       evidence.innerHTML = `<p>${esc(task.notes || "这项任务由手动添加。")}</p>`;
     else void loadTaskEvidence(task.id, evidence, api);
   }
+  const duplicates = drawer.querySelector("#task-duplicates");
+  if (duplicates && !demo) void duplicateReview.load(task.id, duplicates, reuse ? taskWriteGuard() : null);
   if (taskBusy(drawerId))
     drawer.querySelectorAll("button,input,textarea,select").forEach(el => {
       if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action)) el.disabled = true;
     });
 }
 function closeDrawer() {
+  duplicateReview.cancel();
   taskSteps.reset();
   if (readQuickDraft?.isImporting()) return;
   drawerVisit++;
@@ -1850,6 +1876,10 @@ document.addEventListener("click", async (e) => {
       await taskSteps.handle(button);
       return;
     }
+    if (Object.keys(button.dataset).some(key => key.startsWith("dup"))) {
+      await duplicateReview.handle(button, drawer.querySelector("#task-duplicates"));
+      return;
+    }
     if (button.dataset.taskEvidence) {
       updateDrawer();
       return;
@@ -2141,6 +2171,7 @@ drawer.addEventListener("cancel", (e) => {
 });
 window.addEventListener("niuma:account-reset", () => {
   taskSteps.forget();
+  duplicateSummary.reset();
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;
   clearBulkSelection(true);
