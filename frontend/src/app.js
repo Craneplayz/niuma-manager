@@ -26,6 +26,7 @@ import {
   pendingBulkTaskIds,
   readStoredTimetable,
   acceptStoredTimetable,
+  getTaskVersion,
 } from "./team-store.js";
 import { icon } from "./icons.js";
 import { playCompletion, snapshotRows, glideRows, enterPage } from "./motion.js";
@@ -59,7 +60,7 @@ import { createCoach } from "./coach.js";
 import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
-import { createDuplicateReview } from "./task-duplicates.js";
+import { createDuplicateReview, createDuplicateSummary } from "./task-duplicates.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
@@ -742,7 +743,7 @@ function taskResults(tasks) {
     const recent = recentTaskId && !tasks.some(task => task.id === recentTaskId)
       ? state.tasks.find(task => task.id === recentTaskId && task.status !== "done" && !task.recycleBin) : null;
     const outsideView = recent ? `<section class="quick-outside-result"><h3>刚添加 · 当前列表之外</h3>${renderTaskRow(recent, { escapeHtml: esc, icon, today, now })}</section>` : "";
-    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, sorted: true, noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: bulkMode ? taskLocks() : null } }) : listEmptyState()}`;
+    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, sorted: true, flags: duplicateSummary.ensure(), noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: bulkMode ? taskLocks() : null } }) : listEmptyState()}`;
   }
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
@@ -1096,6 +1097,10 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
     if (example && !recovered) input.select();
   }
 }
+const duplicateSummary = createDuplicateSummary({
+  api, version: getTaskVersion, owner: () => (demo || loading ? "" : session.user?.id),
+  onChange: () => { if (ui.page === "tasks") render(); },
+});
 const duplicateReview = createDuplicateReview({
   api,
   esc,
@@ -2005,6 +2010,7 @@ drawer.addEventListener("cancel", (e) => {
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  duplicateSummary.reset();
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;
   clearBulkSelection(true);

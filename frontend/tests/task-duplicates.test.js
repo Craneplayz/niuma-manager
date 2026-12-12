@@ -60,3 +60,17 @@ test("decisions flush pending saves and send the listed versions", async () => {
   assert.deepEqual({ ...calls[2].body, operation_id: undefined }, { owner: "u1", generation: 0, tasks_version: 3, operation_id: undefined, other_id: "a" });
   assert.equal(refreshed, "b");
 });
+
+test("list rows flag possible duplicates and AI suggestions are advisory text", async () => {
+  const { renderTaskRow } = await import("../src/task-views.js");
+  const { duplicatesMarkup } = await import("../src/task-duplicates.js");
+  const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+  const row = renderTaskRow({ id: "a", title: "实验", status: "todo" }, { escapeHtml: esc, flags: new Map([["a", { possible_duplicate: 1, change: 0 }]]) });
+  assert.match(row, /task-flag is-duplicate">可能重复/);
+  assert.doesNotMatch(renderTaskRow({ id: "b", title: "x", status: "todo" }, { escapeHtml: esc, flags: new Map() }), /task-flag/);
+  const html = duplicatesMarkup({ items: [{ task_id: "b", relation: "possible_duplicate", decision: "review", reason: "action_overlap", title: "第三次实验", due: "2026-12-18", status: "not_started", suggestion: { decision: "same", reason: "<同一门课>" } }], sources: [], decisions: [{ decision_id: "d1", action: "auto", other_id: "gone", other_title: "照度图", other_source: "email" }] }, { current: { id: "a", title: "实验" }, esc, tasks: [] });
+  assert.match(html, /AI 也认为是同一件事：&#60;同一门课&#62;/);
+  assert.match(html, /行动对象或编号吻合/);
+  assert.match(html, /已自动合并「照度图」/);
+  assert.match(html, /data-dup-merge="b"/);
+});

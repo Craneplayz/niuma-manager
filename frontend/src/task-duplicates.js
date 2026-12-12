@@ -10,6 +10,7 @@ const SOURCE_LABELS = {
   public: "公开活动",
 };
 const REASONS = [
+  [["action_overlap"], "课程和截止时间相符，行动对象或编号吻合"],
   [["native_action", "attachment_action", "repeated_evidence"], "原记录、附件或已确认的证据相同"],
   [["action_date", "course_number", "similar_title"], "日期、课程编号或标题相近"],
   [["shared_source", "same_record", "distinct_records"], "来自同一份材料，可能包含多项行动"],
@@ -41,6 +42,39 @@ function summary(item, esc) {
   return `<strong>${esc(item.title || "未命名")}</strong><span>${esc([item.course, dueText(item.due), statusText(item)].filter(Boolean).join(" · "))}</span>`;
 }
 
+const SUGGESTIONS = { same: "AI 也认为是同一件事", different: "AI 倾向于分开保留", review: "AI 也无法确定" };
+function suggestionMarkup(suggestion, esc) {
+  const label = SUGGESTIONS[suggestion?.decision];
+  if (!label) return "";
+  return `<p class="duplicate-suggestion">${esc(label)}${suggestion.reason ? `：${esc(suggestion.reason)}` : ""}</p>`;
+}
+
+// List-level flags: one cheap summary per workspace version, never per task.
+export function createDuplicateSummary({ api, version, owner, onChange }) {
+  let key = "", flags = new Map(), loading = null;
+  function ensure() {
+    const want = `${owner() || ""}:${version()}`;
+    if (!owner() || want === key || loading === want) return flags;
+    loading = want;
+    api("/api/tasks/duplicates/summary").then(result => {
+      if (loading !== want) return;
+      const now = `${owner() || ""}:${version()}`;
+      // Only show flags that describe the workspace currently on screen.
+      if (result.owner !== owner() || String(result.tasks_version) !== String(version()) || now !== want) { loading = null; return; }
+      const next = new Map(result.items.map(item => [item.task_id, item]));
+      const changed = next.size !== flags.size || [...next].some(([id, item]) => {
+        const old = flags.get(id);
+        return !old || old.possible_duplicate !== item.possible_duplicate || old.change !== item.change;
+      });
+      flags = next; key = want; loading = null;
+      if (changed) onChange();
+    }, () => { if (loading === want) loading = null; });
+    return flags;
+  }
+  function reset() { key = ""; flags = new Map(); loading = null; }
+  return { ensure, reset, get: () => flags };
+}
+
 export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
   if (!data) return "";
   const titleOf = id => tasks.find(task => task.id === id)?.title;
@@ -50,7 +84,7 @@ export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
   for (const item of possible) {
     const id = esc(item.task_id);
     parts.push(`<article class="duplicate-card" data-duplicate="${id}">
-      <p class="duplicate-lead">这可能和另一条是同一件事 <span class="duplicate-reason">${esc(reasonText(item.reason))}</span></p>
+      <p class="duplicate-lead">这可能和另一条是同一件事 <span class="duplicate-reason">${esc(reasonText(item.reason))}</span></p>${suggestionMarkup(item.suggestion, esc)}
       <div class="duplicate-compare">
         <div><span class="duplicate-side">当前</span>${summary({ ...current, content_type: current.content_type || "task" }, esc)}</div>
         <div><span class="duplicate-side">另一条</span>${summary(item, esc)}</div>
@@ -80,11 +114,11 @@ export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
       `<li><span class="source-tag">${esc(sourceLabel(source.source))}</span><span>${esc(source.title)}</span><span class="muted">${esc(dueText(source.due))}</span></li>`).join("")}</ul></div>`);
   if (data.decisions.length)
     parts.push(`<div class="duplicate-decisions"><h4>处理记录</h4><ul>${data.decisions.map(decision => {
-      const other = titleOf(decision.other_id);
+      const other = decision.other_title || titleOf(decision.other_id);
       const label = decision.action === "different"
         ? `已标记与${other ? `「${esc(other)}」` : "另一条"}不是同一件事`
         : `${decision.action === "auto" ? "已自动合并" : "已合并"}${other ? `「${esc(other)}」` : "另一条记录"}`;
-      return `<li><span>${label}</span><button type="button" class="btn quiet small" data-dup-undo="${esc(decision.decision_id)}">撤销</button></li>`;
+      return `<li><span>${label}${decision.other_source ? ` <span class="source-tag">${esc(sourceLabel(decision.other_source))}</span>` : ""}</span><button type="button" class="btn quiet small" data-dup-undo="${esc(decision.decision_id)}">撤销</button></li>`;
     }).join("")}</ul></div>`);
   if (!parts.length) return "";
   return `<h3>${possible.length ? "可能重复" : "关联与来源"}</h3>${parts.join("")}`;
