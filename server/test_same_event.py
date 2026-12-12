@@ -232,3 +232,37 @@ class EventContractTests(unittest.TestCase):
         for candidate in (dict(other, due='2030-01-08'), dict(other, course='定量分析'),
                           dict(other, source='teaching_web', native_id='b'), dict(other, content_type='notice')):
             self.assertNotEqual(compare(item, candidate)[0], 'same')
+
+    def test_course_evidence_and_anonymous_numbered_reminders(self):
+        from server.same_event import compare
+        base = dict(course='医学统计', title='第六次实验', due='2033-04-21T17:45:00+08:00',
+                    source='teaching_web', native_id='n')
+        nudge = dict(base, course='', title='催交：Lab 6', source='email')
+        self.assertEqual(compare(base, nudge), ('same', 'numbered_reminder'))
+        for other in (dict(nudge, due='2033-04-21'), dict(nudge, course='药物化学'),
+                      dict(nudge, title='Lab 6'), dict(nudge, title='提醒：Lab6 图注'),
+                      dict(nudge, title='催交：Lab7'), dict(nudge, due=None)):
+            self.assertNotEqual(compare(base, other)[0], 'same')
+        bare = dict(base, course=None)
+        self.assertNotEqual(compare(bare, nudge)[0], 'same')
+        self.assertEqual(compare(base, dict(nudge, title='Lab 6（医学统计）', due='2033-04-21'))[0], 'same')
+        self.assertNotEqual(compare(base, dict(nudge, title='Lab 6 医学统计'))[0], 'same')
+        for course, short in [('交通地理学', '交地'), ('Environmental Chemistry', 'EC')]:
+            full = dict(base, course=course, title='城区土壤采样坐标')
+            alt = dict(full, course=short)
+            self.assertEqual(compare(full, alt)[0], 'same')
+            self.assertNotEqual(compare(full, dict(alt, due='2033-04-21'))[0], 'same')
+
+    def test_missing_date_requires_one_specific_event_and_the_same_role(self):
+        from server.same_event import compare
+        dated = dict(title='报名青瓷纹饰创意设计展', source='email', due='2034-05-20')
+        open_item = dict(title='青瓷纹饰创意设计展报名截止', source='manual', due=None)
+        self.assertEqual(compare(dated, open_item), ('same', 'named_event'))
+        self.assertEqual(compare(open_item, dated), ('same', 'named_event'))
+        for other in (dict(open_item, title='参加青瓷纹饰创意设计展'), dict(open_item, due='2034-05-21'),
+                      dict(open_item, content_type='notice'), dict(open_item, title='报名青瓷纹饰创意设计展第二场')):
+            self.assertNotEqual(compare(dated, other)[0], 'same', other)
+        for title in ('报名技术交流系列讲座', '报名年度优秀志愿者评选', '每周师生交流会报名',
+                      '参加会议', '提交青瓷纹饰创意设计展资料', '学校开放日'):
+            self.assertNotEqual(compare(dict(dated, title=title), dict(open_item, title=title))[0], 'same', title)
+        self.assertNotEqual(compare(dict(dated, due=None), open_item)[0], 'same')
