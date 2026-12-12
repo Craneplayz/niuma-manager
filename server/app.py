@@ -181,11 +181,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,format,*args):
         pass  # Structured request logs never include raw URLs or query data.
 
-    def reply(self, status, value, cookie=None):
+    def reply(self, status, value, cookie=None, *, encoded=False):
         self.ops_status=status
         if status<400 and not usage.successful(status,value,getattr(self,'usage_request_id',None)):
             self.ops_code='upstream_error'
-        data=b'' if status==204 else json.dumps(value,ensure_ascii=False).encode()
+        if status==204:
+            data=b''
+        elif encoded:
+            data=value  # Workspace GETs already produce a JSON document in SQLite.
+        else:
+            data=json.dumps(value,ensure_ascii=False).encode()
         if getattr(self,'usage_uid',None) and not getattr(self,'usage_recorded',False):
             event=usage.operation(self.path.split('?')[0]) if self.command=='POST' else None
             if event:
@@ -489,17 +494,11 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/tasks/reconcile' and self.command=='POST':
                 return task_operations.reconcile(self,db,uid,body,ApiError)
             if path=='/api/tasks/delta' and self.command=='PUT':
-                current, updated, previous = task_operations.prepare_delta(db,uid,body,ApiError)
-                operation = body['operation']
-                if updated is None:
-                    return self.reply(200,dict(current,replayed=True,operationId=operation['id']))
-                version = current['version'] + 1
-                submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
-                event_store.manual_write(db,uid,previous,body['changes'],ApiError)
-                task_operations.write_tasks(db,uid,updated,version)
-                task_operations.record(db,uid,operation,version,ApiError)
-                usage.workspace_changes(db,uid,previous,body['changes'])
-                return self.reply(200,dict(version=version,operationId=operation['id']))
+                with task_operations.delta_write(db,uid,body,ApiError) as (result, previous):
+                    if previous is not None:
+                        submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
+                        event_store.manual_write(db,uid,previous,body['changes'],ApiError)
+                return self.reply(200,result)
             if path=='/api/tasks/bulk' and self.command=='POST':
                 result=task_bulk.apply(db,uid,body,ApiError,
                                        include_history=self.headers.get('Prefer') != 'return=minimal')
@@ -507,14 +506,13 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/workspace/task-updates' and self.command=='GET':
                 query = parse_qs(urlsplit(self.path).query)
                 db.execute('BEGIN')  # Read version, generation and sync receipt from one snapshot.
-                generation, version, tasks = task_operations.conditional_tasks(db, uid, query)
+                generation, version, tasks = task_operations.conditional_task_json(db, uid, query)
                 active = db.execute("""SELECT 1 FROM source_sync_runs WHERE user_id=?
                     AND state IN ('queued','crawling','recognizing') LIMIT 1""", (uid,)).fetchone()
                 last = db.execute('SELECT snapshot FROM source_sync_checks WHERE user_id=?', (uid,)).fetchone()
                 result = dict(owner=uid, generation=generation, version=version,
                               active=bool(active), last_check=json.loads(last['snapshot']) if last else None)
-                if tasks is not None: result['tasks'] = tasks
-                return self.reply(200, result)
+                return self.reply(200, task_operations.update_json(db, result, tasks), encoded=True)
             if path=='/api/workspace' and self.command=='GET':
                 query = parse_qs(urlsplit(self.path).query)
                 panel = query.get('panel', [None])[0]
@@ -528,17 +526,11 @@ class Handler(BaseHTTPRequestHandler):
                     snapshot = {r['name']: dict(value=json.loads(r['value']), version=r['version']) for r in rows}
                     snapshot['taskWriteOwner'] = uid
                     if panel == 'focus':
-                        _, version, tasks = task_operations.conditional_tasks(db, uid, query)
+                        _, version, tasks = task_operations.conditional_task_json(db, uid, query)
                         if tasks is None: snapshot['tasksUnchanged'] = True
-                        else: snapshot['tasks'] = dict(version=version, value=tasks)
+                        else: snapshot['tasks'] = dict(version=version, value=json.loads(tasks))
                     return self.reply(200, snapshot)
-                rows=db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,)).fetchall()
-                snapshot={r['name']:dict(value=json.loads(r['value']),version=r['version']) for r in rows}
-                snapshot['taskWriteGeneration']=task_operations.generation(db,uid)
-                snapshot['taskWriteOwner']=uid
-                snapshot['taskWriteDelta']=True
-                snapshot['taskUpdates']=True
-                return self.reply(200,snapshot)
+                return self.reply(200, task_operations.workspace_json(db, uid), encoded=True)
             if path=='/api/data/tasks' and self.command=='DELETE':
                 ids=body.get('ids')
                 if not isinstance(ids,list) or not ids or len(ids)>500 or any(not isinstance(item,str) or not item or len(item)>100 for item in ids) or len(ids)!=len(set(ids)): raise ApiError(400,'删除任务范围不正确')

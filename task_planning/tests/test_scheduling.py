@@ -1,7 +1,8 @@
+import random
 import unittest
 from datetime import datetime
 
-from task_planning.scheduling import build_proposal, rank_tasks
+from task_planning.scheduling import _subtract, build_proposal, rank_tasks
 
 
 def request(tasks, *, requested="2026-10-01T18:00:00+08:00", existing=None,
@@ -21,6 +22,26 @@ def task(task_id, title, date=None, clock=None, priority="medium", subtasks=None
 
 
 class SchedulingTest(unittest.TestCase):
+    def test_bookings_carry_across_windows_and_keep_touching_boundaries_free(self):
+        windows = [(10, 20), (30, 40), (50, 60), (70, 80)]
+        busy = [(55, 59), (0, 10), (16, 52), (17, 18), (60, 70), (54, 55), (80, 90)]
+        self.assertEqual(_subtract(windows, busy), [(10, 16), (52, 54), (59, 60), (70, 80)])
+        self.assertEqual(_subtract([], busy), [])
+        self.assertEqual(_subtract(windows, []), windows)
+
+    def test_unsorted_overlapping_bookings_match_a_slot_by_slot_calendar(self):
+        rng = random.Random(42)
+        windows = [(day * 24 + 9, day * 24 + 18) for day in range(14)]
+        for _ in range(100):
+            busy = [(start, start + rng.randint(1, 36))
+                    for start in (rng.randrange(-24, 360) for _ in range(rng.randrange(50)))]
+            occupied = {hour for start, end in busy for hour in range(start, end)}
+            expected = [hour for start, end in windows for hour in range(start, end) if hour not in occupied]
+            actual = _subtract(windows, busy)
+            self.assertEqual([hour for start, end in actual for hour in range(start, end)], expected)
+            self.assertTrue(all(start < end for start, end in actual))
+            self.assertTrue(all(a[1] < b[0] for a, b in zip(actual, actual[1:])))
+
     def test_segments_are_numbered_chronologically_after_fallback(self):
         body = request([task("one", "Assignment", "2026-10-11", "23:59")],
                        requested="2026-10-04T10:00:00+08:00", weekdays=[1, 2, 3, 4, 5])

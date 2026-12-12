@@ -32,9 +32,30 @@ REGISTRY = Registry().with_resource(urljoin(SCHEMA['$id'], '../timetable/schema.
     Resource.from_contents(json.loads((CONTRACTS / 'timetable/schema.json').read_text(encoding='utf-8'))))
 
 
+def _task_schema(schema, trail=()):
+    """Resolve repeated task fields once. Leave other resources and complex refs to jsonschema."""
+    if not isinstance(schema, dict) or '$id' in schema:
+        return schema
+    ref = schema.get('$ref')
+    if schema.keys() == {'$ref'} and ref not in trail and ref.startswith('#/$defs/'):
+        name = ref.removeprefix('#/$defs/')
+        if name in DEFS:
+            return _task_schema(DEFS[name], (*trail, ref))
+    result = schema.copy()
+    if 'properties' in schema:
+        result['properties'] = {k: _task_schema(v, trail) for k, v in schema['properties'].items()}
+    if 'items' in schema:
+        result['items'] = _task_schema(schema['items'], trail)
+    if 'anyOf' in schema:
+        result['anyOf'] = [_task_schema(v, trail) for v in schema['anyOf']]
+    return result
+
+
 def validator(name):
-    return StrictValidator({**SCHEMA, '$ref': '#/$defs/' + name},
-                           registry=REGISTRY, format_checker=FormatChecker())
+    schema = {**SCHEMA, '$ref': '#/$defs/' + name}
+    if name == 'backup':
+        schema['$defs'] = {**DEFS, 'task': _task_schema(DEFS['task'])}
+    return StrictValidator(schema, registry=REGISTRY, format_checker=FormatChecker())
 
 
 BACKUP = validator('backup')

@@ -24,6 +24,35 @@ EXAMPLE = json.loads((DIRECTORY / 'example-v0.1.json').read_text(encoding='utf-8
 API = json.loads((DIRECTORY / 'api-examples-v0.1.json').read_text(encoding='utf-8'))
 
 
+class BackupSchemaTests(unittest.TestCase):
+    def test_prepared_schema_preserves_contract_validation_and_error_locations(self):
+        schema = json.loads((DIRECTORY / 'schema-v0.1.json').read_text(encoding='utf-8'))
+        direct = backup_format.StrictValidator(schema, registry=backup_format.REGISTRY,
+                                               format_checker=backup_format.FormatChecker())
+
+        def failures(validator, data):
+            return [(list(e.absolute_path), e.validator) for e in validator.iter_errors(data)]
+
+        def compare(data):
+            self.assertEqual(failures(direct, data), failures(backup_format.BACKUP, data))
+
+        compare(EXAMPLE)
+        for change in (
+            lambda t: t.update(id='invalid id'),
+            lambda t: t.update(title=' '),
+            lambda t: t.update(completedAt='2026-02-30'),
+            lambda t: t['due'].update(date='2026-02-30'),
+            lambda t: t['plans'][0].update(endAt='no offset'),
+            lambda t: t['subtasks'][1].update(estimatedMinutes=5.0, dependsOn=['bad id']),
+        ):
+            data = deepcopy(EXAMPLE)
+            change(data['tasks'][0])
+            data['timetables'][0]['meetings'][0]['weekday'] = 9
+            self.assertGreaterEqual(len(failures(direct, data)), 2)
+            compare(data)
+        self.assertEqual(backup_format.SCHEMA, schema)
+
+
 class BackupTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
