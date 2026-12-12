@@ -101,7 +101,8 @@ def score(cases, *, details=False, model=None):
     assisted = 0
     for case in cases:
         evidence = {} if details else None
-        rule = same_event.compare(case['left'], case['right'], diagnostics=evidence)
+        signals = {} if details else None
+        rule = same_event.compare(case['left'], case['right'], diagnostics=evidence, signals=signals)
         decision, reason = rule
         if model is not None:
             suggestion = event_advice.advise(case['left'], case['right'], rule,
@@ -111,7 +112,7 @@ def score(cases, *, details=False, model=None):
                 assisted += 1
         confusion[case['expected']][decision] += 1
         if details:
-            rows.append(dict(id=case['id'], expected=case['expected'], decision=decision, reason=reason))
+            rows.append(dict(id=case['id'], expected=case['expected'], decision=decision, reason=reason, signals=signals))
             if evidence:
                 rows[-1]['overlap'] = evidence
             if model is not None:
