@@ -11,7 +11,7 @@ CHANGES = ('postpone', 'update', 'cancel')
 CONFLICTS = frozenset((
     'section', 'course', 'term', 'level', 'ordinal', 'action_role', 'deliverable', 'session',
     'date', 'recurrence', 'date_conflict', 'time_conflict', 'distinct_records', 'content_type',
-    'unknown_course_alias', 'action_scope',
+    'unknown_course_alias', 'action_scope', 'dated_reminder',
 ))
 ALIASES = (
     ('数据结构与算法', '数算', '数据结构和算法', 'data structures and algorithms', 'data structures & algorithms', 'dsa'),
@@ -155,6 +155,37 @@ REMINDER = re.compile(
     r'|\b(?:due\s+in\s+\d+\s+(?:days?|hours?)|(?:(?:due|by)\s+)?(?:tonight|tomorrow|today))\b'
     r'|(?:请)?(?:及时|尽快|按时|务必)|即将截止')
 DEADLINE_CLOCK = re.compile(r'(?<![a-z])(?:ddl|due(?: by)?|截止(?:时间)?)\s*[:为]?\s*(\d{1,2}):(\d{2})(?![\d:])')
+CALENDAR_DATE = re.compile(
+    rf'(?<!\d)(?:(\d{{4}})\s*[年/.-]\s*)?({NUM})\s*[月/.-]\s*({NUM})(?!\d)\s*[日号]?'
+    r'(?:\s*(\d{1,2}):(\d\d)(?!\d))?')
+BEFORE_DATE = re.compile(r'(?:的?(?:提交)?截止(?:时间|日期|日)?(?:为|是|在|于)?|ddl|due(?: by)?|请[于在]|须于)\s*[:：]?\s*$')
+AFTER_DATE = re.compile(r'^\s*(?:之?前\s*(?:提交|上交|交|上传|截止)?|(?:提交)?截止)')
+
+
+def dated_instruction(raw, day, clock):
+    """Remove only a single deadline instruction corroborated by a structured date."""
+    found = CALENDAR_DATE.search(raw)
+    if not found or CALENDAR_DATE.search(raw, found.end()):
+        return raw, ''
+    start, end = found.span()
+    prefix = BEFORE_DATE.search(raw[:start])
+    suffix = AFTER_DATE.match(raw[end:])
+    if not (prefix or suffix):
+        return raw, ''
+    if not day:
+        return raw, 'pending'
+    year, month, date, hour, minute = found.groups()
+    if f'{year or day[:4]}-{number(month).zfill(2)}-{number(date).zfill(2)}' != day:
+        return raw, 'conflict'
+    if hour and not clock:
+        return raw, 'pending'
+    if hour and f'{hour.zfill(2)}:{minute}' != clock:
+        return raw, 'conflict'
+    before = raw[:prefix.start() if prefix else start]
+    after = raw[end + (suffix.end() if suffix else 0):]
+    return before + ' ' + after, 'verified'
+
+
 # Remove relative wrappers only. The upstream timestamp is the sole time evidence.
 TIME_WORDS = re.compile(
     r'(?:(?:的?(?:提交)?截止(?:时间|日期)?(?:是|为|在|于)?|请?在|请于)\s*)?(?:今天|今日|今早|今晚|明天|明日|明早|明晚|后天|本日)'
@@ -283,13 +314,17 @@ class Action:
     reminder: bool
     course_tag: str
     clock_label: str
+    date_label: str
 
 
-def features(event, *, verified_clock=''):
+def features(event, *, verified_clock='', verified_day=''):
     change = event.get('notice_type') in CHANGES + ('uncertain',)
     raw = fold((event.get('target_reference') if change else None) or event.get('title'))
     day, clock = when(event.get('due'))
-    reminder = bool(REMINDER.search(raw) or TIME_WORDS.search(raw))
+    date_label = ''
+    if not change:
+        raw, date_label = dated_instruction(raw, day or verified_day, clock or verified_clock)
+    reminder = bool(date_label or REMINDER.search(raw) or TIME_WORDS.search(raw))
     label = None if change else DEADLINE_CLOCK.search(raw)
     clock_label = f'{label[1].zfill(2)}:{label[2]}' if label else ''
     if change:
@@ -298,7 +333,8 @@ def features(event, *, verified_clock=''):
         raw = raw[:label.start()] + ' ' + raw[label.end():]
         reminder = True
     text, course, slots, tag = action_title(raw, course_of(event.get('course')))
-    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder, tag, clock_label)
+    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder, tag,
+                  clock_label, date_label)
 
 
 def similarity(a, b):
@@ -563,6 +599,11 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
     """Return (same|review|different, stable reason code). Conflict gates come first."""
     # The other side may verify a labelled time on a date-only title. Keep
     # the original precision and never mutate a cached Action for another pair.
+    if not (a.change or b.change) and (not a.day or not b.day or a.day == b.day):
+        if a.date_label == 'pending' and b.day:
+            a = features(left, verified_day=b.day, verified_clock=b.clock)
+        if b.date_label == 'pending' and a.day:
+            b = features(right, verified_day=a.day, verified_clock=a.clock)
     if a.day and a.day == b.day and not (a.change or b.change):
         if not a.clock and b.clock and a.clock_label == b.clock:
             a = features(left, verified_clock=b.clock)
@@ -618,6 +659,12 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
             return 'review', 'time_conflict'
         return 'different', 'date'
     distinct = ids and not native and left['source'] in ('teaching_web', 'public')
+    if not change and (a.date_label or b.date_label):
+        if 'conflict' in (a.date_label, b.date_label) and (exact or same_number or attachment or native):
+            return 'review', 'date_conflict'
+        if ('verified' in (a.date_label, b.date_label) and not left.get('course') and not right.get('course')
+                and reminder_object(a.text) and reminder_object(a.text) == reminder_object(b.text)):
+            return 'review', 'dated_reminder'
     if (same_day and not change and same_number and a.course.section != b.course.section
             and any(TITLE_SECTION.search(fold(e.get('title'))) for e in (left, right))):
         return 'review', 'section'

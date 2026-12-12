@@ -259,3 +259,9 @@ class MailChangePublicationTests(MailCase):
         self.assertEqual(mail_tasks.best_match([a], LAB, False, set(), preview=True), 'a')
         self.assertIsNone(mail_tasks.best_match([dict(LAB, id='c')], a, False, set(), preview=True))
         self.assertIsNone(mail_tasks.best_match([a], LAB, False, set(), history=lambda _: None))
+
+    def test_confirmed_date_phrase_does_not_trigger_legacy_replay(self):
+        old = dict(id='work', course='', due='2031-05-01T00:30:00+08:00', title='换领调研工作证')
+        draft = dict(old, title='换领调研工作证（5月1日前交）', due='2031-04-30T16:30:00Z')
+        self.assertEqual(mail_tasks.same_event.compare(old, draft), ('review', 'dated_reminder'))
+        self.assertIsNone(mail_tasks.best_match([old], draft, False, {'work'}))
