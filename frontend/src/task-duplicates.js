@@ -87,7 +87,8 @@ export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
     parts.push(`<article class="duplicate-card" data-duplicate="${id}">
       <p class="duplicate-lead">这可能和另一条是同一件事 <span class="duplicate-reason">${esc(reasonText(item.reason))}</span></p>${suggestionMarkup(item.suggestion, esc)}
       <div class="duplicate-compare">
-        <div><span class="duplicate-side">当前</span>${summary({ ...current, content_type: current.content_type || "task" }, esc)}</div>
+        <div><span class="duplicate-side">当前</span>${summary({ ...current, content_type: current.content_type || "task",
+          due: current.due ? { date: current.due, time: current.dueTime || "", precision: current.dueTime ? "datetime" : "date" } : null }, esc)}</div>
         <div><span class="duplicate-side">另一条</span>${summary(item, esc)}</div>
       </div>
       <div class="duplicate-actions">
@@ -131,13 +132,17 @@ export function createDuplicateReview({ api, esc, flush, refresh, openTask, curr
   let loaded = null;
   let busy = false;
   let visit = 0;
+  // A decision whose answer was lost is retried with the same operation, so the server can recognise it.
+  let unsent = null; // { taskId, path, body, nextId }
+  let notice = null; // { taskId, error } shown until the next decision on that task
   const path = (id, action = "") => `/api/tasks/${encodeURIComponent(id)}/duplicates${action ? `/${action}` : ""}`;
 
   function paint(container, error) {
     if (!container?.isConnected) return;
     const task = currentTask();
+    const kept = !error && notice && notice.taskId === task?.id ? userErrorMarkup(notice.error, "task_duplicates") : "";
     const markup = error ? `<h3>可能重复</h3>${userErrorMarkup(error, "task_duplicates")}<button type="button" class="btn quiet" data-dup-retry>重试</button>`
-      : duplicatesMarkup(loaded, { current: task || {}, esc, tasks: tasks() });
+      : kept + duplicatesMarkup(loaded, { current: task || {}, esc, tasks: tasks() });
     container.hidden = !markup;
     container.innerHTML = markup;
     if (busy) container.querySelectorAll("button").forEach(button => { button.disabled = true; });
@@ -166,33 +171,48 @@ export function createDuplicateReview({ api, esc, flush, refresh, openTask, curr
     }
   }
 
-  async function decide(container, taskId, action, field, value, nextId = taskId) {
-    if (busy || !loaded) return;
+  async function send(container, request, here) {
     const mine = visit;
-    busy = true;
+    busy = true; notice = null;
     paint(container);
     try {
       await flush();
       if (mine !== visit) return;
-      const body = { owner: loaded.owner, generation: loaded.generation, tasks_version: loaded.tasks_version,
-        operation_id: operationId(), [field]: value };
-      await api(path(taskId, action), body, "POST");
+      unsent = request;
+      await api(request.path, request.body, "POST");
+      unsent = null;
       if (mine !== visit) return;
       busy = false;
-      await refresh(nextId);
+      await refresh(request.nextId);
     } catch (error) {
-      if (mine !== visit) return;
       busy = false;
-      paint(container, error);
-      if (error.status === 409) await refresh(nextId).catch(() => {});
+      // Only a lost answer (no status) is worth replaying; a refusal is final for this operation.
+      if (error.status) unsent = null;
+      if (mine !== visit) return;
+      if (error.status === 409) {
+        // Stay on the task being looked at and keep the explanation visible after the reread.
+        notice = { taskId: here, error };
+        await refresh(here).catch(() => {});
+        if (mine === visit) paint(container);
+      } else paint(container, error);
     }
+  }
+  async function decide(container, taskId, action, field, value, nextId = taskId) {
+    if (busy || !loaded) return;
+    const here = currentTask()?.id || taskId;
+    const body = { owner: loaded.owner, generation: loaded.generation, tasks_version: loaded.tasks_version,
+      operation_id: operationId(), [field]: value };
+    await send(container, { taskId: here, path: path(taskId, action), body, nextId }, here);
   }
 
   async function handle(button, container) {
     const task = currentTask();
     if (!task?.id || !container) return false;
     const data = button.dataset;
-    if ("dupRetry" in data) await load(task.id, container);
+    if ("dupRetry" in data) {
+      if (unsent && unsent.taskId === task.id && !busy) await send(container, unsent, task.id);
+      else await load(task.id, container);
+    }
     else if (data.dupOpen) openTask(data.dupOpen);
     else if (data.dupMerge) await decide(container, task.id, "merge", "other_id", data.dupMerge);
     else if (data.dupKeepOther) await decide(container, data.dupKeepOther, "merge", "other_id", task.id, data.dupKeepOther);
@@ -202,5 +222,5 @@ export function createDuplicateReview({ api, esc, flush, refresh, openTask, curr
     return true;
   }
 
-  return { load, handle, cancel: () => { visit++; loaded = null; } };
+  return { load, handle, cancel: () => { visit++; loaded = null; unsent = null; notice = null; } };
 }
