@@ -402,6 +402,7 @@ test('terminal text history without a batch archives durably while active input 
   }
  }});f.host.importSource='history';
  f.batches.A=[];await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ ui.focusHistory('text');
  const html=ui.render();assert.doesNotMatch(html,/id="import-text"|id="material-files"/);
  assert.match(html,/data-import-history-archive="stopped-input"/);
  assert.doesNotMatch(html,/data-import-history-archive="active-input"/);
@@ -409,7 +410,7 @@ test('terminal text history without a batch archives durably while active input 
  await ui.click({dataset:{importHistoryArchive:'stopped-input'}});assert.equal(archives,0);
  confirmArchive=true;await ui.click({dataset:{importHistoryArchive:'stopped-input'}});assert.equal(archives,1);
  assert.doesNotMatch(ui.render(),/data-import-history-batch-entry="stopped-input"/);
- const reopened=createImportUI(f.host);t.after(()=>reopened.reset());await reopened.load();
+ const reopened=createImportUI(f.host);t.after(()=>reopened.reset());await reopened.load();reopened.focusHistory("text");
  assert.doesNotMatch(reopened.render(),/data-import-history-batch-entry="stopped-input"/);
  assert.match(reopened.render(),/data-import-history-batch-entry="active-input"/);
 });
@@ -454,7 +455,7 @@ test('history groups mail checks by mailbox, lists public imports and links each
  ];
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await new Promise(r=>setImmediate(r));
- ui.focusHistory('mail:ma_1');
+ ui.focusHistory('mail:ma_1');ui.focusHistory('public');
  const html=ui.render();
  assert.equal((html.match(/data-import-history-batch-entry=/g)||[]).length,1,'one check is one record');
  assert.doesNotMatch(html,/data-import-history-retry="check:1"/,'mail failures are retried by the mailbox worker');
@@ -478,6 +479,7 @@ test('file imports appear under text and files',async t=>{
  f.batches.A=[{request,result:structuredClone(one.result),items:[{...structuredClone(item),id:'m1',state:'applied'}]}];
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  await new Promise(r=>setImmediate(r));
+ ui.focusHistory("text");
  const html=ui.render();
  assert.match(html,/文本与文件<\/span><span class="history-meta">最近 [^<]+ · 共 1 次/);
  assert.match(html,/data-import-history-batch-entry="material:1"/);
@@ -561,4 +563,67 @@ test('a pasted request opens the enclosing batch, while leaving the page cancels
  await hold.entered;f.host.importSource='mail';ui.setVisible(false);hold.release();
  assert.equal(await next,false);f.host.importSource='history';
  assert.doesNotMatch(ui.render(),/data-history-highlight/);
+});
+
+test("jumping to a new paste while a previous history read is in flight obtains its receipt",async t=>{
+ const f=fixture();f.host.importSource="history";
+ f.batches.A=[];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ const hold=f.defer(), first=ui.load();
+ await hold.entered;
+ f.batches.A=[{...f.batch("A","paste:late"),importId:"latest",items:[{...structuredClone(item),state:"applied"}]}];
+ const jump=ui.locateHistory("text","paste:late");
+ hold.release(); await first;
+ assert.equal(await jump,true);
+ assert.match(ui.render(),/data-history-entry="latest" id="history-target"/);
+ assert.equal(f.calls.filter(c=>c.path==="/api/recognition/batches").length,2);
+});
+
+test("leaving history while locating an older teaching run cannot pin a stale result",async t=>{
+ const hold=heldRequest(), run=syncRun({id:"outside:stale",state:"succeeded",states:[]});
+ const f=fixture({async intercept(path){
+  if(path.endsWith("outside%3Astale")) { await hold.wait(); return run; }
+ }});
+ f.host.importSource="history";
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ const jump=ui.locateHistory("teaching",run.run_id);
+ await hold.entered;
+ f.host.importSource="mail";ui.setVisible(false);
+ hold.release();assert.equal(await jump,false);
+ f.host.importSource="history";ui.focusHistory("teaching");
+ assert.doesNotMatch(ui.render(),/outside:stale/);
+});
+
+test("a confirmed empty trial is visible and a public history outage does not hide it", async t => {
+ const f=fixture({intercept(path) {
+  if (path === "/api/sources/public/imports") throw new TypeError("offline");
+ }});
+ f.host.importSource="history";
+ f.batches.A=[{ importId:"empty", importKind:"mail", importMail:{accountId:"a", run:"trial"},
+   importedAt:"2026-12-01T10:00:00Z", request:{request_id:"empty",records:[]}, result:{status:"no_tasks"}, items:[] }];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ ui.focusHistory("mail:a");
+ const html=ui.render();
+ assert.match(html,/data-import-history-batch-entry="empty"/);
+ assert.match(html,/试跑.*未识别出任务/);
+ assert.match(html,/公开活动记录暂时无法读取/);
+ assert.doesNotMatch(html,/还没有导入过公开活动/);
+});
+
+test("an ignored list or confirmation from a previous account cannot publish after reset", async t => {
+ const pending=heldRequest();
+ const f=fixture({intercept(path) {
+  if(path==="/api/mail/ignored-items")return {items:[{...item, state:"ignored"}]};
+ }});
+ f.host.importSource="history";f.host.confirm=async()=>{await pending.wait();return true;};
+ f.batches.A=[];await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ ui.focusHistory("mail");
+ await ui.click({dataset:{mailRecovery:"toggle"}});
+ assert.match(ui.render(),/提交报告/);
+ const adding=ui.click({dataset:{mailRecovery:"add",candidateId:"candidate"}});
+ await pending.entered;
+ ui.reset();pending.release();await adding;
+ assert.equal(f.calls.filter(c=>c.path.endsWith("/resolve")).length,0);
+ await ui.load();ui.focusHistory("mail");
+ assert.doesNotMatch(ui.render(),/提交报告/);
 });

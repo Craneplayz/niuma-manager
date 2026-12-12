@@ -37,7 +37,7 @@ const account = {
   trial: { state: "ready", decided: false },
 };
 
-function fixture(t, overrides = {}) {
+function fixture(t, overrides = {}, refresh) {
   session.user = { id: "owner" };
   session.changing = false;
   const calls = [];
@@ -62,7 +62,7 @@ function fixture(t, overrides = {}) {
   let answer = false;
   const ui = createMailUI({
     escapeHtml: esc, icon: () => "", isVisible: () => true, isDemo: () => false,
-    render: () => { html = ui.render(); }, refresh: async () => { refreshes++; }, toast: message => toasts.push(message),
+    render: () => { html = ui.render(); }, refresh: async () => { refreshes++; await refresh?.(); }, toast: message => toasts.push(message),
     openDialog: html => dialogs.push(html), closeDialog() {}, confirm: async options => { confirms.push(options); return answer; },
   });
   t.after(() => { ui.reset(); session.user = null; });
@@ -99,7 +99,7 @@ test("the mail page loads the pending trial and adds the default selection", asy
   assert.match(f.html, /data-mail-trial-item="fresh"[^>]*checked/);
   assert.doesNotMatch(f.html, /data-mail-trial-item="old"[^>]*checked/);
   assert.match(f.html, /没有提取任务的 3 封邮件/);
-  assert.match(f.html, /另有 2 封验证码、登录与安全提醒类邮件，为保护隐私没有读取内容/);
+  assert.match(f.html, /另有 2 封验证码、登录与安全提醒类邮件，已由系统筛除，未发送给 AI/);
   assert.match(f.html, /从最近 30 封邮件里找到 2 项任务或通知，其中 1 项已过期，默认不加入/);
   assert.doesNotMatch(f.html, /过滤|送入|未读取内容/);
   assert.ok(f.html.indexOf('class="mail-toolbar"') < f.html.indexOf('data-mail-account="ma_1"'), "page actions sit above the mailboxes");
@@ -327,8 +327,7 @@ test("deleting a flagged mail task can turn its type off with the saved preferen
     return { ok: true, status: 200, json: async () => ({ ...saved, ...sent }) };
   });
   assert.equal(await f.ui.disableType("talk"), true);
-  assert.deepEqual(sent, { identity: saved.identity, notes: "要讲座", consent_version: "mail-2026-12b",
-    types: { course_work: true, talk: false, survey: false } });
+  assert.deepEqual(sent, { consent_version: "mail-2026-12b", types: { talk: false } });
 });
 
 test("turning a type off without the current consent opens the preferences instead", async t => {
@@ -388,7 +387,7 @@ test("a mail left out by a closed type names that type", async t => {
   assert.match(f.html, /按你的识别偏好不需要提取/);
   assert.match(f.html, /没有需要你处理的事/);
   assert.match(f.html, /最近 30 封邮件里没有找到需要加入的任务或通知/);
-  assert.doesNotMatch(f.html, /为保护隐私/);
+  assert.doesNotMatch(f.html, /已由系统筛除/);
 });
 
 test("without a mailbox the add button stays the main action under the empty state", async t => {
@@ -470,4 +469,86 @@ test("a failed mailbox refresh cannot turn an accepted decision into a failed su
   assert.match(f.html, /选择已保存，最新结果暂时无法显示/);
   assert.doesNotMatch(f.html, /加入任务（1 项）/);
   assert.equal(f.calls.filter(call => call.path.endsWith("/trial/decision")).length, 1);
+});
+
+
+test("another tab's rerun replaces stale choices while a same-run refresh preserves edits", async t => {
+  const latest = structuredClone(trial);
+  const f = fixture(t, { "/api/mail/accounts/ma_1/trial": latest });
+  await f.ui.load();
+  f.ui.input({ dataset: { account: "ma_1", mailTrialItem: "fresh" }, checked: false, matches: s => s === "[data-mail-trial-item]" });
+  f.ui.input({ dataset: { account: "ma_1", mailTrialMissed: "m2" }, checked: true, matches: s => s === "[data-mail-trial-missed]" });
+  await f.ui.load(true);
+  assert.doesNotMatch(f.html, /data-mail-trial-item="fresh"[^>]*checked/);
+  assert.match(f.html, /data-mail-trial-missed="m2"[^>]*checked/);
+  latest.run++;
+  latest.items[0].item_id = "second";
+  latest.unextracted = [];
+  await f.ui.load(true);
+  assert.match(f.html, /data-mail-trial-item="second"[^>]*checked/);
+  await f.ui.click(button({ mailAction: "decide", account: "ma_1" }));
+  const decision = f.calls.find(call => call.path.endsWith("/trial/decision"));
+  assert.deepEqual(decision.body, { add_item_ids: ["second"], missed_mail_ids: [] });
+});
+
+test("an older background trial cannot replace a rerun that already started", async t => {
+  const f = fixture(t);
+  await f.ui.load();
+  let release, entered;
+  const deferred = new Promise(resolve => { release = resolve; });
+  const start = new Promise(resolve => { entered = resolve; });
+  const previous = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    if (path.endsWith("/trial")) { entered(); await deferred; }
+    if (path.endsWith("/rerun")) return { ok: true, json: async () => ({ ...trial, run: 2, state: "running" }) };
+    return previous(path, options);
+  });
+  const reading = f.ui.load(true);
+  await start;
+  try { await f.ui.click(button({ mailAction: "rerun", account: "ma_1" })); }
+  finally { release(); }
+  await reading;
+  assert.match(f.html, /正在按当前偏好重新识别/);
+  assert.doesNotMatch(f.html, /data-mail-trial-item="fresh"/);
+});
+
+test("a trial read failure is distinct from a running trial and can be retried", async t => {
+  const f = fixture(t);
+  const previous = globalThis.fetch;
+  let failed = true;
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    if (failed && path.endsWith("/trial")) return { ok: false, status: 503, json: async () => ({ error: "private fixture" }) };
+    return previous(path, options);
+  });
+  await f.ui.load();
+  assert.match(f.html, /暂时无法读取试跑结果/);
+  assert.doesNotMatch(f.html, /正在试跑最近|private fixture/);
+  failed = false;
+  await f.ui.click(button({ mailAction: "retry", account: "ma_1" }));
+  assert.match(f.html, /data-mail-trial-item="fresh"/);
+  assert.doesNotMatch(f.html, /暂时无法读取试跑结果/);
+});
+
+test("the checklist and mailbox page share an in-flight account summary read", async t => {
+  const f = fixture(t);
+  await Promise.all([f.ui.ensureAccounts(), f.ui.load()]);
+  assert.equal(f.calls.filter(call => call.path === "/api/mail/accounts").length, 1);
+});
+
+test("unlinking a shared source refreshes the task even when no task moved to trash", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 0 } });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.refreshes, 1);
+  assert.equal(f.ui.boundAccounts().length, 0);
+});
+
+test("a failed list refresh after unlinking does not suggest removing the account again", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 1 } }, () => { throw new Error("offline"); });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.ui.boundAccounts().length, 0);
+  assert.match(f.toasts.at(-1), /已解绑.*刷新/);
 });

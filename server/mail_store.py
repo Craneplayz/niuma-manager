@@ -50,6 +50,7 @@ def initialize(db):
     CREATE INDEX IF NOT EXISTS mail_message_identity ON mail_messages(account_id,message_hash);
     CREATE TABLE IF NOT EXISTS mail_admissions(user_id TEXT NOT NULL,account_id TEXT NOT NULL,mail_id TEXT NOT NULL,
         day TEXT NOT NULL,standard INTEGER NOT NULL,calls INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(mail_id,day));
+    CREATE INDEX IF NOT EXISTS mail_admissions_daily ON mail_admissions(account_id,day) WHERE standard=1;
     CREATE TABLE IF NOT EXISTS mail_threads(user_id TEXT NOT NULL,message_hash TEXT NOT NULL,task_id TEXT NOT NULL,
         PRIMARY KEY(user_id,message_hash,task_id));
     CREATE TABLE IF NOT EXISTS mail_ignored(user_id TEXT NOT NULL,account_id TEXT NOT NULL,sender_address TEXT NOT NULL,
@@ -72,6 +73,7 @@ def initialize(db):
         items TEXT NOT NULL DEFAULT '[]',missed TEXT,missed_attempts INTEGER NOT NULL DEFAULT 0,retry_at REAL,
         added_account TEXT,tasks INTEGER NOT NULL DEFAULT 0,notices INTEGER NOT NULL DEFAULT 0,
         duplicates INTEGER NOT NULL DEFAULT 0,UNIQUE(trial_id,uid));
+    CREATE INDEX IF NOT EXISTS mail_trial_added ON mail_trial_messages(added_account) WHERE added_account IS NOT NULL;
     """)
     db.execute("BEGIN IMMEDIATE")
     mail_profile.migrate(db)
