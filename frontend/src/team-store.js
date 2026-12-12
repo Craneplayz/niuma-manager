@@ -28,7 +28,7 @@ let accountEpoch = 0, editRevision = 0, retrying = null;
 let staging = Promise.resolve(), journalLoaded = null, order = 0, taskGeneration = 0;
 let taskWriteDelta = false, taskUpdates = false, refreshing = null;
 // The focus round from the last workspace read, so the launcher can show a running timer.
-let workspaceFocus = null, stepWrites = 0;
+let workspaceFocus = null, snapshotWrites = 0;
 export const storedFocus = userId => userId != null && workspaceFocus?.owner === userId ? workspaceFocus.record : null;
 export const supportsTaskUpdates = () => taskUpdates;
 // Other tabs only get a revision hint. The receiving tab still validates the
@@ -73,7 +73,7 @@ function resetAccount() {
   taskWriteDelta = false;
   taskUpdates = false;
   workspaceFocus = null;
-  stepWrites = 0;
+  snapshotWrites = 0;
   refreshing = null;
   latest = null;
   failed = false;
@@ -429,7 +429,7 @@ export async function reconnectStore() {
 }
 // A background check must never drain, acknowledge or project an in-flight edit.
 export async function readTaskUpdates(current = () => true) {
-  const idle = () => !stepWrites && taskUpdates && session.user && !session.changing && !failed && !latest && !pendingChanges.length;
+  const idle = () => !snapshotWrites && taskUpdates && session.user && !session.changing && !failed && !latest && !pendingChanges.length;
   if (!idle()) return null;
   const epoch = accountEpoch, revision = editRevision, version = taskVersion, generation = taskGeneration;
   const update = await api(`/api/workspace/task-updates?version=${version}&generation=${generation}`);
@@ -1035,16 +1035,16 @@ export async function logout() {
     session.changing = false;
   }
 }
-// Both step changes and accepted plans return a full task snapshot. Serialize
+// Step changes and duplicate decisions return a full task snapshot. Serialize
 // them with ordinary writes, including when the drawer has already closed.
-function writeSteps(path, payload) {
+function writeTaskSnapshot(path, payload, snapshot = result => result) {
   const epoch = accountEpoch, generation = taskGeneration;
   if (!session.user || session.changing || failed) return Promise.reject(new Error("请先处理未保存的任务"));
-  stepWrites++;
+  snapshotWrites++;
   editRevision++;
   const update = queue.then(async () => {
     if (epoch !== accountEpoch || generation !== taskGeneration || failed) throw new Error("任务已变化，请重新读取");
-    const result = await api(path, payload());
+    const result = snapshot(await api(path, payload()));
     if (epoch !== accountEpoch || generation !== taskGeneration) throw new Error("任务已变化，请重新读取");
     if (!Array.isArray(result?.value) || !Number.isSafeInteger(result.version) || result.version < taskVersion) return false;
     canonicalTasks = result.value;
@@ -1052,19 +1052,30 @@ function writeSteps(path, payload) {
     announceTaskRevision();
     reviewChanged();
     return true;
-  }).finally(() => { if (epoch === accountEpoch) stepWrites--; });
+  }).finally(() => { if (epoch === accountEpoch) snapshotWrites--; });
   queue = update.catch(() => {});
   return update;
 }
 export async function saveStoredStep(taskId, stepId, status) {
-  const accepted = await writeSteps("/api/decomposition/steps/status", () => ({ taskId, stepId, status, ...taskWriteGuard() }));
+  const accepted = await writeTaskSnapshot("/api/decomposition/steps/status", () => ({ taskId, stepId, status, ...taskWriteGuard() }));
   if (!accepted) throw new Error("未能确认步骤，请重新读取");
 }
 export function applyStoredSteps(body) {
   // Never upgrade the version of a preview when another edit finishes first.
-  return writeSteps("/api/decomposition/apply", () => body);
+  return writeTaskSnapshot("/api/decomposition/apply", () => body);
 }
-// Server-side task writes (decomposition, step status) pin the list they were based on.
+export function saveDuplicateDecision(path, body) {
+  // Replays return the latest tasks, not necessarily the version at first commit.
+  // A missing or unrelated receipt calls for a read, never a second submission.
+  return writeTaskSnapshot(path, () => body, result => {
+    if (result?.contract_version !== "same-event/0.1" || result.owner !== body.owner ||
+        result.generation !== body.generation || result.operation_id !== body.operation_id ||
+        !result.task_id || !path.startsWith(`/api/tasks/${encodeURIComponent(result.task_id)}/duplicates/`) ||
+        !(result.tasks?.version > body.tasks_version)) return null;
+    return result.tasks;
+  });
+}
+// A preview is confirmed against the snapshot the person saw, even if a newer write finishes first.
 export function taskWriteGuard() {
   return { owner: session.user?.id, version: taskVersion, generation: taskGeneration };
 }
@@ -1072,7 +1083,7 @@ export function getTaskVersion() {
   return taskVersion;
 }
 window.addEventListener("beforeunload", (event) => {
-  if (latest || failed || pendingChanges.length || stepWrites) {
+  if (latest || failed || pendingChanges.length || snapshotWrites) {
     event.preventDefault();
     event.returnValue = "";
   }

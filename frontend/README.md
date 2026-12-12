@@ -138,6 +138,7 @@ frontend/
 ├── tests/
 │   ├── browser/brand-theme.spec.js 白底主题、主站与后台共用标识及三视口截图
 │   ├── task-duplicates.test.js 重复核对、回执与撤销
+│   ├── browser/duplicate-review.spec.js 合并后关闭详情、撤销、分开和刷新回读
 │   ├── timetable.test.js     共享样例、学期边界、单双周和日历显示
 │   ├── browser/task-steps.spec.js 真实抽屉里的草稿保留、步骤勾选和保存
 │   ├── harness/               离线页面、账号、接口与工作区测试夹具
@@ -385,6 +386,6 @@ npm run build
 
 ### 重复任务
 
-[查看重复项对比合成示例](docs/archive/2026-12-12-duplicates.png)
+合成示例展示[重复项对比](docs/archive/2026-12-12-duplicates.png)和[窄屏下保留唯一截止日期的提示](docs/archive/2026-12-12-duplicates-compact.png)。
 
-清单按工作区版本异步读取一次可能重复的数量。打开详情对比两个任务，选择保留哪条、分开或撤销。仅一项有截止日期时优先推荐保留带日期的任务。变更通知单独关联。来源见 [行动匹配](../contracts/docs/same-event-v0.1.md)。
+清单按工作区版本异步读取一次可能重复的数量。打开详情对比两个任务，选择保留哪条、分开或撤销。仅一项有截止日期时优先推荐保留带日期的任务。合并、分开和撤销直接用服务端回执更新清单，校验不通过时重读工作区。变更通知单独关联。来源见 [行动匹配](../contracts/docs/same-event-v0.1.md)。

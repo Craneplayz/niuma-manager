@@ -25,7 +25,7 @@
   min-width: 0;
 }
 .duplicate-compare strong { font-size: 13.5px; color: var(--ink); overflow-wrap: anywhere; }
-.duplicate-compare span { font-size: 12px; color: var(--muted); }
+.duplicate-compare span { overflow-wrap: anywhere; font-size: 12px; color: var(--muted); }
 .duplicate-side { font-size: 11px !important; color: var(--faint) !important; }
 .duplicate-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .duplicate-actions .btn { min-height: 34px; padding: 0 12px; font-size: 13px; }
@@ -52,4 +52,7 @@
   .duplicate-actions .btn { min-height: 42px; white-space: normal; padding: 5px; line-height: 1.4; }
   .duplicate-sources li { flex-wrap: wrap; }
   .duplicate-decisions .btn.small { min-height: 40px; flex: none; }
+}
+@media (max-width: 360px) {
+  .duplicate-actions .btn { font-size: 12.5px; padding-inline: 2px; }
 }
