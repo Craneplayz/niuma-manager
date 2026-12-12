@@ -7,14 +7,24 @@ const settingsRow = control => `.settings-page .settings-row:has(${control})`;
 
 function openSettings(mobile, title, body) {
   return {
-    target: () => settingsEntry(mobile), kind: "click", title,
+    target: () => settingsEntry(mobile), kind: "click", responsive: true, title,
     body: `${body}${mobile ? "点一下右下角的「我的」试试。" : "点一下左下角你的头像试试。"}`,
   };
 }
 
 export const GUIDE_TOURS = ["teaching", "mail", "task", "reminder"];
 
-export function guideTour(key, { mobile = false } = {}) {
+export function guideTour(key, { mobile = false, setup = null } = {}) {
+  // Right after the account is saved the service is not running yet: first
+  // help start it on the page the user is on, then show where it lives.
+  if (key === "teaching" && setup) return [
+    { target: () => ".teaching-controls", kind: "click", until: setup.started, title: "最后一步：开启同步",
+      body: "先选同步频率：「单次」只读取这一次；选「每天」等频率会在后台定时同步，需要勾选下面的同意。选好后点旁边的按钮开启。",
+      hint: "开启后自动进入下一步" },
+    { target: () => ".teaching-source", kind: "next", title: "同步已开启",
+      body: "正在读取教学网的课程作业和通知，识别出的任务会自动出现在清单里，不用守在这个页面。" },
+    ...guideTour("teaching", { mobile }),
+  ];
   if (key === "teaching") return [
     openSettings(mobile, "以后去哪儿找教学网？", "教学网的连接和同步都收在「设置」里。"),
     { target: () => settingsRow('[data-nav="teaching"]'), kind: "next", title: "教学网同步",
@@ -28,7 +38,7 @@ export function guideTour(key, { mobile = false } = {}) {
       body: "在这里查看每个邮箱的检查状态、调整识别偏好、更新授权码或解绑。邮件里 AI 拿不准的事项会带「待核对」标签，有用就点一下标签保留，没用直接删除。" },
   ];
   if (key === "task") return [
-    { target: () => (mobile ? ".tab-bar .tab-add" : ".sidebar .sidebar-add"), kind: "click", title: "以后从这里添加任务",
+    { target: () => (mobile ? ".tab-bar .tab-add" : ".sidebar .sidebar-add"), kind: "click", responsive: true, title: "以后从这里添加任务",
       body: `${mobile ? "底部中间的加号" : "左上角的「添加任务」"}随时都在。写一句话就行，也可以粘贴通知或拖入文件，日期会自动识别。`,
       hint: "点一下试试" },
   ];
