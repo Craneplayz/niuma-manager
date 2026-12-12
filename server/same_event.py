@@ -149,15 +149,15 @@ def when(due):
 CHANGES_TEXT = re.compile(r'延期|延迟|推迟|延后|延长|调整|变更|更改|更新|改期|取消|撤销|postponed|cancelled|canceled|rescheduled|updated')
 REMINDER = re.compile(
     r'(?<![a-z])(?:(?:fw|fwd|re|urgent)\s*:|(?:final |friendly |quick |gentle )?reminder\b)'
-    r'|^\s*[\[【](?:re|fw|fwd)[\]】]|^\s*heads\s+up\s*:|\blast\s+call\s*[!。！]*$'
+    r'|^\s*[\[【](?:re|fw|fwd)[\]】]|^\s*(?:heads\s+up|通知)\s*:|\blast\s+call\s*[!。！]*$'
     r'|转发|回复|催交|催缴|(?:最后(?:一次)?|再次|温馨|友情|特别|截止|提交|逾期)(?:提醒|提示)|提醒(?:一?下)?'
-    rf'|(?:还剩|还有|仅剩|剩余|倒计时)\s*{NUM}\s*(?:天|小时|分钟|日)(?:就?到期)?'
+    rf'|(?:还剩|还有|仅剩|只剩|剩余|倒计时)\s*{NUM}\s*(?:天|小时|分钟|日)(?:就?到期)?'
     r'|\b(?:due\s+in\s+\d+\s+(?:days?|hours?)|(?:(?:due|by)\s+)?(?:tonight|tomorrow|today))\b'
     r'|(?:请)?(?:及时|尽快|按时|务必)|即将截止')
 DEADLINE_CLOCK = re.compile(r'(?<![a-z])(?:ddl|due(?: by)?|截止(?:时间)?)\s*[:为]?\s*(\d{1,2}):(\d{2})(?![\d:])')
 # Remove relative wrappers only. The upstream timestamp is the sole time evidence.
 TIME_WORDS = re.compile(
-    r'(?:(?:的?截止(?:时间|日期)?(?:是|为|在|于)?|请?在|请于)\s*)?(?:今天|今日|今早|今晚|明天|明日|明早|明晚|后天|本日)'
+    r'(?:(?:的?(?:提交)?截止(?:时间|日期)?(?:是|为|在|于)?|请?在|请于)\s*)?(?:今天|今日|今早|今晚|明天|明日|明早|明晚|后天|本日)'
     rf'(?:上午|中午|下午|晚上|早上|凌晨)?\s*(?:{NUM}(?::\d\d|点半?|时))?\s*(?:之?前|截止)?')
 LEADING = re.compile(r'^(?:请|关于|完成|提交|上交|上传|发送|缴交|参加|出席|报名|交(?:一下)?(?!通|流|易|互|接|叉))+')
 TRAILING = re.compile(r'(?:报名截止|提交截止|报名|截止时间|截止|的通知|通知|提交|上交|上传|交)$')
@@ -282,21 +282,23 @@ class Action:
     change: bool
     reminder: bool
     course_tag: str
+    clock_label: str
 
 
-def features(event):
+def features(event, *, verified_clock=''):
     change = event.get('notice_type') in CHANGES + ('uncertain',)
     raw = fold((event.get('target_reference') if change else None) or event.get('title'))
     day, clock = when(event.get('due'))
     reminder = bool(REMINDER.search(raw) or TIME_WORDS.search(raw))
+    label = None if change else DEADLINE_CLOCK.search(raw)
+    clock_label = f'{label[1].zfill(2)}:{label[2]}' if label else ''
     if change:
         raw = CHANGES_TEXT.sub('', raw)
-    elif clock:
-        stripped = DEADLINE_CLOCK.sub(lambda m: '' if f'{m[1].zfill(2)}:{m[2]}' == clock else m[0], raw)
-        reminder |= stripped != raw
-        raw = stripped
+    elif label and clock_label == (clock or verified_clock):
+        raw = raw[:label.start()] + ' ' + raw[label.end():]
+        reminder = True
     text, course, slots, tag = action_title(raw, course_of(event.get('course')))
-    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder, tag)
+    return Action(text, course, role_of(dict(event, title=raw)), day, clock, slots, change, reminder, tag, clock_label)
 
 
 def similarity(a, b):
@@ -375,9 +377,11 @@ def forwarded_subject(action, event):
     if LATIN_ID.fullmatch(subject):
         return subject
     if len(action.numbers) == 1:
-        # Do not drop a new noun between the numbered item and its suffix.
+        # Keep the entire topic and compare it with the other side. Bare
+        # 说明 after a substantive word can name a separate explanation.
         marker = ''.join(action.numbers[0])
-        if subject.endswith(marker) or subject in (marker + '练习', marker + '作业'):
+        suffix = action.text[len(subject):]
+        if suffix != '说明' or subject.endswith(marker) or subject in (marker + '练习', marker + '作业'):
             return core(subject)
     return ''
 
@@ -505,6 +509,13 @@ def named_event(a, b):
 
 def compare_actions(a, b, left, right, *, diagnostics=None):
     """Return (same|review|different, stable reason code). Conflict gates come first."""
+    # The other side may verify a labelled time on a date-only title. Keep
+    # the original precision and never mutate a cached Action for another pair.
+    if a.day and a.day == b.day and not (a.change or b.change):
+        if not a.clock and b.clock and a.clock_label == b.clock:
+            a = features(left, verified_clock=b.clock)
+        elif not b.clock and a.clock and b.clock_label == a.clock:
+            b = features(right, verified_clock=a.clock)
     a, b = with_course_hint(a, b), with_course_hint(b, a)
     scoped = bool(left.get('source')) and left.get('source') == right.get('source')
     ids = scoped and left.get('native_id') and right.get('native_id')

@@ -266,3 +266,32 @@ class EventContractTests(unittest.TestCase):
                       '参加会议', '提交青瓷纹饰创意设计展资料', '学校开放日'):
             self.assertNotEqual(compare(dict(dated, title=title), dict(open_item, title=title))[0], 'same', title)
         self.assertNotEqual(compare(dict(dated, due=None), open_item)[0], 'same')
+
+    def test_day_precision_can_verify_an_inline_clock_without_promoting_the_precision(self):
+        from server import same_event
+        when = '2031-12-31T16:05:00Z'
+        precise = dict(title='第二章课后习题', course='实变函数', due=when)
+        day = dict(title='Chapter2 Exercises (DDL ００：０５)', course='实变函数',
+                   due=dict(date='2032-01-01', precision='date'))
+        cached = same_event.features(day)
+        for other in (precise, dict(precise, due='2032-01-01T00:05:00+08:00')):
+            self.assertEqual(same_event.compare(day, other)[0], 'same')
+            self.assertEqual(same_event.compare(day, other), same_event.compare(other, day))
+        for other in (dict(precise, due='2032-01-01T00:06:00+08:00'), dict(precise, due='2032-01-02'),
+                      dict(precise, due=None), dict(precise, title='第三章课后习题')):
+            self.assertNotEqual(same_event.compare_actions(cached, same_event.features(other), day, other)[0], 'same')
+        self.assertEqual(cached, same_event.features(day))
+        self.assertEqual(cached.clock, '')
+
+    def test_wrapper_combinations_keep_each_different_object(self):
+        from server.same_event import compare
+        for topic, label in [('第四次实验', 'Lab4'), ('第四章练习', 'Chapter 4 Exercises'),
+                             ('第4次测验', 'Quiz #4'), ('第4次作业', 'hw04'), ('Design Sprint4', 'design sprint 4')]:
+            old = dict(title=topic, course='信息工程', due='2031-02-23T14:00:00Z')
+            for wrapper in ('温馨提示：{}明晚截止', '转发：{}提交说明', '通知：{}', 'Re: {}（只剩一天）',
+                            '{} DDL 22:00', '{}的提交截止日期是明天'):
+                event = dict(old, title=wrapper.format(label), due='2031-02-23')
+                self.assertEqual(compare(old, event)[0], 'same', event)
+                for extra in ('图样', '结构说明书', '第三题', '修改稿', '附件', '英文版', '互评表'):
+                    changed = dict(event, title=wrapper.format(label + extra))
+                    self.assertNotEqual(compare(old, changed)[0], 'same', changed)
