@@ -9,6 +9,8 @@ python -m server.eval_same_event /path/to/cases.json --validate-only
 python -m server.eval_same_event /path/to/cases.json --details
 python -m server.eval_same_event
 python -m server.eval_same_event --id-prefix s2-
+python -m server.eval_same_event --id-prefix s3- --details
+python -m server.eval_same_event --id-prefix s3- --model stub
 python -m server.eval_same_event --model stub --details
 python -m server.eval_same_event /path/to/cases.json --model /path/to/recorded.json --details
 ```
@@ -58,7 +60,9 @@ python -m server.eval_same_event /path/to/cases.json --model /path/to/recorded.j
 
 ### 分组与录制回放
 
-`--id-prefix s2-` 在整份输入校验成功后只统计第二阶段新增样本。外部集可使用自己的前缀。没有匹配项时退出 2。
+`--id-prefix s2-` 选择第二阶段 102 对，`--id-prefix s3-` 选择第三阶段 100 对，`--id-prefix s3-chat-` 可单看 12 对聊天提醒。先校验整份输入，再按前缀统计。外部集可使用自己的前缀。没有匹配项时退出 2。
+
+启用 `--details` 时，遇到进入标题打分的样本会额外输出 `details[].overlap`。结果只含计数和布尔值。`score` 是 0–100 的规则分，`lexical_points` 是其中的标题分，`common_chars` 为最长共同片段的字数。`same_course`、`abbreviation`、`same_minute`、`numbered` 表示同课、可推导简称、同一分钟、同类型同编号。`framing` 表示提醒语气，`covered` 表示未匹配部分均可解释，`supported` 表示满足必要条件。只有 `supported=true` 且 `score>=76` 才由此规则判为 `same / action_overlap`。直接命中、冲突和不适用此规则时可没有 overlap。完整权重见[设计](../../docs/dedup/design.md)。HTTP 不返回这些分数。
 
 默认只跑规则。`--model stub` 使用恒答 same 的桩，专门检查保护规则。`--model FILE` 从 UTF-8 JSON 对象读取录制结果，键为原样本 ID，值为只含 decision 和 reason 的对象。示例可配合默认开发集使用。
 
@@ -86,7 +90,9 @@ decision 限 same、different、review。reason 为 1–160 个可打印字符�
 | POST /api/tasks/{id}/duplicates/different | 公共写字段 + other_id | receipt，两项均保留，不再互相提示 |
 | POST /api/tasks/{id}/duplicates/undo | 公共写字段 + decision_id | receipt，撤销一个现行决定，包括自动合并 |
 
-清单按工作区版本拉一次摘要，不需要逐条展开详情。同一对在两侧各计一次。只在 owner、generation 和 tasks_version 都与本地已保存的工作区一致时显示角标。未出现在摘要里的任务计为零。摘要和写接口不触发推理。
+清单按工作区版本拉一次摘要，不需要逐条展开详情。同一对在两侧各计一次。只在 owner、generation 和 tasks_version 都与本地已保存的工作区一致时显示角标。未出现在摘要里的任务计为零。服务端按库、账号、代次、任务版本缓存 32 份摘要，写入和撤销后按新版本拉取。摘要和写接口不触发推理。
+
+前端按 task_id 建索引，possible_duplicate 大于零时显示“可能重复”，change 大于零时另显示“关联变更”。两种计数均为可查看的另一任务数。已收起来源、已排除配对和历史决定均不计入角标。清单展示不需要改写任务或逐项发通知。请求失败时隐藏过期角标并允许重试，不能把请求失败解释成已无重复。
 
 ```json
 {
@@ -107,11 +113,22 @@ decision 限 same、different、review。reason 为 1–160 个可打印字符�
 }
 ```
 
-item.due 允许工作区对象、旧版日期字符串或 null。部分 review 项可选返回 `"suggestion":{"decision":"same","reason":"同课且编号一致"}`。建议的 decision 也可为 different 或 review。保持原 item.decision 与 reason，保留两项及用户操作。建议只按普通文本展示，不作为自动合并、排除或隐藏的指令。关闭、超额、超时或回读版本变化时可没有此字段。
+`items[].due` 保留工作区原值，允许对象、旧版日期字符串（如 `"2026-12-18"`）或 null。只有日期时按当地日期显示，不补午夜。部分 review 项可选返回 `"suggestion":{"decision":"same","reason":"同课且编号一致"}`。只按普通文本展示短理由，保持原 item.decision 与 reason，保留两项和用户操作。关闭、超额、超时或回读版本变化时可没有此字段。
+
+| items[].suggestion.decision | 建议展示 |
+| --- | --- |
+| same | AI 也认为是同一件事 |
+| different | AI 倾向于分开保留 |
+| review | AI 也无法确定 |
+| 无 suggestion | 只显示规则依据 |
 
 sources 为各原始任务的入库事实，storage_id 可选，对应 recognitionHistory 中的 storageId。识别的原文、引用和链接仍由 `POST /api/recognition/task-evidence` 传 `{"task_id":"a"}` 读取。公开活动用 sources 内的 url 和原始 start_time（due 中的字符串），不把开始时间写成作业截止。
 
-decisions 中的 `{decision_id,action,other_id}` 供撤销使用，action 为 auto、merge 或 different。另有可空的 other_title、other_source，合并时来自被收起项的快照，标记不同时来自另一项当前值。多层合并先在当前保留项撤销外层，再到恢复出的任务处理内层。
+decisions 中的 `{decision_id,action,other_id}` 供撤销使用，action 为 auto、merge 或 different。响应保证包含 `other_title`，历史数据缺失时为 null。`other_source` 可选且可空，是任务的来源显示名。合并时取被收起项的快照，标记不同时取另一项当前值。处理记录可直接显示“已合并「街区夜间照度分布图」（微信）”，无需在任务数组中查找 other_id。多层合并先在当前保留项撤销外层，再到恢复出的任务处理内层。
+
+```json
+{"decision_id":"0123456789abcdef0123456789abcdef","action":"auto","other_id":"b","other_title":"街区夜间照度分布图","other_source":"微信"}
+```
 
 提交前等任务保存队列清空，检查账号与列表版本。owner、generation、tasks_version 原样取列表，operation_id 使用新的随机 UUID（1–128 个字母、数字、冒号、下划线或短横线）。同一账号同一操作重试须保留路径和完整 body，原操作只执行一次，重放返回**最新**工作区。不同操作不得复用编号。
 

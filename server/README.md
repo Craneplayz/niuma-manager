@@ -425,6 +425,8 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 
 从仓库根目录运行 `python -m server.eval_same_event`，追加外部 JSON 路径和 `--details` 查看逐对结果，`--validate-only` 只校验输入。按 [输入与 HTTP 契约](../contracts/docs/same-event-v0.1.md) 接入重复项列表、保留指定任务、标记不同和撤销。
 
-清单可按任务版本读取 `GET /api/tasks/duplicates/summary`。详情中的模型建议默认关闭。仅当本机有受信任的兼容服务时设置 `NIUMA_DEDUP_MODEL` 为本地模型名，可配 `NIUMA_DEDUP_MODEL_PORT`（默认 11434）和 `NIUMA_DEDUP_MODEL_BUDGET`（每次详情默认 3 对，上限 5）。服务仅连接回环地址，失败时返回规则结果。离线评测与此配置独立，可加 `--id-prefix s2-` 只看新增集，加 `--model stub` 或 `--model /path/to/recorded.json` 查看组合判定。
+清单按任务版本读取 `GET /api/tasks/duplicates/summary`。详情 `GET /api/tasks/{id}/duplicates` 返回 `decisions[].other_title` 和可选 `items[].suggestion`。模型建议默认关闭。仅当本机有受信任的兼容服务时设置 `NIUMA_DEDUP_MODEL` 为本地模型名，可配 `NIUMA_DEDUP_MODEL_PORT`（默认 11434）和 `NIUMA_DEDUP_MODEL_BUDGET`（每次详情默认 3 对，上限 5）。服务仅连接回环地址，失败时返回规则结果。
+
+离线评测不读取模型配置。加 `--id-prefix s3- --details` 单看 100 对聊天、混排和易混对象，进入打分的配对会输出 `overlap`。加 `--model stub` 或 `--model /path/to/recorded.json` 查看受规则保护的组合判定。
 
 回归可用 `PYTHONPATH=.:server python -m unittest server.test_same_event server.test_event_advice server.test_event_publication server.test_push_reminders -q`，使用临时数据库和合成识别、推送替身。入库前的各层键见[现状](../docs/dedup/current-state.md)，三张新增表、评测数字和保护条件见[设计](../docs/dedup/design.md)。
