@@ -220,3 +220,17 @@ export function deadlineSummary(tasks, today = todayKey(), now = new Date()) {
   }
   return summary;
 }
+
+// Older records keep deadlines as ISO strings; read them without loss instead of treating them as empty.
+const BEIJING_PARTS = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit",
+  day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+export function dueParts(value) {
+  if (!value) return { date: "", time: "" };
+  if (typeof value === "object") return { date: value.date || "", time: value.time || "" };
+  if (typeof value !== "string") return { date: "", time: "" };
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return { date: value, time: "" };
+  const instant = new Date(value);
+  if (!/T\d{2}:\d{2}/.test(value) || Number.isNaN(instant.getTime())) return { date: "", time: "" };
+  const parts = Object.fromEntries(BEIJING_PARTS.formatToParts(instant).map(part => [part.type, part.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+}

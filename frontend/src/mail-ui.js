@@ -4,6 +4,13 @@
 import { api as storeApi, session, accountVersion, flushStore } from "./team-store.js";
 
 const root = "/api/mail";
+// Every mail request names the account this page belongs to, so a switch made in another tab is refused by the server.
+const owned = path => {
+  const owner = session.user?.id;
+  if (!owner) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}owner=${encodeURIComponent(owner)}`;
+};
+const withOwner = request => (path, ...rest) => request(owned(path), ...rest);
 const STATES = {
   active: "每小时自动检查新邮件",
   paused_auth: "授权码已失效，检查已暂停",
@@ -77,7 +84,8 @@ export function mailAdditions(tasks, since) {
 }
 
 // Used by the task page when a flagged mail task is deleted.
-export function ignoreSender(accountId, senderAddress, api = storeApi) {
+export function ignoreSender(accountId, senderAddress, request = storeApi) {
+  const api = withOwner(request);
   return api(root + "/ignored-senders", { account_id: accountId, sender_address: senderAddress });
 }
 
@@ -123,7 +131,7 @@ export function profileBody(values, types, consentVersion) {
 }
 
 export function createMailUI(host) {
-  const esc = host.escapeHtml, api = host.api || storeApi;
+  const esc = host.escapeHtml, api = withOwner(host.api || storeApi);
   let providers = [], consentVersion = "", types = [], profile = null, accounts = [], limit = 5, ignored = [];
   let bindWhenEmpty = false, loaded = false, summaryLoaded = false, reading = false, failure = "", busy = "", revision = 0, timer = null;
   const trials = new Map(), picks = new Map(), notes = new Map();

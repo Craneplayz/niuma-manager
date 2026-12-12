@@ -108,20 +108,27 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
   let week = "", data = null, error = null, loading = false, token = 0, stale = false;
   let editing = "", draft = "", saving = false, editError = "", record = null, editToken = 0;
   const currentWeek = () => week || today();
+  let revision = 0;
   async function load(next = currentWeek()) {
     week = next;
-    const mine = ++token;
+    const mine = ++token, startedAt = revision;
     loading = true; error = null;
     rerender();
     try {
       const result = await api(`/api/review/weekly?week=${encodeURIComponent(next)}`);
       if (mine !== token) return;
-      data = result; week = result.weekStart; stale = false;
+      data = result; week = result.weekStart;
+      // Tasks changed while this was being read: show it, but read the week again.
+      stale = revision !== startedAt;
     } catch (cause) {
       if (mine !== token) return;
       error = cause;
     } finally {
-      if (mine === token) { loading = false; if (isVisible()) rerender(); }
+      if (mine === token) {
+        loading = false;
+        if (isVisible()) rerender();
+        if (stale && !error && isVisible() && !editing) void load(week);
+      }
     }
   }
   function reset() {
@@ -129,6 +136,7 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
   }
   // Tasks changed elsewhere: reload the week the next time it is shown, unless a form is open.
   function invalidate() {
+    revision++;
     stale = true;
     if (isVisible() && !editing && !loading) void load(week || today());
   }
@@ -179,8 +187,16 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     const mine = ++editToken;
     saving = true; editError = ""; rerender();
     try {
-      const current = record ?? await readMinutes(taskId);
+      const seen = record;
+      const current = seen ?? await readMinutes(taskId);
       if (mine !== editToken) return;
+      // A value changed elsewhere that the person has not seen yet is shown first, never silently overwritten.
+      const shown = data?.completed.find(entry => entry.taskId === taskId)?.actualMinutes;
+      if (!seen && current.actualMinutes !== shown) {
+        record = current; saving = false;
+        editError = `这项任务刚在别处改过，当前用时为${current.actualMinutes == null ? "尚未填写" : minutesText(current.actualMinutes)}。已保留你的输入，请核对后再保存。`;
+        rerender(); focusInput(); return;
+      }
       await api("/api/completion-minutes", { ...current, actualMinutes: minutes }, "PUT");
       if (mine !== editToken) return;
       cancelEdit();
