@@ -157,7 +157,8 @@ REMINDER = re.compile(
 DEADLINE_CLOCK = re.compile(r'(?<![a-z])(?:ddl|due(?: by)?|截止(?:时间)?)\s*[:为]?\s*(\d{1,2}):(\d{2})(?![\d:])')
 CALENDAR_DATE = re.compile(
     rf'(?<!\d)(?:(\d{{4}})\s*[年/.-]\s*)?({NUM})\s*[月/.-]\s*({NUM})(?!\d)\s*[日号]?'
-    r'(?:\s*(\d{1,2}):(\d\d)(?!\d))?')
+    rf'(?:\s*(\d{{1,2}}):(\d\d)(?!\d)|\s*((?:上午|中午|下午|晚上|晚间|晚|早上|凌晨)?'
+    rf'\s*{NUM}\s*(?:点半?|时)(?:{NUM}分)?))?')
 BEFORE_DATE = re.compile(r'(?:的?(?:提交)?截止(?:时间|日期|日)?(?:为|是|在|于)?|ddl|due(?: by)?|请[于在]|须于)\s*[:：]?\s*$')
 AFTER_DATE = re.compile(r'^\s*(?:之?前\s*(?:提交|上交|交|上传|截止)?|(?:提交)?截止)')
 
@@ -174,16 +175,17 @@ def dated_instruction(raw, day, clock):
         return raw, ''
     if not day:
         return raw, 'pending'
-    year, month, date, hour, minute = found.groups()
+    year, month, date, hour, minute, spoken = found.groups()
     if f'{year or day[:4]}-{number(month).zfill(2)}-{number(date).zfill(2)}' != day:
         return raw, 'conflict'
-    if hour and not clock:
-        return raw, 'pending'
-    if hour and f'{hour.zfill(2)}:{minute}' != clock:
-        return raw, 'conflict'
+    # A verified day is enough to surface a review. An unverified clock
+    # must neither hide that review nor become evidence of an exact time.
+    status = 'day_only' if spoken or (hour and not clock) else 'verified'
+    if hour and clock and f'{hour.zfill(2)}:{minute}' != clock:
+        status = 'clock_conflict'
     before = raw[:prefix.start() if prefix else start]
     after = raw[end + (suffix.end() if suffix else 0):]
-    return before + ' ' + after, 'verified'
+    return before + ' ' + after, status
 
 
 # Remove relative wrappers only. The upstream timestamp is the sole time evidence.
@@ -600,9 +602,9 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
     # The other side may verify a labelled time on a date-only title. Keep
     # the original precision and never mutate a cached Action for another pair.
     if not (a.change or b.change) and (not a.day or not b.day or a.day == b.day):
-        if a.date_label == 'pending' and b.day:
+        if a.date_label in ('pending', 'day_only') and b.day:
             a = features(left, verified_day=b.day, verified_clock=b.clock)
-        if b.date_label == 'pending' and a.day:
+        if b.date_label in ('pending', 'day_only') and a.day:
             b = features(right, verified_day=a.day, verified_clock=a.clock)
     if a.day and a.day == b.day and not (a.change or b.change):
         if not a.clock and b.clock and a.clock_label == b.clock:
@@ -660,11 +662,20 @@ def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
         return 'different', 'date'
     distinct = ids and not native and left['source'] in ('teaching_web', 'public')
     if not change and (a.date_label or b.date_label):
-        if 'conflict' in (a.date_label, b.date_label) and (exact or same_number or attachment or native):
+        labels = {a.date_label, b.date_label}
+        if 'conflict' in labels and (exact or same_number or attachment or native):
             return 'review', 'date_conflict'
-        if ('verified' in (a.date_label, b.date_label) and not left.get('course') and not right.get('course')
-                and reminder_object(a.text) and reminder_object(a.text) == reminder_object(b.text)):
+        subject = reminder_object(a.text)
+        identical = bool(subject) and subject == reminder_object(b.text)
+        if 'clock_conflict' in labels and (identical or same_number or attachment or native):
+            return 'review', 'time_conflict'
+        if (labels & {'verified', 'day_only'} and identical
+                and not fold(left.get('course')).strip() and not fold(right.get('course')).strip()):
             return 'review', 'dated_reminder'
+        if labels & {'day_only', 'clock_conflict'}:
+            if identical or same_number or attachment or native or thread or similar >= .35:
+                return 'review', 'time_conflict'
+            return 'different', 'title'
     if (same_day and not change and same_number and a.course.section != b.course.section
             and any(TITLE_SECTION.search(fold(e.get('title'))) for e in (left, right))):
         return 'review', 'section'
