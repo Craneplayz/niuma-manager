@@ -65,3 +65,15 @@ test("focus keys open the section and the mailbox", () => {
   assert.deepEqual(focusKeys(""), []);
   assert.equal(historyTime("nope"), "");
 });
+
+test("a closed section or mailbox does not build any record cards", () => {
+  let calls = 0;
+  const rows = [entry("a", "2026-12-01T01:00:00Z", {
+    kind: "mail", mail: { accountId: "box" }, render() { calls++; return "card"; },
+  })];
+  render(rows);
+  render(rows, new Map([["mail", true]]));
+  assert.equal(calls, 0);
+  render(rows, new Map([["mail", true], ["mail:box", true]]));
+  assert.equal(calls, 1);
+});

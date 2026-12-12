@@ -37,10 +37,10 @@ async function openApp(page, { holdCredentials = false } = {}) {
     else if (path === "/api/recognition/batches") value = [];
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs: [], last_check: null };
-    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 3 };
-    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
+    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
     else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
     else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
   });
@@ -134,4 +134,21 @@ for (const mode of ["month", "week"]) test(`${mode} calendar and day panel resch
   await page.locator('.calendar-view [data-task-open="dated"]').click();
   await expect(page.locator("#task-drawer")).toBeVisible();
   await expect(page.locator("#task-drawer")).toContainText("18:30");
+});
+
+test("a calendar drag invalidates the cached result of the same list filter", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "Date dragging uses the existing mouse gesture.");
+  await openApp(page);
+  await page.locator('[data-action="filter-toggle"]').click();
+  await page.locator("#date-to").fill("2026-10-16");
+  await page.locator('[data-action="filter-toggle"]').click();
+  await expect(page.locator('[data-task-open="dated"]')).toBeVisible();
+  await page.locator('[data-task-view="calendar"]').click();
+  await page.locator("#calendar-jump").fill("2026-10-16");
+  await dragToDate(page, page.locator('.calendar-view [data-calendar-drag-task="dated"]'), "2026-10-17");
+  await expect(page.locator("#toast")).toContainText("任务日期已改为");
+  await page.locator('[data-task-view="list"]').click();
+  await expect(page.locator('[data-task-open="dated"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(page.locator('[data-task-open="dated"]')).toBeVisible();
 });

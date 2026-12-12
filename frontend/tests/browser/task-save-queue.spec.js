@@ -14,7 +14,7 @@ async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {})
     const path = new URL(route.request().url()).pathname;
     let value = {}, status = 200;
     if (path === '/api/auth/me') value = { user: { id: 'synthetic-queue', name: '合成账号', emailVerified: true } };
-    else if (path === '/api/workspace') { if (!new URL(route.request().url()).searchParams.has('panel')) reads++; value = { taskWriteDelta, tasks: { version, value: tasks } }; }
+    else if (path === '/api/workspace') { reads++; value = { taskWriteDelta, tasks: { version, value: tasks } }; }
     else if (path === (taskWriteDelta ? '/api/tasks/delta' : '/api/data/tasks')) {
       const body = route.request().postDataJSON(); writes.push(body);
       if (writes.length === 1) { await gate; status = firstStatus; }
@@ -41,9 +41,10 @@ async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {})
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/version') value = { environment: 'test', revision: 'synthetic' };
     else if (path === '/api/sources/credentials') value = { configured: false };
-    else if (path === '/api/mail/accounts') value = { accounts: [], limit: 3 };
-    else if (path === '/api/tasks/duplicates/summary') value = { items: [] };
+    else if (path === '/api/mail/accounts') value = { accounts: [], limit: 5 };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
     else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
+    else if (path === '/api/sources/public/imports') value = { contract_version: 'import-history/0.1', imports: [] };
     else throw new Error('Unexpected API ' + path);
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
   });

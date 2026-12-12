@@ -9,8 +9,7 @@ async function openApp(page, { loggedIn = false, onRequest } = {}) {
   await page.route("**/api/**", async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     const body = request.postData() ? request.postDataJSON() : undefined;
-    // Lightweight panel reads (?panel=...) are not workspace reloads.
-    calls.push({ path, body, panel: new URL(request.url()).searchParams.get("panel") });
+    calls.push({ path, body });
     if (await onRequest?.({ path, body, route }) === true) return;
     let value = {}, status = 200;
     if (path === "/api/auth/me") {
@@ -30,10 +29,10 @@ async function openApp(page, { loggedIn = false, onRequest } = {}) {
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/sources/credentials") value = { configured: false };
-    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 3 };
-    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
+    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
     else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
     else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
   });
@@ -69,7 +68,7 @@ test("password recovery verifies a code, returns to login and requires the new p
   await expect(dialog.getByLabel("密码", { exact: true })).toHaveValue("");
   expect(calls.find(call => call.path === "/api/auth/reset-password").body).toEqual({ email: "synthetic@example.test", challengeId: "challenge-1", code: "123456", newPassword: "Updated-2026!" });
   expect(calls.filter(call => call.path === "/api/auth/login")).toHaveLength(0);
-  expect(calls.filter(call => call.path === "/api/workspace" && !call.panel)).toHaveLength(0);
+  expect(calls.filter(call => call.path === "/api/workspace")).toHaveLength(0);
   await dialog.getByLabel("密码", { exact: true }).fill("Updated-2026!");
   await dialog.getByRole("button", { name: "登录", exact: true }).click();
   await expect(dialog).not.toBeVisible();
@@ -220,12 +219,12 @@ test("logged-in accounts retain workspace saves and see the existing password-ch
   const calls = await openApp(page, { loggedIn: true, async onRequest({ path }) { if (path === "/api/data/tasks") { enter(); await waiting; } } });
   await page.getByRole("button", { name: "完成任务：合成任务", exact: true }).click();
   await entered;
-  const reads = calls.filter(call => call.path === "/api/workspace" && !call.panel).length, settings = await openAccount(page);
+  const reads = calls.filter(call => call.path === "/api/workspace").length, settings = await openAccount(page);
   await expect(settings.getByRole("button", { name: "忘记密码", exact: true })).toHaveCount(0);
   await expect(settings.getByRole("button", { name: "修改密码", exact: true })).toBeVisible();
   release();
   await openNav(page, "done");
   await expect(page.getByText("合成任务", { exact: true })).toBeVisible();
-  expect(calls.filter(call => call.path === "/api/workspace" && !call.panel)).toHaveLength(reads);
+  expect(calls.filter(call => call.path === "/api/workspace")).toHaveLength(reads);
   expect(calls.filter(call => call.path === "/api/auth/reset-password")).toHaveLength(0);
 });
