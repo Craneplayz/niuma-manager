@@ -24,11 +24,11 @@ def measure(count, repeat, span, batch_size=1):
     for n in range(repeat):
         db.execute('SAVEPOINT publication')
         tasks = records.copy()
-        cache = {} if batch_size > 1 else None
+        cache = event_store.PublicationCache() if batch_size > 1 else None
         start = perf_counter()
         for i in range(count, count + batch_size):
             new = task(i)
-            event_store.publish(db, 'student', tasks, new, event_store.projection(new), prepared_cache=cache)
+            event_store.publish(db, 'student', tasks, new, event_store.projection(new), publication_cache=cache)
         times.append((perf_counter() - start) * 1000)
         assert len(tasks) == count + batch_size
         db.execute('ROLLBACK TO publication')
