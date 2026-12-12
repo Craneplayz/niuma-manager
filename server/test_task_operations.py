@@ -45,6 +45,30 @@ class TaskOperationTests(unittest.TestCase):
         return self.call('/data/tasks', dict(value=tasks if tasks is not None else [self.task], version=version,
                         operation=operation or self.operation), user, 'PUT')
 
+    def test_conditional_task_read_is_account_and_generation_scoped(self):
+        self.assertTrue(self.call('/workspace')[1]['taskUpdates'])
+        self.assertEqual(self.write()[0], 200)
+        path = '/workspace/task-updates?version=1&generation=0'
+        current = self.call(path)[1]
+        self.assertEqual(current, dict(owner='alice', version=1, generation=0, active=False, last_check=None))
+        self.assertEqual(self.call('/workspace/task-updates?version=0&generation=0')[1]['tasks'], [self.task])
+        other = self.call(path, user='bob')[1]
+        self.assertEqual((other['owner'], other['tasks']), ('bob', []))
+        with app.connection() as db:
+            task_operations.invalidate_pending(db, 'alice')
+        reset = self.call(path)[1]
+        self.assertEqual((reset['generation'], reset['tasks']), (1, [self.task]))
+
+    def test_panel_reads_return_only_current_account_data_and_recheck_task_generation(self):
+        self.assertEqual(self.write()[0], 200)
+        path = '/workspace?panel=focus&version=1&generation=0'
+        self.assertEqual(self.call(path)[1], dict(taskWriteOwner='alice', tasksUnchanged=True))
+        self.assertEqual(self.call(path, user='bob')[1], dict(taskWriteOwner='bob', tasks=dict(version=0, value=[])))
+        self.assertEqual(self.call('/workspace?panel=availability')[1], dict(taskWriteOwner='alice'))
+        with app.connection() as db:
+            task_operations.invalidate_pending(db, 'alice')
+        self.assertEqual(self.call(path)[1]['tasks']['value'], [self.task])
+
     def test_lost_ack_replays_once_even_after_other_writes(self):
         self.assertEqual(self.write()[1], dict(version=1, operationId=self.operation['id']))
         other = dict(self.operation, id='1111111111111111', intent=dict(kind='status', next='completed'))

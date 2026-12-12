@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
+import { openAccount, openTool } from './shell.js';
+
+const reminderEntry = page => page.locator('.sidebar [data-action="open-reminders"], .settings-page [data-account-action="system-push"]').locator('visible=true');
 
 const example = JSON.parse(readFileSync(new URL('../../../contracts/examples/system-push.json', import.meta.url)));
 const user = { id: example.owner, name: '合成账号', email: 'reminders@example.test' };
@@ -37,7 +40,7 @@ async function openSettings(page) {
     return route.fulfill({ status, json });
   });
   await page.goto('/');
-  await page.getByRole('button', { name: '作业提醒', exact: true }).click();
+  await openTool(page, 'open-reminders');
   await expect(page.getByRole('button', { name: '开启本机提醒' })).toBeEnabled();
   return state;
 }
@@ -69,8 +72,8 @@ test('configure multiple reminders from the task header and keep the draft throu
   await expect(dialog.locator('[data-save-note]')).toHaveText('已保存');
   expect(state.rules).toEqual({ version: 1, timedMinutes: [4320,300], dateDays: [], dateTime: '09:00' });
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: '作业提醒', exact: true })).toBeFocused();
-  await page.getByRole('button', { name: '作业提醒', exact: true }).click();
+  await expect(reminderEntry(page)).toBeFocused();
+  await reminderEntry(page).click();
   await expect(timed.getByLabel('提前 3 天')).toBeChecked();
 });
 
@@ -156,17 +159,15 @@ for (const status of [200, 503]) {
   });
 }
 
-test('the account shortcut returns keyboard focus to its launcher', async ({ page }) => {
+test('the settings shortcut returns keyboard focus to its launcher', async ({ page }) => {
   await openSettings(page);
   await page.keyboard.press('Escape');
-  const menu = page.locator('#sidebar-show');
-  if (await menu.isVisible()) await menu.click();
-  await page.getByRole('button', { name: '账号与数据' }).click();
-  const launcher = page.getByRole('button', { name: '设置提醒' });
+  const settings = await openAccount(page);
+  const launcher = settings.getByRole('button', { name: '设置提醒' });
   await launcher.focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('button', { name: '关闭作业提醒' })).toBeFocused();
-  await page.getByRole('button', { name: '返回账号' }).click();
+  await page.keyboard.press('Escape');
   await expect(launcher).toBeFocused();
 });
 
@@ -181,5 +182,5 @@ test('an expired account hides its rules and offers a working page reload', asyn
   const navigated = page.waitForEvent('domcontentloaded');
   await dialog.getByRole('button', { name: '刷新页面' }).click();
   await navigated;
-  await expect(page.getByRole('button', { name: '作业提醒', exact: true })).toBeVisible();
+  await expect(reminderEntry(page)).toBeVisible();
 });

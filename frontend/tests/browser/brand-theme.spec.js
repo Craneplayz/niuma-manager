@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 
 test.use({ timezoneId: "Asia/Shanghai" });
 
@@ -24,18 +25,24 @@ test("approved logo and white theme stay consistent across the workspace and adm
   await expect(page.locator("html")).toHaveCSS("background-color", "rgb(255, 255, 255)");
   await fits();
   await page.screenshot({ path: info.outputPath("brand-list.png"), fullPage: true });
-  await page.locator('[data-view="calendar"]').click();
+  const listHeading = await page.locator(".page-heading").first().boundingBox();
+  await openNav(page, "calendar");
   await expect(page.locator(".calendar-month-grid")).toBeVisible();
+  // The list and the calendar share one width, so switching views does not shift the page.
+  const calendarHeading = await page.locator(".page-heading").first().boundingBox();
+  expect(calendarHeading.x).toBeCloseTo(listHeading.x, 1);
+  expect(calendarHeading.width).toBeCloseTo(listHeading.width, 1);
   await fits();
   await page.screenshot({ path: info.outputPath("brand-calendar.png"), fullPage: true });
-  if (await page.locator("#sidebar-show").isVisible()) await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "导入内容", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "导入", exact: true })).toBeVisible();
+  // The demo has no settings page, so the teaching page is opened by address.
+  await page.goto("/?demo=1&page=import");
+  await expect(page.getByRole("heading", { name: "教学网", exact: true })).toBeVisible();
   await fits();
-  for (const selector of [".import-source-tabs", ".teaching-source"]) {
+  for (const selector of [".teaching-source"]) {
     const bounds = await page.locator(selector).boundingBox();
-    expect(bounds.x).toBeCloseTo(listBounds.x, 1);
-    expect(bounds.width).toBeCloseTo(listBounds.width, 1);
+    // Settings-style pages keep a narrower, centred reading width.
+    expect(bounds.width).toBeLessThanOrEqual(Math.min(1040, listBounds.width) + 0.5);
+    expect(bounds.x + bounds.width / 2).toBeCloseTo(listBounds.x + listBounds.width / 2, 0);
   }
   await page.screenshot({ path: info.outputPath("brand-import.png"), fullPage: true });
   await page.goto("/admin.html");

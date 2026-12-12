@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 
 test.use({ timezoneId: "Asia/Shanghai" });
 
@@ -77,7 +78,7 @@ test("course identities retain colors through filtering, reload and additional c
 test("calendar course markers match the list and keep the month usable on small screens", async ({ page }, info) => {
   const state = await workspace(page);
   const identity = await tone(badge(page, "a0"));
-  await page.locator('[data-view="calendar"]').click();
+  await openNav(page, "calendar");
   const dayCell = page.locator(`[data-calendar-drop-date="${day}"]`);
   await expect(dayCell.locator(".calendar-day-course-dots > .course-dot")).toHaveCount(3);
   await expect(dayCell.locator(".calendar-date-button")).toHaveAttribute("aria-label", new RegExp(names[0]));
@@ -111,8 +112,7 @@ test("course badges match in details, pending review and import while long names
   await expect(drawer.locator(".drawer-properties .course-name")).toHaveCSS("white-space", "normal");
   await noOverflow(page);
   await page.keyboard.press("Escape");
-  if (await page.locator("#sidebar-show").isVisible()) await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "导入内容", exact: true }).click();
+  await openNav(page, "teaching");
   await expect(page.locator('.candidate-row')).toHaveCount(0);
   await noOverflow(page);
   expect(state.unknown).toEqual([]);

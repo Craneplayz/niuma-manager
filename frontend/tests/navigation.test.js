@@ -37,6 +37,12 @@ test("legacy activity links keep the selected date and discard removed colour-pr
   assert.deepEqual(read(url.searchParams), navigation);
 });
 
+test("the settings page is a navigable destination", () => {
+  assert.equal(read("page=settings").page, "settings");
+  const url = navigationURL("https://example.test/", read("page=settings"));
+  assert.equal(url.searchParams.get("page"), "settings");
+});
+
 test("navigation round trips without leaking filters, credentials or form drafts", () => {
   const navigation = read("page=import&scope=done&view=list&mode=month&anchor=2026-12-01&date=2026-12-24&pane=undated&importSource=teaching");
   const url = navigationURL("https://example.test/?demo=1&other=kept#main", {

@@ -12,6 +12,8 @@ import {
   dismissRecoveredDraft,
   reloadStore,
   refreshStore,
+  supportsTaskUpdates,
+  readTaskUpdates,
   saveStoredTask,
   setStoredTaskStatus,
   flushStore,
@@ -26,16 +28,18 @@ import {
   acceptStoredTimetable,
 } from "./team-store.js";
 import { icon } from "./icons.js";
+import { playCompletion, snapshotRows, glideRows, enterPage } from "./motion.js";
 import { avatarContent } from "./account-avatar.js";
 import { newId } from "./id.js";
 import {
   todayKey,
   shiftDay,
   filterTasks,
+  countTaskScopes,
   isNotice,
-  taskEditSnapshot,
   assertCurrentTaskEdit,
   deadlineLabel,
+  deadlineSummary,
 } from "./task-model.js";
 import { renderTaskList, renderTaskRow, renderDayPanel } from "./task-views.js";
 import { isBulkSelectable, selectedBulkTasks, recoveredBulkTasks, renderBulkToolbar, renderBulkCheckbox, renderBulkDeadlineForm } from './task-bulk-ui.js';
@@ -48,16 +52,20 @@ import { createQuickAddJobs } from "./quick-add-jobs.js";
 import { submitMaterialFiles } from "./quick-import-data.js";
 import { renderTaskDrawer } from "./task-drawer.js";
 import { renderPageHeading } from "./page-layout.js";
+import { renderSettingsPage } from "./settings-page.js";
+import { readGuide, writeGuide, renderGuide, guideComplete, manualTask, GUIDE_TASK_EXAMPLE } from "./guide.js";
+import { readDeviceReminder } from "./system-push.js";
+import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
 import { createAccountUI } from "./account-ui.js";
-import { mountFocusTimer } from "./focus-timer.js";
+import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
-import { renderCourseDot, syncCourseColors } from "./course-identity.js";
+import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
 
 const esc = (value) =>
@@ -76,7 +84,7 @@ const app = document.querySelector("#app"),
   drawer = document.querySelector("#task-drawer"),
   sidebarTooltip = document.querySelector("#sidebar-tooltip");
 const params = new URLSearchParams(location.search);
-let today = todayKey(), dayTimer, deadlineTimer;
+let today = todayKey(), dayTimer, deadlineTimer, nextDeadline = Infinity;
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
   month: "long", day: "numeric", weekday: "long",
 });
@@ -96,7 +104,14 @@ let demo = params.get("demo") === "1",
   environment = null,
   backendRevision = "unknown";
 const busyTasks = new Set();
-const taskBusy = id => busyTasks.has(id) || !demo && pendingBulkTaskIds().has(id);
+// Rows playing their completion beat, and row positions for the next render to glide from.
+const completing = new Set();
+let rowGlide = null, renderedPage = "";
+function taskLocks() {
+  const pending = demo ? null : pendingBulkTaskIds();
+  return id => busyTasks.has(id) || Boolean(pending?.has(id));
+}
+const taskBusy = id => taskLocks()(id);
 const bulkSelection = new Set(), trashBulkSelection = new Set();
 let bulkMode = false, trashBulkMode = false, bulkRunning = false, bulkFailure = null, bulkSaveReceipt = 0;
 function clearBulkSelection(exit = false) {
@@ -105,8 +120,8 @@ function clearBulkSelection(exit = false) {
   bulkFailure = null;
   if (exit) bulkMode = trashBulkMode = false;
 }
-function canChangeTask(id) {
-  if (taskBusy(id) || loading || session.changing) return false;
+function canChangeTask(id, isBusy = taskBusy) {
+  if (isBusy(id) || loading || session.changing) return false;
   if (!demo && session.sync === "error") {
     toast("请先重试保存或重新读取任务");
     return false;
@@ -115,12 +130,14 @@ function canChangeTask(id) {
 }
 function syncTaskControls() {
   if (recentTaskId) document.querySelector(`.task-row[data-task-id="${CSS.escape(recentTaskId)}"]`)?.setAttribute("data-just-added", "");
-  document.querySelectorAll("[data-task-complete]").forEach(button => {
-    button.disabled = taskBusy(button.dataset.taskComplete) ||
-      !demo && session.sync === "error";
-  });
-  document.querySelectorAll("[data-restore-task]").forEach(button => {
-    button.disabled = taskBusy(button.dataset.restoreTask) || !demo && session.sync === "error";
+  const pending = demo ? null : pendingBulkTaskIds();
+  const failed = !demo && session.sync === "error";
+  const selector = busyTasks.size || pending?.size || failed
+    ? "[data-task-complete],[data-restore-task]" : "[data-task-complete]:disabled,[data-restore-task]:disabled";
+  document.querySelectorAll(selector).forEach(button => {
+    const id = button.dataset.taskComplete ?? button.dataset.restoreTask;
+    const disabled = failed || busyTasks.has(id) || Boolean(pending?.has(id));
+    if (button.disabled !== disabled) button.disabled = disabled;
   });
 }
 function finishTask(id, epoch, repaint = false) {
@@ -164,9 +181,12 @@ const ui = {
   source: "",
   dateFrom: "",
   dateTo: "",
+  kind: "",
   filterOpen: false,
+  noticesOpen: false,
+  guideOpen: false,
+  feedbackOpen: false,
   sidebarCollapsed: preferences.sidebarCollapsed === true,
-  mobileMenu: false,
 };
 const host = {
   escapeHtml: esc,
@@ -196,8 +216,24 @@ const host = {
   },
   openDialog,
   closeDialog,
+  toastError,
+  showSettings: () => navigatePage("settings"),
+  afterSignIn() {
+    // Signing in from the "我的" page leads to the tasks it unlocks.
+    if (ui.page === "settings") {
+      ui.page = "tasks";
+      syncNavigation("replace");
+    }
+  },
   isDialogOpen: selector => dialog.open && Boolean(dialog.querySelector(selector)),
   refresh,
+  async refreshSyncTasks(current) {
+    if (!supportsTaskUpdates()) return refresh();
+    const update = await readTaskUpdates(current);
+    if (!current()) return;
+    if (!update) return refresh();
+    if (update.state) { state = update.state; render(); }
+  },
   openTask(id) {
     if (state.tasks.some(task => task.id === id && !task.recycleBin)) openTask(id);
     else toast("这条任务或通知已不在当前列表中");
@@ -209,16 +245,16 @@ const host = {
     render();
     if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
   },
-  isTaskBusy: id => taskBusy(id),
   getCancelledTasks: () => demo ? [] : readCancelledTasks(),
   isDemo: () => demo,
   getImportSource: () => ui.importSource,
-  onImportSourceChange(source) {
-    ui.importSource = source;
-    syncNavigation();
-  },
   isImportVisible: () => ui.page === "import",
-  feedbackBox: () => demo ? "" : feedbackBox(),
+  onDeviceReminderChange(enabled) {
+    guideReminderRead = null;
+    if (guideReminder === enabled) return;
+    guideReminder = enabled;
+    if (ui.page === "tasks") render();
+  },
   setState(next) {
     state = next;
     demo = false;
@@ -226,7 +262,6 @@ const host = {
     url.searchParams.delete("demo");
     history.replaceState(null, "", url);
     loadError = "";
-    resetAccountUI();
     render();
     if (new URLSearchParams(location.search).has("reminder")) setTimeout(openReminder, 0);
     if (ui.page === "import") void imports.load();
@@ -235,15 +270,35 @@ const host = {
 const imports = createImportUI(host),
   account = createAccountUI(host);
 const timetable = createTimetableUI(host, { api, session, accountVersion, readStoredTimetable, acceptStoredTimetable });
-const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, async refreshTasks(requestId) {
-  const epoch = accountVersion();
-  const next = await refreshStore();
-  if (epoch !== accountVersion()) return 0;
-  state = next;
-  const added = state.tasks.filter(t => t.recognitionHistory?.some(h => h.requestId === requestId));
-  if (added.length) recentTaskId = added[0].id;
-  return added.length;
-} });
+const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc,
+  updateProgress(id, label) {
+    const note = document.querySelector(`[data-quick-status="${CSS.escape(id)}"]`);
+    if (note) note.textContent = label;
+  },
+  async refreshTasks(requestIds) {
+    const epoch = accountVersion();
+    await flushStore();
+    if (epoch !== accountVersion()) throw new Error("账号已切换");
+    const update = supportsTaskUpdates() ? await readTaskUpdates() : null;
+    if (epoch !== accountVersion()) throw new Error("账号已切换");
+    const next = update ? update.state || readProjectedStore() : await refreshStore();
+    const counts = new Map(requestIds.map(id => [id, 0])), first = new Map();
+    if (epoch !== accountVersion()) return counts;
+    state = next;
+    for (const task of state.tasks) {
+      const matched = new Set();
+      for (const event of task.recognitionHistory || []) {
+        if (counts.has(event.requestId)) matched.add(event.requestId);
+      }
+      for (const id of matched) {
+        counts.set(id, counts.get(id) + 1);
+        if (!first.has(id)) first.set(id, task.id);
+      }
+    }
+    for (const id of requestIds) if (first.has(id)) recentTaskId = first.get(id);
+    return counts;
+  },
+});
 const calendarDrag = createCalendarDrag({ root: app, getTask: draggableTask, onDrop: dropTaskOnDate });
 let renderedAccount = null, renderedDrawer = null, drawerVisit = 0;
 let readQuickDraft = null, recentTaskId = "";
@@ -265,23 +320,7 @@ function clearQuickEntry() {
   readQuickDraft.dispose();
   readQuickDraft = null;
   drawer.replaceChildren();
-  drawer.classList.remove("is-quick-entry");
-}
-function resetAccountUI() {
-  clearBulkSelection(true);
-  bulkRunning = false;
-  clearUndo();
-  clearQuickEntry();
-  recentTaskId = "";
-  busyTasks.clear();
-  imports.reset();
-  ui.query = "";
-  ui.course = "";
-  ui.source = "";
-  ui.dateFrom = "";
-  ui.dateTo = "";
-  drawer.close();
-  drawerId = null;
+  drawer.classList.remove("is-quick-entry", "is-anchored");
 }
 function syncNavigation(method = "push") {
   const url = navigationURL(location.href, ui);
@@ -352,12 +391,75 @@ function openDialog(html) {
   }
   if (!dialog.open) dialog.showModal();
 }
+// The floating focus button; during a round it carries the countdown.
+function focusLauncher() {
+  const dock = focusDock(session.user?.id);
+  const state = dock ? dock.running ? " is-live" : " is-live is-paused" : "";
+  scheduleLauncherTick(dock);
+  return `<button type="button" id="focus-launcher" class="focus-launcher${state}" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog"${dock ? ` title="${dock.running ? "专注中" : "已暂停"}，剩余 ${dock.text}"` : ""}>${dock ? `<i class="focus-launcher-dot" aria-hidden="true"></i><span class="focus-launcher-time">${dock.text}</span>` : `${icon("timer")}<span>专注</span>`}</button>`;
+}
+let launcherTick;
+let trackedRound = 0;
+function scheduleLauncherTick(dock) {
+  clearTimeout(launcherTick);
+  if (!dock?.running) {
+    // A running round that disappeared because its time ran out asks for confirmation.
+    if (!dock && trackedRound && Date.now() >= trackedRound - 1000) promptFinishedFocus(trackedRound);
+    trackedRound = 0;
+    return;
+  }
+  trackedRound = dock.endsAt;
+  // Same cadence as the panel's clock, so both show the same second.
+  launcherTick = setTimeout(() => {
+    const next = focusDock(session.user?.id);
+    const launcher = document.querySelector("#focus-launcher");
+    if (next?.running) {
+      const time = launcher?.querySelector(".focus-launcher-time");
+      if (time) {
+        if (time.textContent !== next.text) time.textContent = next.text;
+        launcher.title = `专注中，剩余 ${next.text}`;
+      } else if (launcher) paintLauncher(launcher);
+      return scheduleLauncherTick(next);
+    }
+    if (launcher) paintLauncher(launcher);
+    else scheduleLauncherTick(next);
+  }, 250);
+}
+// When a round runs out with the panel closed, reopen it so the result can be confirmed.
+let promptedRound = 0;
+function promptFinishedFocus(endsAt) {
+  if (promptedRound === endsAt) return;
+  promptedRound = endsAt;
+  if (dialog.open && dialog.querySelector("#focus-timer")) return;
+  const epoch = accountVersion();
+  const open = () => {
+    if (epoch === accountVersion() && session.user && !dialog.open) void actions["open-focus"]();
+  };
+  if (dialog.open) dialog.addEventListener("close", () => setTimeout(open, 0), { once: true });
+  else open();
+}
+// Repaints the launcher in place so it keeps keyboard focus.
+function paintLauncher(launcher) {
+  const next = document.createElement("template");
+  next.innerHTML = focusLauncher();
+  const fresh = next.content.firstElementChild;
+  launcher.className = fresh.className;
+  if (fresh.title) launcher.title = fresh.title;
+  else launcher.removeAttribute("title");
+  launcher.innerHTML = fresh.innerHTML;
+}
+// After the focus panel closes, the launcher picks up the round's countdown.
+function dockFocusPanel() {
+  const launcher = document.querySelector("#focus-launcher");
+  if (launcher) paintLauncher(launcher);
+}
 function closeDialog() {
   dialog.close();
   trashBulkMode = false;
   trashBulkSelection.clear();
 }
 dialog.addEventListener("close", () => {
+  if (!dialog.open && dialog.querySelector("#focus-timer")) dockFocusPanel();
   if (!dialog.open) {
     trashBulkMode = false;
     trashBulkSelection.clear();
@@ -369,48 +471,87 @@ async function refresh() {
   state = await refreshStore();
   render();
 }
-const syncCourseIdentity = () => syncCourseColors([
-  ...state.tasks.map((task) => task.course),
-], {
+const syncCourseIdentity = () => syncCourseColors(state.tasks.map(task => task.course), {
   scope: demo ? "demo" : session.user?.id ? `account:${session.user.id}` : "anonymous",
 });
 const editableTask = id => state.tasks.find(task => task.id === id);
-const filtered = () => filterTasks(state.tasks, { ...ui, today });
+let lastFilter;
+function filtered() {
+  const key = JSON.stringify([today, ui.scope, ui.query, ui.course, ui.source, ui.kind, ui.dateFrom, ui.dateTo]);
+  if (!demo && lastFilter?.tasks === state.tasks && lastFilter.key === key) return lastFilter.rows;
+  const rows = filterTasks(state.tasks, { ...ui, today });
+  lastFilter = demo ? null : { tasks: state.tasks, key, rows };
+  return rows;
+}
 const taskView = () => (ui.scope === "all" ? ui.view : "list");
+const syncHealth = createSyncHealth({ onChange() {
+  const alert = document.querySelector("#sync-alert");
+  if (alert && ui.page === "tasks") updateDOM(alert, syncAlert());
+} });
+let teachingSummary = null;
+const watchTasks = createTaskWatcher({ read(current) {
+  const idle = () => current() && !calendarDrag.tracking() && !completing.size;
+  return idle() ? readTaskUpdates(idle) : null;
+}, apply(update) {
+  teachingSummary = { epoch: accountVersion(), active: update.active, last_check: update.last_check };
+  if (imports.teachingConnected() === true) syncHealth.observe(session.user, teachingSummary);
+  if (!update.state) return;
+  state = update.state;
+  render();
+  if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
+} });
+function watchVisibleTasks(wake = false) {
+  const visible = !loading && !demo && ui.page === "tasks" && document.visibilityState !== "hidden";
+  watchTasks(visible && supportsTaskUpdates() && session.user ? accountVersion() : null, wake);
+}
 const calendarItems = () => filterTasks(state.tasks, { scope: "calendar", today });
-const headingCount = () => taskView() === "calendar"
-  ? filterTasks(state.tasks, { scope: "all", today }).length
-  : filtered().length;
 const courses = () =>
   [...new Set(state.tasks.map((t) => t.course).filter(Boolean))].sort((a, b) =>
     a.localeCompare(b, "zh"),
   );
 const sources = () =>
   [...new Set(state.tasks.map((t) => t.source || "手动添加"))].sort();
-function sidebar() {
-  const mobile = matchMedia("(max-width: 700px)").matches;
-  const expanded = mobile ? ui.mobileMenu : !ui.sidebarCollapsed;
-  const toggleLabel = mobile ? "关闭侧栏" : expanded ? "收起侧栏" : "展开侧栏";
-  const counts = {
-    all: filterTasks(state.tasks, { scope: "all", today }).length,
-    near: filterTasks(state.tasks, { scope: "near", today }).length,
-    done: filterTasks(state.tasks, { scope: "done", today }).length,
-    notices: filterTasks(state.tasks, { scope: "notices", today }).length,
-  };
-  return `<aside id="sidebar" class="sidebar" aria-label="主导航" ${mobile && !ui.mobileMenu ? "inert" : ""}><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${expanded}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary import-entry" data-page="import" aria-label="导入内容" data-sidebar-label="导入内容">${icon("plus")}<span>导入内容</span></button><nav class="task-nav"><span class="nav-label">任务</span>${[
-    ["all", "全部任务", "tasks"],
-    ["notices", "通知", "info"],
-    ["near", "临近截止", "clock"],
-    ["done", "已完成", "check"],
-  ]
-    .map(
-      ([scope, label, name]) =>
-        `<button type="button" class="nav-item ${ui.page === "tasks" && ui.scope === scope ? "active" : ""}" data-scope="${scope}" aria-label="${label}" data-sidebar-label="${label}" ${ui.page === "tasks" && ui.scope === scope ? 'aria-current="page"' : ""}>${icon(name)}<span class="nav-text">${label}</span><span class="nav-count">${loading ? '…' : counts[scope]}</span></button>`,
-    )
-    .join(
-      "",
-    )}</nav><div class="sidebar-mascots" aria-hidden="true"><img src="${esc(mascotPeek)}" width="156" height="84" alt="" decoding="async" loading="lazy"></div><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}<button type="button" class="account-entry" data-account-action="open" aria-label="账号与数据" data-sidebar-label="账号与数据"><span class="avatar">${avatarContent(session.user, esc)}</span><span class="account-name">${esc(session.user?.name || "登录账号")}<small id="save-status">${demo ? "示例数据" : saveLabel()}</small>${!demo && session.user && !session.user.emailVerified ? '<small class="account-verification-hint">邮箱待验证</small>' : ""}</span>${icon("chevron")}</button></div></aside>`;
+// The sidebar lists task views only; every entry switches to a real page.
+const navTargets = {
+  all: { label: "全部任务", icon: "tasks" },
+  near: { label: "临近截止", icon: "clock" },
+  done: { label: "已完成", icon: "check" },
+  trash: { label: "回收站", icon: "trash" },
+};
+function activeNav() {
+  // Import sources are settings sub-pages.
+  if (ui.page === "settings" || ui.page === "import") return "settings";
+  return ui.scope;
 }
+function taskCounts() {
+  return { ...countTaskScopes(state.tasks, today), trash: state.trash.length };
+}
+function navItem(key, count) {
+  const { label, icon: name } = navTargets[key], active = activeNav() === key;
+  if (!demo && !session.user) count = null; // Counts mean nothing before signing in.
+  return `<button type="button" class="nav-item${active ? " active" : ""}" data-nav="${key}" aria-label="${label}" data-sidebar-label="${label}"${active ? ' aria-current="page"' : ""}>${icon(name)}<span class="nav-text">${label}</span>${count == null ? "" : `<span class="nav-count">${loading ? "…" : count}</span>`}</button>`;
+}
+function accountEntry() {
+  const label = session.user ? "账号与设置" : "登录账号";
+  const active = activeNav() === "settings";
+  return `<button type="button" class="account-entry${active ? " active" : ""}" ${session.user ? 'data-nav="settings"' : 'data-account-action="open"'} aria-label="${label}" data-sidebar-label="${label}"${active ? ' aria-current="page"' : ""}><span class="avatar">${avatarContent(session.user, esc)}</span><span class="account-name">${esc(session.user?.name || "登录账号")}<small id="save-status">${demo ? "示例数据" : saveLabel()}</small>${!demo && session.user && !session.user.emailVerified ? '<small class="account-verification-hint">邮箱待验证</small>' : ""}</span>${icon("chevron")}</button>`;
+}
+function sidebar(counts) {
+  const toggleLabel = ui.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+  return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务" data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group">${navItem("all", counts.all)}${navItem("near", counts.near)}${navItem("done", counts.done)}${navItem("trash", counts.trash)}</div></nav><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
+}
+function tabBar() {
+  const active = activeNav();
+  const tab = (key, label, markup, isActive) => `<button type="button" class="tab-item${isActive ? " active" : ""}" data-nav="${key}"${isActive ? ' aria-current="page"' : ""}>${markup}<span>${label}</span></button>`;
+  return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), ui.page === "tasks")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务">${icon("plus")}</button>${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), active === "settings")}</nav>`;
+}
+function scopeChips(counts) {
+  const active = activeNav();
+  const chips = [["all", "全部"], ["near", "临近截止"], ["done", "已完成"], ["trash", "回收站"]]
+    .map(([key, label]) => `<button type="button" class="scope-chip" data-nav="${key}" aria-pressed="${active === key}">${label}<span>${loading ? "…" : counts[key]}</span></button>`).join("");
+  return `<div class="scope-chips" role="group" aria-label="任务范围">${chips}</div>`;
+}
+const mobileLayout = () => matchMedia("(max-width: 700px)").matches;
 function hideSidebarTooltip() {
   clearTimeout(sidebarTooltipTimer);
   sidebarTooltipTarget?.removeAttribute("aria-describedby");
@@ -418,7 +559,7 @@ function hideSidebarTooltip() {
   sidebarTooltip.hidden = true;
 }
 function hasSidebarTooltip(button) {
-  return button?.isConnected && !matchMedia("(max-width: 700px)").matches &&
+  return button?.isConnected && !mobileLayout() &&
     (ui.sidebarCollapsed || button.id === "sidebar-toggle") &&
     !dialog.open && !drawer.open;
 }
@@ -435,50 +576,42 @@ function showSidebarTooltip(button) {
 }
 function updateSidebarState() {
   hideSidebarTooltip();
-  const mobile = matchMedia("(max-width: 700px)").matches;
-  const expanded = mobile ? ui.mobileMenu : !ui.sidebarCollapsed;
-  const toggleLabel = mobile ? "关闭侧栏" : expanded ? "收起侧栏" : "展开侧栏";
-  const workspace = document.querySelector(".workspace");
-  workspace.classList.toggle("sidebar-collapsed", ui.sidebarCollapsed);
-  workspace.classList.toggle("menu-open", ui.mobileMenu);
-  document.querySelector("#sidebar").inert = mobile && !ui.mobileMenu;
-  document.querySelector("#main").inert = mobile && ui.mobileMenu;
+  const toggleLabel = ui.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+  document.querySelector(".workspace").classList.toggle("sidebar-collapsed", ui.sidebarCollapsed);
   const toggle = document.querySelector("#sidebar-toggle");
-  toggle.setAttribute("aria-expanded", String(expanded));
+  toggle.setAttribute("aria-expanded", String(!ui.sidebarCollapsed));
   toggle.setAttribute("aria-label", toggleLabel);
   toggle.dataset.sidebarLabel = toggleLabel;
-  document.querySelector("#sidebar-show").setAttribute("aria-expanded", String(ui.mobileMenu));
   if (environment) {
     const accountEntry = document.querySelector(".account-entry");
-    if (!mobile && ui.sidebarCollapsed) accountEntry.removeAttribute("title");
+    if (ui.sidebarCollapsed) accountEntry.removeAttribute("title");
     else accountEntry.title = environment.detail;
   }
 }
 function saveLabel() {
   if (loading) return "连接中…";
-  if (!session.user) return loadError ? "连接失败" : "管理账号";
+  if (!session.user) return loadError ? "连接失败" : "未登录";
   return (
     { saving: "正在保存…", error: "保存失败", saved: "已保存" }[session.sync] ||
     "已保存"
   );
 }
 function bulkToggle(active, trash = false) {
-  return `<button type="button" class="btn bulk-toggle ${active ? 'selected' : 'quiet'}" data-bulk-action="${active ? 'exit' : 'enter'}"${trash ? ' data-bulk-context="trash"' : ''} ${bulkRunning ? 'disabled' : ''}>${active ? '退出批量操作' : '批量操作'}</button>`;
+  return `<button type="button" class="btn bulk-toggle${active ? ' selected' : ''}" data-bulk-action="${active ? 'exit' : 'enter'}"${trash ? ' data-bulk-context="trash"' : ''} ${bulkRunning ? 'disabled' : ''}>${icon(active ? 'close' : 'check')}${active ? '退出批量操作' : '批量操作'}</button>`;
 }
 function toolbar() {
-  const mixed = ui.scope === "near" || ui.scope === "done";
-  const searchLabel = ui.scope === "notices" ? "搜索通知" : mixed ? "搜索任务与通知" : "搜索任务";
-  const dateLabel = ui.scope === "notices" ? "关键日期" : mixed ? "日期范围" : "截止日期";
-  return `<div class="query-toolbar"><div class="query-search"><label class="search-field">${icon("search")}<input id="task-search" type="search" aria-label="${searchLabel}" placeholder="${searchLabel}" value="${esc(ui.query)}" autocomplete="off"></label>${ui.query || ui.course || ui.source || ui.dateFrom || ui.dateTo ? '<button type="button" class="btn quiet reset-filters" data-action="filter-reset">清除</button>' : ""}</div><label class="course-filter filter-select${ui.course ? " has-course" : ""}"><span class="sr-only">课程筛选</span>${ui.course ? renderCourseDot(ui.course) : ""}<select id="course-filter" aria-label="课程筛选" title="${esc(ui.course || "全部课程")}"><option value="">全部课程</option>${courses()
+  const searchLabel = ui.kind === "notice" ? "搜索通知" : ui.kind === "task" ? "搜索任务" : "搜索任务与通知";
+  const dateLabel = ui.kind === "notice" ? "关键日期" : ui.kind === "task" ? "截止日期" : "日期范围";
+  return `<div class="query-toolbar"><div class="query-search"><label class="search-field">${icon("search")}<input id="task-search" type="search" aria-label="${searchLabel}" placeholder="${searchLabel}" value="${esc(ui.query)}" autocomplete="off"></label>${hasFilters() ? '<button type="button" class="btn quiet reset-filters" data-action="filter-reset">清除</button>' : ""}</div><label class="course-filter filter-select${ui.course ? " has-course" : ""}"><span class="sr-only">课程筛选</span>${ui.course ? renderCourseDot(ui.course) : ""}<select id="course-filter" aria-label="课程筛选" title="${esc(ui.course || "全部课程")}"><option value="">全部课程</option>${courses()
     .map(
       (c) =>
         `<option ${ui.course === c ? "selected" : ""} value="${esc(c)}">${esc(c)}</option>`,
     )
     .join(
       "",
-    )}</select>${icon("chevron")}</label><div class="filter-disclosure"><button type="button" class="btn filter-button ${ui.filterOpen || ui.source || ui.dateFrom || ui.dateTo ? "selected" : ""}" data-action="filter-toggle" aria-expanded="${ui.filterOpen}" aria-controls="advanced-filters">${icon("filter")}筛选${ui.source || ui.dateFrom || ui.dateTo ? '<span class="filter-dot"></span>' : ""}</button>${
+    )}</select>${icon("chevron")}</label><div class="filter-disclosure"><button type="button" class="btn filter-button ${ui.filterOpen || ui.kind || ui.source || ui.dateFrom || ui.dateTo ? "selected" : ""}" data-action="filter-toggle" aria-expanded="${ui.filterOpen}" aria-controls="advanced-filters">${icon("filter")}筛选${ui.kind || ui.source || ui.dateFrom || ui.dateTo ? '<span class="filter-dot"></span>' : ""}</button>${
     ui.filterOpen
-      ? `<div id="advanced-filters" class="advanced-filters"><div class="filter-field"><label for="source-filter">来源</label><span class="filter-select"><select id="source-filter"><option value="">全部来源</option>${sources()
+      ? `<div id="advanced-filters" class="advanced-filters"><div class="filter-field"><label for="kind-filter">类型</label><span class="filter-select"><select id="kind-filter"><option value="">作业与通知</option><option value="task" ${ui.kind === "task" ? "selected" : ""}>只看作业</option><option value="notice" ${ui.kind === "notice" ? "selected" : ""}>只看通知</option></select>${icon("chevron")}</span></div><div class="filter-field"><label for="source-filter">来源</label><span class="filter-select"><select id="source-filter"><option value="">全部来源</option>${sources()
           .map(
             (s) =>
               `<option ${ui.source === s ? "selected" : ""} value="${esc(s)}">${esc(s)}</option>`,
@@ -500,49 +633,114 @@ function monthLabel() {
   return `${d.getFullYear()}年 ${d.getMonth() + 1}月`;
 }
 function calendarTools() {
-  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options"><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
+  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options"><button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog" aria-label="导入课表" title="导入课表">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
 }
-function taskResults() {
+const hasFilters = () => Boolean(ui.query || ui.course || ui.kind || ui.source || ui.dateFrom || ui.dateTo);
+const isFirstRun = () => !demo && !state.tasks.length && !state.trash.length;
+function listEmptyState() {
+  const noun = ui.kind === "notice" ? "通知" : ui.kind === "task" ? "作业" : "任务或通知";
+  if (hasFilters())
+    return `<div class="empty-panel" role="status"><p class="empty-title">没有符合条件的${noun}</p><p class="empty-copy">换个关键词，或清除筛选条件后再看看。</p><button type="button" class="btn" data-action="filter-reset">清除筛选</button></div>`;
+  const [title, copy] = {
+    all: ["没有待完成的任务", "完成的任务可以在「已完成」中查看。"],
+    near: ["未来 7 天没有要截止的任务", "临近截止的任务和通知会集中显示在这里。"],
+    done: ["还没有已完成的任务", "勾选完成的任务和已读的通知会保留在这里，可以随时恢复。"],
+  }[ui.scope] || ["没有任务", ""];
+  return `<div class="empty-panel" role="status"><p class="empty-title">${title}</p><p class="empty-copy">${copy}</p></div>`;
+}
+// "开始使用" guide state lives per account in localStorage; step status is derived.
+let guideReminder = null, guideReminderRead = null, teachingStateRequested = "";
+// Read the teaching connection once per account, outside the render that asked for it.
+function requestTeachingState() {
+  const owner = session.user?.id;
+  if (!owner || session.changing || demo || teachingStateRequested === owner || imports.teachingConnected() !== null) return;
+  teachingStateRequested = owner;
+  queueMicrotask(() => { if (session.user?.id === owner) void imports.ensureCredentials(); });
+}
+function guideStatus(saved) {
+  if (!guideReminderRead && guideReminder === null && !session.changing) {
+    const read = readDeviceReminder(session.user.id);
+    guideReminderRead = read;
+    void read.then(enabled => {
+      if (guideReminderRead === read) host.onDeviceReminderChange(enabled);
+    });
+  }
+  const tried = saved.taskTried || state.tasks.some(manualTask) || state.trash.some(manualTask);
+  return { teaching: imports.teachingConnected(), task: tried, reminder: guideReminder };
+}
+function guideMarkup(full) {
+  if (demo || !session.user || ui.scope !== "all") return "";
+  const saved = readGuide(session.user.id);
+  if (saved.dismissed) return "";
+  const status = guideStatus(saved);
+  const mode = guideComplete(status) ? "finished" : full ? "full" : "compact";
+  return renderGuide({ status, mode, expanded: ui.guideOpen, mobile: mobileLayout(), mascot: mascotPeek, escapeHtml: esc, icon });
+}
+function onboardingPanel() {
+  return guideMarkup(true) || `<div class="empty-panel" role="status"><p class="empty-title">当前还没有任务</p><p class="empty-copy">点「添加任务」手动输入或粘贴通知，也可以在设置里连接教学网自动同步。</p></div>`;
+}
+function welcomePage() {
+  const features = [
+    ["import", "教学网同步", "连接账号后自动整理课程作业与通知"],
+    ["plus", "粘贴即识别", "粘贴通知或拖入文件，自动提取任务和截止时间"],
+    ["bell", "日历与提醒", "在日历中安排，截止前通过系统通知提醒"],
+  ].map(([name, title, copy]) => `<li>${icon(name)}<div><strong>${title}</strong><span>${copy}</span></div></li>`).join("");
+  return `<section class="welcome" aria-labelledby="page-title"><img class="welcome-mascot" src="${esc(mascotPeek)}" width="156" height="84" alt="" aria-hidden="true" decoding="async"><h1 id="page-title" tabindex="-1">把截止日期交给牛马管理器</h1><p class="welcome-copy">自动收集教学网作业与通知，所有截止日期汇总在清单和日历里，快到期时提醒你。</p><div class="welcome-actions"><button type="button" class="btn primary" data-account-action="open">登录</button><button type="button" class="btn" data-account-action="register">注册账号</button><a class="btn quiet" href="/?demo=1">先看示例 ↗</a></div><ul class="welcome-features">${features}</ul></section>`;
+}
+function taskResults(tasks) {
   const now = new Date();
   if (taskView() === "list") {
-    const tasks = filtered();
+    if (ui.scope === "all" && isFirstRun()) return onboardingPanel();
     scheduleDeadlineRefresh(tasks, now);
     const recent = recentTaskId && !tasks.some(task => task.id === recentTaskId)
       ? state.tasks.find(task => task.id === recentTaskId && task.status !== "done" && !task.recycleBin) : null;
     const outsideView = recent ? `<section class="quick-outside-result"><h3>刚添加 · 当前列表之外</h3>${renderTaskRow(recent, { escapeHtml: esc, icon, today, now })}</section>` : "";
-    return `${outsideView}${renderTaskList(tasks, { escapeHtml: esc, icon, today, now, bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: taskBusy }, emptyLabel: ui.scope === "notices" ? "没有符合条件的通知" : ui.scope === "all" ? "没有符合条件的任务" : "没有符合条件的任务或通知" })}`;
+    return `${outsideView}${tasks.length ? renderTaskList(tasks, { escapeHtml: esc, icon, today, now, sorted: true, noticesOpen: ui.noticesOpen || ui.kind === "notice", bulk: { active: bulkMode, selected: bulkSelection, busy: bulkRunning, isBusy: bulkMode ? taskLocks() : null } }) : listEmptyState()}`;
   }
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
   scheduleDeadlineRefresh(activityTasks, now);
-  return `<div class="timetable-toolbar"><button type="button" class="btn" data-timetable-open>导入课表</button></div>${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
+  return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
 }
-function bulkControls(trash = false) {
-  const visible = (trash ? state.trash : filtered()).filter(isBulkSelectable);
+function bulkControls(trash = false, rows = trash ? state.trash : filtered()) {
+  const visible = rows.filter(isBulkSelectable);
   const selected = trash ? trashBulkSelection : bulkSelection;
   const tasks = selectedBulkTasks(visible, selected);
+  const isBusy = taskLocks();
   return renderBulkToolbar({ tasks, available: visible, selected, busy: bulkRunning,
-    blocked: tasks.some(task => taskBusy(task.id)) || !demo && session.sync === 'error',
+    blocked: tasks.some(task => isBusy(task.id)) || !demo && session.sync === 'error',
     error: bulkFailure?.trash === trash ? bulkFailure.error.message || '保存未完成，请重试' : '',
     trash, escapeHtml: esc });
 }
-function renderTrashDialog() {
+function trashResults() {
+  const isBusy = taskLocks();
+  const rows = state.trash.map(task => `<div class="trash-row">${trashBulkMode ? renderBulkCheckbox(task, { selected: trashBulkSelection, escapeHtml: esc, trash: true, disabled: bulkRunning || isBusy(task.id) }) : ''}<span class="trash-title">${esc(task.title)}</span>${task.course ? renderCourseBadge(task.course) : ''}<button type="button" class="btn quiet" data-restore-task="${esc(task.id)}" ${isBusy(task.id) ? 'disabled' : ''}>恢复</button></div>`).join('');
+  return rows ? `<div class="trash-list">${rows}</div>` : '<div class="empty-panel" role="status"><p class="empty-title">回收站是空的</p><p class="empty-copy">在任务详情里删除的任务会先放在这里，可以随时恢复。</p></div>';
+}
+function trashPage(heading, counts) {
   const controls = trashBulkMode || state.trash.length ? bulkToggle(trashBulkMode, true) : '';
-  const rows = state.trash.map(task => `<div class="trash-row">${trashBulkMode ? renderBulkCheckbox(task, { selected: trashBulkSelection, escapeHtml: esc, trash: true, disabled: bulkRunning || taskBusy(task.id) }) : ''}<span>${esc(task.title)}</span><button type="button" class="btn quiet" data-restore-task="${esc(task.id)}" ${taskBusy(task.id) ? 'disabled' : ''}>恢复</button></div>`).join('');
-  return `<header class="dialog-header"><h2 id="dialog-heading">回收站</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭回收站">${icon('close')}</button></header><div class="trash-bulk-controls">${controls}${trashBulkMode ? bulkControls(true) : ''}</div><div class="trash-list">${rows || '<p class="empty-state">回收站为空</p>'}</div>`;
+  return `<section class="task-page is-trash${trashBulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips(counts)}${controls ? `<div class="query-toolbar trash-toolbar"><p class="status-note">删除的任务会保留在这里，恢复后回到原来的清单。</p>${controls}</div>` : ''}<div id="bulk-controls">${trashBulkMode ? bulkControls(true) : ''}</div><div id="task-results">${trashResults()}</div></section>`;
 }
 function repaintBulkControls() {
   const controls = document.querySelector('#bulk-controls');
-  if (controls) updateDOM(controls, bulkMode && taskView() === 'list' ? bulkControls() : '');
-  if (dialog.open && dialog.querySelector('.trash-list')) updateDOM(dialog, renderTrashDialog());
+  const trash = ui.scope === 'trash';
+  if (controls) updateDOM(controls, (trash ? trashBulkMode : bulkMode && taskView() === 'list') ? bulkControls(trash) : '');
 }
-function workspaceHeading(options) {
+function workspaceHeading({ summary = false, ...options }) {
   return renderPageHeading({
     ...options,
-    navigation: `<button type="button" id="sidebar-show" class="icon-button" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${ui.mobileMenu}" aria-label="展开侧栏">${icon("sidebar")}</button>`,
-    metadata: `<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
+    metadata: `${summary ? summaryMarkup() : ""}<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
     escapeHtml: esc,
   });
+}
+// What is due soon, at a glance, in place of a bare date.
+function summaryMarkup() {
+  const { overdue, today: dueToday, week } = deadlineSummary(state.tasks, today, new Date());
+  const parts = [];
+  if (overdue) parts.push(`<span class="is-overdue">已逾期 <b>${overdue}</b></span>`);
+  parts.push(dueToday ? `<span class="is-today">今天截止 <b>${dueToday}</b></span>` : "<span>今天没有截止</span>");
+  if (week > dueToday) parts.push(`<span>7 天内 <b>${week}</b></span>`);
+  return `<p class="deadline-summary">${parts.join("")}</p>`;
 }
 function describeRecoveredEdit(intent) {
   const actions = { save: "编辑任务", status: "更改完成状态", deadline: "更改日期", trash: "移入回收站",
@@ -561,26 +759,24 @@ function recoveredDraftsMarkup() {
     return `<div class="connection-alert">${content}<button type="button" class="btn quiet" data-dismiss-draft="${esc(id)}">移除本地记录</button></div>`;
   }).join("");
 }
-function tasksPage() {
+function tasksPage(counts) {
+  if (!demo && !session.user) return welcomePage();
   const view = taskView();
-  const viewSwitch = ui.scope === "all"
-    ? `<div class="segmented task-view-switch" role="group" aria-label="任务视图"><button type="button" data-view="list" aria-pressed="${view === "list"}">${icon("tasks")}<span>清单</span></button><button type="button" data-view="calendar" aria-pressed="${view === "calendar"}">${icon("calendar")}<span>日历</span></button></div>`
-    : "";
-  const label =
-    { all: "全部任务", near: "临近截止", done: "已完成", notices: "通知" }[
-      ui.scope
-    ] || "全部任务";
-  const heading = workspaceHeading({
-    title: label,
-    count: headingCount(),
-    countId: "result-count",
-    controls: viewSwitch,
-    actions: ui.scope === "notices" ? "" : `${!demo && session.user ? `<button type="button" class="btn reminders-entry" data-account-action="system-push" aria-haspopup="dialog">${icon("bell")}作业提醒</button>` : ""}<button type="button" class="btn add-task" data-action="task-new" aria-label="添加任务">${icon("plus")}<span>添加任务</span></button>`,
-    escapeHtml: esc,
-  });
-  return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${view === "list" ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls() : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults()}</div>${state.trash.length ? `<footer class="task-page-footer"><button type="button" class="btn quiet" data-action="open-trash">${icon("trash")}回收站 <span>${state.trash.length}</span></button></footer>` : ""}<datalist id="course-options">${courses()
+  const label = navTargets[ui.scope]?.label || "全部任务";
+  if (ui.scope === "trash") return trashPage(workspaceHeading({ title: label, count: state.trash.length, countId: "result-count" }), counts);
+  // The calendar is another way to look at all tasks, so it is a view switch, not a page.
+  const viewSwitch = ui.scope === "all" ? `<div class="segmented view-switch" role="group" aria-label="显示方式"><button type="button" data-task-view="list" aria-pressed="${view === "list"}">${icon("tasks")}<span>列表</span></button><button type="button" data-task-view="calendar" aria-pressed="${view === "calendar"}">${icon("calendar")}<span>日历</span></button></div>` : "";
+  const tasks = view === "list" ? filtered() : null;
+  const firstRun = ui.scope === "all" && isFirstRun();
+  const heading = workspaceHeading({ title: label, count: tasks?.length ?? counts.all, countId: "result-count", controls: viewSwitch, summary: !firstRun && ["all", "near"].includes(ui.scope) });
+  const guide = firstRun ? "" : guideMarkup(false);
+  return `<section class="task-page ${view === "calendar" ? "is-calendar" : ""}${bulkMode ? " is-bulk-mode" : ""}">${heading}${scopeChips(counts)}${guide}${view === "list" && !firstRun ? toolbar() : ""}<div id="bulk-controls">${view === "list" && bulkMode ? bulkControls(false, tasks) : ""}</div>${recoveredDraftsMarkup()}${quickAdds.markup()}<div id="task-results">${taskResults(tasks)}</div><datalist id="course-options">${courses()
     .map((c) => `<option value="${esc(c)}">`)
     .join("")}</datalist></section>`;
+}
+function teachingAlert() {
+  const failure = !demo && session.user && ui.page === "tasks" ? syncHealth.alert() : null;
+  return failure ? `<div class="connection-alert teaching-sync-alert" role="alert"><div class="sync-error-message"><strong>教学网同步出现问题</strong><p>${esc(failure.message)}</p></div><div class="alert-actions"><button type="button" class="btn" data-nav="history">查看详情</button><button type="button" class="btn quiet" data-action="sync-alert-dismiss">忽略</button></div></div>` : "";
 }
 function syncAlert() {
   return loadError
@@ -588,7 +784,7 @@ function syncAlert() {
     : session.sync === "error" && !demo
       ? `<div class="connection-alert task-save-alert"><div class="sync-error-message">${userErrorMarkup(session.failure || session.error, "tasks_save")}<p>${taskWritesAreOnlineOnly() ? '待保存操作仅保留在当前页面，刷新或关闭后无法自动恢复。' : '待保存操作保留在当前浏览器。'}${session.conflict ? '重新读取将放弃本页待保存的修改。' : '重试前会先核对服务器是否已经保存。'}</p></div><button type="button" class="btn quiet" data-action="${session.conflict ? "reload" : "retry-save"}">${session.conflict ? "重新读取" : "重试保存"}</button></div>`
       : !demo && session.user && taskWritesAreOnlineOnly()
-        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : "";
+        ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : teachingAlert();
 }
 function focusToken(el) {
   if (el?.id) return { id: el.id };
@@ -598,9 +794,7 @@ function focusToken(el) {
       "taskOpen",
       "taskComplete",
       "noticeRead",
-      "scope",
-      "page",
-      "view",
+      "nav",
       "calendarDay",
       "agendaDay",
       "calendarMode",
@@ -615,6 +809,8 @@ function focusToken(el) {
 }
 function restoreFocus(token) {
   if (!token) return;
+  const active = document.activeElement;
+  if (token.id ? active?.id === token.id : active?.dataset?.[token.key] === token.value) return;
   const el = token.id
     ? document.getElementById(token.id)
     : [...document.querySelectorAll("button,input")].find(
@@ -631,6 +827,7 @@ function refreshToday() {
   return true;
 }
 function syncToday() {
+  watchVisibleTasks(true);
   if (document.visibilityState !== "hidden" && refreshToday()) {
     if (ui.page === "tasks") render();
     else {
@@ -641,7 +838,7 @@ function syncToday() {
         label.textContent = dateLabel();
       }
     }
-  } else if (document.visibilityState !== "hidden" && ui.page === "tasks") renderResults();
+  } else if (document.visibilityState !== "hidden" && ui.page === "tasks" && Date.now() >= nextDeadline) renderResults();
   clearTimeout(dayTimer);
   const now = new Date();
   dayTimer = setTimeout(syncToday,
@@ -649,9 +846,9 @@ function syncToday() {
 }
 function scheduleDeadlineRefresh(tasks, now) {
   clearTimeout(deadlineTimer);
-  if (loading || document.visibilityState === "hidden") return;
   const next = nextCalendarActivityChange(tasks, { today, now });
-  if (next === null) return;
+  nextDeadline = next ?? Infinity;
+  if (next === null || loading) return;
   const update = () => {
     if (document.visibilityState === "hidden" || ui.page !== "tasks") return;
     if (taskView() === "calendar" && (busyTasks.size || document.body.classList.contains?.("is-calendar-dragging"))) {
@@ -675,7 +872,21 @@ function render() {
     start = focus?.selectionStart,
     end = focus?.selectionEnd;
   const epoch = accountVersion();
-  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""} ${ui.mobileMenu ? "menu-open" : ""}">${sidebar()}<button type="button" class="sidebar-scrim" data-action="sidebar-toggle" aria-label="关闭侧栏" tabindex="-1"></button><main id="main" ${ui.mobileMenu ? "inert" : ""}><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${loading ? `${workspaceHeading({ title: "全部任务" })}<div class="loading-state" role="status">正在读取任务…</div>` : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>` : tasksPage()}</div>${demo ? "" : `<button type="button" id="focus-launcher" class="focus-launcher" data-action="open-focus" aria-label="专注计时" aria-haspopup="dialog" aria-controls="dialog">${icon("clock")}<span aria-hidden="true">专注计时</span></button>`}</main></div>`, { reset: renderedAccount !== epoch });
+  const counts = taskCounts();
+  if (!loading && (ui.page === "tasks" || ui.page === "settings")) requestTeachingState();
+  const page = loading ? `${workspaceHeading({ title: "全部任务" })}${loadingSkeleton()}`
+    : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>`
+    : ui.page === "settings" ? settingsPage()
+    : tasksPage(counts);
+  watchVisibleTasks();
+  // Sync health only matters once a teaching account is connected.
+  if (!demo && session.user && ui.page === "tasks" && !loading && imports.teachingConnected() === true) {
+    if (!supportsTaskUpdates()) syncHealth.check(session.user);
+    else if (teachingSummary?.epoch === epoch) syncHealth.observe(session.user, teachingSummary);
+  }
+  const launcher = !demo && session.user && !loading
+    ? focusLauncher() : "";
+  updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""}">${sidebar(counts)}<main id="main"><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${page}</div>${launcher}</main>${tabBar()}</div>`, { reset: renderedAccount !== epoch });
   renderedAccount = epoch;
   if (!focusId) restoreFocus(token);
   if (focusId) {
@@ -689,9 +900,18 @@ function render() {
     }
   }
   syncTaskControls();
-  if (environment && ui.page === "tasks" && (!ui.sidebarCollapsed || matchMedia("(max-width: 700px)").matches))
+  playRowGlide();
+  const pageKey = loading ? "loading" : `${ui.page}:${ui.page === "tasks" ? ui.scope : ""}`;
+  if (renderedPage && pageKey !== renderedPage) enterPage(document.querySelector("#main .page-frame"));
+  renderedPage = pageKey;
+  if (environment && !ui.sidebarCollapsed)
     document.querySelector(".account-entry").title = environment.detail;
   pruneErrorFeedback();
+}
+// Placeholder rows shaped like the task list, so the page does not jump when tasks arrive.
+function loadingSkeleton() {
+  const row = (width) => `<div class="skeleton-row"><i class="skeleton-dot"></i><span><i style="width:${width}%"></i><i></i></span></div>`;
+  return `<div class="loading-state" role="status"><span class="sr-only">正在读取任务…</span><div class="skeleton-card" aria-hidden="true"><i class="skeleton-heading"></i>${[46, 62, 38, 54].map(row).join("")}</div></div>`;
 }
 function renderResults() {
   calendarDrag.cancel();
@@ -701,30 +921,67 @@ function renderResults() {
   const restore = document.querySelector("#task-results")?.contains(document.activeElement);
   const results = document.querySelector("#task-results");
   if (!results) return;
-  updateDOM(results, taskResults());
+  if (ui.scope === "trash") return render();
+  const tasks = taskView() === "list" ? filtered() : null;
+  updateDOM(results, taskResults(tasks));
   repaintBulkControls();
   syncTaskControls();
-  document.querySelector("#result-count").textContent = headingCount();
+  document.querySelector("#result-count").textContent = tasks?.length ?? taskCounts().all;
+  const summary = document.querySelector(".deadline-summary");
+  if (summary) summary.outerHTML = summaryMarkup();
   if (restore && token) restoreFocus(token);
+  playRowGlide();
+}
+function playRowGlide() {
+  const before = rowGlide;
+  rowGlide = null;
+  glideRows(before);
 }
 function navigatePage(page, scope = ui.scope) {
   clearBulkSelection(true);
-  const fromMobileMenu = ui.mobileMenu;
   recentTaskId = "";
   ui.page = page;
   ui.scope = scope;
-  ui.mobileMenu = false;
   syncNavigation();
   render();
   window.scrollTo(0, 0);
-  if (fromMobileMenu) document.getElementById("page-title")?.focus({ preventScroll: true });
+}
+function navigateTo(key) {
+  if (key === "calendar") {
+    ui.view = "calendar";
+    remember();
+    navigatePage("tasks", "all");
+  } else if (["all", "near", "done", "trash"].includes(key)) navigatePage("tasks", key);
+  else if (key === "teaching" || key === "public" || key === "history") {
+    if (ui.page === "import" && ui.importSource !== key) imports.dismissRecoveryHighlight();
+    ui.importSource = key;
+    navigatePage("import");
+    void imports.load();
+  } else if (key === "settings") navigatePage("settings");
+}
+function settingsPage() {
+  return renderSettingsPage({
+    heading: workspaceHeading, escapeHtml: esc, icon, mascot: mascotPeek, demo, user: session.user,
+    profile: () => account.profile(), tools: () => host.accountTools?.render(account.isBusy()) || "",
+    feedback: feedbackBox, feedbackOpen: ui.feedbackOpen, signingOut: account.isSigningOut(), accountBusy: account.isBusy(),
+    teaching: imports.teachingConnected(), readingCredentials: imports.credentialsBusy(),
+  });
 }
 function requireAccount() {
   if (demo || session.user) return true;
   account.click({ dataset: { accountAction: "open" } });
   return false;
 }
-function openTask(id, editing = false, selectedDate = "", recovered = null) {
+// On wide screens quick entry opens beside the sidebar's add button instead of over the page toolbar.
+function anchorQuickEntry() {
+  const add = document.querySelector(".sidebar .sidebar-add")?.getBoundingClientRect?.();
+  const anchored = Boolean(add?.width) && window.innerWidth > 700;
+  drawer.classList.toggle("is-anchored", anchored);
+  if (!anchored) return;
+  drawer.style.setProperty("--quick-left", `${Math.round(add.right + 14)}px`);
+  drawer.style.setProperty("--quick-top", `${Math.round(add.top)}px`);
+}
+function openTask(id, editing = false, selectedDate = "", recovered = null, example = "") {
   hideSidebarTooltip();
   if (!requireAccount()) return;
   drawerVisit++;
@@ -735,10 +992,11 @@ function openTask(id, editing = false, selectedDate = "", recovered = null) {
   const quick = !id && editing;
   if (quick) {
     drawer.classList.add("is-quick-entry");
+    anchorQuickEntry();
     drawer.innerHTML = renderQuickEntry({ icon });
     const timetableCourses = readStoredTimetable().value.flatMap(table => table.meetings.map(meeting => meeting.title));
     readQuickDraft = bindQuickEntry(drawer.querySelector("form"), {
-      isDemo: demo, recovered: recovered?.intent,
+      isDemo: demo, recovered: recovered?.intent, example,
       async submitNotice(body, signal) {
         await flushStore();
         const receipt = await api("/api/recognition/text-jobs", body, "POST", { signal });
@@ -756,6 +1014,7 @@ function openTask(id, editing = false, selectedDate = "", recovered = null) {
       },
       added(job) {
         quickAdds.track(job);
+        if (session.user) writeGuide(session.user.id, { ...readGuide(session.user.id), taskTried: true });
         if (recovered) {
           const epoch = accountVersion();
           dismissRecoveredDraft(recovered.id).then(() => {
@@ -772,12 +1031,17 @@ function openTask(id, editing = false, selectedDate = "", recovered = null) {
       courses: [...new Set([...courses(), ...timetableCourses])],
     });
   } else {
-    drawer.classList.remove("is-quick-entry");
+    drawer.classList.remove("is-quick-entry", "is-anchored");
     readQuickDraft = null;
     updateDrawer();
   }
   if (!drawer.open) drawer.showModal();
-  if (quick) drawer.querySelector("#quick-text").focus();
+  if (quick) {
+    const input = drawer.querySelector("#quick-text");
+    input.focus();
+    // Typing replaces the example; one click on 加入 keeps it.
+    if (example && !recovered) input.select();
+  }
 }
 function updateDrawer() {
   syncCourseIdentity();
@@ -891,7 +1155,10 @@ async function toggleTask(id) {
 }
 async function completeFocusTask(id) {
   const epoch = accountVersion();
-  const latest = await refreshStore();
+  await flushStore();
+  const update = await readTaskUpdates();
+  if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
+  const latest = update ? update.state || readProjectedStore() : await refreshStore();
   if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
   state = latest;
   const task = state.tasks.find(item => item.id === id && !isNotice(item));
@@ -985,10 +1252,6 @@ async function restoreTask(id) {
     state.tasks.push(restored);
   } else state = readProjectedStore();
   render();
-  // Refresh only the original trash dialog, never reopen one the user closed.
-  const trashDialog = dialog.querySelector(".trash-list");
-  if (dialog.open && trashDialog) actions["open-trash"]();
-  const restoreDialog = dialog.open ? dialog.querySelector(".trash-list") : null;
   try {
     await saving;
     if (epoch === accountVersion()) toast("任务已恢复");
@@ -999,8 +1262,7 @@ async function restoreTask(id) {
         state.trash.push(task);
         render();
       }
-      if (session.sync !== "error" || restoreDialog && dialog.open && dialog.querySelector(".trash-list") === restoreDialog)
-        toastError(error, "tasks_restore");
+      if (session.sync !== "error" || ui.scope === "trash") toastError(error, "tasks_restore");
     }
   } finally {
     finishTask(id, epoch);
@@ -1044,7 +1306,8 @@ async function runBulk(action, { trash = false, date, undo, undoTasks = [] } = {
   if (bulkRunning || !requireAccount()) return;
   const tasks = action === 'undo' ? undoTasks : selectedBulkTasks(trash ? state.trash : filtered(), trash ? trashBulkSelection : bulkSelection);
   if (!tasks.length) return;
-  if (tasks.some(task => !canChangeTask(task.id))) return;
+  const isBusy = taskLocks();
+  if (tasks.some(task => !canChangeTask(task.id, isBusy))) return;
   const epoch = accountVersion(), ids = new Set(tasks.map(task => task.id));
   const dateForm = dialog.open ? dialog.querySelector('#bulk-deadline-form') : null;
   bulkRunning = true;
@@ -1053,7 +1316,7 @@ async function runBulk(action, { trash = false, date, undo, undoTasks = [] } = {
   if (dateForm) dateForm.querySelectorAll('input,button[type="submit"]').forEach(field => { field.disabled = true; });
   // The journal will repaint deleted rows as soon as it has persisted the batch.
   if (action !== 'trash' || demo || taskWritesAreOnlineOnly()) render();
-  repaintBulkControls();
+  else repaintBulkControls();
   toast(`正在保存 ${tasks.length} 项…`);
   try {
     const result = demo ? demoBulk(action, tasks, { date, undo }) : await bulkStoredTasks(action, tasks, { date, undo });
@@ -1079,8 +1342,6 @@ async function runBulk(action, { trash = false, date, undo, undoTasks = [] } = {
       ids.forEach(id => busyTasks.delete(id));
       if (dateForm?.isConnected && dialog.open) dateForm.querySelectorAll('input,button[type="submit"]').forEach(field => { field.disabled = false; });
       render();
-      repaintBulkControls();
-      syncTaskControls();
     }
   }
 }
@@ -1099,11 +1360,18 @@ async function handleBulkAction(button) {
     if (trash) trashBulkMode = false;
     else bulkMode = false;
   } else if (action === 'select-all') {
-    const available = (trash ? state.trash : filtered()).filter(isBulkSelectable).filter(task => !taskBusy(task.id));
+    const isBusy = taskLocks();
+    const available = (trash ? state.trash : filtered()).filter(task => isBulkSelectable(task) && !isBusy(task.id));
     const all = available.length && available.every(task => selected.has(task.id));
     selected.clear();
     if (!all) available.forEach(task => selected.add(task.id));
     bulkFailure = null;
+    for (const input of document.querySelectorAll(trash ? '[data-bulk-trash-select]' : '[data-bulk-select]')) {
+      input.checked = selected.has(input.dataset.bulkSelect || input.dataset.bulkTrashSelect);
+      input.closest('.task-row')?.classList.toggle('is-bulk-selected', input.checked);
+    }
+    repaintBulkControls();
+    return;
   } else if (action === 'deadline') {
     const tasks = selectedBulkTasks(filtered(), selected);
     if (tasks.length) openDialog(renderBulkDeadlineForm(tasks.length, esc));
@@ -1116,7 +1384,6 @@ async function handleBulkAction(button) {
     return;
   }
   render();
-  repaintBulkControls();
 }
 function showMobileDay(focusDate = false) {
   if (!matchMedia("(max-width: 700px)").matches) return;
@@ -1163,15 +1430,11 @@ function calendarStep(direction) {
 const actions = {
   "error-dismiss": clearUndo,
   "sidebar-toggle": () => {
-    const mobile = matchMedia("(max-width: 700px)").matches;
-    if (mobile)
-      ui.mobileMenu = !ui.mobileMenu;
-    else {
-      ui.sidebarCollapsed = !ui.sidebarCollapsed;
-      remember();
-    }
+    if (mobileLayout()) return;
+    ui.sidebarCollapsed = !ui.sidebarCollapsed;
+    remember();
     updateSidebarState();
-    document.querySelector(mobile && !ui.mobileMenu ? "#sidebar-show" : "#sidebar-toggle").focus({ preventScroll: true });
+    document.querySelector("#sidebar-toggle").focus({ preventScroll: true });
   },
   "drawer-close": closeDrawer,
   "open-change-target": () => {
@@ -1201,6 +1464,7 @@ const actions = {
     ui.query = "";
     ui.course = "";
     ui.source = "";
+    ui.kind = "";
     ui.dateFrom = "";
     ui.dateTo = "";
     render();
@@ -1220,10 +1484,43 @@ const actions = {
   "dialog-close": closeDialog,
   "open-focus": () => {
     if (loading || session.changing || !requireAccount()) return;
-    document.querySelector("#focus-launcher").focus({ preventScroll: true });
     openDialog(`<header class="dialog-header"><h2 id="dialog-heading">专注计时</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭专注计时">${icon("close")}</button></header><div id="focus-timer"></div>`);
-    return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask);
+    return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask, () => {
+      const launcher = document.querySelector("#focus-launcher");
+      if (launcher) paintLauncher(launcher);
+    });
   },
+  "notices-toggle": () => {
+    ui.noticesOpen = !ui.noticesOpen;
+    renderResults();
+  },
+  "guide-toggle": () => {
+    ui.guideOpen = !ui.guideOpen;
+    render();
+  },
+  "guide-close": () => {
+    if (!session.user) return;
+    writeGuide(session.user.id, { ...readGuide(session.user.id), dismissed: true });
+    render();
+  },
+  "guide-reset": () => {
+    if (!session.user) return;
+    writeGuide(session.user.id, { ...readGuide(session.user.id), dismissed: false });
+    guideReminderRead = guideReminder = null;
+    ui.guideOpen = true;
+    navigatePage("tasks", "all");
+  },
+  "guide-task": () => {
+    if (!requireAccount()) return;
+    if (ui.page !== "tasks") navigatePage("tasks");
+    openTask(null, true, "", null, GUIDE_TASK_EXAMPLE);
+  },
+  "guide-teaching": async () => {
+    if (!requireAccount()) return;
+    navigateTo("teaching");
+    await imports.connectTeaching();
+  },
+  "sync-alert-dismiss": () => syncHealth.dismiss(),
   "open-study-availability": () => {
     if (!session.user || session.changing) return;
     openDialog(`<header class="dialog-header"><h2>学习时间</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭学习时间">${icon("close")}</button></header>${studyAvailabilityForm()}`);
@@ -1252,9 +1549,6 @@ const actions = {
       loading = false;
       render();
     }
-  },
-  "open-trash": () => {
-    openDialog(renderTrashDialog());
   },
 };
 document.addEventListener("pointerover", (event) => {
@@ -1331,9 +1625,16 @@ document.addEventListener("click", async (e) => {
     }
     if (button.dataset.bulkAction) {
       await handleBulkAction(button);
+      return;
     } else if (button.dataset.action === "task-new") {
+      if (!requireAccount()) return;
+      if (ui.page !== "tasks") navigatePage("tasks");
       const selected = button.dataset.quickDate || (taskView() === "calendar" && ui.pane === "day" ? ui.selectedDate : "");
       openTask(null, true, selected);
+      return;
+    }
+    if (button.dataset.nav) {
+      navigateTo(button.dataset.nav);
       return;
     }
     if (button.dataset.action && actions[button.dataset.action]) {
@@ -1349,27 +1650,33 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (button.dataset.taskComplete) {
-      await toggleTask(button.dataset.taskComplete);
+      const id = button.dataset.taskComplete, row = button.closest?.(".task-row");
+      if (completing.has(id)) return;
+      if (row && !row.matches(".is-completed, .is-read") && !taskBusy(id) && !loading && (demo || session.user)) {
+        const epoch = accountVersion(), status = editableTask(id)?.status;
+        completing.add(id);
+        try {
+          await playCompletion(row, icon("check"));
+        } finally {
+          completing.delete(id);
+        }
+        if (epoch !== accountVersion() || editableTask(id)?.status !== status) return;
+        rowGlide = snapshotRows();
+      }
+      try {
+        await toggleTask(id);
+      } finally {
+        rowGlide = null;
+      }
       return;
     }
     if (button.dataset.restoreTask) {
       await restoreTask(button.dataset.restoreTask);
       return;
     }
-    if (button.dataset.scope) {
-      navigatePage("tasks", button.dataset.scope);
-      return;
-    }
-    if (button.dataset.page) {
-      navigatePage(button.dataset.page);
-      if (ui.page === "import") void imports.load?.();
-      return;
-    }
-    if (button.dataset.view) {
-      if (ui.scope !== "all") return;
-      recentTaskId = "";
+    if (button.dataset.taskView) {
       clearBulkSelection(true);
-      ui.view = button.dataset.view;
+      ui.view = button.dataset.taskView === "calendar" ? "calendar" : "list";
       remember();
       syncNavigation();
       render();
@@ -1432,7 +1739,7 @@ document.addEventListener("change", (e) => {
     if (e.target.checked) selected.add(selectedId);
     else selected.delete(selectedId);
     bulkFailure = null;
-    renderResults();
+    e.target.closest?.('.task-row')?.classList.toggle('is-bulk-selected', e.target.checked);
     repaintBulkControls();
     return;
   }
@@ -1444,8 +1751,9 @@ document.addEventListener("change", (e) => {
   if (imports.input?.(e)) return;
   const id = e.target.id,
     value = e.target.value;
-  if (["course-filter", "source-filter", "date-from", "date-to"].includes(id)) recentTaskId = "";
+  if (["course-filter", "kind-filter", "source-filter", "date-from", "date-to"].includes(id)) recentTaskId = "";
   if (id === "course-filter") ui.course = value;
+  else if (id === "kind-filter") ui.kind = ["task", "notice"].includes(value) ? value : "";
   else if (id === "source-filter") ui.source = value;
   else if (id === "date-from") ui.dateFrom = value;
   else if (id === "date-to") ui.dateTo = value;
@@ -1461,6 +1769,7 @@ document.addEventListener("change", (e) => {
   render();
 });
 document.addEventListener("toggle", (event) => {
+  if (event.target?.classList?.contains("settings-feedback")) ui.feedbackOpen = event.target.open;
   void imports.toggle(event);
 }, true);
 document.addEventListener("submit", async (e) => {
@@ -1567,31 +1876,11 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Escape") hideSidebarTooltip();
   const modalOpen = dialog.open || drawer.open;
-  if (e.key === "Escape" && ui.filterOpen && !modalOpen && !ui.mobileMenu) {
+  if (e.key === "Escape" && ui.filterOpen && !modalOpen) {
     ui.filterOpen = false;
     render();
     document.querySelector('[data-action="filter-toggle"]')?.focus({ preventScroll: true });
     return;
-  }
-  if (e.key === "Tab" && ui.mobileMenu && !modalOpen) {
-    const focusable = [
-      ...document.querySelectorAll(".sidebar a,.sidebar button"),
-    ].filter((el) => !el.disabled && el.getClientRects().length);
-    const first = focusable[0],
-      last = focusable.at(-1);
-    if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault();
-      first.focus();
-    }
-  }
-  if (e.key === "Escape" && ui.mobileMenu && !modalOpen) {
-    e.preventDefault();
-    ui.mobileMenu = false;
-    updateSidebarState();
-    document.querySelector("#sidebar-show").focus({ preventScroll: true });
   }
   if (
     (e.metaKey || e.ctrlKey) &&
@@ -1635,6 +1924,8 @@ drawer.addEventListener("cancel", (e) => {
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  clearTimeout(launcherTick);
+  trackedRound = promptedRound = 0;
   clearBulkSelection(true);
   bulkRunning = false;
   resetErrorFeedback();
@@ -1653,13 +1944,18 @@ window.addEventListener("niuma:account-reset", () => {
   clearUndo();
   state = readStore();
   busyTasks.clear();
-  imports.reset();
+  syncHealth.reset();
+  teachingSummary = null;
+  teachingStateRequested = "";
+  guideReminderRead = guideReminder = null;
+  ui.guideOpen = ui.feedbackOpen = false;
   timetable.reset();
   drawer.close();
   drawerId = null;
   ui.query = "";
   ui.course = "";
   ui.source = "";
+  ui.kind = "";
   ui.dateFrom = "";
   ui.dateTo = "";
   render();
@@ -1668,7 +1964,6 @@ window.addEventListener("popstate", () => {
   recentTaskId = "";
   clearBulkSelection(true);
   Object.assign(ui, readNavigation(new URLSearchParams(location.search), { today: todayKey(), preferences }));
-  ui.mobileMenu = false;
   imports.cancelRecoveryNavigation();
   imports.dismissRecoveryHighlight();
   closeDialog();
@@ -1677,11 +1972,17 @@ window.addEventListener("popstate", () => {
   render();
   if (ui.page === "import") void imports.load();
 });
+// Any completed sign-in (including ones started outside the account dialog) shows the new account.
+window.addEventListener("niuma:session-ready", () => {
+  if (demo || loading || !session.user) return;
+  state = readProjectedStore();
+  render();
+});
 window.addEventListener("niuma:sync", () => {
   const label = document.querySelector("#save-status");
   if (label) label.textContent = saveLabel();
   const alert = document.querySelector("#sync-alert");
-  if (alert) alert.innerHTML = syncAlert();
+  if (alert) updateDOM(alert, syncAlert());
   syncTaskControls();
   repaintBulkControls();
   if (session.sync === "saved" && !loading && ui.page === "tasks" && taskView() === "calendar") renderResults();
@@ -1701,19 +2002,16 @@ window.addEventListener('niuma:bulk-saved', event => {
     if (finishedFailure || event.detail.undo && recovered.length)
       toast('本批操作已保存', event.detail.undo && recovered.length ? () => runBulk('undo', { undo: event.detail.undo, undoTasks: recovered }) : undefined);
   }
-  if (!bulkRunning) {
-    render();
-    repaintBulkControls();
-  }
+  if (!bulkRunning) render();
   if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
 });
 matchMedia("(max-width: 700px)").addEventListener("change", () => {
-  ui.mobileMenu = false;
-  render();
+  hideSidebarTooltip();
 });
 document.addEventListener("visibilitychange", () => {
   syncToday();
 });
+window.addEventListener("niuma:task-revision", () => watchVisibleTasks("revision"));
 window.addEventListener("focus", syncToday);
 window.addEventListener("pageshow", syncToday);
 syncNavigation("replace");

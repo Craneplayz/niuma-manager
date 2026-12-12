@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav, openAccount } from "./shell.js";
 
 async function openApp(page, { holdCredentials = false } = {}) {
   let tasks = [
@@ -35,6 +36,7 @@ async function openApp(page, { holdCredentials = false } = {}) {
     else if (path === "/api/usage/guest-visit") value = { saved: true };
     else if (path === "/api/recognition/batches") value = [];
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
+    else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs: [], last_check: null };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
   });
@@ -43,22 +45,16 @@ async function openApp(page, { holdCredentials = false } = {}) {
   return { writes, credentialCalls, credentialRead, releaseCredentials };
 }
 
-async function openAccount(page) {
-  if (await page.locator("#sidebar-show").isVisible() && !await page.locator(".account-entry").isVisible())
-    await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "账号与数据", exact: true }).click();
-}
 
 test("account management can update, remove and reconnect teaching credentials without visiting import", async ({ page }, info) => {
   const f = await openApp(page);
-  await openAccount(page);
+  const settings = await openAccount(page);
   const dialog = page.locator("#dialog");
-  const entry = dialog.getByRole("region", { name: "教学网账号管理" });
-  await expect(dialog.getByRole("button", { name: "验证邮箱", exact: true })).toBeVisible();
-  await expect(entry.getByText("教学网账号", { exact: true })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "修改密码", exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "验证邮箱", exact: true })).toBeVisible();
+  await expect(settings.getByText("教学网账号", { exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "修改密码", exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("account-teaching-entry.png"), fullPage: true });
-  await entry.getByRole("button", { name: "管理连接" }).click();
+  await settings.getByRole("button", { name: "管理连接" }).click();
   await expect(dialog.getByLabel("教学网账号", { exact: true })).toHaveValue("campus-user");
   await expect(dialog.getByLabel("教学网密码", { exact: true })).toHaveValue("");
   await dialog.getByLabel("教学网账号", { exact: true }).fill("updated-campus");
@@ -66,12 +62,12 @@ test("account management can update, remove and reconnect teaching credentials w
   await dialog.getByRole("button", { name: "保存连接" }).click();
   await expect(dialog).not.toBeVisible();
   await openAccount(page);
-  await dialog.getByRole("button", { name: "管理连接" }).click();
+  await settings.getByRole("button", { name: "管理连接" }).click();
   await expect(dialog.getByLabel("教学网账号", { exact: true })).toHaveValue("updated-campus");
   await dialog.getByRole("button", { name: "移除连接" }).click();
   await expect(dialog).not.toBeVisible();
   await openAccount(page);
-  await dialog.getByRole("button", { name: "管理连接" }).click();
+  await settings.getByRole("button", { name: "管理连接" }).click();
   await expect(dialog.getByRole("button", { name: "移除连接" })).toHaveCount(0);
   await expect(dialog.getByLabel("教学网账号", { exact: true })).toHaveValue("");
   await dialog.getByLabel("教学网账号", { exact: true }).fill("reconnected-campus");
@@ -82,21 +78,21 @@ test("account management can update, remove and reconnect teaching credentials w
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test("closing the account dialog during a credential read keeps it closed", async ({ page }) => {
+test("leaving settings during a credential read keeps the connection form closed", async ({ page }) => {
   const f = await openApp(page, { holdCredentials: true });
-  await openAccount(page);
+  const settings = await openAccount(page);
   const dialog = page.locator("#dialog");
-  await dialog.getByRole("button", { name: "管理连接" }).click();
+  // Opening settings reads the connection state for the 教学网同步 row.
   await f.credentialRead;
-  await expect(dialog.getByRole("button", { name: "正在读取…" })).toBeDisabled();
-  await page.keyboard.press("Escape");
+  await expect(settings.getByRole("button", { name: "正在读取…" })).toBeDisabled();
+  await openNav(page, "all");
   await expect(dialog).not.toBeVisible();
   const response = page.waitForResponse("**/api/sources/credentials");
   f.releaseCredentials();
   await response;
   await expect(dialog).not.toBeVisible();
   await openAccount(page);
-  await dialog.getByRole("button", { name: "管理连接" }).click();
+  await settings.getByRole("button", { name: "管理连接" }).click();
   await expect(dialog.getByLabel("教学网账号", { exact: true })).toHaveValue("campus-user");
 });
 
@@ -116,7 +112,7 @@ async function dragToDate(page, source, date) {
 for (const mode of ["month", "week"]) test(`${mode} calendar and day panel reschedule tasks with time and undo`, async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "Date dragging uses the existing mouse gesture.");
   const f = await openApp(page);
-  await page.locator('[data-view="calendar"]').click();
+  await openNav(page, "calendar");
   await page.locator("#calendar-jump").fill("2026-10-16");
   await page.locator(`[data-calendar-mode="${mode}"]`).click();
   await dragToDate(page, page.locator('.calendar-view [data-calendar-drag-task="dated"]'), "2026-10-17");

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openTool } from "./shell.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -70,7 +71,7 @@ async function startAccount(page, name) {
 }
 
 async function clickTimerEntry(page) {
-  await page.getByRole("button", { name: "专注计时", exact: true }).click();
+  await openTool(page, "open-focus");
 }
 
 function taskPicker(panel) {
@@ -119,6 +120,34 @@ async function freezeClock(page) {
   await page.clock.pauseAt(time + 2000);
 }
 
+test("a round that ends with the panel closed counts down in the launcher and reopens for confirmation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await freezeClock(page);
+  await passToAPI(page);
+  await page.goto("/");
+  await startAccount(page, "owner");
+  const initial = (await request(page, "workspace")).value;
+  expect((await request(page, "data/tasks", "PUT", { value: [task], version: initial.tasks?.version || 0 })).status).toBe(200);
+  let panel = await openTimer(page);
+  await linkTask(panel, task.title);
+  await panel.getByRole("button", { name: "开始", exact: true }).click();
+  await expect(panel.locator(".focus-status")).toHaveText("专注中");
+  // Behind the open panel the launcher already follows the same clock.
+  const time = page.locator("#focus-launcher .focus-launcher-time");
+  await expect(time).toHaveText(await panel.locator(".focus-clock").textContent());
+  await panel.getByRole("button", { name: "关闭专注计时" }).click();
+  await expect(page.locator("#focus-launcher")).toHaveClass(/is-live/);
+  await expect(page.locator("#focus-launcher")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  const endsAt = (await request(page, "workspace")).value.focus.value.endsAt;
+  await page.clock.fastForward(await page.evaluate(end => end - Date.now(), endsAt) - 61_000);
+  await expect(time).toHaveText(/^01:0[01]$/);
+  await page.clock.fastForward(62_000);
+  panel = page.getByRole("dialog", { name: "专注计时" });
+  await expect(panel.getByRole("status").filter({ hasText: "本轮专注结束" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "完成", exact: true })).toBeVisible();
+  await expect(page.locator("#focus-launcher")).not.toHaveClass(/is-live/);
+});
+
 test("starts, pauses, resumes and reconciles completion and feedback from another tab", async ({ page }, info) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await freezeClock(page);
@@ -127,14 +156,9 @@ test("starts, pauses, resumes and reconciles completion and feedback from anothe
   await startAccount(page, "owner");
   const initial = (await request(page, "workspace")).value;
   expect((await request(page, "data/tasks", "PUT", { value: [task], version: initial.tasks?.version || 0 })).status).toBe(200);
-  const launcher = page.locator("#focus-launcher");
-  await expect(launcher).toBeVisible();
-  await expect(page.locator("#sidebar [data-action=open-focus]")).toHaveCount(0);
-  const { x, y, width, height } = await launcher.boundingBox();
-  const viewport = page.viewportSize();
-  expect(viewport.width - x - width).toBeLessThan(40);
-  expect(viewport.height - y - height).toBeLessThan(40);
-  expect(width).toBeGreaterThanOrEqual(44);
+  // The timer opens from the floating launcher at the bottom right, not from the sidebar or settings.
+  await expect(page.locator("#focus-launcher")).toHaveCount(1);
+  await expect(page.locator("#sidebar [data-action=open-focus], .settings-page [data-action=open-focus]")).toHaveCount(0);
   let panel = await openTimer(page);
   expect(await panel.evaluate(element => getComputedStyle(element).animationName)).toBe("focus-panel-in");
   const ready = panel.locator("#focus-stage[data-state=ready]");
@@ -156,7 +180,16 @@ test("starts, pauses, resumes and reconciles completion and feedback from anothe
   await expect(panel.getByText("关闭这个窗口后，计时仍会继续。")).toHaveCount(0);
   await expect(taskPicker(panel)).toHaveCount(0);
   expect((await request(page, "workspace")).value.focus.value).toMatchObject({ running: true, duration: 1500, taskId: task.id });
+  // After closing a running round the launcher keeps showing the countdown.
+  await panel.getByRole("button", { name: "关闭专注计时" }).click();
+  const launcher = page.locator("#focus-launcher");
+  await expect(launcher).toHaveClass(/is-live/);
+  await expect(launcher.locator(".focus-launcher-time")).toHaveText(/^2[45]:\d\d$/);
+  await expect(launcher).toBeVisible();
+  await expect(launcher).toHaveCSS("visibility", "visible");
+  await captureFocus(page, info.project.name, "docked");
   await page.reload();
+  await expect(page.locator("#focus-launcher .focus-launcher-time")).toHaveText(/^2[45]:\d\d$/);
   panel = await openTimer(page);
   await expect(panel.locator(".focus-status")).toHaveText("专注中");
   await panel.getByRole("button", { name: "暂停" }).click();
@@ -583,7 +616,7 @@ test("reopening while starting waits for the pending write", async ({ page }) =>
     await intercepted;
     await page.keyboard.press("Escape");
     await expect(panel).toBeHidden();
-    await expect(page.locator("#focus-launcher")).toBeFocused();
+    await expect(page.locator('[data-action="open-focus"]').locator("visible=true")).toBeFocused();
     await clickTimerEntry(page);
     await expect(panel.locator(".focus-notice")).toHaveText("正在读取计时…");
     expect(await panel.boundingBox()).toEqual(opened);
