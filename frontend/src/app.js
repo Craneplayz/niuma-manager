@@ -71,6 +71,7 @@ import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { createWeeklyReview } from "./review-page.js";
+import { createBackup } from "./backup-ui.js";
 import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
 
@@ -1116,6 +1117,12 @@ const weeklyReview = createWeeklyReview({
   rerender: () => { if (ui.page === "review") render(); },
   isVisible: () => ui.page === "review",
 });
+const backup = createBackup({
+  api, esc, icon, flush: flushStore,
+  owner: () => session.user?.id,
+  refresh: async () => { state = await refreshStore(); render(); },
+  toast: (message, action) => typeof message === "string" ? toast(message) : toastError(message, action),
+});
 const studyPlanner = createStudyPlanner({
   api,
   esc,
@@ -1626,6 +1633,8 @@ const actions = {
     await imports.connectTeaching();
   },
   "sync-alert-dismiss": () => syncHealth.dismiss(),
+  "backup-export": () => { if (session.user && !session.changing) return backup.download(); },
+  "backup-import": () => { if (session.user && !session.changing) backup.open(); },
   "open-study-availability": () => {
     if (!session.user || session.changing) return;
     openDialog(`<header class="dialog-header"><h2>学习时间</h2><button type="button" class="icon-button" data-action="dialog-close" aria-label="关闭学习时间">${icon("close")}</button></header>${studyAvailabilityForm()}`);
