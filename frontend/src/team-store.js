@@ -28,7 +28,7 @@ let accountEpoch = 0, editRevision = 0, retrying = null;
 let staging = Promise.resolve(), journalLoaded = null, order = 0, taskGeneration = 0;
 let taskWriteDelta = false, taskUpdates = false, refreshing = null;
 // The focus round from the last workspace read, so the launcher can show a running timer.
-let workspaceFocus = null;
+let workspaceFocus = null, stepWrites = 0;
 export const storedFocus = userId => userId != null && workspaceFocus?.owner === userId ? workspaceFocus.record : null;
 export const supportsTaskUpdates = () => taskUpdates;
 // Other tabs only get a revision hint. The receiving tab still validates the
@@ -73,6 +73,7 @@ function resetAccount() {
   taskWriteDelta = false;
   taskUpdates = false;
   workspaceFocus = null;
+  stepWrites = 0;
   refreshing = null;
   latest = null;
   failed = false;
@@ -428,7 +429,7 @@ export async function reconnectStore() {
 }
 // A background check must never drain, acknowledge or project an in-flight edit.
 export async function readTaskUpdates(current = () => true) {
-  const idle = () => taskUpdates && session.user && !session.changing && !failed && !latest && !pendingChanges.length;
+  const idle = () => !stepWrites && taskUpdates && session.user && !session.changing && !failed && !latest && !pendingChanges.length;
   if (!idle()) return null;
   const epoch = accountEpoch, revision = editRevision, version = taskVersion, generation = taskGeneration;
   const update = await api(`/api/workspace/task-updates?version=${version}&generation=${generation}`);
@@ -1034,11 +1035,35 @@ export async function logout() {
     session.changing = false;
   }
 }
+// Step responses include the entire task snapshot. Serialize with ordinary
+// writes so the next request uses the right version even after closing the drawer.
+export function saveStoredStep(taskId, stepId, status) {
+  const epoch = accountEpoch, generation = taskGeneration;
+  if (!session.user || session.changing || failed) return Promise.reject(new Error("请先处理未保存的任务"));
+  stepWrites++;
+  editRevision++;
+  const update = queue.then(async () => {
+    if (epoch !== accountEpoch || generation !== taskGeneration || failed) throw new Error("任务已变化，请重新读取");
+    const result = await api("/api/decomposition/steps/status", { taskId, stepId, status, ...taskWriteGuard() });
+    if (epoch !== accountEpoch || generation !== taskGeneration || !Array.isArray(result.value) ||
+        !Number.isInteger(result.version) || result.version < taskVersion) throw new Error("未能确认步骤，请重新读取");
+    canonicalTasks = result.value;
+    taskVersion = result.version;
+    announceTaskRevision();
+    reviewChanged();
+  }).finally(() => { if (epoch === accountEpoch) stepWrites--; });
+  queue = update.catch(() => {});
+  return update;
+}
+// Server-side task writes (decomposition, step status) pin the list they were based on.
+export function taskWriteGuard() {
+  return { owner: session.user?.id, version: taskVersion, generation: taskGeneration };
+}
 export function getTaskVersion() {
   return taskVersion;
 }
 window.addEventListener("beforeunload", (event) => {
-  if (latest || failed || pendingChanges.length) {
+  if (latest || failed || pendingChanges.length || stepWrites) {
     event.preventDefault();
     event.returnValue = "";
   }

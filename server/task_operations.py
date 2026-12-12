@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 import time
+from contextlib import contextmanager
+from copy import deepcopy
 from datetime import date, datetime
 
 
@@ -144,6 +146,51 @@ def record(db, uid, operation, version, ApiError):
 def workspace(db, uid):
     row = db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="tasks"', (uid,)).fetchone()
     return dict(value=json.loads(row['value']) if row else [], version=row['version'] if row else 0)
+
+
+def check_snapshot(db, uid, expected, version, ApiError):
+    """Bind a browser action to its account, reset generation and task version."""
+    if (not isinstance(expected.get('owner'), str) or not expected['owner']
+            or any(type(expected.get(k)) is not int or expected[k] < 0 for k in ('version', 'generation'))):
+        raise ApiError(400, '缺少账号、任务版本或清空代次')
+    if expected['owner'] != uid:
+        raise ApiError(409, '账号已切换，请重新读取任务')
+    if expected['version'] != version or expected['generation'] != generation(db, uid):
+        raise ApiError(409, '任务已经变化，请刷新后重试')
+
+
+@contextmanager
+def task_write(handler, db, uid, ApiError, *, expected=None):
+    """Serialize read/check/change and proposal consumption. Handler.reply commits with usage."""
+    db.execute('BEGIN IMMEDIATE')
+    snapshot = workspace(db, uid)
+    if expected is not None:
+        check_snapshot(db, uid, expected, snapshot['version'], ApiError)
+    original = deepcopy(snapshot['value'])
+    yield snapshot
+    if snapshot['value'] != original:
+        validate_task_rows(snapshot['value'], ApiError)
+        snapshot['version'] += 1
+        write_tasks(db, uid, snapshot['value'], snapshot['version'])
+        handler.usage_tasks = original
+
+
+def claim_proposal(db, uid, request_id, version, ApiError, *, task_id=None):
+    """Called inside task_write. Any later error also rolls back the applied flag."""
+    if not isinstance(request_id, str) or not request_id.strip():
+        raise ApiError(400, '方案编号不正确')
+    table = 'decomposition_proposals' if task_id is not None else 'proposals'
+    row = db.execute(f'SELECT * FROM {table} WHERE id=? AND user_id=?', (request_id, uid)).fetchone()
+    if not row:
+        raise ApiError(404, '方案不存在')
+    if task_id is not None and row['task_id'] != task_id:
+        raise ApiError(409, '拆解方案与当前任务不匹配')
+    if row['applied']:
+        raise ApiError(409, '方案已经应用，请刷新')
+    if row['version'] != version:
+        raise ApiError(409, '任务已经变化，请重新生成方案')
+    db.execute(f'UPDATE {table} SET applied=1 WHERE id=? AND user_id=?', (request_id, uid))
+    return json.loads(row['result'])
 
 
 def conditional_tasks(db, uid, query):
