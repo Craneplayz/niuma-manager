@@ -306,8 +306,8 @@ def similarity(a, b):
     return 2 * len(left & right) / max(1, len(left) + len(right))
 
 
-def compare(left, right, *, diagnostics=None):
-    return compare_actions(features(left), features(right), left, right, diagnostics=diagnostics)
+def compare(left, right, *, diagnostics=None, signals=None):
+    return compare_actions(features(left), features(right), left, right, diagnostics=diagnostics, signals=signals)
 
 
 # A shared handout can describe multiple phases and required artifacts.
@@ -507,7 +507,15 @@ def named_event(a, b):
             and not GENERIC.fullmatch(subject) and not SERIES.search(subject))
 
 
-def compare_actions(a, b, left, right, *, diagnostics=None):
+def presence(x, y):
+    if not x and not y:
+        return 'both_missing'
+    if not x or not y:
+        return 'one_missing'
+    return 'equal' if x == y else 'unequal'
+
+
+def compare_actions(a, b, left, right, *, diagnostics=None, signals=None):
     """Return (same|review|different, stable reason code). Conflict gates come first."""
     # The other side may verify a labelled time on a date-only title. Keep
     # the original precision and never mutate a cached Action for another pair.
@@ -527,9 +535,17 @@ def compare_actions(a, b, left, right, *, diagnostics=None):
     same_day = a.day and a.day == b.day
     course = a.course.name and a.course.name == b.course.name
     exact = bool(a.text) and core(a.text) == core(b.text)
+    conflict = course_conflict(a.course, b.course)
+    if signals is not None:
+        # Aggregate explanations are safe to share without revealing either title,
+        # the deadline, the course, the number or any source identifiers.
+        signals.update(course=conflict or presence(a.course.name, b.course.name),
+                       day=presence(a.day, b.day), minute=presence(a.clock, b.clock),
+                       numbers=presence(a.numbers, b.numbers), exact_title=exact,
+                       same_role=a.role == b.role, reminder=a.reminder or b.reminder,
+                       same_source=scoped, same_record=bool(native), same_thread=bool(thread))
     if a.role != b.role and ('registration' in (a.role, b.role) or not change):
         return 'different', 'action_role'
-    conflict = course_conflict(a.course, b.course)
     if conflict and conflict != 'unknown_course_alias':
         return 'different', conflict
     if ordinal_conflict(a, b):

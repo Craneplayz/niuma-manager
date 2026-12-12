@@ -295,3 +295,30 @@ class EventContractTests(unittest.TestCase):
                 for extra in ('图样', '结构说明书', '第三题', '修改稿', '附件', '英文版', '互评表'):
                     changed = dict(event, title=wrapper.format(label + extra))
                     self.assertNotEqual(compare(old, changed)[0], 'same', changed)
+
+    def test_form_audit_catches_a_broken_decoder_without_exposing_subjects(self):
+        from unittest.mock import patch
+        from server import same_event
+        left = dict(title='第四次实验', course='图像处理', due='2030-03-02T02:30:00Z')
+        right = dict(title='Lab 4', course=None, due='2030-03-02')
+        case = dict(id='pair', left=left, right=right, expected='same')
+        report = evaluation.score([case], details=True)
+        self.assertEqual(len(report['rule_sha256']), 64)
+        signals = report['details'][0]['signals']
+        self.assertEqual((signals['course'], signals['day'], signals['minute'], signals['numbers']),
+                         ('one_missing', 'equal', 'one_missing', 'equal'))
+        self.assertTrue(signals['exact_title'])
+        for value in ('第四次实验', 'Lab 4', '图像处理', '2030-03-02'):
+            self.assertNotIn(value, json.dumps(report, ensure_ascii=False))
+        original = same_event.when
+        with patch.object(same_event, 'when', side_effect=lambda d: ('', '') if isinstance(d, dict) else original(d)):
+            self.assertEqual(evaluation.check_forms([case]), dict(variants=12, mismatched_ids=['pair']))
+
+    def test_mixed_formats_keep_correct_actions_and_do_not_hide_counterexamples(self):
+        rows = [r for r in evaluation.parse(evaluation.DEFAULT.read_text(encoding='utf-8'))
+                if r['id'].startswith('s4-')]
+        report = evaluation.score(rows)
+        self.assertGreaterEqual(min(report['positives'], report['negatives']), 40)
+        self.assertGreaterEqual(report['auto_matched_rate'], .80)
+        self.assertEqual(report['false_merges'], 0)
+        self.assertEqual(report['missed'], 0)
