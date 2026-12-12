@@ -122,6 +122,26 @@ def metrics(samples):
                 medianResponseBytes=statistics.median(s['responseBytes'] for s in samples), samples=samples)
 
 
+def verify_summary_cache(app, port, monday):
+    """Untimed checks on two other accounts, including a reset that reuses the version."""
+    first, other = 'cache-first', 'cache-other'
+    seed(app, first, fixture(100, monday))
+    seed(app, other, fixture(100, monday)[:1])
+    initial, _ = request(port, first, SUMMARY)
+    check(initial['items'] and initial['tasks_version'] == 1, 'Expected a nonempty initial summary')
+    with patch.object(app.event_store.Registry, 'summary', side_effect=AssertionError('cache miss')):
+        check(request(port, first, SUMMARY)[0] == initial, 'Same version missed the summary cache')
+    isolated, _ = request(port, other, SUMMARY)
+    check(isolated['owner'] == other and not isolated['items'] and isolated['tasks_version'] == 1,
+          'Same version leaked a summary across accounts')
+    with app.connection() as db:
+        app.task_operations.invalidate_pending(db, first)
+        app.task_operations.write_tasks(db, first, [], 1)
+    reset, _ = request(port, first, SUMMARY)
+    check(reset['generation'] == 1 and reset['tasks_version'] == 1 and not reset['items'],
+          'Reset reused an obsolete summary')
+
+
 def measure(app, port, size, repeats, monday, summary):
     uid = f'src-{size:04d}'
     tasks = fixture(size, monday)
@@ -165,7 +185,8 @@ def measure(app, port, size, repeats, monday, summary):
         check(review['owner'] == uid and totals['completed'] and totals['stillOverdue']
               and totals['actualMinutes'] and totals['focusSeconds'], 'Weekly fixture was not counted')
         proposal = call('proposalStub', '/planning/proposals', dict(guard, taskIds=[t['id'] for t in tasks[:10]]))
-        check(guard.items() <= proposal.items() and len(proposal['estimates']) == 10 and proposal['blocks'],
+        check(guard.items() <= proposal.items() and proposal['estimates'] == {t['id']: 90 for t in tasks[:10]}
+              and proposal['blocks'],
               'Stub proposal failed')
 
         exported = call('backupExport', '/backup/export', dict(owner=uid))
@@ -202,10 +223,13 @@ def main():
     with local_api() as (app, port):
         summary = hasattr(app.event_api, 'summary')
         check(summary or not args.require_summary, 'Missing GET /api' + SUMMARY)
+        if summary:
+            verify_summary_cache(app, port, monday)
         report = dict(python=platform.python_version(), sqlite=sqlite3.sqlite_version, platform=platform.system(),
                       revision=app.runtime_environment.revision(), repeats=args.repeats, week=str(monday),
                       measurement='Loopback HTTP to last byte, uncompressed JSON bodies, local model stub',
                       duplicateSummary='measured' if summary else 'unavailable: GET /api' + SUMMARY,
+                      summaryCacheChecks=['hit', 'account', 'generation'] if summary else [],
                       results=[measure(app, port, size, args.repeats, monday, summary) for size in args.sizes])
     if args.frontend:
         for row in report['results']:

@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { studyBlocks } from "../frontend/src/study-plan.js";
 import { renderCalendar } from "../frontend/src/calendar.js";
+import { buildCalendarActivity, calendarDayTasks } from "../frontend/src/calendar-activity.js";
 import { filterTasks } from "../frontend/src/task-model.js";
 
 const { tasks, repeats, today } = JSON.parse(readFileSync(0, "utf8"));
@@ -29,6 +30,8 @@ console.log(JSON.stringify({
   filterAndSort: measure(() => filterTasks(rows, { query: "实验", today })),
   studyBlocksOnce: measure(() => studyBlocks(rows)),
   studyBlocksTwice: measure(() => { studyBlocks(rows); studyBlocks(rows); }),
+  calendarActivity: measure(() => buildCalendarActivity(rows, { today })),
+  dayTasks: measure(() => calendarDayTasks(rows, today, { today })),
   monthWithPreparedBlocks: measure(() => renderCalendar(calendar)),
   weekWithPreparedBlocks: measure(() => renderCalendar({ ...calendar, mode: "week" })),
 }));

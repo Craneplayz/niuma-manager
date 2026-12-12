@@ -42,8 +42,10 @@ class BenchmarkTests(unittest.TestCase):
         self.assertLess(http['pollUnchanged']['medianResponseBytes'], 200)
         self.assertGreater(http['pollChanged']['medianResponseBytes'], 10000)
         if report['duplicateSummary'] == 'measured':
+            self.assertEqual(report['summaryCacheChecks'], ['hit', 'account', 'generation'])
             self.assertGreater(row['summaryItems'], 0)
             self.assertEqual(http['summaryCold']['medianResponseBytes'], http['summaryHot']['medianResponseBytes'])
         else:
+            self.assertEqual(report['summaryCacheChecks'], [])
             self.assertIn('unavailable', report['duplicateSummary'])
             self.assertIsNone(row['summaryItems'])
