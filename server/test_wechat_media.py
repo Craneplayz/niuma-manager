@@ -1187,7 +1187,15 @@ with patch('ddl_text.codex_client.live_options',return_value=options),patch('ddl
         def finished(job_id):
             for _ in self.poll():
                 _,job=self.call(client,'/sources/wechat/imports/'+job_id)
-                if job['status'] not in ('queued','running'):return job
+                if job['status'] not in ('queued','running'):
+                    # Diagnostics are saved when the capture exits, just after the
+                    # terminal status is committed. Compare two finalized HTTP
+                    # results, including the optional diagnostics preview.
+                    self.assertTrue(wechat_media.wait_for_jobs(app.DB))
+                    status, complete = self.call(client,'/sources/wechat/imports/'+job_id)
+                    self.assertEqual(status,200)
+                    self.assertEqual(complete['status'],job['status'])
+                    return complete
                 time.sleep(.02)
             self.fail('job did not finish')
         with patch('ddl_text.codex_client.live_options',return_value=options), \
