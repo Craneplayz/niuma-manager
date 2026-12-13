@@ -20,7 +20,7 @@
   font-variant-numeric: tabular-nums;
   font-weight: 550;
 }
-.calendar-study-time { font-size: 11px; color: var(--study-accent); }
+.calendar-study-time { font-size: 11px; color: var(--muted); }
 .calendar-study-title, .calendar-study-time {
   min-width: 0;
   overflow: hidden;
@@ -49,20 +49,16 @@
 /* In a dense month, share the same 23px slot as a class or a deadline. */
 .calendar-month .calendar-study { height: 23px; padding-block: 0; }
 .calendar-month .calendar-study-time { display: none; }
-.calendar-month .calendar-study-title::before {
-  content: "";
+.calendar-study-title .course-dot { display: none; }
+.calendar-month .calendar-study-title .course-dot {
   display: inline-block;
-  width: 6px;
-  height: 6px;
   margin: 0 5px 2px 0;
-  border-radius: 50%;
-  background: var(--study-accent);
 }
 @container calendar-day (min-height: 105px) and (min-width: 90px) {
   .calendar-month .calendar-study:only-child { height: auto; min-height: 44px; padding-block: 2px; }
   .calendar-month .calendar-study:only-child .calendar-study-time { display: block; }
   .calendar-month .calendar-study:only-child .calendar-study-title { -webkit-line-clamp: 2; }
-  .calendar-month .calendar-study:only-child .calendar-study-title::before { display: none; }
+  .calendar-month .calendar-study:only-child .course-dot { display: none; }
 }
 @media (max-width: 900px) {
   .calendar-week .calendar-study { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 12px; min-height: 44px; }
@@ -143,7 +139,6 @@
 }
 .study-row:hover { color: var(--action-text); background: var(--action-soft); }
 .study-row:focus-visible, .study-lock:focus-visible { outline-offset: -2px; }
-.calendar-study.is-done .calendar-study-title,
 .study-slot.is-done .study-row-title { color: var(--muted); text-decoration: line-through; }
 .study-slot.is-done .study-row-time { color: var(--muted); }
 .study-slot.is-done .study-row-time::before { background: var(--faint); }

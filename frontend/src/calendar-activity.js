@@ -15,15 +15,21 @@ export function calendarActivityOf(task, { today = todayKey(), now = new Date() 
   return { date, kind: done ? "done" : isTaskOverdue(task, day, now) ? "overdue" : "pending" };
 }
 
-/** One mutually exclusive entry per confirmed task: actual completion day or current due day. */
-export function buildCalendarActivity(tasks = [], { today = todayKey(), now = new Date() } = {}) {
+/** Count each task once per day. Only a real deadline can make it overdue. */
+export function buildCalendarActivity(tasks = [], { today = todayKey(), now = new Date(), studiesByDay = new Map() } = {}) {
   const baseDay = validDate(today) || todayKey();
   const result = new Map();
+  for (const [date, study] of studiesByDay) {
+    if (study.tasks.size) result.set(date, { pending: study.tasks.size, done: 0, overdue: 0 });
+  }
   for (const task of Array.isArray(tasks) ? tasks : []) {
     const activity = calendarActivityOf(task, { today: baseDay, now });
     if (!activity) continue;
     if (!result.has(activity.date)) result.set(activity.date, { pending: 0, done: 0, overdue: 0 });
-    result.get(activity.date)[activity.kind]++;
+    const counts = result.get(activity.date);
+    // A deadline on the study day replaces the planned entry, including when overdue.
+    if (studiesByDay.get(activity.date)?.tasks.has(task.id)) counts.pending--;
+    counts[activity.kind]++;
   }
   return result;
 }
@@ -64,9 +70,9 @@ export function activityLevel(count) {
   return value === 0 ? 0 : value === 1 ? 1 : value <= 3 ? 2 : value <= 6 ? 3 : 4;
 }
 
-/** Study plans have their own colour and never increase a deadline's intensity. */
+/** Overdue deadlines keep priority over all pending work. */
 export function calendarDayAppearance(counts = {}) {
-  for (const kind of ["overdue", "pending", "study", "done"]) {
+  for (const kind of ["overdue", "pending", "done"]) {
     const count = countValue(counts?.[kind]);
     if (count) return { kind, count, level: activityLevel(count) };
   }

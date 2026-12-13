@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { studyBlocks, studyTasksByDay } from "../src/study-plan.js";
 import { activityLevel, activitySummary, buildCalendarActivity, calendarDayTasks, calendarActivityOf, nextCalendarActivityChange, calendarDayAppearance } from "../src/calendar-activity.js";
 
 const today = "2026-10-29";
@@ -108,15 +109,33 @@ test("density bands use stable absolute counts, with empty and invalid counts re
   for (const count of [undefined, null, NaN, Infinity, -1, "4"]) assert.equal(activityLevel(count), 0);
 });
 
-test("a day's colour prioritizes deadlines over study and only counts the chosen category", () => {
+test("plans and deadlines share a daily task count, with only real deadlines becoming overdue", () => {
+  const yesterday = "2026-10-28", tomorrow = "2026-10-30";
+  const plan = (day, hour, stepId) => ({ startAt: day + "T" + hour + ":00:00+08:00", stepId });
+  const records = [
+    task("essay", { plans: [plan(yesterday, 13), plan(today, 10), plan(today, 11)] }),
+    task("another", { due: tomorrow, plans: [plan(today, 14), plan(tomorrow, 15)] }),
+    task("no-date", { due: "", plans: [plan(today, 16)] }),
+    task("late", { due: yesterday, plans: [plan(yesterday, 12)] }),
+    task("done", { status: "completed", completedAt: today, plans: [plan(today, 17)] }),
+    task("step", { due: "", subtasks: [{ id: "s", status: "completed" }], plans: [plan(today, 18, "s")] }),
+    ...[{ content_type: "notice" }, { recycleBin: true }, { status: "cancelled" }, { reviewCandidateId: "r" }]
+      .map((fields, i) => task("ignored-" + i, { ...fields, plans: [plan(today, 19)] })),
+  ];
+  const studiesByDay = studyTasksByDay(studyBlocks(records));
+  const activity = buildCalendarActivity(records, { today, studiesByDay });
+  assert.deepEqual(counts(activity, yesterday), { pending: 1, overdue: 1, done: 0 });
+  assert.deepEqual(counts(activity, today), { pending: 3, overdue: 0, done: 1 });
+  assert.deepEqual(counts(activity, tomorrow), { pending: 1, overdue: 0, done: 0 });
+  assert.deepEqual(buildCalendarActivity(records, { today, studiesByDay }), activity);
+});
+
+test("a day's colour prioritizes overdue tasks and only counts the chosen category", () => {
   const mixed = Object.freeze({ done: 100, pending: 50, overdue: 1 });
   assert.deepEqual(calendarDayAppearance(mixed), { kind: "overdue", count: 1, level: 1 });
   assert.deepEqual(calendarDayAppearance({ done: 100, pending: 50, overdue: 3 }), { kind: "overdue", count: 3, level: 2 });
   assert.deepEqual(calendarDayAppearance({ done: 100, pending: 2, overdue: 0 }), { kind: "pending", count: 2, level: 2 });
   assert.deepEqual(calendarDayAppearance({ done: 4, pending: 0, overdue: 0 }), { kind: "done", count: 4, level: 3 });
-  assert.deepEqual(calendarDayAppearance({ study: 3 }), { kind: "study", count: 3, level: 2 });
-  assert.deepEqual(calendarDayAppearance({ study: 8, pending: 1 }), { kind: "pending", count: 1, level: 1 });
-  assert.deepEqual(calendarDayAppearance({ study: 8, pending: 4, overdue: 1 }), { kind: "overdue", count: 1, level: 1 });
   assert.deepEqual([1, 2, 3, 4, 6, 7, 20].map(count => calendarDayAppearance({ done: 1000, pending: count }).level), [1, 2, 2, 3, 3, 4, 4]);
   assert.deepEqual(mixed, { done: 100, pending: 50, overdue: 1 });
 });

@@ -67,8 +67,9 @@ async function mobileCalendar(t) {
   const cell = f.get('[data-calendar-drop-date="2026-12-14"]');
   assert.equal(cell.querySelectorAll(".calendar-study").length, 2);
   assert.equal(cell.querySelectorAll(".calendar-task").length, 0);
-  assert.equal(cell.getAttribute("data-activity-kind"), "study", "study time gets a distinct colour from deadlines");
+  assert.equal(cell.getAttribute("data-activity-kind"), "pending");
   assert.equal(cell.getAttribute("data-activity-count"), "2");
+  assert.equal(f.get(".day-panel-activity").textContent, "待完成 2 项");
   return cell.querySelector(".calendar-date-button");
 }
 
