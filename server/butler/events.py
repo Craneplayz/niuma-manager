@@ -6,7 +6,7 @@ import re
 
 import push_schedule
 import task_operations
-from . import alarm_series, dates, nudges, selection, sources
+from . import alarm_series, dates, focus_alerts, nudges, selection, sources
 from .store import (
     TZ,
     account,
@@ -137,6 +137,10 @@ def subscription(turn, raw):
         lambda m: m[1] + "、".join(m[2]),
         raw,
     )
+    # Interpret the condition before considering dates inside its message.
+    trigger = focus_alerts.CALL.split(raw, maxsplit=1)[0].strip(",")
+    if re.search("每次|每一?轮|每当|以后|今后|一旦", trigger) and focus_alerts.recurring(trigger):
+        return dict(event="focus")
     before_class = re.search(r"(?:上课|开课|课程开始|每节课(?:开始)?)前" + dates.SPAN, raw)
     if before_class:
         lead = dates.minutes(before_class)
@@ -244,7 +248,9 @@ def subscription(turn, raw):
         spec = dict(event="sync_ok")
     elif re.search("识别|导入", raw) and re.search("失败|出错|异常|没成功|中断", raw):
         spec = dict(event="import_error")
-    elif re.search("专注|计时", raw) and re.search("到|结束|完成", raw):
+    elif re.search("专注|计时|番茄钟", raw) and re.search("到|结束|完成|还剩", raw):
+        if not focus_alerts.recurring(focus_alerts.CALL.split(raw, maxsplit=1)[0].strip(",")):
+            return None
         spec = dict(event="focus")
     else:
         threshold = re.search(
@@ -595,6 +601,10 @@ def resume_rules(turn):
     rows = turn.db.execute("SELECT * FROM butler_rules WHERE user_id=?", (turn.uid,)).fetchall()
     for rule in rows:
         spec = json.loads(rule["spec"])
+        if "focusVersion" in spec:
+            if focus_alerts.trigger(turn.db, turn.uid, spec, turn.now.timestamp()) is not None:
+                finish_rule(turn.db, turn.uid, rule["id"])
+            continue
         now = targets(turn.db, turn.uid, turn.tasks, turn.now, spec)
         if spec.get("date") and (now or spec["date"] < turn.now.date().isoformat()):
             finish_rule(turn.db, turn.uid, rule["id"])
@@ -768,6 +778,8 @@ def manage(turn, plan):
                 msg += f"下一节是 {first['date']} {first['startTime']}《{first['title']}》。"
         else:
             msg += "当前课表里没有匹配的课，等有课后才会提醒。"
+    if spec["event"] == "focus":
+        msg = "已设为每轮专注结束时提醒你。"
     if spec["event"] == "inactive":
         msg = f"从今天起，连续 {spec['days']} 天没有专注记录时提醒你。"
     if spec["event"] == "interval":
@@ -827,6 +839,11 @@ def undo(turn, inverse):
         ):
             raise turn.error(409, "已有 30 条提醒，无法恢复。请先清掉不用的规则。")
         spec = json.loads(row["spec"])
+        if (
+            "focusVersion" in spec
+            and focus_alerts.trigger(turn.db, turn.uid, spec, turn.now.timestamp()) is not None
+        ):
+            raise turn.error(409, "原来那轮专注已经结束或有变化，不能把提醒恢复到另一轮。")
         if spec.get("untilTask") and (
             turn.now.timestamp() >= spec["notBefore"]
             or not any(t["id"] == spec["untilTask"] for t in open_tasks(turn.tasks))
@@ -840,6 +857,8 @@ def undo(turn, inverse):
             "INSERT INTO butler_rules VALUES(?,?,?,?,?)",
             (turn.uid, row["id"], row["label"], row["spec"], row["checkpoint"]),
         )
+    if inverse.get("focusAlert"):
+        return reply("已撤回本轮提醒，计时状态不变。", "done", changed=["rules"])
     return reply("已撤回提醒规则的改动。", "done", changed=["rules"])
 
 
@@ -906,6 +925,36 @@ def tick(db, uid, *, opened=False, now=None, force=False):
     # Use the order visible in the user's rule list, not random primary keys.
     for rule in db.execute("SELECT * FROM butler_rules WHERE user_id=? ORDER BY rowid", (uid,)).fetchall():
         spec = json.loads(rule["spec"])
+        if "focusVersion" in spec:
+            expires = focus_alerts.trigger(db, uid, spec, stamp)
+            if expires is not None:
+                if prefs["custom"] and expires:
+                    early = bool(spec.get("beforeEnd"))
+                    prefix = f"本轮专注进入最后 {spec['beforeEnd']} 分钟了，" if early else "这轮专注结束了，"
+                    notify(
+                        prefix + "记得" + spec["content"] + "。",
+                        gesture="remind" if early else "stretch",
+                        purpose="rule:" + rule["id"],
+                        expires=expires,
+                        links=[dict(target="focus", label="查看计时")],
+                    )
+                finish_rule(db, uid, rule["id"])
+            continue
+        if spec["event"] == "focus":
+            current = targets(db, uid, tasks, now, spec)
+            due = focus_alerts.recurring_due(db, uid, rule, current, stamp)
+            if prefs["custom"] and due:
+                note = focus_alerts.CALL.split(rule["label"], maxsplit=1)
+                content = note[1].strip(" ,，。") if len(note) == 2 else ""
+                summary = "这轮专注结束了" if len(due) == 1 else f"刚结束了 {len(due)} 轮专注"
+                notify(
+                    summary + ("，记得" + content if content else "") + "。",
+                    gesture="stretch",
+                    purpose="rule:" + rule["id"],
+                    expires=due[-1] + 3600,
+                    links=[dict(target="focus", label="查看计时")],
+                )
+            continue
         follow = spec.get("untilTask")
         if spec.get("taskId") or follow:
             linked = live_tasks.get(follow or spec.get("taskId"))
@@ -990,13 +1039,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                     hint = f"第 {index}/{total} 次提醒 · " + hint
             else:
                 hint = CHANGES[event] + "。"
-            action = (
-                "remind"
-                if event in ("clock", "interval", "deadline", "overdue")
-                else "stretch"
-                if event == "focus"
-                else "announce"
-            )
+            action = "remind" if event in ("clock", "interval", "deadline", "overdue") else "announce"
             if event in ("sync_error", "import_error"):
                 action = "explain"
             tips = ["重试失败项"] if event in ("sync_error", "import_error") else []

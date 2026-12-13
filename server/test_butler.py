@@ -1868,6 +1868,171 @@ class ProactiveTests(ButlerCase):
         )
         self.db.commit()
 
+    def focus_at(self, words, elapsed=0, channel="web"):
+        now = NOW + timedelta(seconds=elapsed)
+        with (
+            patch.object(time, "time", return_value=now.timestamp()),
+            patch("focus_history.now_ms", return_value=int(now.timestamp() * 1000)),
+        ):
+            return self.turn(words, channel=channel, now=now)
+
+    def test_one_round_alert_tracks_a_pause_and_survives_a_restart(self):
+        self.quiet_defaults()
+        other = self.tasks("other")
+        start = self.focus_at("开始专注二十五分钟，结束时提醒我交卷")
+        self.assertEqual(start["focusMinutes"], 25)
+        self.assertEqual(start["changed"], ["focus", "rules"])
+        self.assertTrue(start["undo"])
+        self.assertEqual(self.focus_at("暂停专注", 60, "wechat")["kind"], "done")
+        self.assertEqual(self.focus_at("关联到《实验报告》专注", 90)["kind"], "done")
+        self.assertFalse(self.tick(NOW + timedelta(minutes=26)))
+        self.focus_at("继续专注", 1620)
+        with store.connect(self.path) as fresh:
+            events.tick(fresh, self.uid, now=NOW + timedelta(seconds=3059), force=True)
+        self.assertTrue(self.state()["rules"])
+        finished = self.tick(NOW + timedelta(seconds=3060))
+        self.assertEqual(len(finished), 1)
+        self.assertIn("交卷", finished[0]["text"])
+        self.assertEqual(finished[0]["gesture"], "stretch")
+        self.assertFalse(self.state()["rules"])
+        self.assertFalse(any(m.get("undo") for m in self.state()["messages"] if m["id"] == start["id"]))
+        self.assertEqual(len(self.tick(NOW + timedelta(minutes=59))), 1)
+        self.assertEqual(self.tasks("other"), other)
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_round_finish_is_not_lost_if_the_next_timer_starts_before_the_tick(self):
+        self.quiet_defaults()
+        self.focus_at("给《实验报告》开个半小时的计时器，结束后提醒我交到 BlackBoard")
+        self.focus_at("结束专注", 17, "wechat")
+        self.focus_at("开始专注30分钟", 18)
+        result = self.tick(NOW + timedelta(seconds=25))
+        self.assertEqual(len(result), 1)
+        self.assertIn("交到 BlackBoard", result[0]["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(len(self.tick(NOW + timedelta(seconds=1819))), 1)
+        self.focus_at("开个一分钟的番茄钟，到点提醒我休息", 1820)
+        self.focus_at("开始专注1分钟", 1881)
+        self.assertIn("休息", self.tick(NOW + timedelta(seconds=1885))[1]["text"])
+        self.assertEqual(len(self.tick(NOW + timedelta(seconds=1950))), 2)
+
+    def test_round_reminder_can_be_added_while_paused_and_undone_independently(self):
+        self.quiet_defaults()
+        before = self.business()
+        self.assertEqual(self.focus_at("本轮专注结束时提醒我交卷")["kind"], "ask")
+        self.assertEqual(self.business(), before)
+        self.focus_at("开个20分钟的专注，结束时提醒我读论文", 0, "wechat")
+        timer = store.workspace(self.db, self.uid, "focus", {})
+        self.assertIn("计时状态不变", self.focus_at("撤回", 10)["text"])
+        self.assertEqual(store.workspace(self.db, self.uid, "focus", {}), timer)
+        self.focus_at("暂停专注", 20)
+        for n in (25, 26):
+            self.focus_at("这轮结束时提醒我去上课", n, "wechat")
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.assertIn("已暂停", self.focus_at("查看专注计时", 27)["text"])
+        self.focus_at("取消第1条提醒", 28)
+        self.assertFalse(self.state()["rules"])
+        self.focus_at("结束专注", 29)
+        self.focus_at("开始专注", 30)
+        self.assertEqual(self.focus_at("撤回", 31)["kind"], "error")
+        self.assertFalse(self.state()["rules"])
+        self.assertFalse(self.tick(NOW + timedelta(minutes=26)))
+
+    def test_round_reminders_respect_negation_questions_permission_and_quota(self):
+        self.quiet_defaults()
+        before = self.business()
+        for phrase in (
+            "如果开始专注25分钟，结束时提醒我交卷",
+            "先别开始专注，结束时提醒我交卷",
+            "开个半小时专注，结束后提醒我喝水，顺便删掉实验报告",
+            "开个20分钟的专注，下次结束时提醒我休息",
+            "本轮专注结束时提醒我",
+            "我刚才说过开始专注，结束时提醒我交卷吗",
+        ):
+            self.focus_at(phrase)
+            self.focus_at("确认")
+            self.assertEqual(self.business(), before, phrase)
+        prompt = "开个25分钟的专注，结束时提醒我交卷"
+        with patch.dict(os.environ, NIUMA_PUSH_TEST_USERS="other"):
+            self.assertEqual(self.focus_at(prompt)["kind"], "guide")
+            self.assertEqual(self.business(), before)
+        self.focus_at("暂停自定义提醒")
+        paused = self.business()
+        self.assertEqual(self.focus_at(prompt)["kind"], "ask")
+        self.assertEqual(self.business(), paused)
+        self.focus_at("恢复自定义提醒")
+        for i in range(30):
+            self.db.execute(
+                "INSERT INTO butler_rules VALUES(?,?,?,?,?)",
+                (self.uid, "more" + str(i), "保留", store.encode(dict(event="focus")), "[]"),
+            )
+        self.db.commit()
+        full = self.business()
+        self.assertEqual(self.focus_at(prompt)["kind"], "ask")
+        self.assertEqual(self.business(), full)
+
+    def test_approved_round_notice_is_scoped_and_does_not_replace_recurring_reminders(self):
+        self.quiet_defaults()
+        self.focus_at("每次专注结束时提醒我休息")
+        before = self.business()
+        self.assertEqual(self.focus_at("可以开个25分钟的专注，结束时提醒我交卷吗？")["kind"], "ask")
+        self.assertEqual(self.business(), before)
+        self.assertEqual(self.focus_at("确认", 2, "wechat")["kind"], "done")
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.focus_at("结束专注", 120)
+        messages = self.tick(NOW + timedelta(seconds=121))
+        self.assertEqual(len(messages), 2)
+        self.assertIn("交卷。", messages[1]["text"])
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.focus_at("开始专注", 130)
+        self.focus_at("结束专注", 140)
+        self.assertEqual(len(self.tick(NOW + timedelta(seconds=142))), 3)
+
+    def test_lead_belongs_to_remaining_minutes_and_does_not_fire_after_early_stop(self):
+        self.quiet_defaults()
+        before = self.business()
+        for phrase in (
+            "专注五分钟，结束前十分钟提醒我保存",
+            "如果我没有完成专注就告诉我",
+            "今天结束时提醒我专注",
+            "快结束时提醒我保存",
+            "如果专注没完成就提醒我",
+        ):
+            answer = self.focus_at(phrase)
+            self.assertNotIn(answer["kind"], ("done", "queued"), phrase)
+            self.assertEqual(self.business(), before)
+        result = self.focus_at("专注25分钟，结束前5分钟提醒我保存")
+        self.assertEqual(result["kind"], "done")
+        self.assertIn("还剩 5 分钟", result["text"])
+        self.focus_at("暂停专注", 600, "wechat")
+        self.assertFalse(self.tick(NOW + timedelta(seconds=1500)))
+        self.focus_at("继续专注", 1800)
+        self.assertFalse(self.tick(NOW + timedelta(seconds=2399)))
+        self.assertIn("保存", self.tick(NOW + timedelta(seconds=2400))[0]["text"])
+        self.assertFalse(self.state()["rules"])
+        self.focus_at("结束专注", 2600)
+        self.focus_at("开20分钟番茄钟", 2700)
+        added = self.focus_at("本轮专注还剩五分钟的时候提醒我复查", 2750)
+        self.assertEqual(added["kind"], "done")
+        self.focus_at("结束专注", 3100)
+        self.assertEqual(len(self.tick(NOW + timedelta(seconds=4000))), 1)
+        self.assertFalse(self.state()["rules"])
+
+    def test_no_clock_in_a_recurring_focus_message_replaces_the_actual_trigger(self):
+        self.quiet_defaults()
+        msg = self.focus_at("每次专注结束后提醒我看下明天8点的课")
+        self.assertIn("每轮专注", msg["text"])
+        self.assertNotIn("reminderTime", msg)
+        self.focus_at("开个专注")
+        self.focus_at("结束专注", 30)
+        self.focus_at("开个20分钟的专注", 31)
+        events_now = self.tick(NOW + timedelta(seconds=35))
+        self.assertEqual(len(events_now), 1)
+        self.assertIn("看下明天8点的课", events_now[0]["text"])
+        self.assertEqual(len(self.tick(NOW + timedelta(seconds=1232))), 2)
+        self.focus_at("开始专注", 1233)
+        self.assertEqual(len(self.tick(NOW + timedelta(seconds=1234))), 2)
+        self.assertEqual(len(self.state()["rules"]), 1)
+
     def test_task_offset_is_bound_to_one_task_not_the_account(self):
         self.quiet_defaults()
         original = self.business()
@@ -2235,7 +2400,7 @@ class ProactiveTests(ButlerCase):
             "分别在上课前十分钟和二十分钟提醒我",
             "如果《实验报告》没做完，明晚九点和后天晚上八点提醒我",
             "今晚八点提醒我取快递，明早九点提醒我上课",
-            "开始专注二十五分钟，结束时提醒我交卷",
+            "开始专注二十五分钟或五十分钟，结束时提醒我交卷",
             "十分钟和10分钟后提醒我交表",
             "如果下雨，1小时后提醒我带伞",
             "如果下雨，1小时后提醒我去图书馆",

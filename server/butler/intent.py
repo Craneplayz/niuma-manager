@@ -8,6 +8,7 @@ from . import (
     catalog,
     changes,
     dates,
+    focus_alerts,
     learning,
     mailbox,
     recall,
@@ -655,7 +656,8 @@ def tasks(turn, text, original):
             return dict(op="focus", mode="status")
         linking = bool(re.search("关联|绑定|切换", text) and not re.search("开始|启动|开一|开个", text))
         spans = dates.spans(text)
-        scope = re.sub(SPAN, "", text)
+        timer = re.sub(rf"开(?={SPAN}的?(?:专注|计时|番茄钟))", "开始", text)
+        scope = re.sub(SPAN, "", timer)
         scope = re.sub(
             r"[,，](?:帮我|请|给我)?(?:记|算|记到|算到)在(.+?)(?:的名下|上|里|名下)$", r"，\1", scope
         )
@@ -1208,6 +1210,9 @@ def _parse(turn, original):
     if not explicit_create:
         from . import nudges
 
+        at_end = focus_alerts.request(turn, original, lambda start: tasks(turn, start, start))
+        if at_end:
+            return at_end
         nudge = nudges.request(turn, text)
         if nudge:
             return nudge

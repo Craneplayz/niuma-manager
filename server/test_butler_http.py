@@ -1,6 +1,7 @@
 """End-to-end contract checks over a real temporary API and SQLite account workspace."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
 import os
 import unittest
@@ -9,7 +10,7 @@ from urllib.parse import urlencode
 
 import app
 import environment_tools
-from butler import ilink, store
+from butler import events, ilink, store
 from test_task_operations import AccountHttpFixture
 
 
@@ -46,6 +47,42 @@ class ButlerHttpTests(AccountHttpFixture, unittest.TestCase):
         self.assertEqual(status, 200, state)
         store.VALIDATORS["state"].validate(state)
         return state
+
+    def test_regular_timer_page_updates_the_same_one_shot_as_chat(self):
+        started = self.send("开个三分钟的专注，结束时提醒我交作业")
+        self.assertEqual(started["messages"][-1]["changed"], ["focus", "rules"])
+        clock = self.call("/workspace?panel=focus")[1]["focus"]
+        when = clock["value"]["endsAt"] - 180000
+
+        def write_timer(value, at, rev):
+            with patch("focus_history.now_ms", return_value=when + at * 1000):
+                code, result = self.call(
+                    "/data/focus", dict(owner="alice", value=value, version=rev), "alice", "PUT"
+                )
+            self.assertEqual((code, result), (200, dict(version=rev + 1)))
+
+        def tick(at):
+            with app.connection() as db:
+                events.tick(db, "alice", now=datetime.fromtimestamp(when / 1000 + at, store.TZ), force=True)
+            return [
+                m["text"] for m in self.read()["messages"] if m["kind"] == "event" and "交作业" in m["text"]
+            ]
+
+        pause = dict(clock["value"], running=False, remaining=160)
+        write_timer(pause, 20, clock["version"])
+        self.assertFalse(tick(190))
+        self.assertEqual(len(self.read()["rules"]), 1)
+        resume = dict(pause, running=True, endsAt=when + 360000)
+        write_timer(resume, 200, clock["version"] + 1)
+        self.assertFalse(tick(215))
+        early = dict(resume, running=False, remaining=0, elapsedSeconds=40, endsAt=when + 220000)
+        write_timer(early, 220, clock["version"] + 2)
+        later = dict(clock["value"], endsAt=when + 401000)
+        write_timer(later, 221, clock["version"] + 3)
+        self.assertEqual(len(tick(222)), 1)
+        self.assertFalse(self.read()["rules"])
+        self.assertEqual(len(tick(405)), 1)
+        self.assertFalse(self.read("bob")["messages"])
 
     def test_session_owner_and_environment_switches(self):
         with patch.dict(os.environ, NIUMA_ENABLE_BUTLER="0"):

@@ -136,6 +136,9 @@ test("result presentation uses the booked day, verified timer and associated cha
   assert.equal(cue({ ...moved, kind: "error" }).facts, undefined);
   const timer = { ...moved, gesture: "timer", changed: ["focus"], text: "已开始专注 90 分钟。" };
   assert.deepEqual(cue({ ...timer, focusMinutes: 27 }).facts, { minutes: 27 });
+  assert.deepEqual(cue({ ...timer, focusMinutes: 25, changed: ["focus", "rules"] }).facts,
+    { minutes: 25, reminderAdded: true });
+  assert.equal(cue({ ...timer, changed: ["focus", "rules"] }).facts, undefined);
   for (const invalid of [undefined, "27", 0, -1, 100, 2.5]) {
     assert.equal(cue({ ...timer, focusMinutes: invalid }).facts, undefined);
   }

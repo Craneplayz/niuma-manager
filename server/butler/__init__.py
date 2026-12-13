@@ -7,6 +7,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 from . import engine, events, store, weixin
+from .focus_alerts import focus_changed as focus_changed
 from .store import initialize as initialize, invalidate_channel as invalidate_channel
 
 

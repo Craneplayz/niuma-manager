@@ -13,7 +13,7 @@ import push_schedule
 import source_schedule
 import task_operations
 from contracts import source_sync
-from . import mailbox
+from . import focus_alerts, mailbox
 
 from .store import TZ, VALIDATORS, digest, encode, item, reply, version, workspace
 
@@ -222,6 +222,22 @@ def focus(turn, plan, linked):
                 links=[FOCUS_LINK],
             )
         return reply("现在没有进行中的专注。", suggestions=["开始专注"])
+    if plan.get("endMessage"):
+        blocked = focus_alerts.blocked(turn, plan, rev, remaining)
+        if blocked:
+            return blocked
+    if mode == "notify":
+        if not active and not paused:
+            return reply("这轮专注已经结束，暂时没设提醒。", "ask")
+        text, links = focus_alerts.add(turn, plan, rev)
+        return reply(
+            text,
+            "done",
+            changed=["rules"],
+            gesture="remind",
+            links=[FOCUS_LINK, *links],
+            suggestions=["查看提醒规则"],
+        )
     if mode == "start":
         if active or paused:
             return reply(
@@ -267,14 +283,23 @@ def focus(turn, plan, linked):
         import focus_history
 
         focus_history.record(turn.db, turn.uid, rev + 1, current, state, task)
+        focus_alerts.focus_changed(turn.db, turn.uid, rev + 1, current, state, now_ms / 1000)
     # Elapsed time is real; reversing it must not manufacture study minutes.
     turn.inverse = None
+    changed = ["focus"]
+    links = [FOCUS_LINK]
+    if plan.get("endMessage"):
+        note, more = focus_alerts.add(turn, plan, rev + 1)
+        text += note
+        links.extend(more)
+        changed.append("rules")
     return reply(
         text,
         "done",
         items=[item(task)] if task else [],
-        links=[FOCUS_LINK],
-        changed=["focus"],
+        links=links,
+        details=["撤回只取消提醒，计时会继续。"] if plan.get("endMessage") else [],
+        changed=changed,
         gesture="stretch" if mode == "end" else "timer",
         focusMinutes=state["duration"] // 60 if mode == "start" else None,
         suggestions=["暂停专注", "结束专注"]

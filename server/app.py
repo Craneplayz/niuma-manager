@@ -639,6 +639,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not changed_totals.issubset(owned):
                             raise ApiError(400,'累计用时的任务不存在或不属于当前账号')
                     focus_history.record(db,uid,version+1,stored_focus,value,owned.get(linked) if linked else None)
+                    butler.focus_changed(db,uid,version+1,stored_focus,value,focus_history.now_ms()/1000)
                 if name=='feedback':
                     taskrow=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     completed={task['id'] for task in json.loads(taskrow['value'] if taskrow else '[]') if completion_minutes.can_record(task)}

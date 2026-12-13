@@ -67,8 +67,10 @@ try:
                 while weixin.deliver(app.DB,app.ApiError):
                     pass
                 emit([call.args[2] for call in send.call_args_list])
-            elif request=='tick':
-                future=datetime.now(store.TZ)+timedelta(hours=1,minutes=1)
+            elif request in ('tick','now'):
+                future=datetime.now(store.TZ)
+                if request=='tick':
+                    future+=timedelta(hours=1,minutes=1)
                 with patch.object(time,'time',return_value=future.timestamp()):
                     with app.connection() as db:
                         events.tick(db,'alice',now=future,force=True)
@@ -730,10 +732,12 @@ test("a real clock pauses on Weixin and the cross-channel recap matches the week
     await expect(last.locator(".nm-origin")).toHaveText("微信");
     return result;
   };
-  const started = await say("开个三分钟的专注，帮我记在线代第六次作业上");
+  const started = await say("开个三分钟的专注，帮我记在线代第六次作业上，结束时提醒我交卷");
+  expect(started.changed).toEqual(["focus", "rules"]);
+  await expect(last.getByRole("button", { name: "撤回提醒" })).toBeVisible();
   expect(started.items.map(task => task.id)).toEqual(["math"]);
   expect(started.text).toContain("3 分钟");
-  expect(await page.evaluate(id => window.receipts[id], started.id)).toEqual({ minutes: 3 });
+  expect(await page.evaluate(id => window.receipts[id], started.id)).toEqual({ minutes: 3, reminderAdded: true });
   await expect.poll(elapsed, { timeout: 7500 }).toBeGreaterThanOrEqual(2);
   expect(await chat("暂停专注")).toContain("暂停");
   const paused = await elapsed();
@@ -745,6 +749,13 @@ test("a real clock pauses on Weixin and the cross-channel recap matches the week
   await say("继续专注");
   await expect.poll(elapsed, { timeout: 7500 }).toBeGreaterThan(paused);
   expect(await chat("结束专注")).toContain("结束");
+  const reminders = texts => texts.filter(text => text.includes("这轮专注结束了，记得交卷"));
+  expect(reminders(await command("now"))).toHaveLength(1);
+  expect(reminders(await command("now"))).toHaveLength(1);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(ui.locator(".nm-message[data-kind=event]").filter({ hasText: "记得交卷" })).toHaveCount(1);
+  await expect(ui.locator("#nm-msg-" + started.id + " [data-nm-undo]")).toHaveCount(0);
+  expect((await command("state")).state.rules).toHaveLength(0);
   const seconds = await elapsed();
   expect(seconds).toBeLessThan(180);
   const weekly = await say("本周学习回顾");

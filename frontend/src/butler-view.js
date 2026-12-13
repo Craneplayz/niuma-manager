@@ -73,7 +73,7 @@ export function cue(message) {
   const minutes = message.focusMinutes;
   if (action === "timer" && changes.has("focus") && Number.isInteger(minutes) && minutes > 0 && minutes < 100)
     facts.minutes = minutes;
-  if (changes.has("tasks") && changes.has("rules") && ["calendar", "write"].includes(action))
+  if (changes.has("rules") && (facts.minutes || (changes.has("tasks") && ["calendar", "write"].includes(action))))
     facts.reminderAdded = true;
   if ((action === "remind" || facts.reminderAdded) && changes.has("rules") &&
       typeof message.reminderTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(message.reminderTime))
@@ -135,7 +135,10 @@ function bubble(m, esc, last, lookup) {
     `<button type="button" data-nm-say="${esc(label)}" class="nm-option${label === "确认" ? " is-confirm" : ""}">${esc(label)}</button>`);
   const links = (m.links || []).map(l =>
     `<button type="button" data-nm-link="${esc(l.target)}" data-date="${esc(l.date || "")}" data-nm-task="${esc(l.taskId || "")}" data-nm-focus="${esc(l.focus || "")}" data-nm-record="${esc(l.record || "")}" class="nm-link">${esc(l.label)}${icon("chevron")}</button>`);
-  if (m.undo) links.push(`<button type="button" data-nm-undo="${m.id}" class="nm-link">${icon("undo")}撤回</button>`);
+  if (m.undo) {
+    const undoLabel = m.changed?.includes("focus") && m.changed.includes("rules") ? "撤回提醒" : "撤回";
+    links.push(`<button type="button" data-nm-undo="${m.id}" class="nm-link">${icon("undo")}${undoLabel}</button>`);
+  }
   const cite = !user && m.items?.length && m.kind !== "ask";
   const info = m.details?.length ? `<div class="nm-details">${m.details.map(line => `<p>${prose(line, esc)}</p>`).join("")}</div>` : "";
   return `<article id="nm-msg-${m.id}" class="nm-message${user ? " is-me" : ""}" data-kind="${m.kind}">
