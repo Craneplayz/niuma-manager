@@ -6,7 +6,7 @@ import re
 
 import push_schedule
 import task_operations
-from . import dates, nudges, selection, sources
+from . import alarm_series, dates, nudges, selection, sources
 from .store import (
     TZ,
     account,
@@ -60,7 +60,7 @@ def timed_condition(raw):
         return raw, None
     clause = found[1]
     rest = raw[: found.start()] + raw[found.end() :]
-    if not re.search(dates.CLOCK, rest):
+    if not re.search(dates.CLOCK, rest) and not re.search(dates.SPAN + r"(?:以|之)?后", rest):
         return raw, {}
     offset = 1 if "明天" in clause else 0
     neutral = re.sub("今天|明天|当天|明日|我|还有|仍然|没做完的|一项|有个|有一节|了", "", clause)
@@ -167,7 +167,7 @@ def subscription(turn, raw):
             return dict(event="inactive", days=n, since=turn.now.date().isoformat())
         return None
     condition = None
-    if re.search(dates.CLOCK, raw):
+    if re.search(dates.CLOCK, raw) or re.search(dates.SPAN + r"(?:以|之)?后", raw):
         raw = re.sub(
             r"(?:了)?(?:我|今天|我今天|今天我)?还没专注过?(?=就|,|请|叫我|提醒我)", "如果今天没专注", raw
         )
@@ -228,12 +228,16 @@ def subscription(turn, raw):
         if n <= 0:
             return None
         future = turn.now + timedelta(minutes=n)
+        if condition and future.date() != turn.now.date():
+            return None  # "今天" in the condition must not silently move to tomorrow.
         spec = dict(
             event="clock",
             date=future.date().isoformat(),
             time=future.strftime("%H:%M"),
             notBefore=future.timestamp(),
         )
+        if condition:
+            spec["when"] = condition
     elif "同步" in raw and re.search("失败|出错|异常|没成功|中断", raw):
         spec = dict(event="sync_error")
     elif "同步" in raw and re.search("完成|成功|结束|完了", raw):
@@ -576,6 +580,13 @@ def finish_rule(db, uid, key):
                   AND json_extract(inverse,'$.kind')='rule' AND json_extract(inverse,'$.remove')=?""",
         (uid, key),
     )
+    db.execute(
+        """UPDATE butler_messages SET inverse=NULL WHERE user_id=? AND inverse IS NOT NULL
+           AND json_type(inverse,'$.series')='array' AND NOT EXISTS (
+             SELECT 1 FROM json_each(inverse,'$.series') batch JOIN butler_rules r ON r.id=batch.value
+             WHERE r.user_id=butler_messages.user_id)""",
+        (uid,),
+    )
     db.execute("UPDATE butler_accounts SET revision=? WHERE user_id=?", (token(), uid))
 
 
@@ -659,6 +670,11 @@ def manage(turn, plan):
         return reply("已取消“" + row["label"] + "”。", "done", changed=["rules"])
     if not reminders_allowed(turn.uid):
         return reply("测试站仅向指定的体验账号发送提醒。当前账号还没有开启。", "guide")
+    batch = alarm_series.prepare(turn, plan, rows, channel_notice)
+    if batch:
+        if "kind" in batch:
+            return batch
+        plan = batch
     plan = dict(plan, text=reminder_date(plan["text"], turn.now))
     spec = subscription(turn, nudges.alarm_prefix(plan["text"]))
     if spec and spec["event"] == "clock" and plan.get("day"):
@@ -765,9 +781,14 @@ def manage(turn, plan):
         turn.reminder_times.add(spec["time"])
         condition = "，符合条件时" if spec.get("when") else ""
         msg = f"记下了，{prefix} {spec['time']}{condition or ' '}提醒你。"
+    msg, links = channel_notice(turn, plan, msg)
+    return reply(msg, "done", details=[label], changed=["rules"], links=links, suggestions=["查看提醒规则"])
+
+
+def channel_notice(turn, plan, msg):
     links = []
     if not turn.prefs["custom"]:
-        msg = "规则已保存，自定义提醒现在暂停中。回复“恢复自定义提醒”后才会提醒你。"
+        msg += "自定义提醒现在暂停中。回复“恢复自定义提醒”后才会提醒你。"
         links.append(dict(target="butler", label="管理提醒"))
     elif "微信" in re.sub(selection.QUOTED, "", plan["text"]):
         from . import weixin
@@ -783,11 +804,13 @@ def manage(turn, plan):
                 else "微信尚未连通，先在网页提醒。"
             )
             links.append(dict(target="wechat", label="查看微信直聊"))
-    return reply(msg, "done", details=[label], changed=["rules"], links=links, suggestions=["查看提醒规则"])
+    return msg, links
 
 
 def undo(turn, inverse):
     turn.begin()
+    if "series" in inverse:
+        return alarm_series.undo(turn, inverse["series"])
     if "remove" in inverse:
         if not turn.db.execute(
             "DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, inverse["remove"])
@@ -962,6 +985,9 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                     hint = f"你在{spec['createdDay']}留的提醒：“{match[1].strip(' ,，。')}”。"
                 if match and not spec.get("when"):
                     details = []
+                if spec.get("sequence"):
+                    index, total = spec["sequence"]
+                    hint = f"第 {index}/{total} 次提醒 · " + hint
             else:
                 hint = CHANGES[event] + "。"
             action = (

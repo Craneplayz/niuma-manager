@@ -2118,6 +2118,96 @@ class ProactiveTests(ButlerCase):
                 self.assertEqual(result["kind"], "ask")
                 self.assertFalse(self.state()["rules"])
 
+    def test_series_preview_shared_hours_and_first_fire_then_undo_is_scoped(self):
+        self.quiet_defaults()
+        self.turn("每周三下午两点提醒我看邮件")
+        baseline = self.state()["rules"]
+        proposed = self.turn("1小时、25小时、73小时后分别提醒我核对微信")
+        self.assertEqual(proposed["kind"], "ask")
+        self.assertEqual(proposed["details"], ["2026-12-15 12:00", "2026-12-16 12:00", "2026-12-18 12:00"])
+        self.assertEqual(self.state()["rules"], baseline)
+        done = self.turn("确认", channel="wechat", now=NOW + timedelta(minutes=2))
+        self.assertEqual(done["kind"], "done")
+        self.assertNotIn("reminderTime", done)
+        self.assertEqual(len(self.state()["rules"]), 4)
+        self.assertFalse(self.tick(NOW + timedelta(minutes=59, seconds=59)))
+        when = NOW + timedelta(hours=1)
+        self.assertIn("第 1/3 次提醒", self.tick(when)[0]["text"])
+        self.assertIn("剩余的 2 次", self.turn("撤回", now=when)["text"])
+        self.assertEqual(self.state()["rules"], baseline)
+        self.assertEqual(len(self.tick(NOW + timedelta(hours=25))), 1)
+
+    def test_series_clocks_dates_and_lengths_are_never_silently_shortened(self):
+        self.quiet_defaults()
+        for text, times in (
+            ("今晚八点和九点分别提醒我取快递", ["12-15 20:00", "12-15 21:00"]),
+            ("下午四点、六点半各提醒我去打印", ["12-15 16:00", "12-15 18:30"]),
+            ("明早七点和明晚八点提醒我备课", ["12-16 07:00", "12-16 20:00"]),
+            ("周一和周四晚上九点提醒我背单词", ["12-17 21:00", "12-21 21:00"]),
+            ("10分钟后、半小时后分别提醒我去图书馆", ["12-15 11:10", "12-15 11:30"]),
+        ):
+            proposed = self.turn(text)
+            self.assertEqual(proposed.get("details"), ["2026-" + v for v in times], text)
+            self.assertEqual(proposed["kind"], "ask")
+            self.turn("取消")
+            self.assertFalse(self.state()["rules"])
+        for text in (
+            "一小时后或者两小时后提醒我写作业",
+            "分别在上课前十分钟和二十分钟提醒我",
+            "如果《实验报告》没做完，明晚九点和后天晚上八点提醒我",
+            "今晚八点提醒我取快递，明早九点提醒我上课",
+            "开始专注二十五分钟，结束时提醒我交卷",
+            "十分钟和10分钟后提醒我交表",
+            "如果下雨，1小时后提醒我带伞",
+            "如果下雨，1小时后提醒我去图书馆",
+            "今晚八点和明早提醒我收拾行李",
+        ):
+            self.assertEqual(self.turn(text)["kind"], "ask", text)
+            self.assertFalse(self.state()["rules"], text)
+        self.assertEqual(self.turn("再过1小时20分钟提醒我去食堂")["reminderTime"], "12:20")
+        self.assertEqual(self.turn("半小时后提醒我还有一个小时要交表")["reminderTime"], "11:30")
+
+    def test_delay_keeps_its_condition_and_does_not_use_the_time_in_the_body(self):
+        self.quiet_defaults()
+        answer = self.turn("如果还有没做完的作业就一小时后提醒我检查清单")
+        self.assertEqual(answer["reminderTime"], "12:00")
+        self.replace([])
+        self.assertFalse(self.tick(NOW + timedelta(hours=1)))
+        self.assertEqual(self.turn("如果今天没专注就一小时后提醒我去自习")["reminderTime"], "12:00")
+        self.assertIn("自习", self.tick(NOW + timedelta(hours=1))[0]["text"])
+
+    def test_series_passing_the_first_target_or_hitting_quota_aborts_everything(self):
+        self.quiet_defaults()
+        text = "两分钟和五分钟后提醒我出门"
+        self.assertEqual(self.turn(text)["kind"], "ask")
+        self.assertEqual(self.turn("确认", now=NOW + timedelta(minutes=3))["kind"], "ask")
+        self.assertFalse(self.state()["rules"])
+        for i in range(29):
+            self.db.execute(
+                "INSERT INTO butler_rules VALUES(?,?,?,?,?)",
+                (self.uid, str(i), "样例" + str(i), '{"event":"sync_ok"}', "[]"),
+            )
+        self.db.commit()
+        self.assertIn("还可以设 1 条", self.turn(text)["text"])
+        self.turn("确认")
+        self.assertEqual(len(self.state()["rules"]), 29)
+
+    def test_series_deduplicates_and_final_fire_retires_its_undo(self):
+        self.quiet_defaults()
+        text = "今晚七点和八点提醒我打印《九点有课》"
+        self.turn(text)
+        done = self.turn("确认")
+        self.assertEqual(done["kind"], "done")
+        self.assertIn("相同", self.turn(text)["text"])
+        self.assertEqual(len(self.state()["rules"]), 2)
+        for hour in (19, 20):
+            moment = NOW.replace(hour=hour)
+            self.tick(moment)
+            self.tick(moment)
+        self.assertFalse(self.state()["rules"])
+        self.assertIn("暂时没有可撤回", self.turn("撤回", now=moment)["text"])
+        self.assertEqual(len(self.tick(moment)), 2)
+
     def test_nudge_rolls_over_midnight_and_preserves_generic_reminder_content(self):
         self.quiet_defaults()
         start = NOW.replace(hour=23, minute=56, second=7)

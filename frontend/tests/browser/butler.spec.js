@@ -267,6 +267,33 @@ test("Weixin and web can return to different older cards without borrowing the l
   expect((await command("state")).tasks.find(t => t.id === "math")).toEqual(tasks.find(t => t.id === "math"));
 });
 
+test("one Weixin observation schedule has three times and undo only cancels future reminders", async ({ page, student }) => {
+  const { command, ui, entry, last, say } = student;
+  await entry.click();
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  await ui.locator(".nm-back").click();
+  const proposed = await say("1 小时、25 小时、73 小时后分别提醒我核对微信消息");
+  expect(proposed.kind).toBe("ask");
+  await expect(last.locator(".nm-details p")).toHaveCount(3);
+  expect((await command("state")).state.rules).toHaveLength(0);
+  const saved = await say("确认");
+  expect(saved.details).toEqual(proposed.details);
+  expect(saved.reminderTime).toBeUndefined();
+  expect((await command("state")).state.rules).toHaveLength(3);
+  const sent = await command("tick");
+  expect(sent).toContain("第 1/3 次提醒 · 到时间了，核对微信消息。");
+  expect((await command("state")).state.rules).toHaveLength(2);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(ui.locator("article").filter({ hasText: "第 1/3 次提醒" })).toContainText("微信已接受");
+  await ui.locator("#nm-msg-" + saved.id + " [data-nm-undo]").click();
+  await expect(last).toContainText("已撤回剩余的 2 次提醒");
+  expect((await command("state")).state.rules).toHaveLength(0);
+});
+
 test("a follow-up reminder is attached to one task and reads its own confirmed time", async ({ page, student }) => {
   const { command, entry, say, last } = student;
   await entry.click();

@@ -575,9 +575,10 @@ class DirectChatTests(ButlerCase):
             binding = self.bind()["binding"]
             self.receive(binding, self.input(321, "今天做什么"), cursor="saved")
             self.assertTrue(self.deliver())
-            for hour in (1, 25, 73):
-                answer = self.turn(f"{hour} 小时后提醒我核对第 {hour} 小时的聊天")
-                self.assertEqual(answer["kind"], "done")
+            preview = self.turn("1 小时、25 小时、73 小时后分别提醒我核对微信消息")
+            self.assertEqual(preview["kind"], "ask")
+            self.assertFalse(self.state()["rules"])
+            self.assertEqual(self.turn("确认")["kind"], "done")
             self.assertEqual(len(self.state()["rules"]), 3)
         self.sends.clear()
         expected = {}
@@ -617,7 +618,7 @@ class DirectChatTests(ButlerCase):
                 self.assertEqual(self.sends[-1]["context_token"], "fixture-message-context")
                 self.assertEqual(
                     self.sends[-1]["item_list"][0]["text_item"]["text"],
-                    f"到时间了，核对第 {hour} 小时的聊天。",
+                    f"第 {(1, 25, 73).index(hour) + 1}/3 次提醒 · 到时间了，核对微信消息。",
                 )
                 self.assertEqual(self.state()["wechat"]["lastReceived"], NOW.timestamp())
         self.assertEqual(len(self.sends), 3)
@@ -633,6 +634,7 @@ class DirectChatTests(ButlerCase):
             "我不说话的话微信还能收到消息吗？",
             "需要每天给你发消息才能在微信收到提醒吗？",
             "微信还能收提醒吗",
+            "微信能不能主动提醒我？",
         ):
             self.assertIn("不要求每天发言", "".join(self.turn(text)["details"]))
         self.assertIn("微信尚未连通", self.turn("开启微信提醒")["text"])
