@@ -69,6 +69,20 @@ def line(row):
     return "　".join(filter(None, [row["date"][5:], clock, kind, row["title"], row.get("location")]))
 
 
+# These boundaries are shown to the student. They never become a saved preference.
+def bounds(text, default=("00:00", "24:00"), *, free=False):
+    for word, limits in [
+        ("凌晨", ("00:00", "06:00")),
+        ("早上|今早|明早|上午|早晨", ("08:00" if free else "00:00", "12:00")),
+        ("中午", ("11:00", "14:00")),
+        ("下午", ("12:00", "18:00")),
+        ("晚[上间]|明晚|今晚|傍晚|夜里", ("18:00", "22:00" if free else "24:00")),
+    ]:
+        if re.search(word, text):
+            return limits
+    return default
+
+
 def summary(turn, plan):
     start, end, label, days = interval(plan["text"], turn.now)
     rows = calendar_rows(turn.db, turn.uid, turn.tasks, start, end)
@@ -77,15 +91,24 @@ def summary(turn, plan):
     mode = plan["mode"]
     if mode != "all":
         rows = [r for r in rows if r["kind"] == mode]
-    if re.search("上午|早上|下午|晚上|今晚|明晚", plan["text"]):
-        left, right = (
-            (0, 12)
-            if re.search("上午|早上", plan["text"])
-            else (12, 18)
-            if "下午" in plan["text"]
-            else (18, 24)
-        )
-        rows = [r for r in rows if r["startTime"] and left <= int(r["startTime"][:2]) < right]
+    remaining, clock = dates.time_filter(plan["text"], turn.now)
+    left, right = bounds(remaining)
+    left = clock.get("earliest", left)
+    right = clock.get("latest", right)
+    point = left == right
+
+    def within(start_at, end_at):
+        return start_at <= left < end_at if point else start_at < right and left < end_at
+
+    def visible(row):
+        if row["kind"] == "exam":
+            return within(*bounds(row.get("period") or ""))
+        return within(row["startTime"], row["endTime"])
+
+    filtered = (left, right) != ("00:00", "24:00")
+    if filtered:
+        rows = [r for r in rows if visible(r)]
+        label += " " + (left if point else left + "–" + right)
     links = [dict(target="calendar", label="查看日历", date=start.isoformat())]
     name = {"class": "课程", "exam": "考试", "study": "学习时段", "all": "安排"}[mode]
     tasks = []
@@ -98,6 +121,15 @@ def summary(turn, plan):
                 and t.get("status") not in ("cancelled", "completed")
                 and (moment := dates.moment(t))
                 and start <= moment.date() <= end
+                and (
+                    not filtered
+                    or dates.deadline(t).get("time")
+                    and (
+                        moment.strftime("%H:%M") == left
+                        if point
+                        else left <= moment.strftime("%H:%M") < right
+                    )
+                )
                 and (not days or moment.date().isoformat() in days)
             ),
             key=dates.moment,

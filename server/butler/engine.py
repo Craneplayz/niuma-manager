@@ -138,6 +138,10 @@ def run(turn, plan, *, confirmed=False):
         return recall.summary(turn, plan)
     if op == "timetable":
         return classes.manage(turn, plan)
+    if op == "free":
+        from . import study
+
+        return study.free(turn, plan)
     if op == "agenda":
         from . import agenda
 

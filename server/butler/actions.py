@@ -41,6 +41,7 @@ ONE = {
     "feedback",
     "notice",
     "block",
+    "booking",
 }
 
 
@@ -107,6 +108,10 @@ def snapshot_inverse(before, after):
 
 def undo(turn, inverse):
     turn.begin()
+    if inverse.get("booking"):
+        from . import study
+
+        study.check_undo(turn, inverse)
     with task_operations.task_write(turn.db, turn.uid, turn.error, expected=turn.expected) as (
         saved,
         previous,
@@ -689,6 +694,10 @@ def run(turn, plan, *, confirmed=False):
         return preferences.focus(turn, plan, rows[0])
     if op == "feedback":
         return preferences.feedback(turn, rows[0], plan["minutes"])
+    if op == "booking":
+        from . import study
+
+        return study.apply(turn, plan, rows[0], confirmed, meta["exact"])
     if op == "block":
         from . import agenda
 

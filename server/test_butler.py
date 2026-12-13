@@ -679,6 +679,200 @@ class ConversationTests(ButlerCase):
         self.assertEqual(len(self.tasks("other")), 10)
 
 
+class StudyTimeTests(ButlerCase):
+    def timetable(self):
+        table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]
+        table[0].update(firstMonday="2026-12-07", lastDate="2026-12-27")
+        table[0]["meetings"][0].update(weekday=3, exam=dict(date="2026-12-25", period="上午"))
+        self.db.execute(
+            "INSERT INTO workspace VALUES (?,?,?,?)", (self.uid, "timetable", store.encode(table), 1)
+        )
+        self.db.commit()
+
+    def add_block(self, key="report", start=14, end=15, **values):
+        rows = self.tasks()
+        plans = rows[key]["plans"]
+        plans.append(
+            dict(
+                dict(
+                    id="b" + str(len(plans)),
+                    taskId=key,
+                    origin="manual",
+                    isLocked=False,
+                    startAt=f"2026-12-16T{start:02d}:00:00+08:00",
+                    endAt=f"2026-12-16T{end:02d}:00:00+08:00",
+                ),
+                **values,
+            )
+        )
+        self.replace(list(rows.values()))
+
+    def test_asking_for_a_gap_does_not_replace_weekly_preferences(self):
+        before = self.business()
+        for text in (
+            "周五晚上想写物理实验报告，帮我找一段一个小时的空闲时间",
+            "我今天下午几点有空",
+            "这周空余时间统计",
+            "周三上午九点到十一点有空吗",
+            "周五学习时间有多少",
+            "下周哪天晚上没课",
+        ):
+            m = self.turn(text)
+            self.assertEqual(before, self.business(), text)
+            self.assertEqual(m["kind"], "answer", text)
+            self.assertIn("课表", m["text"] + str(m.get("details")), text)
+        self.assertEqual(self.turn("周一到周五晚上七点半到十点是我的学习时间")["kind"], "done")
+        self.assertEqual(store.workspace(self.db, self.uid, "availability", {})[0]["startTime"], "19:30")
+
+    def test_calendar_question_filters_tasks_by_clock_without_creating_a_watch(self):
+        self.timetable()
+        before = self.business()
+        m = self.turn("明天上午有哪些安排")
+        self.assertIn("示例原理", m["details"][0])
+        self.assertItems(m)
+        self.assertItems(self.turn("明天下午有什么安排"), "eighth", "lin")
+        self.assertItems(self.turn("能不能告诉我明天下午有什么ddl"), "eighth", "lin")
+        self.assertItems(self.turn("告诉我明天上午有哪些截止"))
+        self.assertIn("示例原理", self.turn("明早九点有什么安排")["details"][0])
+        self.assertEqual(self.business(), before)
+
+    def test_find_slots_across_study_timetable_and_exam_without_early_rounding(self):
+        self.timetable()
+        self.add_block()
+        self.add_block("lin", 13, 14)
+        before = self.business()
+        found = self.turn("明天下午有没有连续两个小时空闲")
+        self.assertEqual(len(found["details"]), 1)
+        self.assertIn("15:00–18:00", found["details"][0])
+        self.assertIn("09:50–12:00", str(self.turn("明天上午我什么时候有空")["details"]))
+        self.assertNotIn("details", self.turn("12月25日有什么空档"))
+        now = NOW.replace(hour=18, minute=2, second=29)
+        m = self.turn("我今晚什么时候有空", now=now)
+        self.assertIn("18:03–18:40", m["details"][0])
+        self.assertIn("20:30–22:00", m["details"][1])
+        self.assertEqual(before, self.business())
+
+    def test_one_off_time_does_not_move_deadline_or_change_routine(self):
+        before = self.tasks()
+        m = self.turn("给实验报告在明天下午三点到四点留一个小时")
+        self.assertEqual((m["kind"], m["gesture"]), ("done", "calendar"), m)
+        row = self.tasks()["report"]
+        block = row["plans"][0]
+        self.assertEqual(block["startAt"], "2026-12-16T15:00:00+08:00")
+        self.assertEqual(block["endAt"], "2026-12-16T16:00:00+08:00")
+        self.assertEqual(row["due"], before["report"]["due"])
+        self.assertIn("15:00–16:00", str(self.turn("明天下午有什么安排", channel="wechat")["details"]))
+        self.turn("把物理实验报告的计划改到明天下午四点", channel="wechat")
+        after = self.tasks()["report"]
+        self.assertEqual(after["due"], before["report"]["due"])
+        self.assertEqual(after["plans"][0]["endAt"], "2026-12-16T17:00:00+08:00")
+        self.assertEqual(after["plans"][0]["id"], block["id"])
+        self.turn("撤回")
+        self.assertEqual(self.tasks()["report"], row)
+        self.turn("撤回")
+        self.assertEqual(self.tasks(), before)
+        self.assertEqual(self.tasks("other"), before)
+        self.assertEqual(store.version(self.db, self.uid, "availability"), 0)
+
+    def test_moves_do_not_fall_back_to_changing_due_or_title(self):
+        before = self.business()
+        for text in (
+            "把物理实验报告的计划改到明天下午四点",
+            "取消物理实验报告的学习安排",
+            "把周五晚上的学习取消",
+            "我想明天下午三点写实验报告",
+            "周五下午3点到4点做实验报告可以吗？",
+        ):
+            self.turn(text)
+            self.assertEqual(self.business(), before, text)
+        self.assertEqual(self.turn("把调研计划改到明天")["kind"], "done")
+        self.assertEqual(self.tasks()["survey"]["due"]["date"], "2026-12-16")
+
+    def test_relative_block_shift_is_not_a_deadline_change(self):
+        self.assertEqual(self.turn("明晚八点到九点写《实验报告》")["kind"], "done")
+        original = self.tasks()["report"]
+        self.assertEqual(original["plans"][0]["startAt"], "2026-12-16T20:00:00+08:00")
+        for text, want in [
+            ("把《实验报告》的学习时段推迟2小时", "2026-12-16T22:00"),
+            ("把它的计划往后推一天", "2026-12-17T22:00"),
+            ("把实验报告的学习时间设为周六晚上7点到9点", "2026-12-19T19:00"),
+        ]:
+            self.assertEqual(self.turn(text, channel="wechat")["kind"], "done", text)
+            row = self.tasks()["report"]
+            self.assertEqual(row["plans"][0]["startAt"][:16], want, text)
+            self.assertEqual(row["due"], original["due"])
+            self.assertEqual(store.version(self.db, self.uid, "availability"), 0)
+        before = self.business()
+        for text in (
+            "周五有空是哪个时间段",
+            "我明天早上七点到九点有空",
+            "周四有空",
+            "不要把实验报告的学习时间推迟两天",
+            "把实验报告的计划改到下午",
+        ):
+            self.turn(text)
+            self.assertEqual(before, self.business(), text)
+        self.assertEqual(self.turn("明晚七点半写开题报告，帮忙记一下")["kind"], "done")
+
+    def test_slot_selection_across_channels_revalidates_task_and_time(self):
+        self.timetable()
+        self.add_block()
+        before = self.tasks()
+        m = self.turn("明天下午有哪些空档")
+        self.assertIn("12:00–14:00", m["details"][0])
+        self.assertIn("15:00–18:00", m["details"][1])
+        m = self.turn("第二段用一个小时写《实验报告》", channel="wechat")
+        self.assertEqual(m["kind"], "ask", m)
+        self.assertIn("15:00–16:00", m["text"])
+        self.assertEqual(before, self.tasks())
+        self.turn("确认")
+        self.assertEqual(len(self.tasks()["report"]["plans"]), 2)
+        self.assertEqual(self.tasks()["report"]["plans"][-1]["startAt"], "2026-12-16T15:00:00+08:00")
+        self.turn("明天下午有哪些空档")
+        self.add_block("lin", 12, 13)
+        m = self.turn("第一段用30分钟做《实验报告》", channel="wechat")
+        self.assertNotEqual(m["kind"], "done")
+        self.turn("确认")
+        self.assertEqual(len(self.tasks()["report"]["plans"]), 2)
+
+    def test_reservation_checks_classes_locks_other_bookings_and_deadlines(self):
+        self.timetable()
+        self.add_block(isLocked=True)
+        before = self.business()
+        for text in (
+            "明天上午9点到10点做实验报告",
+            "明天13:30到14:30写实验报告",
+            "把实验报告的学习计划改到周五下午三点",
+            "删除实验报告的第一段学习时间",
+            "周五下午三点到四点写线代第六次作业",
+            "今天上午八点到九点写实验报告",
+        ):
+            answer = self.turn(text)
+            self.assertNotEqual(answer["kind"], "done", text)
+            self.turn("确认")
+            self.assertEqual(self.business(), before, text)
+        m = self.turn("明天下午三点到四点做实验报告")
+        self.assertEqual(m["kind"], "done", m)
+        self.assertEqual(len(self.tasks()["report"]["plans"]), 2)
+
+    def test_removing_a_single_block_preserves_task_and_undo_does_not_double_book(self):
+        self.add_block()
+        self.add_block(start=16, end=17)
+        before = self.tasks()
+        m = self.turn("取消《实验报告》的第2段学习安排")
+        self.assertEqual(m["kind"], "ask", m)
+        self.assertIn("16:00–17:00", m["text"])
+        self.assertEqual(before, self.tasks())
+        self.turn("确认", channel="wechat")
+        after = self.tasks()["report"]
+        self.assertEqual(len(after["plans"]), 1)
+        self.assertEqual(after["due"], before["report"]["due"])
+        self.assertFalse(after.get("recycleBin"))
+        self.add_block("lin", 16, 17)
+        self.assertEqual(self.turn("撤回")["kind"], "error")
+        self.assertEqual(self.tasks()["report"], after)
+
+
 class CalendarAndSettingsTests(ButlerCase):
     def test_date_precision_priority_and_time_boundaries(self):
         rows = fixtures()

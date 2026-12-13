@@ -3,7 +3,7 @@
 from datetime import timedelta
 import re
 
-from . import catalog, dates, mailbox, recall, selection
+from . import catalog, dates, mailbox, recall, selection, study
 from .creation import LEAD, LEAD_CLAUSE, TRIM, create
 from .dates import NUMBER, CLOCK, SPAN, norm, number, normalize
 
@@ -322,6 +322,22 @@ def setting(turn, text):
                 startTime=dates.parse_clock(clocks[0]), endTime=dates.parse_clock(clocks[1], clocks[0][1])
             )
         if patch:
+            if re.search(study.QUESTION, text):
+                return dict(op="memory")
+            if not re.search(
+                "默认|固定|每[天日周晚]|工作日|周末|平时|一般|习惯|以后|今后|只在|学习时间|可用时段|设置|记住|作息|调成|设为",
+                text,
+            ):
+                hours = patch.get("startTime")
+                days_text = "、".join("周" + "日一二三四五六"[n] for n in patch.get("weekdays", []))
+                return dict(
+                    op="availability",
+                    patch=patch,
+                    tentative=True,
+                    description="把每周的学习时间设为"
+                    + days_text
+                    + (" " + hours + "–" + patch["endTime"] if hours else "，保持原来的起止时刻"),
+                )
             return dict(op="availability", patch=patch)
     if re.search("推送|提醒|系统通知|作业通知|截止通知|截止前|通知我", text) and not re.search(
         "同步.*失败|新的.*作业|当.*时|自定义|规则", text
@@ -914,6 +930,7 @@ def needs_confirmation(text, plan):
         "list",
         "list_all",
         "agenda",
+        "free",
         "submission",
         "more",
         "review",
@@ -992,7 +1009,7 @@ def _parse(turn, original):
         r"(.+?)[,，]?(?:日期|日子)(?:先)?(?:不变|不动|别动|照旧|保持不变)[,，]?(?:只)?(?:把时间|时间)?(?:改|调|换)(?:成|为|到)?(.+?)(?:交|截止|到期)?",
         text,
     )
-    if fixed_day and not re.search(OFF, fixed_day[1]):
+    if fixed_day and not re.search(OFF, fixed_day[1]) and not re.search(study.BOOKING, fixed_day[1]):
         clock = re.fullmatch(CLOCK, fixed_day[2])
         if clock:
             return dict(
@@ -1103,12 +1120,28 @@ def _parse(turn, original):
         or re.search("怎么办|怎么处理|怎么解决|怎么设置", text)
     ):
         return dict(op="wechat_status")
-    if re.search("怎么|如何|在哪里|在哪|去哪|教程|教我|解释|干什么用|有什么用|是什么意思", text):
+    if re.search(
+        "怎么|如何|在哪里|在哪|去哪|哪里能|哪儿能|教程|教我|解释|干什么用|有什么用|是什么意思", text
+    ):
         return dict(op="guide", text=text)
     if re.search(catalog.OPEN, text) and re.search(
         "页面|入口|按钮|面板|推送设置|提醒设置|通知设置|同步设置|设置页", text
     ):
         return dict(op="guide", text=text)
+    if (
+        not explicit_create
+        and re.fullmatch(
+            r"告诉我(?!.*(?:当|如果|每|以后|一旦|时候|时就|再提醒|通知我|上课前|有新|新增|失败|变化|超过|后告诉我))(.+)",
+            text,
+        )
+        and re.search("有哪些|有什么|啥时候|什么课|还有几|我有几|多少|什么安排|哪些|有什么ddl", text)
+    ):
+        text = text.removeprefix("告诉我")
+        original = original.removeprefix("告诉我")
+    if not explicit_create:
+        booking = study.request(turn, text)
+        if booking:
+            return booking
     custom = re.fullmatch(
         r"(?:先|暂时)?(开启|打开|恢复|启用|暂停|停止|停用|关闭|关掉)(?:所有|全部)?的?自定义提醒", text
     )
@@ -1296,7 +1329,7 @@ def _parse(turn, original):
         "新建|移除|修改|删除|导入|提醒|通知|勾掉|取消|锁定|解锁|改到|改为|改成|备注|描述|记住|安排一下|日程表设置",
         text,
     ) and re.search(
-        r"课表|什么课|哪些课(?!程作业)|有课|上课(?!件)|几节课|几门考试|哪些考试|考试安排|日程|(?:查看|看看|查询|今天|明天|本周|下周).*(?:学习安排|学习时段|学习计划)|有什么安排",
+        r"课表|什么课|哪些课(?!程作业)|有课|上课(?!件)|几节课|几门考试|哪些考试|考试安排|日程|(?:查看|看看|查询|今天|明天|本周|下周).*(?:学习安排|学习时段|学习计划)|有(?:哪些|什么|啥|几项|多少)安排",
         text,
     ):
         mode = (
