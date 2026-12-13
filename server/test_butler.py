@@ -679,6 +679,82 @@ class ConversationTests(ButlerCase):
         self.assertEqual(len(self.tasks("other")), 10)
 
 
+class CasualRequestTests(ButlerCase):
+    def test_create_from_event_first_requests_without_instruction_words(self):
+        for phrase, title, day, clock in (
+            ("明天八点要去开组会，帮我加日程", "去开组会", "2026-12-16", "08:00"),
+            ("后天下午两点有个双选会，记一下哈", "双选会", "2026-12-17", "14:00"),
+            ("我下周二交数据结构大作业，帮我记着", "交数据结构大作业", "2026-12-22", None),
+            ("周五有场答辩，记到日历里吧", "答辩", "2026-12-18", None),
+            ("记一下有机化学作业明天下午三点交", "交有机化学作业", "2026-12-16", "15:00"),
+            ("记个事儿，下周三我得跟导师开会", "跟导师开会", "2026-12-23", None),
+        ):
+            with self.subTest(phrase=phrase):
+                result = self.turn(phrase)
+                self.assertEqual(result["kind"], "done", result)
+                row = self.tasks()[result["items"][0]["id"]]
+                self.assertEqual(
+                    (row["title"], row["due"]["date"], row["due"].get("time")), (title, day, clock)
+                )
+
+    def test_ask_for_missing_clock_and_inherit_the_stated_period_across_channels(self):
+        before = self.business()
+        m = self.turn("帮我记个事儿，周五晚上之前写完实验报告")
+        self.assertEqual(m["kind"], "ask")
+        self.assertIn("《写完实验报告》", m["text"])
+        self.assertEqual(self.turn("确认")["kind"], "ask")
+        self.assertEqual(self.business(), before)
+        r = self.turn("八点半吧", channel="wechat")
+        saved = self.tasks()[r["items"][0]["id"]]
+        self.assertEqual(saved["title"], "写完实验报告")
+        self.assertEqual(saved["due"]["time"], "20:30")
+        self.assertEqual(saved["due"]["date"], "2026-12-18")
+        self.assertEqual(self.turn("新建任务《周五晚上的会》明早")["kind"], "ask")
+        second = self.turn("九点")
+        self.assertEqual(second["items"][0]["time"], "09:00")
+        self.assertEqual(second["items"][0]["title"], "周五晚上的会")
+        self.assertEqual(self.turn("新建任务《改到下午》下周五")["kind"], "done")
+        self.assertEqual(self.turn("添加任务《晚上》明天中午")["items"][0]["time"], "12:00")
+
+    def test_retiming_does_not_silently_keep_a_contradictory_clock(self):
+        before = self.business()
+        m = self.turn("把物理实验报告改到周五晚上")
+        self.assertEqual(m["kind"], "ask")
+        self.assertItems(m, "report")
+        self.assertEqual(self.business(), before)
+        self.assertEqual(self.turn("七点一刻", channel="wechat")["kind"], "done")
+        self.assertEqual(self.tasks()["report"]["due"]["time"], "19:15")
+        self.assertEqual(self.turn("把实验报告的截止时间延到这周五下午五点半谢谢")["kind"], "done")
+        self.assertEqual(self.tasks()["report"]["due"]["time"], "17:30")
+        self.assertEqual(self.turn("把它改到明早")["kind"], "ask")
+        self.assertEqual(self.turn("只留日期")["kind"], "done")
+        self.assertFalse(self.tasks()["report"]["due"].get("time"))
+        self.assertEqual(self.turn("把数算第六次作业改到明晚")["kind"], "ask")
+        self.replace(fixtures())
+        self.assertEqual(self.turn("九点")["kind"], "error")
+        self.assertEqual(self.tasks(), self.tasks("other"))
+
+    def test_ambiguous_multi_and_negated_dates_do_not_write(self):
+        original = self.business()
+        for text in (
+            "新建任务《草稿》和《终稿》明晚",
+            "新建任务《校对》周四下午，周五交",
+            "新建任务《日记》周五上午或晚上",
+            "明天下午有讲座，不用帮我记一下",
+            "不用帮我记个事儿，周一交论文",
+            "周末有什么活动可以记到日历里",
+            "别把实验报告改到周五下午",
+            "明天组会让我记一下吗？",
+            "新建任务《组会》周五晚上",
+            "九点吗？",
+        ):
+            with self.subTest(text=text):
+                self.turn(text)
+                self.assertEqual(self.business(), original, text)
+        self.assertEqual(self.turn("把实验报告改到周五")["kind"], "done")
+        self.assertEqual(self.tasks()["report"]["due"]["time"], "16:00")
+
+
 class TaskQueryTests(ButlerCase):
     def test_everyday_counts_keep_the_actual_deadline_filter(self):
         before = self.business()

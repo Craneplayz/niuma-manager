@@ -150,25 +150,54 @@ def undo(turn, inverse):
     return reply(text, "done", items=list(map(item, touched)), changed=changed)
 
 
+def ask_clock(turn, plan, rows=()):
+    target = (
+        f"《{plan['title']}》"
+        if plan["op"] == "create"
+        else (f"《{rows[0]['title']}》" if len(rows) == 1 else f"这 {len(rows)} 项")
+    )
+    period = plan.get("period", "")
+    when = " ".join(filter(None, (plan.get("date"), period)))
+    hints = []
+    if period:
+        hints = (
+            ["08:00", "10:00"]
+            if period in ("早", "早上", "早晨", "上午")
+            else (
+                ["14:00", "17:00"]
+                if period == "下午"
+                else ["01:00", "05:00"]
+                if period == "凌晨"
+                else ["19:00", "21:00"]
+            )
+        )
+        if not plan.get("lead", 0) % 1440 and plan.get("date"):
+            hints.append("只留日期")
+    return turn.ask(
+        f"{target}在 {when} 几点截止？" + ("我会按这个时刻提前提醒。" if plan.get("lead") else ""),
+        dict(op="supply_time", action=plan, version=turn.snapshot["version"]),
+        items=[item(t) for t in rows],
+        suggestions=hints + ["取消"],
+    )
+
+
 def create(turn, plan, confirmed=False):
     title = plan["title"].strip()
     if not title or len(title) > 240:
         return reply("任务叫什么？可以说“新建任务，明天交数算报告”。", "ask")
     due = task_bulk.due(plan.get("date"), plan.get("time"))
-    if (plan.get("time") or "lead" in plan) and not plan.get("date"):
+    if (plan.get("time") or "lead" in plan or plan.get("period")) and not plan.get("date"):
         return turn.ask(
             f"《{title}》是几号 {plan['time']}？"
             if plan.get("time")
+            else f"《{title}》定在哪天{plan['period']}？"
+            if plan.get("period")
             else f"《{title}》什么时候截止？这样才能提前提醒你。",
-            dict(op="supply_date", action=plan),
+            dict(op="supply_date", action=plan, version=turn.snapshot["version"]),
             suggestions=("今天", "明天", "取消"),
         )
-    if plan.get("lead") and plan["lead"] % 1440 and not plan.get("time"):
-        return turn.ask(
-            f"《{title}》在 {plan['date']} 几点截止？我会按这个时刻提前提醒。",
-            dict(op="supply_time", action=plan),
-            suggestions=["取消"],
-        )
+    if plan.get("period") or plan.get("lead", 0) % 1440 and not plan.get("time"):
+        return ask_clock(turn, plan)
     same = [
         t
         for t in turn.tasks
@@ -702,6 +731,8 @@ def run(turn, plan, *, confirmed=False):
         from . import agenda
 
         return agenda.set_lock(turn, plan, rows[0])
+    if op == "deadline" and plan.get("period"):
+        return ask_clock(turn, dict(plan, ids=[t["id"] for t in rows]), rows)
     if op == "complete" and all(t.get("content_type") == "notice" for t in rows):
         plan = dict(plan, isNotice=True)
     if not confirmed and (

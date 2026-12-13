@@ -6,7 +6,7 @@ from . import dates, selection
 from .dates import NUMBER, SPAN, norm, number
 
 TRIM = " ，,。!！?？、:：～~"
-CREATE = r"(?:新建|新增|创建|添加|加上?|记下|记一下|建|帮我记|记个|记一条|记一件|录入)(?:一?[件条个份]|一个新的|一项|下|新的?|一个)?(?:待办事项|待办|任务|作业|事项|日程)?(?:叫做|叫|是|为)?"
+CREATE = r"(?:新建|新增|创建|添加|加上?|记下|记一下|建|帮我记|记(?:一?[个件]事儿?|个|一条|一件)|录入)(?:一?[件条个份]|一个新的|一项|下|新的?|一个)?(?:待办事项|待办|任务|作业|事项|日程)?(?:叫做|叫|是|为)?"
 LEAD = r"(?:在)?(?:截止前|到期前|提前)\s*" + SPAN
 NUDGE = r"(?:给我|向我|微信)?(?:提醒|通知|叫)(?:我|一下我?|我一下)?"
 LEAD_CLAUSE = rf"(?:{LEAD}\s*{NUDGE}|{NUDGE}\s*{LEAD})"
@@ -121,6 +121,7 @@ def _list(text, now, requested):
         if (
             entry["op"] != "create"
             or not 1 <= len(entry["title"].strip()) <= 240
+            or entry.get("period")
             or (entry.get("time") or "lead" in entry)
             and not entry.get("date")
             or entry.get("lead", 0) % 1440
@@ -149,10 +150,21 @@ def _single(title, now, *, strict=False):
             message="要给新任务设提醒吗？请给我一个截止时间和提前量，比如“新建任务《报告》周五晚八点截止，提前两小时提醒我”。",
         )
     title = re.sub(r"^(?:我有个事|有个事|有个待办|我得|有件事)[,，]?", "", title)
-    day, clock, title = dates.extract(title, now)
-    if day and not clock and "中午" in title:
-        clock = "12:00"
-        title = title.replace("中午", "", 1)
+    # Preserve the verb, but avoid turning “文献报告周五交” into “文献报告交”.
+    due_at_end = re.fullmatch(
+        rf"(.+?)[,，\s]*(?:在)?({dates.DAY}\s*(?:{dates.CLOCK})?)\s*(?:前|之前)?(?:提交|交)(?:一下)?", title
+    )
+    if due_at_end and not re.search(dates.DAY, due_at_end[1]) and not quoted:
+        title = "交" + due_at_end[1].strip(TRIM) + " " + due_at_end[2]
+    try:
+        day, clock, title, period = dates.due_parts(title, now)
+    except ValueError:
+        return dict(op="unclear", message="没能确定截止时间。请给我一个明确的日期和时刻。")
+    if day:
+        title = re.sub(
+            r"^(?:我得|我要|我需要|我会(?=去|参加)|我(?=交|参加|去|把|跟)|我?有一?[个场次节件])", "", title
+        )
+    title = re.sub(r"^(?:[,，:\s]|之前|以前|我得|我需要)+", "", title)
     if re.search(dates.DAY + "|" + dates.CLOCK, title):
         return dict(
             op="unclear", message="这里有多个时间。请告诉我一项任务的截止时间，或说“识别”后粘贴整段内容。"
@@ -197,4 +209,5 @@ def _single(title, now, *, strict=False):
         course=course[1] if course else None,
         priority="medium" if not priority else "low" if "低" in priority[0] else "high",
         **({"lead": lead} if lead is not None else {}),
+        **({"period": period} if period else {}),
     )

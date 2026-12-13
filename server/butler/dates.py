@@ -141,6 +141,30 @@ def extract(text, now):
     return day, clock, text.strip()
 
 
+def due_parts(raw, now):
+    """Keep unresolved day parts for a follow-up. Quoted titles are already opaque."""
+    raw = normalize(raw)
+    day, clock, rest = extract(raw, now)
+    found = re.search(DAY, raw)
+    period = ""
+    if not clock:
+        if found and found[0] in ("明晚", "今晚", "今早", "明早"):
+            period = "晚上" if found[0][-1] == "晚" else "早上"
+        else:
+            # Keep title words like 晚自习 and 早读 intact.
+            hint = re.search(
+                r"凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|晚间|夜里|[早晚](?=前|交|$|[,，])", rest
+            )
+            if hint:
+                period = hint[0]
+                rest = (rest[: hint.start()] + rest[hint.end() :]).strip()
+                if period == "中午":
+                    clock, period = "12:00", ""
+    if re.search(r"凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|晚间|夜里", rest) and (clock or period):
+        raise ValueError("multiple day parts")
+    return day, clock, rest, period
+
+
 def moment(task, *, end=False):
     due = deadline(task)
     try:

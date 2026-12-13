@@ -16,7 +16,7 @@ NO = re.compile(
     re.I,
 )
 UNDO = re.compile(
-    r"^(?:请|帮我|我要|麻烦)?(?:撤[销回]|回退|取消刚才|恢复上次|还原)(?:刚才|刚刚|最近|上一步|上次|上一|之前|这个|那个|这一|一步|的|那|操作|修改|改动|设置|一下|次|个|吧|了|更改)*$"
+    r"^(?:请|帮我|我要|麻烦)?(?:撤[销回]|回退|取消刚才|恢复上次|还原)(?:刚才|刚刚|最近|上一步|上次|上一|之前|这个|那个|这一|一步|的|那一步|那步|这步|那|操作|修改|改动|设置|一下|次|个|吧|了|更改)*$"
 )
 OFF = r"关掉|关闭|停用|取消|禁用|不要再|不再|不用再|不需要|不要|(?<![识特分区个类级告])别|不用|停止|关了|关上|不想"
 ON = r"开启|打开|启用|开通|设为开|开一下|开起来|开着|恢复|允许|开了"
@@ -790,13 +790,13 @@ def tasks(turn, text, original):
         if right in ("完成", "已完成", "已读", "做完"):
             return dict(op="complete", scope=scope)
         if "回收站" not in right and "垃圾箱" not in right:
-            day, clock, remaining = dates.extract(right, turn.now)
+            day, clock, remaining, period = dates.due_parts(right, turn.now)
             remaining = re.sub(
-                "日期|之前|以前|时间|截止|到期|只留|不用写|不要|不设|上午|下午|早上|晚上|吧|呀|了|的|到|交|,",
+                "日期|之前|以前|时间|截止|到期|只留|不用写|不要|不设|谢谢你?|麻烦了|吧|呀|了|的|到|交|,",
                 "",
                 remaining,
             ).strip()
-            if day or clock:
+            if day or clock or period:
                 if remaining:
                     return dict(
                         op="unclear", message="我只看懂了部分改期要求。请告诉我一个明确的新日期或时间。"
@@ -807,6 +807,7 @@ def tasks(turn, text, original):
                     date=day,
                     time=clock,
                     dateOnly=bool(re.search("只留日期|不设时间|不要时间", right)),
+                    **({"period": period} if period else {}),
                 )
             if quoted or re.search("改成|改为|换成", change[0]) and not field:
                 return dict(edit("title", right), tentative=True)
@@ -914,7 +915,7 @@ def declines_action(raw):
             r"(?:先别|不要|(?<![识特分区个类级告])别|不想|不希望|不打算|不准|不许|不允许|禁止|不需要|不必|不可以|不用|不是要|不是把|不是让|没(?:有)?说过?要|没(?:有)?让你|没(?:有)?要你|先不|暂不)"
             r"(?:再|去|帮我|给我|自动|直接|先|替我|你|把|将|对|现在)*.{0,24}?"
             r"(?:选第|选中|确认|执行|勾|完成|删|移除|关掉?|开启|开通|打开|启用|停用|停止|改|设成|设为|取消|移到|"
-            r"清空|推迟|恢复|还原|添加|新增|新建|开始|暂停|结束|继续|重试|安排|切换|设置|保存|处理|同意)"
+            r"清空|推迟|恢复|还原|添加|新增|新建|记一下|记下来|记个事|记着|记下|加日程|加到日历|开始|暂停|结束|继续|重试|安排|切换|设置|保存|处理|同意)"
             r"|(?:先不动|我再想想|先不要动|别做任何|没让你|只是举例|举个例子|不要执行|仅供参考|暂时不做|不许|禁止执行|只是问问|我就问问)",
             text,
         )
@@ -1183,7 +1184,7 @@ def _parse(turn, original):
     if re.search(
         r"(?:没|未|还没|尚未|没有|并未|不是|并不是)(?:做完|搞定|完成|提交|删除|勾选|标记|改期|开启|关闭)(?:了|的|吧|吗|呀|啊|呢|过|哦)*$",
         text,
-    ) and not re.search("标为|标记为|改成|改为|设为|设成|恢复为|标回", text):
+    ) and not re.search("标为|标记为|改成|改为|改回|设为|设成|恢复为|标回", text):
         return dict(op="list", scope=text)
     if re.search(
         "会怎样|会不会|会发生|会怎么样|想知道|为什么|是不是|是否|有没有|开着吗|开了吗|关了吗|启用了吗|开启了吗|关闭了吗|开了没|关了没|设置了没|状态|现在是|现在有",
@@ -1238,10 +1239,18 @@ def _parse(turn, original):
         match = re.search(COUNTER, text)
         return dict(op="unwatch", index=number(match[1]) if match else None)
     add_suffix = re.search(
-        r"[,\s]*(?:能不能|可以|能)?(?:帮我|帮忙|请|替我|给我)?(?:记一下|记下来|记上|记下|加到日历|加入日历|加到清单|加个待办|建个任务|记到日历)(?:吧|哦|吗|么)?$",
+        r"[,\s]*(?:能不能|可以|能)?(?:帮我|帮忙|请|替我|给我)?(?:记一下|记下来|记上|记下|记着|加个?日程|(?:加到|加入|记到)日历里?|加到清单|加个待办|建个任务)(?:吧|哈|哦|吗|么|谢谢)?$",
         original,
     )
-    if add_suffix and add_suffix.start() > 0 and not re.search(TASK_MUTATION, text):
+    if (
+        add_suffix
+        and add_suffix.start() > 0
+        and not re.search(
+            TASK_MUTATION
+            + "|什么|怎么|哪[些个]|是否|有没|想知道|能否|需不需要|没让|不用|不想|不要|不必|别帮我",
+            text,
+        )
+    ):
         return create("新建任务 " + original[: add_suffix.start()], turn.now)
     if re.search("(?:新建|添加|创建|新增)(?:了|过)?(?:哪些|什么|多少|几个|几项)", text):
         return tasks(turn, text, original)

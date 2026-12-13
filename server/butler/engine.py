@@ -284,16 +284,34 @@ def follow_up(turn, pending, answer):
             return None
         text = proposed["text"].rsplit(" ", 1)[0] + " " + dates.parse_clock(match)
         return run(turn, dict(proposed, text=text), confirmed=True)
-    if op == "supply_time":
-        match = re.fullmatch(r"(?:就|定在|改成|改到|按)?" + dates.CLOCK + r"(?:吧|截止|交)?", answer)
-        if match:
-            return run(turn, dict(plan["action"], time=dates.parse_clock(match)))
-        return None
-    if op == "supply_date":
-        day, clock, rest = dates.extract(answer, turn.now)
-        if day and not rest:
-            original = plan["action"]
-            return run(turn, dict(original, date=day, time=clock or original["time"]))
+    if op in ("supply_time", "supply_date"):
+        if re.search(r"[?？]\s*$", turn.text):
+            turn.context["pending"] = pending
+            return reply("我先不改。请直接回复确定的时间或“取消”。", "ask")
+        proposed = dict(plan["action"])
+        if op == "supply_time":
+            period = proposed.pop("period", "")
+            if (
+                answer in ("只留日期", "不用具体时间", "只记日期")
+                and proposed.get("date")
+                and not proposed.get("lead", 0) % 1440
+            ):
+                return run(turn, dict(proposed, time=None, dateOnly=True))
+            match = re.fullmatch(
+                r"(?:就|定在|改成|改到|按)?" + dates.CLOCK + r"(?:吧|截止|交|钟|就好)?", answer
+            )
+            if match:
+                return run(turn, dict(proposed, time=dates.parse_clock(match, period)))
+        else:
+            day, clock, rest, period = dates.due_parts(answer, turn.now)
+            if day and not rest:
+                proposed["date"] = day
+                if clock:
+                    proposed.pop("period", None)
+                    proposed["time"] = clock
+                elif period:
+                    proposed["period"] = period
+                return run(turn, proposed)
         return None
     if op in ("choose", "duplicate_choice", "notice_target"):
         return disambiguate(turn, plan, answer)
