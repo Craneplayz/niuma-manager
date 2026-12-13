@@ -119,6 +119,7 @@ let demo = params.get("demo") === "1",
   sidebarTooltipTarget,
   environment = null,
   backendRevision = "unknown";
+let butler = null;
 const busyTasks = new Set();
 // Row positions for the next render to glide from.
 let rowGlide = null, renderedPage = "";
@@ -596,14 +597,19 @@ function accountEntry() {
   const active = activeNav() === "settings";
   return `<button type="button" class="account-entry${active ? " active" : ""}" ${session.user ? 'data-nav="settings"' : 'data-account-action="open"'} aria-label="${label}" data-sidebar-label="${label}"${active ? ' aria-current="page"' : ""}><span class="avatar">${avatarContent(session.user, esc)}</span><span class="account-name">${esc(session.user?.name || "登录账号")}<small id="save-status">${demo ? "示例数据" : saveLabel()}</small>${!demo && session.user && !session.user.emailVerified ? '<small class="account-verification-hint">邮箱待验证</small>' : ""}</span>${icon("chevron")}</button>`;
 }
+// The shell renders before the account request settles. Quick entry must not open
+// a login prompt for a returning student while the assistant is still hidden.
+function quickEntryState() {
+  return loading ? ' disabled aria-busy="true"' : "";
+}
 function sidebar(counts) {
   const toggleLabel = ui.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
-  return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务" data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group">${navItem("all", counts.all)}${navItem("near", counts.near)}${navItem("done", counts.done)}${navItem("trash", counts.trash)}</div>${demo || !session.user ? "" : `<div class="nav-group">${navItem("review", null)}</div>`}</nav><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
+  return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务"${quickEntryState()} data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group">${navItem("all", counts.all)}${navItem("near", counts.near)}${navItem("done", counts.done)}${navItem("trash", counts.trash)}</div>${demo || !session.user ? "" : `<div class="nav-group">${navItem("review", null)}</div>`}</nav><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
 }
 function tabBar() {
   const active = activeNav();
   const tab = (key, label, markup, isActive) => `<button type="button" class="tab-item${isActive ? " active" : ""}" data-nav="${key}"${isActive ? ' aria-current="page"' : ""}>${markup}<span>${label}</span></button>`;
-  return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), ui.page === "tasks")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务">${icon("plus")}</button>${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), active === "settings" || active === "review")}</nav>`;
+  return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), ui.page === "tasks")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务"${quickEntryState()}>${icon("plus")}</button>${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), active === "settings" || active === "review")}</nav>`;
 }
 function scopeChips(counts) {
   const active = activeNav();
@@ -770,7 +776,7 @@ function scheduleTour() {
   clearTimeout(tourTimer);
   // Let a closing dialog or a page change settle before dimming the screen.
   tourTimer = setTimeout(() => {
-    if (!pendingTours.length || coach.active() || dialog.open || drawer.open || !session.user) return;
+    if (!pendingTours.length || coach.active() || dialog.open || drawer.open || butler?.isOpen() || !session.user) return;
     if (guideSeen.owner !== session.user.id) return cancelTours();
     const saved = readGuide(session.user.id);
     if (saved.dismissed) return cancelTours();
@@ -1064,6 +1070,7 @@ function render() {
     ? focusLauncher() : "";
   updateDOM(app, `<div class="workspace ${ui.sidebarCollapsed ? "sidebar-collapsed" : ""}">${sidebar(counts)}<main id="main"><div class="page-frame"><div id="sync-alert">${syncAlert()}</div>${page}</div>${launcher}</main>${tabBar()}</div>`, { reset: renderedAccount !== epoch });
   renderedAccount = epoch;
+  butler?.sync(!demo && !loading && !session.changing ? session.user?.id : null, epoch);
   if (!focusId) restoreFocus(token);
   if (focusId) {
     const next = document.getElementById(focusId);
@@ -1155,6 +1162,60 @@ function reviewPage() {
   });
   return weeklyReview.render();
 }
+async function refreshButler(changes) {
+  if (demo || !session.user || !changes.length) return;
+  if (changes.some(key => ["tasks", "focus", "feedback", "availability", "profile", "preferences", "timetable"].includes(key))) {
+    const epoch = accountVersion();
+    const next = await refreshStore();
+    if (epoch !== accountVersion()) return;
+    state = next;
+    if (changes.includes("tasks") || changes.includes("focus") || changes.includes("feedback")) weeklyReview.invalidate();
+    render();
+    if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
+  }
+  if (ui.page === "import" && (changes.includes("sources") || changes.includes("tasks"))) void imports.load();
+}
+async function navigateButler({ target, date, taskId, focus, record }) {
+  if (!session.user || demo) return;
+  if (taskId) {
+    const task = editableTask(taskId);
+    if (!task) {
+      if (state.trash.some(t => t.id === taskId)) navigateTo("trash");
+      else toast("这项任务已变化，请重新查询");
+      return;
+    }
+    openTask(taskId);
+  } else if (target === "history" && ["text", "teaching", "mail", "public"].includes(focus) && record) {
+    await openImportResult(focus, record);
+  } else if (target === "tasks") {
+    ui.view = "list";
+    navigateTo("all");
+  } else if (target === "calendar") {
+    if (date && shiftDay(date, 0) === date) Object.assign(ui, { selectedDate: date, anchor: date, pane: "day" });
+    navigateTo("calendar");
+  } else if (target === "review" && date) {
+    navigatePage("review");
+    void weeklyReview.load(date);
+  } else if (["password", "avatar", "push"].includes(target)) {
+    navigateTo("settings");
+    await account.click({ dataset: { accountAction: target === "push" ? "system-push" : target } });
+  } else if (target === "credentials" || target === "timetable") {
+    navigateTo("settings");
+    app.querySelector(target === "credentials" ? '[data-import-action="credentials"]' : "[data-timetable-open]")?.click();
+  } else if (target === "focus") await actions["open-focus"]();
+  else if (target === "availability") actions["open-study-availability"]();
+  else if (target === "guide") actions["guide-reset"]();
+  else if (target === "quick") openTask(null, true);
+  else if (target === "planning") studyPlanner.open();
+  else if (target === "feedback") {
+    ui.feedbackOpen = true;
+    navigateTo("settings");
+    app.querySelector(".settings-feedback")?.scrollIntoView({ block: "center" });
+  } else if (target === "account") navigateTo("settings");
+  else if (target === "duplicates") navigateTo("all");
+  else if (["history", "settings", "mail", "public", "teaching", "near", "done", "trash", "review"].includes(target))
+    navigateTo(target);
+}
 function settingsCompletionPrompt() {
   const prompt = completionMinutes.settingsState();
   if (!prompt.loaded && !prompt.busy && !prompt.error && session.user && !demo)
@@ -1167,7 +1228,7 @@ function settingsPage() {
     profile: () => account.profile(), tools: () => host.accountTools?.render(account.isBusy()) || "",
     feedback: feedbackBox, feedbackOpen: ui.feedbackOpen, signingOut: account.isSigningOut(), accountBusy: account.isBusy(),
     teaching: imports.teachingConnected(), readingCredentials: imports.credentialsBusy(),
-    completionPrompt: settingsCompletionPrompt(),
+    completionPrompt: settingsCompletionPrompt(), butler: Boolean(butler),
   });
 }
 function requireAccount() {
@@ -1806,6 +1867,7 @@ const actions = {
     syncNavigation();
     renderResults();
   },
+  "butler-settings": () => butler?.open("butler"),
   "dialog-close": closeDialog,
   "open-focus": () => {
     if (loading || session.changing || !requireAccount()) return;
@@ -2303,6 +2365,7 @@ drawer.addEventListener("cancel", (e) => {
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  butler?.sync(null, accountVersion());
   weeklyReview.reset();
   completionMinutes.reset();
   studyPlanner.reset();
@@ -2476,6 +2539,13 @@ window.addEventListener("focus", () => { if (!demo && session.user) void revalid
 api("/api/version")
   .then(async (version) => {
     backendRevision = version.revision;
+    if (version.butler && !demo) {
+      void import("./butler.js").then(({ createButler }) => {
+        butler = createButler({ api, esc, flushStore, refresh: refreshButler, navigate: navigateButler, onClose: scheduleTour });
+        butler.sync(!loading && !session.changing ? session.user?.id : null, accountVersion());
+        if (ui.page === "settings" && !loading) render();
+      }).catch(() => toast("管家加载失败，请刷新后重试"));
+    }
     environment = describeEnvironment(
       version,
       import.meta.env?.VITE_BUILD_REVISION,

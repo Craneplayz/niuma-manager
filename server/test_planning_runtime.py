@@ -115,7 +115,9 @@ class PlanningRuntimeTests(unittest.TestCase):
                     dict(taskId='b', reason=reason, missingMinutes=minutes)]))
 
     def test_stored_string_deadlines_are_scheduled_in_beijing_without_rewriting_tasks(self):
-        day = self.task['due']['date']
+        # Keep tonight outside the planner's 24-hour preferred window. Otherwise
+        # a run after 19:20 can legitimately place the timed block today.
+        day = (app.datetime.fromisoformat(self.task['due']['date']) + app.timedelta(days=1)).date().isoformat()
         dated = dict(self.task, id='date', due=day, estimatedMinutes=20)
         timed = dict(self.task, id='time', due=day+'T11:25:00Z', estimatedMinutes=25)
         self.replace_tasks(dated, timed)

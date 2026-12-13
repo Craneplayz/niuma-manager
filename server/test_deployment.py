@@ -120,6 +120,8 @@ class DeploymentTests(unittest.TestCase):
         self.db_patch.start()
         app.initialize(recover=False)
         self.server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+        # Wait for post-response operations writes before removing the temporary database.
+        self.server.daemon_threads=False
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True)
         self.thread.start()
         self.base='http://127.0.0.1:'+str(self.server.server_port)
@@ -151,6 +153,15 @@ class DeploymentTests(unittest.TestCase):
             for path in ['/api/sources/wechat/credential','/api/sources/wechat/assets','/api/sources/wechat/imports','/api/sources/wechat/imports/job/retry']:
                 with self.request(path,{'synthetic':True}) as response:
                     self.assertEqual(response.status,403)
+
+    def test_butler_chat_does_not_enable_wechat_collection(self):
+        with patch.dict(app.os.environ,NIUMA_ENABLE_WECHAT='0',NIUMA_ENABLE_BUTLER='1',NIUMA_BUTLER_WEIXIN='1'):
+            with self.request('/api/version') as response:
+                self.assertTrue(json.load(response)['butler'])
+            with self.request('/api/sources/wechat/assets',{'synthetic':True}) as response:
+                self.assertEqual(response.status,403)
+            with self.request('/api/butler/wechat',{'operation':'start'}) as response:
+                self.assertEqual(response.status,401)
 
     def test_disabled_wechat_blocks_text_import_and_retry_before_model(self):
         with patch.dict(app.os.environ,NIUMA_ENABLE_WECHAT='0'), patch.object(app.recognition,'recognize',side_effect=AssertionError('model called')):

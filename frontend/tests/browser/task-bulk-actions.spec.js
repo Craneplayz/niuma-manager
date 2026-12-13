@@ -111,6 +111,12 @@ test.beforeEach(async ({ request }) => {
   ({ users } = await response.json());
 });
 
+test.afterEach(async ({ page }) => {
+  // The real shell may still be refreshing the account when the final
+  // assertion passes. Finish the plain-origin proxy requests before teardown.
+  if (page.url().startsWith(plainOrigin + '/')) await page.unrouteAll({ behavior: 'wait' });
+});
+
 const row = (page, id) => page.locator(`[data-task-id="${id}"]`);
 const importedRow = (page, suffix = 'new') => row(page, 'import-' + users[0] + '-' + suffix);
 const action = (page, name) => page.locator(`[data-bulk-action="${name}"]:visible`);

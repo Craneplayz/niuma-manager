@@ -98,7 +98,8 @@ def create(db, uid, request, ApiError):
         raise ApiError(400, '请提交一段不超过 4000 字的文本通知') from None
     rid = request['request_id']
     fingerprint = hashlib.sha256(json.dumps(request,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-    db.execute('BEGIN IMMEDIATE')
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     row = db.execute('SELECT * FROM text_import_jobs WHERE user_id=? AND request_id=?', (uid,rid)).fetchone()
     if row:
         if row['fingerprint'] != fingerprint: raise ApiError(409, '同一导入编号不能用于不同内容')

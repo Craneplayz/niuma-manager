@@ -552,6 +552,31 @@ test('locating a mail run checks its mailbox, pins beyond ten rows and never pic
  assert.doesNotMatch(ui.render(),/data-history-highlight/);assert.match(f.messages.at(-1),/无法查看/);
 });
 
+test("assistant history links resolve only the original mail or public run", async t => {
+ const f=fixture({async intercept(path) {
+  if (path === "/api/sources/public/imports") return {contract_version:"import-history/0.1",
+   imports:Array.from({length:12},(_,i)=>({import_id:"pi_"+i,imported_at:new Date(1730000000000+i*1000).toISOString(),
+    source_label:"学院",added:[{task_id:"public-"+i,title:"讲座"+i}]}))};
+ }});
+ f.host.importSource="history";
+ f.batches.A=["ma_new","ma_old"].map((accountId,index)=>({...f.batch("A","r"+index),
+  importKind:"mail",importId:"check:"+index,importMail:{accountId,address:"a@example.test",run:"check",unbound:index===1},
+  items:[{...structuredClone(item),id:"c"+index,state:"applied"}]}));
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ assert.equal(await ui.locateHistory("mail","check:1"),true);
+ assert.match(ui.render(),/data-history-group="mail:ma_old" open/);
+ assert.match(ui.render(),/data-history-entry="check:1" id="history-target"/);
+ assert.equal(await ui.locateHistory("public","pi_0"),true);
+ assert.match(ui.render(),/data-history-group="public" open/);
+ assert.match(ui.render(),/data-history-entry="pi_0" id="history-target"/);
+ assert.match(ui.render(),/讲座0/);
+ for (const [kind,id] of [["mail","r1"],["public","check:1"],["mail","pi_0"],["public","gone"]]) {
+  assert.equal(await ui.locateHistory(kind,id),false);
+  assert.doesNotMatch(ui.render(),/data-history-highlight/);
+  assert.match(f.messages.at(-1),/无法查看/);
+ }
+});
+
 test('a pasted request opens the enclosing batch, while leaving the page cancels an older jump',async t=>{
  const f=fixture();f.host.importSource='history';
  f.batches.A=[{...f.batch('A','paste:1'),importId:'group:1',items:[{...structuredClone(item),state:'applied'}]}];

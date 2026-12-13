@@ -1,5 +1,7 @@
 # 模块交接契约
 
+[牛马管家](docs/butler-v0.1.md)说明跨端对话、确认与撤回、偏好、动作提示和微信配对。
+
 课表上传、学期与单双周展开、账号保存及规划固定占用见 [课表导入](timetable/README.md)。
 
 识别结果直接保存、历史数据迁移及旧客户端回执见 [识别结果与旧操作](docs/review-task-actions.md)。
@@ -10,6 +12,9 @@
 
 ```text
 contracts/
+├── docs/butler-v0.1.md            网页与微信管家操作、状态和扩展规则
+├── schemas/butler-v0.1.schema.json # 管家对话、偏好与微信配对结构
+├── examples/butler-v01.json       # 生产和消费双方共用的管家样例
 ├── docs/system-push.md             作业系统通知、设备绑定和接收回执约定
 ├── schemas/system-push.schema.json # 账号提醒规则、设备列表与当前测试状态结构
 ├── examples/system-push.json       # 服务已接收且浏览器尚未回执的设置示例

@@ -1,5 +1,44 @@
 ```text
 server/
+├── butler/                   网页和微信共用的账号管家。
+│   ├── __init__.py           认证路由、功能开关和后台工作线程。
+│   ├── store.py              对话、账号版本、幂等记录、撤回与投递存储。
+│   ├── engine.py             指代、澄清、确认、业务分派和事务提交。
+│   ├── intent.py             中文表达与受限操作参数的解析。
+│   ├── reminder_scope.py     区分单项提醒、账号提醒和未说明的设置范围。
+│   ├── changes.py            同一任务上相互关联的时间、优先级和提醒指令。
+│   ├── statements.py         区分假设、回顾、进度陈述与明确的完成状态指令。
+│   ├── creation.py           单项和多项新建，区分标题内的文字、共用日期和逐项时间。
+│   ├── language.py           可选的短句转写与有限动作白名单。
+│   ├── catalog.py            功能说明、账号安全指引和可跳转页面。
+│   ├── dates.py              北京时间的日期、时刻、相对时间和查询范围。
+│   ├── selection.py          同名任务、筛选条件、序号、分页与提交状态。
+│   ├── task_queries.py       只读清单的排序、分组、时长筛选与工作量建议。
+│   ├── actions.py            任务和步骤读写、批量回执、撤回、通知、查重及规划。
+│   ├── agenda.py             日历、课程、考试和学习时段的读取及锁定。
+│   ├── study.py              按课表查找空档、预约单次学习和校验冲突。
+│   ├── classes.py            教务课表的预览、日期校对、应用与移除。
+│   ├── sources.py            文字与文件识别、来源同步、导入记录及异步结果。
+│   ├── mailbox.py            邮箱状态、识别偏好和忽略发件人管理。
+│   ├── digests.py            每日简报的时间和内容，区分单次定时提醒。
+│   ├── delivery.py           微信转发分类、渠道范围和待发送提醒筛选。
+│   ├── preferences.py        账号偏好、提醒时间、同步、专注和用时记录。
+│   ├── recall.py             本账号近期对话与已办操作的只读回顾。
+│   ├── learning.py           按日期、课程或任务回顾真实计时与补记用时。
+│   ├── lessons.py            从课表查早八、教室和上下课时间，按已展示的课次设单次提醒。
+│   ├── events.py             主动消息、条件订阅、去重与过期处理。
+│   ├── conditions.py         区分通知时刻和课表、考试、任务或专注的判断日期。
+│   ├── alarm_edits.py        按刚设置的提醒或当前列表序号变更时间，核对课程和原时刻。
+│   ├── alarm_series.py       同一条请求的多次定时提醒、批量确认与撤回。
+│   ├── nudges.py             绑定具体任务的稍后再提醒和时间补问。
+│   ├── focus_alerts.py       当前和每轮专注的提前与结束提醒。
+│   ├── ilink.py              微信 iLink 请求、二维码与加密附件读取。
+│   └── weixin.py             微信绑定、私聊收取、有序发送与投递状态。
+├── test_butler.py            语义、指代、版本、跨端、实际数据差异与主动提醒。
+├── test_butler_http.py       真实 HTTP、登录态、并发重放和失效场景。
+├── test_butler_sources.py    同步、通知、课表、邮箱、附件及结果回读。
+├── test_butler_weixin.py     微信协议替身、绑定、游标、媒体、重试和断线行为。
+├── docs/butler.md            本机与测试启用、操作示例和微信真机验收。
 ├── push_schedule.py          账号提醒规则、版本校验与北京时间的投递窗口。
 ├── push_reminders.py         作业调度、账号设备绑定与展示回执。
 ├── test_push_reminders.py    合成账号 HTTP、作业调度、真实加密与权限回归。
@@ -175,6 +214,10 @@ server/
 ```
 
 课表导入使用 [课表契约](../contracts/timetable/README.md)，原文件仅处理时读取，确认的课程保存在本人 SQLite 工作区；安装 `requirements.txt`，课表回归另安装 `requirements-test.txt` 后执行 `PYTHONPATH=.:server python -m unittest server.test_timetable`。
+
+## 牛马管家
+
+[启用与验收](docs/butler.md)涵盖本机和测试环境配置、微信扫码、跨端操作、主动消息和回退。[服务契约](../contracts/docs/butler-v0.1.md)定义网页接口、处理结果与扩展步骤。
 
 ## 后台同步容量
 

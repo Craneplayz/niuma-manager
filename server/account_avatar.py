@@ -52,6 +52,26 @@ def normalize(value, ApiError):
     return PREFIX + base64.b64encode(output.getvalue()).decode('ascii')
 
 
+def from_upload(data, ApiError):
+    """Center crop one user-selected file like the default account editor."""
+    if not data or len(data) > 5 * 1024 * 1024:
+        raise ApiError(413, '请发一张不超过 5 MB 的头像图片')
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as image:
+                if (image.format not in ('PNG', 'JPEG') or getattr(image, 'is_animated', False)
+                        or image.width * image.height > 25_000_000):
+                    raise ApiError(400, '请发送一张静态 JPG 或 PNG 图片')
+                crop = ImageOps.fit(ImageOps.exif_transpose(image).convert('RGBA'),
+                                    (AVATAR_DIMENSION, AVATAR_DIMENSION), method=Image.Resampling.LANCZOS)
+                output = io.BytesIO()
+                crop.save(output, format='PNG')
+        return PREFIX + base64.b64encode(output.getvalue()).decode('ascii')
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning):
+        raise ApiError(400, '头像图片无法读取，请重新选择') from None
+
+
 def save(db, user_id, body, ApiError):
     if set(body) != {'avatar'}:
         raise ApiError(400, '头像请求只能包含 avatar')

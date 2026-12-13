@@ -1,0 +1,25 @@
+{
+  "open": {"owner":"student-a"},
+  "seen": {"owner":"student-a","cursor":2},
+  "unchanged": {"owner":"student-a","unchanged":true},
+  "turn": {"owner":"student-a","revision":"r012345678912345","turnId":"sample_turn_0123","text":"第一项提前一天提醒我","replyTo":2},
+  "pair": {"owner":"student-a","operation":"start"},
+  "pairResult": {"status":"wait","ticket":"example_ticket_01","qr":"data:image/png;base64,iVBORw0KGgo="},
+  "change": {"owner":"student-a","revision":"r012345678912345","turnId":"sample_edit_0123","update":{"removeRule":"reminder-1"}},
+  "state": {
+    "contract_version":"butler/0.1","owner":"student-a","revision":"r012345678912346","cursor":2,"seen":2,"unread":0,
+    "messages":[
+      {"id":1,"role":"assistant","channel":"wechat","kind":"done","text":"每天 20:30 提醒你。","createdAt":1800000000,"changed":["rules"],"gesture":"remind","reminderTime":"20:30","reminderLabel":"每天 20:30"},
+      {"id":2,"role":"assistant","channel":"wechat","kind":"answer","gesture":"show","text":"你还有 2 件待办。","createdAt":1800000001,
+       "wechatDelivery":{"status":"accepted","acceptedAt":1800000002},
+       "items":[{"id":"a","title":"交报告","course":"数算","date":"2027-03-01","time":null,"status":"not_started","annotation":"预计 25 分钟"},
+                {"id":"b","title":"选题","course":"","date":null,"time":null,"status":"in_progress"}],
+       "links":[{"target":"calendar","label":"查看日历"},{"target":"history","label":"查看这次导入","focus":"text","record":"example-import"}],"suggestions":["把第一项标为完成"]}
+    ],
+    "preferences":{"morning":true,"evening":true,"deadline":true,"tips":true,"custom":true,"wechat":true,"morningAt":"08:00","quiet":false,"quietStart":"23:00","quietEnd":"08:00","eveningAt":"21:30","tone":"自然","address":"","focusMinutes":25,"stepMinutes":25,"split":"","notes":[]},
+    "rules":[{"id":"reminder-1","label":"数算有新作业时告诉我"}],
+    "wechat":{"enabled":true,"linked":true,"status":"connected","pending":0,"lastReceived":1800000000,"lastAccepted":1800000002,"probeAt":1800000001,"probeStatus":"accepted",
+              "recentNotices":[{"status":"accepted","createdAt":1799999997,"acceptedAt":1799999998,"silentSeconds":90000,"summary":"第 2/3 次提醒 · 到时间了，核对微信消息。"}],
+              "tag":"sample_connection"},"materials":true
+  }
+}

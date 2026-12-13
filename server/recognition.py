@@ -356,6 +356,25 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
     return result
 
 
+def task_evidence(db,uid,task):
+    """Resolve the same account-scoped source records for task details and the butler."""
+    evidence=[]
+    for history in task.get('recognitionHistory',[]):
+        candidate=db.execute('SELECT candidate,request_id FROM recognition_candidates WHERE id=? AND user_id=?',(history.get('storageId'),uid)).fetchone()
+        if not candidate: continue
+        batch=db.execute('SELECT request FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,candidate['request_id'])).fetchone()
+        if not batch: continue
+        item=json.loads(candidate['candidate'])
+        request=json.loads(batch['request'])
+        if request.get('contract_version')=='0.4':
+            import teaching
+            request=teaching.request_view(request)
+        record=next((r for r in request.get('records',[]) if r.get('input_id')==item.get('input_id')),{})
+        original = request.get('mail_original', record.get('text','')) if is_mail_import(record) else record.get('text','')
+        evidence.append(dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=original,sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform')))
+    return evidence
+
+
 def route(handler,db,uid,path,body,ApiError):
     if not path.startswith('/api/recognition/'): return False
     if path=='/api/recognition/course-context' and handler.command=='POST':
@@ -385,20 +404,7 @@ def route(handler,db,uid,path,body,ApiError):
         workspace=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
         task=next((t for t in json.loads(workspace['value'] if workspace else '[]') if t.get('id')==body.get('task_id')),None)
         if task is None: raise ApiError(404,'任务不存在')
-        evidence=[]
-        for history in task.get('recognitionHistory',[]):
-            candidate=db.execute('SELECT candidate,request_id FROM recognition_candidates WHERE id=? AND user_id=?',(history.get('storageId'),uid)).fetchone()
-            if not candidate: continue
-            batch=db.execute('SELECT request FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,candidate['request_id'])).fetchone()
-            if not batch: continue
-            item=json.loads(candidate['candidate'])
-            request=json.loads(batch['request'])
-            if request.get('contract_version')=='0.4':
-                import teaching
-                request=teaching.request_view(request)
-            record=next((r for r in request.get('records',[]) if r.get('input_id')==item.get('input_id')),{})
-            original = request.get('mail_original', record.get('text','')) if is_mail_import(record) else record.get('text','')
-            evidence.append(dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=original,sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform')))
+        evidence=task_evidence(db,uid,task)
         handler.reply(200,dict(evidence=evidence));return True
     if path=='/api/recognition/imports' and handler.command=='POST':
         ids=body.get('request_ids')

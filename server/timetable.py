@@ -176,9 +176,15 @@ def route(handler, db, uid, path, body, Error):
     if path != '/api/timetable' or method not in ('POST', 'DELETE'):
         raise Error(405, '不支持此课表操作')
     db.execute('BEGIN IMMEDIATE')
+    handler.reply(200, apply(db, uid, method, body, Error))
+    return True
+
+
+def apply(db, uid, method, body, Error, *, parsed=None, position=None):
+    """Commit a portal file or a server-held preview inside the caller's transaction."""
     current = read(db, uid)
     if method == 'POST':
-        meetings = parse(body.get('file'), Error)
+        meetings = parse(body.get('file'), Error) if parsed is None else [dict(m) for m in parsed]
         try:
             first, last = date.fromisoformat(body['firstMonday']), date.fromisoformat(body['lastDate'])
             if first.weekday() != 0 or not 0 <= (last - first).days <= 279:
@@ -197,8 +203,7 @@ def route(handler, db, uid, path, body, Error):
         table['id'] = hashlib.sha256(json.dumps(table, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:24]
         # Network retries of the same confirmed import are safe even after a receipt was lost.
         if any(t['id'] == table['id'] for t in current['value']):
-            handler.reply(200, dict(current, duplicate=True))
-            return True
+            return dict(current, duplicate=True)
         if len(current['value']) >= 8:
             raise Error(400, '最多保存8份课表，请先删除不再使用的课表')
         if not any(event['kind'] == 'class' for event in occurrences([table])):
@@ -219,17 +224,19 @@ def route(handler, db, uid, path, body, Error):
                     event_start, event_end = event_window(event)
                     if start < event_end and event_start < end:
                         raise Error(409, '课表与已保存的任务安排冲突，请先调整任务安排后再导入')
-        value = current['value'] + [table]
-    else:
+        value = list(current['value'])
+        value.insert(len(value) if position is None else position, table)
+    elif method == 'DELETE':
         if not isinstance(body.get('id'), str):
             raise Error(400, '请选择要删除的课表')
         value = [table for table in current['value'] if table['id'] != body['id']]
         if len(value) == len(current['value']):
             raise Error(404, '课表不存在，请重新读取')
+    else:
+        raise Error(405, '不支持此课表操作')
     if type(body.get('version')) is not int or body['version'] != current['version']:
         raise Error(409, '课表已在其他窗口修改，请重新打开后操作')
     version = current['version'] + 1
     db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',
                (uid, 'timetable', json.dumps(value, ensure_ascii=False), version))
-    handler.reply(200, dict(value=value, version=version))
-    return True
+    return dict(value=value, version=version)

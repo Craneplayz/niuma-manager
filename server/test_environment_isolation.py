@@ -20,6 +20,27 @@ from ddl_text.codex_client import live_options
 
 
 class EnvironmentBoundaryTests(unittest.TestCase):
+    def test_butler_profile_isolated_from_other_environments(self):
+        folder=manager.initialize('test',self.root)
+        config=manager.defaults('test')
+        for field in ('butler','butler_weixin','butler_model'):
+            config.pop(field)
+        (folder/'config.json').write_text(json.dumps(config))
+        _,loaded=manager.read_config('test',self.root)
+        with patch.dict(os.environ,NIUMA_BUTLER_WEIXIN='1',NIUMA_BUTLER_MODEL='1',NIUMA_BUTLER_SITE='https://wrong.example'):
+            env=manager.local_environment('test',folder,loaded)
+            self.assertEqual(env['NIUMA_BUTLER_WEIXIN'],'0')
+            self.assertEqual(env['NIUMA_BUTLER_MODEL'],'0')
+            self.assertEqual(env['NIUMA_BUTLER_SITE'],loaded['origin'])
+        self.assertEqual(env['NIUMA_ENABLE_BUTLER'],'0')
+        self.assertTrue(manager.defaults('development')['butler'])
+        self.assertFalse(manager.defaults('production')['butler'])
+        loaded.update(butler=True,butler_weixin=True,butler_model=True)
+        env=manager.local_environment('test',folder,loaded)
+        self.assertEqual(env['NIUMA_ENABLE_BUTLER'],'1')
+        self.assertEqual(env['NIUMA_BUTLER_WEIXIN'],'1')
+        self.assertEqual(env['NIUMA_BUTLER_MODEL'],'1')
+
     def test_scheduler_profile_defaults_off_and_old_profiles_remain_valid(self):
         for name in runtime.ENVIRONMENTS:self.assertFalse(manager.defaults(name)['scheduled_sync'])
         folder=manager.initialize('test',self.root)
@@ -393,7 +414,7 @@ class LiveEnvironmentIsolationTests(unittest.TestCase):
             self.assertEqual(status,200)
             self.assertEqual(version['environment'],name)
             self.assertFalse(version['background_recovery'])
-            expected={'environment','managed','revision','source_dirty','background_recovery','scheduled_sync_available'}
+            expected={'environment','managed','revision','source_dirty','background_recovery','scheduled_sync_available','butler'}
             if name!='production':
                 expected.add('accountTools')
                 self.assertEqual(version['accountTools'],'/api/environment-tools.js')

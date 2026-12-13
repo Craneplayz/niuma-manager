@@ -101,18 +101,7 @@ def route(handler,db,uid,path,body,ApiError,database):
             rows=db.execute('SELECT * FROM public_source_runs WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 10',(uid,)).fetchall()
             handler.reply(200,dict(contract_version=contract.VERSION,runs=[view(r) for r in rows]));return True
         if handler.command=='POST':
-            try:contract.check('start',body)
-            except (ValueError,ValidationError):raise ApiError(400,'请选择支持的公开网站') from None
-            db.execute('BEGIN IMMEDIATE')
-            row=db.execute('SELECT * FROM public_source_runs WHERE user_id=? AND operation_id=?',(uid,body['operation_id'])).fetchone()
-            if row and row['source']!=body['source_id']:raise ApiError(409,'操作编号已用于另一个来源')
-            if not row:
-                active=db.execute("SELECT * FROM public_source_runs WHERE user_id=? AND state='running'",(uid,)).fetchone()
-                if active:raise ApiError(409,'公开网站仍在采集中，请等待完成')
-                if db.execute("SELECT count(*) FROM public_source_runs WHERE state='running'").fetchone()[0]>=2:raise ApiError(503,'采集队列已满，请稍后重试')
-                rid=secrets.token_hex(16)
-                db.execute('INSERT INTO public_source_runs VALUES(?,?,?,?,?,?,?,?)',(rid,uid,body['operation_id'],body['source_id'],'running',None,None,datetime.now(timezone.utc).isoformat()))
-                row=db.execute('SELECT * FROM public_source_runs WHERE id=?',(rid,)).fetchone()
+            row = start_run(db, uid, body, ApiError)
             db.commit()
             if row['state']=='running':launch(database,uid,row)
             handler.reply(202,view(row));return True
@@ -126,37 +115,57 @@ def route(handler,db,uid,path,body,ApiError,database):
             handler.reply(200,contract.check('status',status_view(row)));return True
     if path.startswith(root+'/runs/') and path.endswith('/import') and handler.command=='POST':
         rid=path.split('/')[-2]
-        try:contract.check('import',body)
-        except (ValueError,ValidationError):raise ApiError(400,'请选择有效活动并刷新任务版本') from None
-        db.execute('BEGIN IMMEDIATE')
-        row=db.execute('SELECT * FROM public_source_runs WHERE id=? AND user_id=?',(rid,uid)).fetchone()
-        if not row:raise ApiError(404,'采集记录不存在')
-        if row['state']!='succeeded':raise ApiError(409,'请等待采集完成')
-        events={e['id']:e for e in json.loads(row['result'])['events']}
-        if any(i not in events for i in body['event_ids']):raise ApiError(400,'活动不属于该采集记录')
-        pending = [eid for eid in body['event_ids'] if not db.execute(
-            'SELECT 1 FROM public_source_imports WHERE user_id=? AND event_id=?', (uid, eid)).fetchone()]
-        added = []
-        # Attaching a new source also changes the review list. Re-importing
-        # only previously imported IDs must not invalidate a planning preview.
-        with task_operations.task_write(db, uid, ApiError, advance_on_noop=bool(pending)) as (snapshot, _):
-            if snapshot['version'] != body['tasks_version']:
-                raise ApiError(409, '任务已变化，请刷新后重试')
-            tasks = snapshot['value']
-            publication_cache = event_store.PublicationCache() if len(pending) > 1 else None
-            for eid in pending:
-                event=events[eid];tid=secrets.token_hex(16)
-                description='\n'.join(x for x in [event['description'],('活动时间：'+event['start_time']) if event['start_time'] else None,('地点：'+event['location']) if event['location'] else None] if x)
-                incoming=dict(id=tid,title=event['title'],description=description,content_type='notice',planningExcluded=True,
-                    due=None,status='not_started',source=contract.SOURCES[row['source']],sourceUrl=event['url'],course=None,
-                    subtasks=[],plans=[],createdAt=datetime.now(timezone.utc).isoformat(),publicEvent=event)
-                fact = dict(event_store.projection(incoming), native_id=eid, url=event['url'])
-                target = event_store.publish(db, uid, tasks, incoming, fact, publication_cache=publication_cache)
-                db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,target['id']))
-                if target is incoming: added.append(dict(task_id=tid,title=event['title']))
-            if added:
-                imported_at=datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
-                db.execute('INSERT INTO public_import_history(user_id,import_id,imported_at,source_label,added) VALUES(?,?,?,?,?)',
-                           (uid,'pi_'+secrets.token_hex(16),imported_at,contract.SOURCES[row['source']],json.dumps(added)))
-        handler.reply(200,dict(added=[item['task_id'] for item in added],already_imported=len(body['event_ids'])-len(added)));return True
+        handler.reply(200, import_events(db, uid, rid, body, ApiError));return True
     raise ApiError(404,'公开网站接口不存在')
+
+
+def start_run(db, uid, body, ApiError):
+    try:contract.check('start',body)
+    except (ValueError,ValidationError):raise ApiError(400,'请选择支持的公开网站') from None
+    if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
+    row=db.execute('SELECT * FROM public_source_runs WHERE user_id=? AND operation_id=?',(uid,body['operation_id'])).fetchone()
+    if row and row['source']!=body['source_id']:raise ApiError(409,'操作编号已用于另一个来源')
+    if not row:
+        active=db.execute("SELECT * FROM public_source_runs WHERE user_id=? AND state='running'",(uid,)).fetchone()
+        if active:raise ApiError(409,'公开网站仍在采集中，请等待完成')
+        if db.execute("SELECT count(*) FROM public_source_runs WHERE state='running'").fetchone()[0]>=2:raise ApiError(503,'采集队列已满，请稍后重试')
+        rid=secrets.token_hex(16)
+        db.execute('INSERT INTO public_source_runs VALUES(?,?,?,?,?,?,?,?)',(rid,uid,body['operation_id'],body['source_id'],'running',None,None,datetime.now(timezone.utc).isoformat()))
+        row=db.execute('SELECT * FROM public_source_runs WHERE id=?',(rid,)).fetchone()
+    return row
+
+
+def import_events(db, uid, rid, body, ApiError):
+    try:contract.check('import',body)
+    except (ValueError,ValidationError):raise ApiError(400,'请选择有效活动并刷新任务版本') from None
+    if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
+    row=db.execute('SELECT * FROM public_source_runs WHERE id=? AND user_id=?',(rid,uid)).fetchone()
+    if not row:raise ApiError(404,'采集记录不存在')
+    if row['state']!='succeeded':raise ApiError(409,'请等待采集完成')
+    events={e['id']:e for e in json.loads(row['result'])['events']}
+    if any(i not in events for i in body['event_ids']):raise ApiError(400,'活动不属于该采集记录')
+    pending = [eid for eid in body['event_ids'] if not db.execute(
+        'SELECT 1 FROM public_source_imports WHERE user_id=? AND event_id=?', (uid, eid)).fetchone()]
+    added = []
+    # Attaching a new source also changes the review list. Re-importing
+    # only previously imported IDs must not invalidate a planning preview.
+    with task_operations.task_write(db, uid, ApiError, advance_on_noop=bool(pending)) as (snapshot, _):
+        if snapshot['version'] != body['tasks_version']:
+            raise ApiError(409, '任务已变化，请刷新后重试')
+        tasks = snapshot['value']
+        publication_cache = event_store.PublicationCache() if len(pending) > 1 else None
+        for eid in pending:
+            event=events[eid];tid=secrets.token_hex(16)
+            description='\n'.join(x for x in [event['description'],('活动时间：'+event['start_time']) if event['start_time'] else None,('地点：'+event['location']) if event['location'] else None] if x)
+            incoming=dict(id=tid,title=event['title'],description=description,content_type='notice',planningExcluded=True,
+                due=None,status='not_started',source=contract.SOURCES[row['source']],sourceUrl=event['url'],course=None,
+                subtasks=[],plans=[],createdAt=datetime.now(timezone.utc).isoformat(),publicEvent=event)
+            fact = dict(event_store.projection(incoming), native_id=eid, url=event['url'])
+            target = event_store.publish(db, uid, tasks, incoming, fact, publication_cache=publication_cache)
+            db.execute('INSERT INTO public_source_imports VALUES(?,?,?)',(uid,eid,target['id']))
+            if target is incoming: added.append(dict(task_id=tid,title=event['title']))
+        if added:
+            imported_at=datetime.now(timezone.utc).isoformat(timespec='microseconds').replace('+00:00','Z')
+            db.execute('INSERT INTO public_import_history(user_id,import_id,imported_at,source_label,added) VALUES(?,?,?,?,?)',
+                       (uid,'pi_'+secrets.token_hex(16),imported_at,contract.SOURCES[row['source']],json.dumps(added)))
+    return dict(added=[item['task_id'] for item in added],already_imported=len(body['event_ids'])-len(added))

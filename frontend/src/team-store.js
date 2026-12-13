@@ -128,19 +128,22 @@ export async function api(path, body, method = "POST", options = {}) {
     controller = new AbortController(),
     timer = setTimeout(() => controller.abort(), timeoutMs);
   const abort = () => controller.abort();
-  requests.add(controller);
+  // The site flags are public. Guest initialization and sign-in may both reset
+  // an account before this one cold-start response arrives.
+  const siteVersion = path === "/api/version" && body === undefined;
+  if (!siteVersion) requests.add(controller);
   if (options.signal?.aborted) controller.abort();
   options.signal?.addEventListener("abort", abort, { once: true });
   try {
     const response = await fetch(path, {
       method: body === undefined ? "GET" : method,
       credentials: "same-origin",
-      headers: body === undefined || options.formData ? {} : { "Content-Type": "application/json", ...options.headers },
+      headers: body === undefined || options.formData ? { ...options.headers } : { "Content-Type": "application/json", ...options.headers },
       body: body === undefined ? undefined : options.formData ? body : JSON.stringify(body),
       signal: controller.signal,
     });
     const data = await response.json();
-    if (epoch !== accountEpoch) throw new Error("账号已切换，请重新操作");
+    if (!siteVersion && epoch !== accountEpoch) throw new Error("账号已切换，请重新操作");
     // Another tab may have signed in as someone else: the shared cookie then answers for that account.
     const owner = response.ok && data && typeof data === "object"
       ? typeof data.owner === "string" ? data.owner : typeof data.taskWriteOwner === "string" ? data.taskWriteOwner : null

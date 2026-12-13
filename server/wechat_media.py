@@ -301,13 +301,17 @@ def _upload(handler, db, uid, data_dir):
             or parts[0].get_param('name',header='content-disposition') != 'file'
             or parts[0].get_filename() is None):
         raise MediaError(400, 'invalid_request', '仅允许上传一个 file 附件')
-    data = parts[0].get_payload(decode=True)
+    status, ack = store_asset(db, uid, data_dir, handler.media_db_path, parts[0].get_filename() or '',
+                              parts[0].get_payload(decode=True), manual=getattr(handler,'user_materials',False))
+    handler.reply(status, ack)
+    return True
+
+
+def store_asset(db, uid, data_dir, database, name, data, *, manual, in_transaction=False):
     if not data or len(data) > MAX_ASSET:
         raise MediaError(413, 'limit_exceeded', '附件为空或超过 20 MiB')
-    name = parts[0].get_filename() or ''
     if not name or name in ('.', '..') or len(name) > 255 or '/' in name or '\\' in name:
         raise MediaError(400, 'invalid_request', '文件名无效')
-    manual=getattr(handler,'user_materials',False)
     if manual:_reject_encrypted(data)
     mime, digest = _asset_type(data,allow_unsupported=manual), hashlib.sha256(data).hexdigest()
     try:
@@ -315,12 +319,13 @@ def _upload(handler, db, uid, data_dir):
         check_file_name(name)
     except Exception:
         raise MediaError(400, 'invalid_request', '文件名无效') from None
-    db.execute('BEGIN IMMEDIATE')
+    if not in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     _expire_unreferenced(db)
     row = db.execute('SELECT * FROM wechat_assets WHERE user_id=? AND sha256=?', (uid, digest)).fetchone()
     if row:
         try:
-            account_asset_loader(handler.media_db_path,uid)(row['ref'],max_bytes=MAX_ASSET,timeout_seconds=10)
+            account_asset_loader(database,uid)(row['ref'],max_bytes=MAX_ASSET,timeout_seconds=10)
         except (OSError,ValueError):
             db.execute('INSERT OR IGNORE INTO wechat_revoked_assets VALUES(?,?)',(row['ref'],uid))
             db.execute('INSERT OR IGNORE INTO wechat_pending_deletes VALUES(?,?,?)',(row['ref'],uid,row['path']))
@@ -360,8 +365,7 @@ def _upload(handler, db, uid, data_dir):
             raise
     ack = dict(contract_version='manual-materials/0.1' if manual else '0.3.1', file_ref=ref, file_name=name, mime_type=mime, size_bytes=len(data), sha256=digest)
     if not manual:schema('wechat-import', ack, 'asset_ack')
-    handler.reply(status, ack)
-    return True
+    return status, ack
 
 
 def _validate_assets(db, uid, request):
@@ -834,7 +838,7 @@ def resume(db_path):
         _start_job(db_path, job_id)
 
 
-def route(handler, db, uid, path, body, data_dir):
+def route(handler, db, uid, path, body, data_dir, *, after_commit=None):
     if not path.startswith('/api/sources/wechat/'):
         return False
     if path == '/api/sources/wechat/remove' and handler.command == 'POST':
@@ -913,7 +917,7 @@ def route(handler, db, uid, path, body, data_dir):
             if str(error) in ('request_too_large','hints_too_large','too_many_hint_nodes','hints_too_deep_or_wide','hint_text_too_long','record_text_too_large'):
                 raise MediaError(413,'limit_exceeded','导入内容超过限制') from None
             raise MediaError(400, 'invalid_request', 'v0.3.1 导入请求格式不正确') from None
-        db.execute('BEGIN IMMEDIATE')
+        if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
         _validate_assets(db, uid, body)
         fingerprint = _fingerprint(body)
         row = db.execute('SELECT * FROM wechat_jobs WHERE user_id=? AND request_id=?', (uid, body['request_id'])).fetchone()
@@ -933,14 +937,13 @@ def route(handler, db, uid, path, body, data_dir):
         _retain_assets(db,job_id,body)
         if getattr(handler,'user_materials',False):
             db.execute('INSERT INTO manual_material_jobs VALUES(?)',(job_id,))
-        db.commit()
-        _start_job(handler.media_db_path, job_id)
+        launch_import(db, handler.media_db_path, job_id, after_commit)
         handler.reply(202, dict(contract_version='0.3.1', job_id=job_id, request_id=body['request_id'], status='queued'))
         return True
     parts = path[len('/api/sources/wechat/imports/'):].split('/') if path.startswith('/api/sources/wechat/imports/') else []
     if parts:
         if handler.command == 'POST':
-            db.execute('BEGIN IMMEDIATE')
+            if not db.in_transaction: db.execute('BEGIN IMMEDIATE')
         row = db.execute('SELECT * FROM wechat_jobs WHERE id=? AND user_id=?', (parts[0], uid)).fetchone()
         if not row:
             raise MediaError(404, 'not_found', '导入任务不存在')
@@ -978,8 +981,15 @@ def route(handler, db, uid, path, body, data_dir):
                 raise MediaError(503,'queue_busy','导入队列已满，请稍后重试',True)
             db.execute('INSERT INTO wechat_retries(job_id,retry_id,targets,status) VALUES(?,?,?,?)', (row['id'],retry_id,json.dumps(sorted(selected)),'queued'))
             db.execute("UPDATE wechat_jobs SET status='queued',result=NULL,previous_result=?,retry_id=?,attempts=attempts+1 WHERE id=?", (json.dumps(previous), retry_id, row['id']))
-            db.commit()
-            _start_job(handler.media_db_path, row['id'])
+            launch_import(db, handler.media_db_path, row['id'], after_commit)
             handler.reply(202, dict(contract_version='0.3.1', job_id=row['id'], request_id=row['request_id'], status='queued'))
             return True
     raise MediaError(404, 'not_found', '接口不存在')
+
+
+def launch_import(db, path, job_id, after_commit):
+    if after_commit is None:
+        db.commit()
+        _start_job(path, job_id)
+    else:
+        after_commit.append(lambda: _start_job(path, job_id))

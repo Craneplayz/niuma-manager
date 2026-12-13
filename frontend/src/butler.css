@@ -1,0 +1,241 @@
+/* Independent of #app so navigation and workspace refreshes never replace the composer. */
+#niuma-butler {
+  --nm-left: max(16px, env(safe-area-inset-left));
+  --nm-base: max(18px, env(safe-area-inset-bottom));
+  --nm-shadow: 0 20px 60px -14px #47281733, 0 3px 12px #4225110d;
+  font-size: 14px;
+  color: var(--ink);
+  line-height: 1.6;
+  position: relative;
+  z-index: 34;
+}
+#niuma-butler :where(p,h2,h3,ol) { margin: 0; }
+#niuma-butler :where(button,input,select,textarea) { font: inherit; color: inherit; }
+#niuma-butler :where(button) { background: none; border: none; padding: 0; }
+#niuma-butler :where(button):disabled { opacity: .55; cursor: default; }
+#niuma-butler :where(button):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#niuma-butler .icon { flex: none; width: 19px; height: 19px; }
+body:has(#niuma-butler:not([hidden])) .sidebar { padding-bottom: 78px; }
+#niuma-butler .nm-launch {
+  position: fixed;
+  bottom: var(--nm-base);
+  left: var(--nm-left);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--brand-ink);
+  background: var(--surface);
+  font-size: 14px;
+  font-weight: 550;
+  padding: 0 17px 0 13px;
+  border-radius: 22px;
+  height: 44px;
+  box-shadow: var(--shadow-raised);
+  transition: box-shadow .18s ease, translate .18s ease;
+}
+#niuma-butler .nm-launch:hover { translate: 0 -2px; box-shadow: var(--nm-shadow); }
+#niuma-butler .nm-launch .icon { color: var(--action-text); width: 22px; height: 22px; }
+.nm-launch b { font-weight: inherit; }
+.nm-launch i { position: absolute; top: -1px; right: 3px; background: #ce4f28; width: 11px; height: 11px; border: 2px solid white; border-radius: 50%; }
+body:has(.sidebar-collapsed) #niuma-butler .nm-launch { width: 44px; padding: 0; left: 14px; }
+body:has(.sidebar-collapsed) .nm-launch span { display: none; }
+#niuma-butler .nm-peek {
+  display: flex; gap: 4px; align-items: center; position: fixed; bottom: calc(var(--nm-base) + 54px);
+  left: var(--nm-left); width: max-content; max-width: min(320px, 90vw); background: var(--surface);
+  box-shadow: var(--nm-shadow); border: 1px solid var(--line); border-radius: 16px 16px 16px 5px; padding: 7px;
+}
+#niuma-butler .nm-peek > button:first-child {
+  font-size: 13px; text-align: left; padding: 4px 8px; display: -webkit-box; -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+#niuma-butler .nm-panel {
+  position: fixed;
+  bottom: var(--nm-base);
+  left: var(--nm-left);
+  display: flex;
+  flex-direction: column;
+  width: min(396px, calc(100vw - 32px));
+  height: min(634px, calc(100dvh - 40px));
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--nm-shadow);
+  border-radius: 22px;
+  overflow: hidden;
+  isolation: isolate;
+  animation: nm-appear .18s cubic-bezier(.2,.7,.3,1);
+  transform-origin: bottom left;
+}
+.nm-head { display: flex; flex: none; gap: 5px; align-items: center; padding: 11px 12px 11px 16px; border-bottom: 1px solid var(--line); }
+#niuma-butler .nm-head h2 { flex: 1; font-size: 16px; font-weight: 650; letter-spacing: .02em; color: var(--brand-ink); margin-left: 4px; }
+#niuma-butler .nm-plain, #niuma-butler .nm-mark, #niuma-butler .nm-send { width: 36px; height: 36px; flex: none; display: inline-grid; place-items: center; border-radius: 50%; color: var(--muted); }
+#niuma-butler .nm-mark { width: 32px; height: 32px; background: var(--action-soft); color: var(--action-text); }
+#niuma-butler .nm-back { margin-left: -8px; }
+#niuma-butler .nm-plain:hover { color: var(--brand-ink); background: var(--sidebar); }
+.nm-body { flex: 1; min-height: 0; padding: 18px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #e4d8ce transparent; }
+.nm-history { scroll-padding-block: 10px; }
+.nm-welcome { padding: clamp(10px, 6vh, 44px) 6px 6px; }
+#niuma-butler .nm-welcome h3 { font-size: 23px; letter-spacing: -.04em; font-weight: 650; color: var(--brand-ink); overflow-wrap: anywhere; }
+#niuma-butler .nm-welcome p { margin: 8px 0 24px; line-height: 1.75; color: var(--muted); }
+.nm-starts { margin-bottom: 20px; }
+#niuma-butler .nm-starts button, #niuma-butler .nm-go {
+  display: flex; width: 100%; align-items: center; gap: 11px; text-align: left;
+  padding: 13px 0; border-bottom: 1px solid var(--line);
+}
+#niuma-butler .nm-starts .icon:first-child { color: var(--action-text); }
+#niuma-butler .nm-starts .icon:last-child, #niuma-butler .nm-items .icon, #niuma-butler .nm-go .icon { width: 15px; height: 15px; color: var(--faint); margin-left: auto; }
+#niuma-butler .nm-starts button:hover, #niuma-butler .nm-go:hover { color: var(--action-text); }
+.nm-history time { display: block; text-align: center; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; margin: 2px 0 16px; }
+.nm-message { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; overflow-wrap: anywhere; margin: 0 0 22px; }
+.nm-message.is-me { align-items: flex-end; }
+.nm-message:last-child { margin-bottom: 0; }
+.nm-message .nm-date { white-space: nowrap; }
+.nm-message .nm-text { white-space: pre-wrap; max-width: 100%; font-size: 15px; line-height: 1.62; }
+.nm-message.is-me .nm-text { max-width: 90%; color: var(--brand-ink); background: var(--action-soft); border-radius: 15px 15px 4px 15px; padding: 8px 13px; }
+.nm-message[data-kind=error] .nm-text { color: var(--danger); }
+.nm-message[data-kind=event] .nm-text { font-weight: 550; }
+#niuma-butler .nm-receipt {
+  display: inline-flex; align-items: center; gap: 3px; margin-block: -5px; min-height: 32px;
+  font-size: 12px; color: var(--muted);
+}
+#niuma-butler .nm-receipt .icon { width: 13px; height: 13px; }
+#niuma-butler .nm-receipt:hover { color: var(--action-text); }
+.nm-origin { color: var(--muted); font-size: 11px; margin-right: 8px; }
+.nm-details { font-size: 13px; color: #63574f; padding-left: 11px; border-left: 2px solid var(--action-border); white-space: pre-line; }
+#niuma-butler .nm-details p + p { margin-top: 5px; }
+.nm-items { padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 12px; width: 100%; }
+.nm-items li + li { border-top: 1px solid var(--line); }
+#niuma-butler .nm-items button { display: flex; align-items: center; width: 100%; text-align: left; gap: 10px; padding: 10px; border-radius: 10px; }
+#niuma-butler .nm-items button:hover { background: #f9f6f3; }
+.nm-items button > span:first-child { width: 20px; color: var(--faint); text-align: center; flex: none; font-size: 12px; }
+.nm-items strong { font-size: 14px; font-weight: 550; }
+.nm-items small { display: block; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nm-links, .nm-options, .nm-files { display: flex; gap: 7px; flex-wrap: wrap; max-width: 100%; }
+#niuma-butler .nm-link { display: inline-flex; align-items: center; gap: 4px; color: var(--action-text); font-size: 13px; min-height: 30px; }
+#niuma-butler .nm-link .icon { width: 15px; height: 15px; }
+#niuma-butler .nm-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+.nm-links { gap: 10px; }
+#niuma-butler .nm-option, #niuma-butler .nm-files button {
+  font-size: 13px; color: var(--brand-ink); text-align: left; padding: 6px 12px;
+  border-radius: 18px; border: 1px solid var(--control-border); overflow-wrap: anywhere;
+}
+#niuma-butler .nm-option:hover { background: var(--action-soft); border-color: var(--action-border); }
+#niuma-butler .nm-option.is-confirm, #niuma-butler .nm-primary, #niuma-butler .nm-send {
+  background: var(--action); color: var(--action-ink); border-color: transparent; font-weight: 600;
+}
+#niuma-butler .nm-primary:hover, #niuma-butler .nm-send:not(:disabled):hover, #niuma-butler .nm-option.is-confirm:hover { background: var(--action-hover); }
+#niuma-butler .nm-thinking { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--muted); }
+.nm-thinking i { width: 4px; height: 4px; border-radius: 50%; background: var(--action-text); animation: nm-dot 1s ease-in-out infinite; }
+.nm-thinking i:nth-child(2) { animation-delay: .12s; }
+.nm-thinking i:nth-child(3) { animation-delay: .24s; }
+.nm-status { margin: 0 16px 9px; font-size: 13px; color: var(--danger); overflow-wrap: anywhere; }
+.nm-failure .nm-options { align-items: center; color: var(--danger); font-size: 13px; }
+.nm-failure .nm-text { max-height: 7em; overflow: auto; }
+.nm-draft { padding: 0 13px 13px; }
+.nm-replying { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 4px 6px; }
+.nm-quotable { width: 100%; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.nm-quotable .nm-text { min-width: 0; }
+#niuma-butler [data-nm-reply] {
+  flex: none; font-size: 13px; color: var(--muted); padding: 6px; min-height: 38px; margin: -7px -4px -7px 0;
+}
+#niuma-butler [data-nm-reply]:is(:hover, :focus) { color: var(--action-text); }
+#niuma-butler .nm-reference, .nm-replying span {
+  border-left: 2px solid var(--line); max-width: 90%; color: var(--muted); font-size: 13px;
+  padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
+}
+#niuma-butler button.nm-reference:hover { color: var(--action-text); border-color: currentColor; }
+.nm-replying span { flex: 1; min-width: 0; }
+.nm-files { max-height: 88px; overflow-y: auto; }
+#niuma-butler .nm-files button { display: inline-flex; gap: 9px; max-width: 100%; padding: 5px 10px; margin-bottom: 6px; }
+.nm-files span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nm-form { display: flex; gap: 5px; align-items: flex-end; padding: 7px; border-radius: 19px; border: 1px solid var(--control-border); background: #fcfaf8; }
+.nm-form:focus-within { border-color: #c68975; box-shadow: 0 0 0 2px #fdf0e9; }
+#niuma-butler .nm-form textarea { resize: none; box-sizing: border-box; min-height: 36px; min-width: 0; border: 0; box-shadow: none; outline: none; flex: 1; background: transparent; padding: 6px 3px; font-size: 15px; line-height: 24px; }
+#niuma-butler .nm-form textarea:focus { outline: none; }
+#niuma-butler .nm-send:disabled { background: #e9e2dc; color: var(--muted); opacity: 1; }
+#niuma-butler .nm-settings { padding: 0 2px; }
+#niuma-butler .nm-settings h3 { display: flex; align-items: center; justify-content: space-between; font-size: 15px; font-weight: 600; margin: 20px 0 9px; }
+#niuma-butler .nm-settings:first-child > :first-child { margin-top: 0; }
+.nm-settings small { color: var(--muted); font-weight: 400; font-size: 12px; }
+#niuma-butler .nm-settings p { color: var(--muted); font-size: 13px; margin: 7px 0 12px; }
+#niuma-butler .nm-settings .nm-go { padding: 11px 0; gap: 6px; }
+.nm-settings .nm-go small { margin-left: auto; }
+.nm-forwarding { margin: 0 0 10px 27px; font-size: 14px; }
+.nm-forwarding summary { cursor: pointer; color: var(--action-text); padding-block: 10px; }
+.nm-forwarding > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0 5px; }
+.nm-connection { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#niuma-butler .nm-connection h3 { margin: 0; }
+#niuma-butler .nm-connection .nm-link { flex: none; min-height: 40px; }
+.nm-delivery { display: grid; grid-template-columns: 1fr auto; gap: 8px; font-size: 13px; padding: 12px 0; border-block: 1px solid var(--line); }
+.nm-delivery dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.nm-notices { margin: 18px 0 12px; }
+.nm-notices ol { padding: 0; list-style: none; margin: 2px 0; }
+.nm-notices summary { padding: 12px 0; cursor: pointer; color: var(--action-text); font-size: 13px; }
+.nm-notices li { display: grid; gap: 3px; padding: 11px 0; font-size: 13px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.nm-notices li div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 12px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.nm-notices .nm-accepted { color: var(--action-text); }
+#niuma-butler .nm-go .icon { margin-left: 0; }
+.nm-check { display: flex; justify-content: space-between; align-items: center; min-height: 42px; gap: 6px; }
+.nm-settings .nm-check label { display: inline-flex; align-items: center; gap: 9px; cursor: pointer; min-height: 40px; }
+#niuma-butler .nm-settings input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--focus); }
+#niuma-butler .nm-settings :is(input:not([type=checkbox]),select,textarea) {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 38px; border: 1px solid var(--control-border); border-radius: 9px;
+  background: var(--surface); padding: 7px 10px;
+}
+#niuma-butler .nm-settings input[type=time] { width: auto; padding: 4px 8px; }
+.nm-settings > label, .nm-pair label { display: grid; min-width: 0; gap: 5px; margin: 0 0 14px; }
+.nm-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+#niuma-butler .nm-pair input[type=time] { width: 100%; }
+#niuma-butler .nm-primary { display: block; width: 100%; border-radius: 12px; padding: 10px; margin: 14px 0; }
+.nm-rule { padding-block: 8px; display: flex; gap: 12px; justify-content: space-between; align-items: center; overflow-wrap: anywhere; }
+#niuma-butler .nm-rule button, #niuma-butler .nm-clear button { color: var(--danger); flex: none; font-size: 13px; }
+.nm-clear { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 14px; }
+.nm-qr { text-align: center; }
+.nm-qr img { display: inline-block; width: min(220px, 100%); height: auto; image-rendering: pixelated; }
+#niuma-butler .nm-qr p { color: var(--ink); }
+@keyframes nm-dot { 0%, 70%, 100% { transform: translateY(0); opacity: .5; } 35% { transform: translateY(-3px); opacity: 1; } }
+@keyframes nm-appear { from { transform: translateY(8px) scale(.98); opacity: 0; } }
+/* Keep the changed task and the conversation visible together on wider screens. */
+@media (min-width: 1260px) {
+  body:has(#niuma-butler:not([hidden]) #nm-panel:not([hidden])) {
+    --nm-dock: clamp(354px, 28vw, 412px);
+  }
+  body:has(#niuma-butler:not([hidden]) #nm-panel:not([hidden])) #main {
+    padding-inline: calc(var(--nm-dock) + 28px) 28px;
+  }
+  body:has(#nm-panel:not([hidden])) .calendar-tools { flex-wrap: wrap; }
+  body:has(#nm-panel:not([hidden])) .calendar-options { margin-left: auto; }
+  body:has(.workspace.sidebar-collapsed) #niuma-butler { --nm-offset: var(--nav-compact-width); }
+  #niuma-butler .nm-panel {
+    left: var(--nm-offset, var(--nav-width)); bottom: 0; height: 100dvh; width: var(--nm-dock); border: 0;
+    transition: left 170ms ease;
+    border-right: 1px solid var(--line); border-radius: 0; box-shadow: none;
+  }
+}
+@media (max-width: 700px) {
+  #niuma-butler { --nm-base: calc(var(--tab-bar-height) + 16px); }
+  /* Reserve a real tab. Floating over the last row would cover its completion control. */
+  body:has(#niuma-butler:not([hidden])) .tab-bar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  body:has(#niuma-butler:not([hidden])) .tab-bar > :first-child { grid-column: 2; }
+  #niuma-butler .nm-launch, body:has(.sidebar-collapsed) #niuma-butler .nm-launch {
+    left: 6px; bottom: calc(5px + env(safe-area-inset-bottom, 0px)); width: calc(25vw - 3px); height: 52px; padding: 0;
+    flex-direction: column; gap: 3px; border-radius: var(--radius); box-shadow: none; color: #737a80;
+    background: transparent; font-size: 11px; font-weight: 500;
+  }
+  #niuma-butler .nm-launch span { display: inline; }
+  #niuma-butler .nm-launch .icon { color: inherit; }
+  #niuma-butler .nm-launch b { display: none; }
+  #niuma-butler .nm-launch i { top: 0; left: calc(50% + 5px); }
+  #niuma-butler .nm-launch:hover { translate: none; color: var(--action-text); }
+  #niuma-butler .nm-peek { bottom: var(--nm-base); }
+  #niuma-butler .nm-panel { width: 100%; max-width: none; left: 0; top: var(--nm-top, 0); bottom: auto;
+    height: var(--nm-height, 100dvh); padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); border-radius: 0; border: 0; }
+  body:has(#niuma-butler:not([hidden]) .nm-panel:not([hidden])) { overflow: hidden; }
+  body:has(.bulk-toolbar:not(.is-trash)) #niuma-butler .nm-peek { bottom: calc(var(--nm-base) + 136px); }
+  #niuma-butler .nm-form textarea, #niuma-butler .nm-settings :is(input,select,textarea) { font-size: 16px; }
+  #niuma-butler .nm-plain, #niuma-butler .nm-send { width: 40px; height: 40px; }
+  #niuma-butler .nm-option, #niuma-butler .nm-link { min-height: 40px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #niuma-butler *, #niuma-butler .nm-panel { animation: none; transition: none; }
+}

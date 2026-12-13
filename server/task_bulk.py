@@ -25,8 +25,20 @@ def date_field(task):
     return 'eventAt' if 'eventAt' in task and not task.get('due') else 'due'
 
 
+def deadline(task):
+    """Read legacy ISO deadlines in the same time zone as the duplicate review."""
+    raw = task.get(date_field(task))
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw:
+        from server.same_event import when
+        day, clock = when(raw)
+        return due(day, clock) or {}
+    return {}
+
+
 def snapshot(task):
-    due = task.get(date_field(task)) or {}
+    due = deadline(task)
     return dict(title=task['title'], notes=task.get('description') or '', course=task.get('course') or '',
                 content_type=task.get('content_type') or 'task', due=due.get('date') or '',
                 dueTime=due.get('time') or '', status=STATUS.get((task.get('recycleBin') or {}).get('status', task.get('status')), 'todo'),
