@@ -2649,6 +2649,125 @@ class ProactiveTests(ButlerCase):
         )
         self.db.commit()
 
+    def test_lesson_alarms_do_not_set_or_forget_my_name(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        self.turn("以后就叫我小青")
+        self.assertEqual(self.state()["preferences"]["address"], "小青")
+        before = self.business()
+        self.turn("明天第一节课在哪上")
+        answer = self.turn("那你记得课前20分钟叫我一下", channel="wechat")
+        self.assertEqual(answer["kind"], "ask")
+        self.assertIn("07:40", answer["text"])
+        self.assertEqual(before, self.business())
+        self.assertEqual(self.turn("确认")["reminderTime"], "07:40")
+        self.assertEqual(self.state()["preferences"]["address"], "小青")
+        before = self.business()
+        for word in (
+            "每天七点别叫我",
+            "上课前20分钟别叫我",
+            "明天别叫我出门",
+            "不要每次上课前叫我",
+            "我不想每天课前10分钟叫我",
+            "你忘了叫我了",
+            "叫我一下",
+            "以后叫我喝水",
+            "以前叫我什么",
+            "明天上课前20分钟不要叫我带书",
+            "以后不要叫我别的名字",
+            "这节课前20分钟叫我，其他作业也改到明天",
+        ):
+            with self.subTest(word=word):
+                self.turn(word)
+                self.assertEqual(before, self.business())
+        self.turn("以后别叫我小青")
+        self.assertEqual(self.state()["preferences"]["address"], "")
+        self.assertEqual(len(self.state()["rules"]), 1)
+
+    def test_negative_or_recounted_alert_cannot_be_armed_by_a_clock(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        before = self.business()
+        for word in (
+            "每天七点不是让你叫我",
+            "暂不每天七点提醒我",
+            "上课前20分钟先不要通知我",
+            "我没说过要明天八点提醒我拿书",
+            "不可以每周日晚上十点喊我带书",
+            "你之前每天七点提醒我拿书",
+            "比如明天早八前半小时提醒我拿书",
+            "不是让你明天上课前半小时给我发微信",
+            "先不每过两小时提醒我喝水",
+        ):
+            with self.subTest(word=word):
+                self.turn(word)
+                self.turn("确认", channel="wechat")
+                self.assertEqual(before, self.business())
+
+    def test_when_classes_overlap_day_end_uses_the_last_actual_finish(self):
+        self.quiet_defaults()
+        self.lesson_table(
+            dict(title="大实验", startTime="08:00", endTime="12:00", location="南楼"),
+            dict(title="小讨论", startTime="10:00", endTime="10:50", location="北楼"),
+        )
+        start = self.turn("明天几点上课")
+        self.assertEqual(start["lessonTime"], dict(edge="start", at="08:00"))
+        last = self.turn("明天最后一节课几点下课")
+        self.assertEqual(last["lessonTime"], dict(edge="end", at="10:50"))
+        finish = self.turn("明天几点下课")
+        self.assertEqual(finish["lessonTime"], dict(edge="end", at="12:00"))
+        self.assertIn("大实验", finish["text"])
+        self.assertNotIn("08:00", finish["text"])
+        self.assertEqual(self.turn("下周三呢", channel="wechat")["lessonTime"], finish["lessonTime"])
+        self.assertIn("南楼", self.turn("在几教")["text"])
+        self.assertFalse(self.state()["rules"])
+
+    def test_single_turn_timetable_alarm_only_selects_one_of_the_upcoming_classes(self):
+        self.quiet_defaults()
+        self.lesson_table(
+            dict(title="国史", startTime="08:00", endTime="09:50"),
+            dict(title="法语", startTime="10:10", endTime="11:50"),
+        )
+        before = self.business()
+        choice = self.turn("明天上课前十分钟叫我带笔记")
+        self.assertEqual(choice["kind"], "ask")
+        self.assertEqual(len(choice["details"]), 2)
+        self.assertEqual(before, self.business())
+        saved = self.turn("第二节", channel="wechat")
+        self.assertEqual(saved["reminderTime"], "10:00")
+        self.assertIn("法语", saved["text"])
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.turn("撤回")
+        self.assertEqual(before, self.business())
+        self.assertEqual(self.turn("明天早上第一节课前半小时叫我出门")["reminderTime"], "07:30")
+        self.assertEqual(self.turn("明天早八前20分钟提醒我拿书")["reminderTime"], "07:40")
+        self.assertEqual(self.turn("下一节课前15分钟提醒我")["reminderTime"], "07:45")
+        for t in (
+            "后天第一节课前二十分钟叫我",
+            "明天上课前20分钟如果下雨提醒我带伞",
+            "明天第一节课前二十分钟叫我好吗？",
+            "明晚课前二十分钟叫我",
+        ):
+            self.assertEqual(self.turn(t)["kind"], "ask")
+        self.assertEqual(len(self.state()["rules"]), 3)
+
+    def test_missing_day_needs_consent_to_repeat_while_a_note_can_say_do_not(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        one = self.turn("别忘了上课前二十分钟叫我带书")
+        self.assertEqual(one["kind"], "ask")
+        self.assertIn("每次", one["text"])
+        self.assertFalse(self.state()["rules"])
+        self.turn("确认", channel="wechat")
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.turn("每晚十点提醒我不要再刷手机")
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.assertIn("不要再刷手机", self.tick(NOW.replace(hour=22))[-1]["text"])
+        alert = self.tick((NOW + timedelta(days=1)).replace(hour=7, minute=40))[-1]["text"]
+        self.assertIn("带书", alert)
+        self.assertIn("示例楼101", alert)
+        self.assertNotIn("别忘了", alert)
+
     def test_early_course_cross_channel_never_changes_homework_leads(self):
         self.quiet_defaults()
         self.use_timetable(day=3)

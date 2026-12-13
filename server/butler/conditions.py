@@ -254,6 +254,7 @@ def reminder_note(label):
     return "" if MARK.match(note) else note
 
 
-def notification(condition, label):
+def notification(condition, label, *, room=""):
     note = condition["note"] if "note" in condition else reminder_note(label)
-    return describe(condition, live=True) + ("，" + note if note else "") + "。"
+    what = describe(condition, live=True) + ("，在" + room if room else "")
+    return what + ("，" + note if note else "") + "。"

@@ -10,8 +10,9 @@ from .store import TZ, reply, version
 EARLY = "08:00"
 PICKS = {
     "early": r"早[八8](?:的?课)?",
-    "first": r"(?:(?:第[一1]|最早|头)(?:的?[一1]?[节堂门])?课|最早几点上课)",
-    "last": r"(?:最后|最晚)(?:的?[一1]?[节堂门])?课",
+    "first": r"(?:(?:第[一1]|最早|头)(?:的?[一1]?[节堂门]|的)?课|(?:最早)?(?:几点|什么时候)(?:开始)?上课)",
+    "finish": r"(?:最晚)?(?:几点|什么时候)下课",
+    "last": r"(?:最后|最晚)(?:的?[一1]?[节堂门]|的)?课",
     "next": r"下[一1]?[节堂门]课",
     "current": r"(?:这[一1]?[节堂门]课|现在(?:(?:在)?上什么课|有(?:没有)?课))",
 }
@@ -21,10 +22,10 @@ QUESTION_END = (
 )
 NUMBERED = rf"(?:第?{dates.NUMBER}|最后一)[门节项条]课?"
 LEAD = re.compile(
-    rf"(?:那|就|再|你|只给|给|这次|在|只在|只|帮我|为){{0,5}}"
+    rf"(?:那|就|再|你|只给|给|这次|在|只在|只|帮我|为|记得|别忘了){{0,5}},?"
     rf"(?P<which>这[一1]?[节门堂]课?|刚才那[节门堂]课|它|{NUMBERED})?"
-    rf"(?:的|,)?(?:上课|开课|开始)?(?:提前|前)(?P<lead>{dates.SPAN})"
-    rf"(?:用微信|微信|在微信上)?(?:提醒我|提醒一下我|通知我|叫我|提醒)(?:一下)?(?P<note>.*)"
+    rf"(?:的|,)?(?:上课|开课|开始|课)?(?:提前|前)(?P<lead>{dates.SPAN})(?:记得)?"
+    rf"(?:用微信|微信|在微信上)?(?:提醒我|提醒一下我|通知我|叫我|喊我|提醒)(?:一下|一声)?(?P<note>.*)"
 )
 WAKE = re.compile(
     rf"(?:那|就|你|再|在|帮我){{0,4}}(?P<clock>{dates.CLOCK})(?:用微信|微信)?"
@@ -40,26 +41,69 @@ def title(turn, name):
     return matches[0] if len(matches) == 1 else None
 
 
-def remember(turn, rows, scope, pick=""):
+def context(turn, rows, scope, pick="", edge=None):
     # Only visible rows may be selected. Never reuse ordinals from a previous task list.
     shown = [{k: row[k] for k in ("id", "title", "date", "startTime")} for row in rows[:18]]
-    turn.show_list(
-        "lesson",
-        dict(
-            pick=pick,
-            scope=scope,
-            shown=shown,
-            total=len(rows),
-            expires=turn.now.timestamp() + 600,
-            version=version(turn.db, turn.uid, "timetable"),
-        ),
+    return dict(
+        pick=pick,
+        edge=edge,
+        scope=scope,
+        shown=shown,
+        total=len(rows),
+        expires=turn.now.timestamp() + 600,
+        version=version(turn.db, turn.uid, "timetable"),
     )
+
+
+def remember(turn, rows, scope, pick="", edge=None):
+    turn.show_list("lesson", context(turn, rows, scope, pick, edge))
+
+
+def direct_alarm(turn, text):
+    """Bind a stated day or next lesson before considering a repeating reminder."""
+    from .agenda import bounds, interval
+
+    if not re.search("课|早[8八]", text) or "前" not in text:
+        return None
+    match = re.fullmatch(
+        rf"(?:记得|别忘了|在|给|为|只给|那){{0,3}}"
+        rf"(?:(?P<scope>{dates.DAY}(?:早上|上午|下午|晚上)?)(?:的)?(?P<name>{PICKS['early']}|{PICKS['first']}|{PICKS['last']}|上课|开课|课)"
+        rf"|(?P<next>{PICKS['next']}))(?P<offset>(?:上课)?(?:提前|前).+)",
+        text,
+    )
+    if not match or not (offset := LEAD.fullmatch(match["offset"])):
+        return None
+    pick = (
+        "next"
+        if match["next"]
+        else next((k for k in ("early", "first", "last") if re.fullmatch(PICKS[k], match["name"])), "")
+    )
+    scope = match["scope"] or "未来280天"
+    start, end, label, _ = interval(scope, turn.now)
+    lo, hi = bounds(scope)
+    rows = [
+        r
+        for r in timetable.occurrences(timetable.read(turn.db, turn.uid)["value"], start, end)
+        if r["kind"] == "class" and lo <= r["startTime"] < hi
+    ]
+    rows.sort(key=lambda r: (r["date"], r["startTime"], r["title"]))
+    if pick:
+        rows, label = select(turn, rows, pick, label)
+    if not rows:
+        return dict(op="unclear", message=f"课表中没查到{label}，没有设提醒。可以先导入课表或换个日期。")
+    choices = context(turn, rows, scope, pick)
+    request = alarm(turn, match["offset"], choices, offset, "这节" if len(rows) == 1 else "")
+    if request["op"] == "choose_lesson":
+        request["candidates"] = choices
+    return request
 
 
 def request(turn, text):
     """A complete question can include 在哪 or 几点开始 without referring to app navigation."""
     from .agenda import RANGE
 
+    if specified := direct_alarm(turn, text):
+        return specified
     previous = turn.displayed("lesson")
     if previous or re.search("这[一1]?[节门堂]课|刚才那[节门堂]课", text):
         match = LEAD.fullmatch(text) or WAKE.fullmatch(text)
@@ -71,15 +115,20 @@ def request(turn, text):
     edge = "end" if re.search("下课|结束", q) else "start"
     if previous and previous["expires"] >= turn.now.timestamp():
         if previous["pick"] not in ("current", "next") and re.fullmatch(rf"(?:{RANGE})(?:呢|的呢)?", q):
-            return dict(op="agenda", mode="class", lesson=previous["pick"], text=q)
+            return dict(op="agenda", mode="class", lesson=previous["pick"], text=q, edge=previous.get("edge"))
         if re.fullmatch(
-            r"(?:它|这节课)?(?:在?哪[里儿]?上(?:课)?|哪[个间]教室|几点(?:下课|上课|开始|结束))呢?", q
+            r"(?:它|这节课)?(?:在?哪[里儿]?上(?:课)?|在?几教|在?哪[个间]教室|几点(?:下课|上课|开始|结束))[呢呀啊]?",
+            q,
         ):
             return dict(op="agenda", mode="class", lesson=previous["pick"], text=previous["scope"], edge=edge)
+    scope_pattern = rf"(?P<scope>(?:{RANGE})?(?:早上|上午|中午|下午|晚上)?)"
+    general = re.fullmatch(scope_pattern + r"的?课(?:几点|什么时候)(?:开始|结束|上课|下课)[呢呀啊]?", q)
+    if general:
+        return dict(op="agenda", mode="class", text=general["scope"] or "今天", edge=edge)
     for pick, term in PICKS.items():
         match = re.fullmatch(
-            rf"(?P<scope>(?:{RANGE})?(?:早上|上午|中午|下午|晚上)?)"
-            rf"(?:我|的|有没有|有|是不是|是否|要上|是|上|还|哪几?天|几天|什么时候){{0,5}}{term}{QUESTION_END}",
+            scope_pattern
+            + rf"(?:我|的|有没有|有|是不是|是否|要上|是|上|还|哪几?天|几天|什么时候){{0,5}}{term}{QUESTION_END}",
             q,
         )
         if not match:
@@ -107,16 +156,17 @@ def presentation(row, edge):
     return dict(gesture="point", lessonTime=dict(edge=edge, at=row[edge + "Time"]))
 
 
-def summary(turn, rows, pick, label, scope, start, edge):
-    from .agenda import line
-
+def select(turn, rows, pick, label):
     # First/last is per day. A tie must show both lessons, never guess a classroom.
-    if pick in ("first", "last"):
+    if pick in ("first", "last", "finish"):
+        # Overlapping lessons need not end in the order in which they started.
+        field = "endTime" if pick == "finish" else "startTime"
+        choose_time = min if pick == "first" else max
         times = {}
-        for row in rows if pick == "first" else reversed(rows):
-            times.setdefault(row["date"], row["startTime"])
-        rows = [r for r in rows if r["startTime"] == times[r["date"]]]
-        label += "最早的课" if pick == "first" else "最后一门课"
+        for row in rows:
+            times[row["date"]] = choose_time(times.get(row["date"], row[field]), row[field])
+        rows = [r for r in rows if r[field] == times[r["date"]]]
+        label += {"first": "最早的课", "last": "最后一门课", "finish": "最晚结束的课"}[pick]
     elif pick == "early":
         rows = [r for r in rows if r["startTime"] == EARLY]
         label += "的早八" if rows else f"的早八（{EARLY} 开课）"
@@ -133,7 +183,14 @@ def summary(turn, rows, pick, label, scope, start, edge):
         else:
             rows = [r for r in rows if r["date"] == day and r["startTime"] <= clock < r["endTime"]]
             label = "现在的课"
-    remember(turn, rows, scope, pick)
+    return rows, label
+
+
+def summary(turn, rows, pick, label, scope, start, edge):
+    from .agenda import line
+
+    rows, label = select(turn, rows, pick, label)
+    remember(turn, rows, scope, pick, edge)
     if not rows and not timetable.read(turn.db, turn.uid)["value"]:
         return reply(
             "还没导入课表，暂时查不到上课时间和教室。", links=[dict(target="timetable", label="管理课表")]
@@ -145,6 +202,10 @@ def summary(turn, rows, pick, label, scope, start, edge):
         one = rows[0]
         where = "，在" + one["location"] if one.get("location") else "，课表上还没有教室信息"
         day = "" if re.fullmatch(dates.DAY, scope) else one["date"][5:] + " "
+        if edge == "end":
+            return reply(
+                f"{day}《{one['title']}》{one['endTime']} 下课。", links=[link], **presentation(one, edge)
+            )
         clock = day + one["startTime"] + "–" + one["endTime"]
         return reply(
             f"{label}是《{one['title']}》，{clock}{where}。", links=[link], **presentation(one, edge)
@@ -164,11 +225,12 @@ def alarm(turn, text, previous, match, choice=""):
     shown = previous["shown"]
     if not shown:
         return dict(op="unclear", message="刚才没有查到课。请先告诉我要提醒哪一天的课。")
-    note = match["note"].strip(",")
+    note = re.sub(r"(?:好吗|行吗|可以吗|好不好|谢谢|吧|哦|呀)$", "", match["note"].strip(",")).strip(",")
     if (
         len(text) > 200
         or re.search(
-            r"如果|除非|提醒|每次|每节|的话|只有|不要|不用|别再|别叫|另外|的时候|一旦|当.+时|才叫|仅当|前提|还是|或者|设置|取消|《|所有作业|默认",
+            r"如果|除非|提醒|每次|每节|的话|只有|不要|不用|别再|别叫|另外|的时候|一旦|当.+时|才叫|仅当|前提|还是|或者|设置|取消|《|所有作业|默认|"
+            r"同时|其他|然后|改到|改成|设为|推迟|改期|删除|叫我|通知我|喊我|告诉我",
             note,
         )
         or re.search(dates.CLOCK + "|" + dates.SPAN, note)
@@ -221,6 +283,9 @@ def alarm(turn, text, previous, match, choice=""):
 
 
 def choose(turn, plan):
+    if "candidates" in plan:
+        turn.show_list("lesson", plan["candidates"])
+        plan = dict(op="choose_lesson", text=plan["text"])
     previous = turn.displayed("lesson")
     if not previous or previous["expires"] < turn.now.timestamp():
         return reply("上一次查询已经过期。请重新查课再设置。", "ask")

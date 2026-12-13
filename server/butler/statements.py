@@ -2,7 +2,7 @@
 
 import re
 
-from . import dates, selection
+from . import alarm_series, dates, selection
 
 # Keep the user's phrasing here. Stripping conversational prefixes too early
 # can turn a question about a previous setting into a new instruction.
@@ -70,6 +70,19 @@ def protect(turn, plan):
         text,
     ):
         return plan
+    # A quoted past request or denial is not a new subscription, even when it
+    # contains both a complete time and an action. Test the instruction before
+    # the call, preserving a note such as “提醒我不要再刷手机”.
+    if op in ("watch", "watch_task", "nudge", "choose_lesson", "unwatch"):
+        trigger = alarm_series.CALL.split(text, maxsplit=1)[0]
+        if RETELLING.search(trigger) or re.search(
+            r"不是(?:要|叫|让)|并非|先不|暂时?不|不可以|不应该|不准|(?<!能)不能|不打算|"
+            r"不需要你|没(?:有)?让|没叫|你忘了|我忘了|忘记了|说的是|只是想问|刚才说|例如|比如|举例",
+            trigger,
+        ):
+            return dict(
+                op="unclear", message="没有更改提醒。如果想核对以前设过的提醒，可以说“查看提醒规则”。"
+            )
     # A valid trigger has an event or a clock preceding the notification.
     if op in ("watch", "nudge") and not re.search(r"^(?:请|能否|帮我|麻烦)*(?:告诉我|看看|查查)", text):
         if re.search(

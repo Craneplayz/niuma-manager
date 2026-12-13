@@ -217,16 +217,24 @@ def setting(turn, text):
             return dict(op="memory")
         notes.pop(idx)
         return dict(op="prefs", patch=dict(notes=notes))
-    if re.search("(?:不要|不用|别|停止|不再)(?:再)?(?:叫我|称呼我)", text):
-        return dict(op="prefs", patch=dict(address=""))
+    # “叫我” also means “alert me”. Only an entire naming request can change this preference.
     name = re.search("(?:昵称|用户名)(?:改成|改为|设成|设为|设置为|换成|叫)(.+)", text)
     if name:
         return dict(op="nickname", name=name[1].strip('「」"《》“”'))
-    name = re.search(
-        "(?:以后|今后|平时|通常|一直|往后|记住|请|都|可以|你|管家|,)*(?:称呼我为?|叫我)(.{1,24}?)(?:就好|就行|吧)?$",
+    name = re.fullmatch(
+        r"(?:我叫[^,]{1,24},)?(?:以后|今后|平时|通常|一直|往后|记住|请|都|就|可以|你|管家|,)*"
+        r"(?:称呼我为?|叫我)([^,;。]{1,24}?)(?:就好|就行|吧)?",
         text,
     )
-    if name and not re.search("起床|交|上课|到期|提醒|记得|作业|学习|写|去|睡觉|完成|[点时分]", name[1]):
+    if name:
+        if re.search(
+            "起床|出门|喝水|吃饭|带书|带上|提交|交|上课|到期|提醒|记得|作业|学习|写|去|睡|完成|[点时分]|"
+            "^(?:一下|一声|一次|一遍|起来|了|干嘛|干什么|什么|吗|嘛|呢|啊|呀|吧|别的名字)",
+            name[1],
+        ):
+            return dict(
+                op="unclear", message="想什么时候提醒你做什么？如果要改称呼，可以说“以后称呼我为小青”。"
+            )
         return dict(op="prefs", patch=dict(address=name[1].strip('「」"《》“”')))
     if re.search("(?:不喜欢|讨厌|不要|别).*(?:长篇大论|太长的回答|说太多|写太多|太啰嗦)", text):
         return dict(op="prefs", patch=dict(tone="简短"))
@@ -470,9 +478,7 @@ def source(text, original, *, material=False):
 def specific_reminder(turn, text):
     if not re.search("提醒|通知我|叫我", text) or not re.search(LEAD, text):
         return None
-    if re.search(
-        "上课前|开课前|每节课|课程开始|怎么|哪[里天]|何时|什么时候|几[点时]|以前有|查看|是否|有没有", text
-    ):
+    if re.search("课前|每节课|课程开始|怎么|哪[里天]|何时|什么时候|几[点时]|以前有|查看|是否|有没有", text):
         return None
     text = re.sub(
         r"(?:的)?(?:提醒|通知)(?:时间)?(?:改成|改为|设为|设成|设置为|调到|调整为)(?=提前|截止前|到期前)",
@@ -1146,6 +1152,17 @@ def _parse(turn, original):
         re.match(r"^(?:新建|创建|添加|新增)(?:一?[条个项件份])?(?:任务|作业|待办|日程)", text)
     )
     if not explicit_create:
+        stop = re.fullmatch(
+            r"(?:以后|今后|请|你|管家|,)*(?:不要|不用|别|停止|不再)(?:再)?(?:叫我|称呼我为?)(.{0,24}?)(?:了|吧)?",
+            text,
+        )
+        if stop:
+            previous = dates.norm(turn.prefs["address"])
+            if (stop[1] and stop[1].strip('「」"《》“”') == previous) or (not stop[1] and "称呼" in text):
+                return dict(op="prefs", patch=dict(address=""))
+            return dict(op="unclear", message="要取消哪一条提醒？如果是改称呼，可以说“忘掉我的称呼”。")
+        if re.fullmatch(r"(?:你|以前|一直|会|现在|一般|平时|都|是)*(?:叫我|称呼我为?)什么[呀啊呢]?", text):
+            return dict(op="memory")
         lesson = lessons.request(turn, text)
         if lesson:
             return lesson
@@ -1387,7 +1404,8 @@ def _parse(turn, original):
         if made:
             return made
     no_nudge = re.search(
-        r"(?:(?<![识特分区个类级告])别(?!忘了)|不[要用必]|不需要|无需|不想|不许).{0,20}?(?:提醒我|通知我|叫我起床|喊我|告诉我)",
+        r"(?:(?<![识特分区个类级告])别(?!忘了)|不[要用必]|不需要|无需|不想|不许|不希望|不准|不再|不打算|不允许|禁止)"
+        r"[^。;]{0,160}?(?:提醒(?:一下)?我|通知我|叫我|喊我|告诉我|敲我|给我发消息|发微信给我|给我发微信)",
         text,
     )
     if no_nudge and not re.search("免打扰|作业提醒|主动消息|临期提醒|开场|收尾|早报|晚报", text):
@@ -1423,11 +1441,11 @@ def _parse(turn, original):
         return setting(turn, text)
     if (
         re.search(
-            "告诉我|通知我|喊我|提醒我|敲我|叫我(?=起床|去|交|$)|(?<=[点半分])叫我|给我发消息|发微信给我|微信上告诉我|给我发微信|说一声|跟我说(?!话)|提醒一下我|提醒我一下",
+            "告诉我|通知我|喊我|提醒我|敲我|叫我(?=起床|去|交|$)|(?<=[点半分])叫我|课前.{1,22}叫我|给我发消息|发微信给我|微信上告诉我|给我发微信|说一声|跟我说(?!话)|提醒一下我|提醒我一下",
             text,
         )
         and re.search(
-            "每当|当|如果|一旦|以后|只要|有新|新作业|新任务|出现|失败|过期|截止前|超过|每天|每日|每早|每晚|工作日|周末|每周|每隔|每过|每个|时候|时(?:请|就|提醒|通知)|新增|变成|结束|完成后|每次|快截止|上课前|开课前|上课日|考试日|有课的日子|有考试的日子|课程开始前|每节课|过(?:半|[一二三四五六七八九十两0-9]+)个?(?:分钟|小时|刻钟|钟头)|(?:分钟|小时|刻钟|钟头|天)(?:之|以)?后|明[早晚天]|今天|今晚|后天|周[一二三四五六日天]|(?:星期|礼拜)[一二三四五六日天]|点|[:：]",
+            "每当|当|如果|一旦|以后|只要|有新|新作业|新任务|出现|失败|过期|截止前|超过|每天|每日|每早|每晚|工作日|周末|每周|每隔|每过|每个|时候|时(?:请|就|提醒|通知)|新增|变成|结束|完成后|每次|快截止|课前|上课日|考试日|有课的日子|有考试的日子|课程开始前|每节课|过(?:半|[一二三四五六七八九十两0-9]+)个?(?:分钟|小时|刻钟|钟头)|(?:分钟|小时|刻钟|钟头|天)(?:之|以)?后|明[早晚天]|今天|今晚|后天|周[一二三四五六日天]|(?:星期|礼拜)[一二三四五六日天]|点|[:：]",
             text,
         )
         and not re.search(

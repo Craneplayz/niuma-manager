@@ -356,7 +356,7 @@ def summary(turn, plan):
         if not relative:
             label += " " + (left if point else left + "–" + right)
     if plan.get("lesson"):
-        return lessons.summary(turn, rows, plan["lesson"], label, query, start, plan.get("edge", "start"))
+        return lessons.summary(turn, rows, plan["lesson"], label, query, start, plan.get("edge") or "start")
     target = rows[0]["date"] if mode in ("study", "class", "exam") and rows else start.isoformat()
     links = [dict(target="calendar", label="查看日历", date=target)]
     if mode in ("all", "work"):
@@ -392,7 +392,7 @@ def summary(turn, plan):
         tasks = list({r["task"]["id"]: r["task"] for r in rows}.values())
         turn.show_list("study", dict(subject=filters, period=query), tasks=tasks[: selection.PAGE])
     elif mode == "class":
-        lessons.remember(turn, rows, query)
+        lessons.remember(turn, rows, query, edge=plan.get("edge"))
     else:
         turn.remember(tasks[: selection.PAGE])
     if not rows and not tasks:
@@ -415,6 +415,10 @@ def summary(turn, plan):
     if mode == "class" and len(rows) == 1:
         edge = plan.get("edge") or ("end" if re.search("下课|结束", query) else "start")
         presentation = lessons.presentation(rows[0], edge)
+        if plan.get("edge"):
+            text = rows[0][edge + "Time"] + (" 下课" if edge == "end" else " 上课")
+            if rows[0].get("location"):
+                text += "，在" + rows[0]["location"]
     return reply(
         text + "。",
         details=[line(r) for r in rows[:18]],

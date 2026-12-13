@@ -100,6 +100,7 @@ def condition_result(db, uid, tasks, now, condition):
             details.append(f"另有 {len(meetings) - 2} 项，点开日历可以看全。")
         return dict(
             details=details,
+            room=meetings[0].get("location") if condition.get("meetingId") else "",
             links=[dict(target="calendar", label="查看当天日历", date=day.isoformat())],
         )
     return None
@@ -140,13 +141,17 @@ def subscription(turn, raw):
     trigger = focus_alerts.CALL.split(raw, maxsplit=1)[0].strip(",")
     if re.search("每次|每一?轮|每当|以后|今后|一旦", trigger) and focus_alerts.recurring(trigger):
         return dict(event="focus")
-    before_class = re.search(r"(?:上课|开课|课程开始|每节课(?:开始)?|每次课)前" + dates.SPAN, raw)
+    before_class = re.search(
+        r"(?:上课|开课|课程开始|每节课(?:开始)?|每次课|每天课|每堂课)前" + dates.SPAN, raw
+    )
     if before_class:
         lead = dates.minutes(before_class)
         if not 1 <= lead <= 1440 or re.search("如果|要是|假如|若|的话|只要|除非", trigger):
             return None
         front = re.sub(
-            "以后|每次|每天|每当|都|请|我|在|每节课|所有|每堂课|的|那门|,", "", raw[: before_class.start()]
+            "以后|每次|每天|每当|都|请|我|在|每节课|所有|每堂课|的|那门|记得|别忘了|,",
+            "",
+            raw[: before_class.start()],
         )
         day, clock, front = dates.extract(front, turn.now)
         if (
@@ -774,6 +779,18 @@ def manage(turn, plan):
             "已经有 30 条提醒了。请先清掉不用的规则。", links=[dict(target="butler", label="管理提醒")]
         )
     if spec["event"] == "class":
+        if (
+            "date" not in spec
+            and not plan.get("classConfirmed")
+            and not re.search("每|以后|今后|所有", plan["text"])
+        ):
+            from .preferences import brief
+
+            name = f"《{spec['term']}》" if spec.get("term") else ""
+            return turn.ask(
+                f"要在每次{name}上课前 {brief(spec['lead'])}提醒你吗？只提醒一次的话，请说日期或先查课表。",
+                dict(plan, classConfirmed=True),
+            )
         matches = class_sessions(turn, spec)
         if "date" in spec and not matches:
             return reply(
@@ -1076,8 +1093,8 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                 first = upcoming[0]
                 start = datetime.fromisoformat(first["date"] + "T" + first["startTime"]).replace(tzinfo=TZ)
                 place = ("，在" + first["location"]) if first.get("location") else ""
-                note = re.search(r"(?:提醒我|告诉我|通知我)(?:一下)?(.+)", rule["label"])
-                extra = "记得" + note[1].strip(" ,，。") + "。" if note else ""
+                note = conditions.reminder_note(rule["label"])
+                extra = "记得" + note + "。" if note else ""
                 notify(
                     f"《{first['title']}》{first['startTime']} 上课{place}。" + extra,
                     details=[line(r) for r in upcoming[1:]],
@@ -1102,7 +1119,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                 if match and spec.get("createdDay"):
                     hint = f"你在{spec['createdDay']}留的提醒：“{match[1].strip(' ,，。')}”。"
                 if spec.get("when"):
-                    hint = conditions.notification(spec["when"], rule["label"])
+                    hint = conditions.notification(spec["when"], rule["label"], room=context.get("room"))
                     details = context.get("details", [])
                 elif match:
                     details = []
