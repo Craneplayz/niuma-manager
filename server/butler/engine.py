@@ -18,6 +18,7 @@ from . import (
     recall,
     selection,
     sources,
+    statements,
 )
 from .store import (
     Turn,
@@ -238,7 +239,7 @@ def disambiguate(turn, plan, answer):
             turn, dict(op="duplicates", keeper=plan["ids"][i], other=plan["ids"][1 - i], action=action)
         )
     scope = re.sub(
-        "^(?:要|选择|我说的是|我指的是|就是|选|保留|那就|是|帮我选|我要|就)|(?:那门课的|的那一份|这份|那份|那个|那项|这个|这一项|那一项|吧|的)$",
+        "^(?:要|选择|我说的是|我指的是|就是|选|保留|那就|是|帮我选|我要|就)|(?:那门课的|那门课|那门|的那一份|这份|那份|那个|那项|这个|这一项|那一项|吧|的)$",
         "",
         answer,
     )
@@ -271,6 +272,10 @@ def follow_up(turn, pending, answer):
         return reply(
             "清单已经变化，这次没有修改。请重新选择要处理的内容。", "error", suggestions=["查看任务清单"]
         )
+    if op in ("choose", "request_title", "notice_target", "duplicate_choice") and statements.protect(
+        turn, None
+    ):
+        return None
     if op == "class_preview":
         return classes.correct(turn, plan, answer, yes)
     if op == "request_avatar":
@@ -403,9 +408,9 @@ def process(turn):
             turn.context["pending"] = pending
             return reply("还需要你告诉我具体选项或内容，暂时没有修改。", "ask")
         return reply("当前没有等待确认的操作。")
-    plan = intent.parse(turn)
+    plan = statements.protect(turn, intent.parse(turn))
     if not plan:
-        plan = language.interpret(turn)
+        plan = statements.protect(turn, language.interpret(turn))
     if not plan:
         return reply(
             "我没听准。可以给我一个任务名，或把想改的设置和新值一起发来。",

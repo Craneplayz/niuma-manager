@@ -11,7 +11,7 @@ from .store import reply, TZ
 def question(text):
     """Resolve questions about state before any verb can be parsed as an instruction."""
     check = re.fullmatch(
-        r"(.*?)(?:是否|是不是|有没有|已经|已|到底|做|给我|被|标记为|标为)*"
+        r"(.*?)(?:是否|是不是|有没有|已经|已|到底|做|给我|被|标记为|标为|标记成|标成|标记|标)*"
         r"(完成|做完|写完|勾掉|勾选|搞定|删掉|删除|移除|删|恢复|改期|延期|推迟|改过|标记完成)"
         r"(?:了|过|好了)?(?:没(?:有)?|吗|嘛|了没有|了没|没有啊)(?:呢|啊|呀|了)?",
         text,

@@ -755,6 +755,122 @@ class CasualRequestTests(ButlerCase):
         self.assertEqual(self.tasks()["report"]["due"]["time"], "16:00")
 
 
+class StatementTests(ButlerCase):
+    def test_negative_status_does_not_become_complete_even_after_a_confirmation(self):
+        for text in (
+            "把英语作文标为没完成",
+            "将读书笔记标为没有完成",
+            "实验报告还没做完",
+            "英语作文快要搞定了",
+            "我差点就把读书笔记写完了",
+            "第六次作业还没交",
+            "读书笔记准备完成",
+            "第六次作业我没写完，别划掉",
+            "英语作文不是已经完成的",
+            "这周我计划完成英语作文",
+        ):
+            before = self.business()
+            self.turn(text)
+            self.turn("确认", channel="wechat")
+            self.assertEqual(self.business(), before, text)
+        for text in (
+            "自测练习标为没完成",
+            "把那份自测练习改回未完成",
+            "把自测练习设置为尚未完成",
+            "自测练习标成还没做完吧",
+        ):
+            self.assertEqual(self.turn(text)["kind"], "done", text)
+            self.assertEqual(self.tasks()["done"]["status"], "not_started")
+            self.assertEqual(self.turn("撤销刚才那步")["kind"], "done")
+            self.assertEqual(self.tasks()["done"]["status"], "completed")
+
+    def test_spoken_completion_and_correction_target_only_the_named_assignment(self):
+        for text, target in (
+            ("物理那个实验报告我已经写完啦，划掉吧", "report"),
+            ("我已经交了英语作文，帮我把它勾上吧", "english"),
+            ("数算第六次作业弄好了", "alg"),
+            ("我已经在教学网提交了实验报告，勾掉吧", "report"),
+            ("把英语作文勾一下吧", "english"),
+            ("帮我把讨论提纲设置为已完成吧", "outline"),
+            ("读书笔记搞定啦", "notes"),
+            ("我刚刚交完了英语作文，帮我在清单里勾掉它", "english"),
+        ):
+            before = self.tasks()
+            result = self.turn(text)
+            self.assertItems(result, target)
+            self.assertEqual(result["kind"], "done", text)
+            self.assertEqual(self.tasks()[target]["status"], "completed", text)
+            self.assertEqual(self.turn("撤销刚才那步", channel="wechat")["kind"], "done")
+            self.assertEqual(self.tasks(), before)
+        self.assertItems(self.turn("第六次作业我交啦"), "alg", "lin")
+        r = self.turn("是线代那门", channel="wechat")
+        self.assertItems(r, "lin")
+        self.assertEqual(self.tasks()["lin"]["status"], "completed")
+        self.assertEqual(self.tasks()["alg"]["status"], "not_started")
+        self.assertIn("已完成", store.encode(self.turn("刚才你把线代第六次作业标完成了吗")))
+        self.assertEqual(self.tasks("other"), {t["id"]: t for t in fixtures()})
+
+    def test_retellings_and_conditional_words_do_not_arm_a_pending_write(self):
+        before = self.business()
+        for text in (
+            "要是删掉英语作文",
+            "我刚才把实验报告改到明天",
+            "我没说关闭早报",
+            "你上次关闭作业提醒",
+            "你不能取消定时同步",
+            "你之前有没有关掉晚报",
+            "举例，开个30分钟的专注",
+            "告诉我把实验报告改到周五晚八点没有",
+            "帮我看看关掉早报",
+            "其实我打算改到明天",
+            "英语作文要是做完了",
+            "不是说要取消定时同步",
+            "你没把作业提醒关掉吧",
+            "是不是把实验报告勾掉了",
+            "我刚才删掉英语作文的",
+            "英语作文写完了会怎样",
+            "什么时候可以把英语作文标为完成",
+            "刚才的示例是划掉读书笔记",
+            "我觉得不应该删掉英语作文",
+            "我打算把读书笔记删了",
+            "假设我勾掉第六次作业",
+            "我之前说的是不希望打开微信推送",
+            "能否告诉我结束专注了吗",
+            "我准备交了英语作文",
+            "英语作文还没有提交，别帮我勾了",
+        ):
+            self.turn(text)
+            self.turn("确认", channel="wechat")
+            self.assertEqual(self.business(), before, text)
+        self.assertEqual(self.turn("关闭早报")["kind"], "done")
+        self.assertFalse(self.state()["preferences"]["morning"])
+        self.assertEqual(self.turn("新建任务《要是删掉英语作文》")["kind"], "done")
+
+    def test_non_instructions_when_the_previous_turn_asked_for_a_name_or_a_choice(self):
+        initial = self.business()
+        for prompt, word in [
+            ("新建个任务", "要是删掉英语作文"),
+            ("新建待办", "我刚才把英语作文点成完成了吗"),
+            ("勾掉第六次作业", "我打算选线代"),
+            ("把第六次作业推迟两天", "要是都不选呢"),
+        ]:
+            self.assertEqual(self.turn(prompt)["kind"], "ask")
+            self.turn(word, channel="wechat")
+            self.turn("确认")
+            self.assertEqual(self.business(), initial, word)
+        self.assertItems(self.turn("调研计划完成了"), "survey")
+        self.assertEqual(self.tasks()["survey"]["status"], "completed")
+        self.assertItems(self.turn("恢复调研计划为未完成"), "survey")
+        self.assertEqual(self.tasks()["survey"]["status"], "not_started")
+
+    def test_focusing_can_name_the_task_after_the_duration(self):
+        reply = self.turn("开个三十分钟的专注，帮我记在实验报告上")
+        self.assertEqual(reply["kind"], "done", reply)
+        focus, _ = store.workspace(self.db, self.uid, "focus", {})
+        self.assertEqual((focus["taskId"], focus["duration"]), ("report", 1800))
+        self.assertEqual(self.turn("结束专注")["kind"], "done")
+
+
 class TaskQueryTests(ButlerCase):
     def test_everyday_counts_keep_the_actual_deadline_filter(self):
         before = self.business()
