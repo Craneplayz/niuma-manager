@@ -396,7 +396,12 @@ def free(turn, plan):
         if plan.get("inferred"):
             note = "我先按下午理解。" + note
         if due:
-            note += f"只看截止前的空档（{due:%m月%d日 %H:%M} 截止）。"
+            # End-of-day is only the search boundary for a date-only entry.
+            verb = "开始" if not task.get("due") and task.get("eventAt") else "截止"
+            if dates.deadline(task).get("time"):
+                note += f"{due:%m月%d日 %H:%M} {verb}。"
+            else:
+                note += f"{due:%m月%d日}{verb}，未设具体时间。"
         text = title + "，" + text
         minutes = plan.get("minutes")
         if shown:

@@ -2055,6 +2055,31 @@ class StudyTimeTests(ButlerCase):
         self.turn("确认")
         self.assertFalse(self.tasks()["report"]["plans"])
 
+    def test_named_gap_keeps_date_precision_distinct_from_a_real_last_minute_deadline(self):
+        phrase = "我想给实验报告留一小时，明天上午几点方便？"
+        day = dict(precision="date", date="2026-12-17")
+        self.replace([task("report", "实验报告", due=day)])
+        before = self.business()
+        for query in (phrase, "我明天从三点到五点有空，把实验报告安排进去"):
+            answer = self.turn(query, channel="wechat")
+            self.assertIn("12月17日截止，未设具体时间", str(answer))
+            self.assertNotIn("23:59", str(answer))
+            self.assertEqual(self.business(), before)
+        self.turn("取消")
+        for clock in ("23:59", "10:40"):
+            exact = dict(day, precision="datetime", date="2026-12-16", time=clock)
+            self.replace([task("report", "实验报告", due=exact)])
+            message = self.turn(phrase)
+            self.assertIn(f"12月16日 {clock} 截止", message["text"])
+            self.assertNotIn("未设具体时间", str(message))
+            if clock == "10:40":
+                self.assertIn("08:00–10:40", str(message["details"]))
+            self.assertEqual(self.tasks()["report"]["due"], exact)
+        self.replace([task("report", "实验报告", due=None, eventAt=day)])
+        event = self.turn(phrase)
+        self.assertIn("12月17日开始，未设具体时间", event["text"])
+        self.assertNotIn("截止", event["text"])
+
     def test_named_booking_confirmation_rechecks_new_classes(self):
         before = self.tasks()
         self.assertEqual(self.turn("我明天上午八点到十点有空，帮我安排实验报告")["kind"], "ask")
