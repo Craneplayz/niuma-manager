@@ -217,6 +217,94 @@ class ConversationTests(ButlerCase):
         self.assertTrue(self.tasks()[key].get("recycleBin"))
         self.assertEqual(original, self.tasks("other"))
 
+    def test_batch_creation_is_reviewed_once_and_reversible_across_channels(self):
+        initial = self.business()
+        decision = self.turn("新建任务《复习代数》和《准备实验》周五交")
+        self.assertEqual(decision["kind"], "ask")
+        self.assertEqual(self.business(), initial)
+        self.assertEqual(len(decision["details"]), 2)
+        for line, title in zip(decision["details"], ("复习代数", "准备实验")):
+            self.assertIn(title, line)
+            self.assertIn("2026-12-18", line)
+        version = store.version(self.db, self.uid)
+        result = self.turn("确认", channel="wechat")
+        self.assertEqual(result["kind"], "done")
+        self.assertEqual(store.version(self.db, self.uid), version + 1)
+        keys = [t["id"] for t in result["items"]]
+        self.assertEqual([self.tasks()[key]["title"] for key in keys], ["复习代数", "准备实验"])
+        self.assertEqual(self.tasks("other"), {t["id"]: t for t in fixtures()})
+        self.assertEqual(self.turn("撤销")["kind"], "done")
+        self.assertTrue(all(self.tasks()[key]["recycleBin"] for key in keys))
+
+    def test_separate_dates_and_one_common_reminder_in_new_lists(self):
+        preview = self.turn("帮我建两条任务，周三做题，周四整理")
+        self.assertEqual(preview["kind"], "ask")
+        tasks = self.turn("确认")["items"]
+        self.assertEqual(
+            [(t["title"], t["date"]) for t in tasks], [("做题", "2026-12-16"), ("整理", "2026-12-17")]
+        )
+        prompt = self.turn(
+            "添加待办《项目一、二的反馈》、《整理实验记录》都在下周一晚上八点交，提前一小时提醒我"
+        )
+        self.assertEqual(prompt["kind"], "ask")
+        self.assertTrue(all("20:00" in d and "1 小时" in d for d in prompt["details"]))
+        result = self.turn("确认", channel="wechat")
+        self.assertEqual([t["title"] for t in result["items"]], ["项目一、二的反馈", "整理实验记录"])
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.turn("撤回")
+        self.assertFalse(self.state()["rules"])
+
+    def test_batch_creation_aborts_on_stale_input_and_on_late_alarm(self):
+        preview = "新建任务《写报告》和《订教室》明天下午三点交"
+        self.assertEqual(self.turn(preview)["kind"], "ask")
+        self.replace(fixtures() + [task("concurrent", "新任务")])
+        before = self.business()
+        self.assertEqual(self.turn("确认")["kind"], "error")
+        self.assertEqual(self.business(), before)
+        self.turn(preview)
+        self.turn("算了")
+        self.turn("确认")
+        self.assertEqual(self.business(), before)
+        self.assertEqual(
+            self.turn("新建任务《A》明天九点交，提前一小时提醒我；《B》今天九点交，提前一小时提醒我")["kind"],
+            "ask",
+        )
+        self.assertEqual(self.turn("确认")["kind"], "error")
+        self.assertEqual(self.business(), before)
+
+    def test_declared_count_and_unresolved_dates_never_create_a_partial_list(self):
+        for phrase in [
+            "我下周交高数报告，明天交英语作文，帮我记一下",
+            "新建三项任务《答辩》和《复习》",
+            "添加两个待办：周五写代码",
+            "新建任务 写《活着》和《围城》的读后感",
+            "创建任务《作文》跟《物理》分别是下周和这个月月底",
+            "帮我添加待办《笔记》和《笔记》",
+            "新建任务《A》和《B》还有第三项",
+        ]:
+            with self.subTest(phrase=phrase):
+                before = self.business()
+                self.assertEqual(self.turn(phrase)["kind"], "ask")
+                self.turn("确认")
+                self.assertEqual(self.business(), before)
+        single = self.turn("新建任务《英语和汉语、法语对照作业》，明天下午三点")
+        self.assertEqual(single["items"][0]["title"], "英语和汉语、法语对照作业")
+        self.assertEqual(single["items"][0]["time"], "15:00")
+
+    def test_titles_inside_longer_phrases_and_counted_lists(self):
+        single = self.turn("新建一个待办，周日写《围城》读书笔记")
+        self.assertEqual(single["items"][0]["title"], "写《围城》读书笔记")
+        self.assertEqual(single["items"][0]["date"], "2026-12-20")
+        prompt = self.turn("添加三条任务：整理 PPT、交报告和查文献")
+        self.assertEqual(prompt["kind"], "ask")
+        self.assertEqual(len(prompt["details"]), 3)
+        self.turn("取消")
+        self.turn("新建任务")
+        pending = self.turn("《三天前的回忆》和《收好手稿》明晚八点截止", channel="wechat")
+        self.assertEqual(pending["kind"], "ask")
+        self.assertIn("2026-12-16 20:00", pending["details"][0])
+        self.assertEqual(self.turn("确认")["items"][0]["title"], "三天前的回忆")
+
     def test_batch_cancel_confirmation_staleness_and_all_or_nothing_undo(self):
         original = self.tasks()
         self.turn("看看哪些已经过期")

@@ -135,10 +135,11 @@ def undo(turn, inverse):
     if any("created" in change for change in inverse["changes"]):
         text = "已把刚新增的任务移到回收站，仍可恢复。"
     changed = ["tasks"]
-    if inverse.get("rule"):
-        key = inverse["rule"]
+    keys = [inverse["rule"]] if inverse.get("rule") else inverse.get("rules", [])
+    for key in keys:
         turn.db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, key))
         turn.db.execute("DELETE FROM butler_outbox WHERE user_id=? AND purpose=?", (turn.uid, "rule:" + key))
+    if keys:
         text += "关联提醒已取消。"
         changed.append("rules")
     return reply(text, "done", items=list(map(item, touched)), changed=changed)
@@ -184,10 +185,57 @@ def create(turn, plan, confirmed=False):
         return turn.ask(
             message, dict(plan, version=turn.snapshot["version"]), items=[item(t) for t in same[:4]]
         )
-    task = dict(
+    return save_new(turn, [plan])
+
+
+def create_batch(turn, plan, confirmed=False):
+    from .preferences import brief
+
+    entries = plan["entries"]
+    # Preview fields from frozen plans, never use temporary task IDs as targets.
+    records = []
+    seen = set()
+    duplicates = set()
+    for task in turn.tasks:
+        if task_bulk.active(task) and task.get("status") != "completed":
+            due = dates.deadline(task)
+            duplicates.add((dates.norm(task["title"]), due.get("date"), due.get("time")))
+    for index, entry in enumerate(entries, 1):
+        title = entry["title"].strip()
+        if not 1 <= len(title) <= 240:
+            return reply(f"第 {index} 项的标题需要 1 到 240 个字。整批还没添加。", "ask")
+        key = (dates.norm(title), entry.get("date"), entry.get("time"))
+        if key in seen:
+            return reply(
+                f"《{title}》在清单里写了两次，日期也相同。请去掉重复项或写明不同时间，整批还没添加。", "ask"
+            )
+        seen.add(key)
+        fields = [f"{index}. 《{title}》", stamp(task_bulk.due(*key[1:]))]
+        if entry.get("course"):
+            fields.append(entry["course"])
+        if entry["priority"] != "medium":
+            fields.append(VALUES[entry["priority"]] + "优先级")
+        if "lead" in entry:
+            fields.append("提前 " + brief(entry["lead"]) + "提醒")
+        if key in duplicates:
+            fields.append("已有同名同时间任务")
+        if key[1] and key[1] < turn.now.date().isoformat():
+            fields.append("日期已过")
+        records.append(" · ".join(fields))
+    if not confirmed:
+        return turn.ask(
+            f"要一起添加这 {len(entries)} 项任务吗？",
+            dict(plan, version=turn.snapshot["version"]),
+            details=records,
+        )
+    return save_new(turn, entries)
+
+
+def new_task(turn, plan):
+    return dict(
         id=token(),
-        title=title,
-        due=due,
+        title=plan["title"].strip(),
+        due=task_bulk.due(plan.get("date"), plan.get("time")),
         description=plan.get("notes", ""),
         course=plan.get("course") or None,
         priority=plan.get("priority", "medium"),
@@ -198,26 +246,45 @@ def create(turn, plan, confirmed=False):
         plans=[],
         createdAt=turn.now.isoformat(),
     )
+
+
+def save_new(turn, entries):
+    from .events import bind_deadline
+
+    tasks = [new_task(turn, entry) for entry in entries]
     turn.begin()
     with task_operations.task_write(turn.db, turn.uid, turn.error, expected=turn.expected) as (
         saved,
         previous,
     ):
-        saved["value"].append(task)
+        saved["value"].extend(tasks)
         submission_runtime.manual_task_write(turn.db, turn.uid, saved["value"], previous=previous)
         event_store.manual_write(turn.db, turn.uid, previous, saved["value"], turn.error)
-    turn.inverse = snapshot_inverse([], [task])
+    turn.inverse = snapshot_inverse([], tasks)
     note = ""
     changed = ["tasks"]
-    if "lead" in plan:
-        from .events import bind_deadline
-
-        key, note = bind_deadline(turn, task, plan["lead"])
-        turn.inverse["rule"] = key
+    keys = []
+    for task, entry in zip(tasks, entries):
+        if "lead" in entry:
+            key, note = bind_deadline(turn, task, entry["lead"])
+            if key:
+                keys.append(key)
+    if keys:
+        turn.inverse["rules"] = keys
         changed.append("rules")
-    turn.remember([task])
+    turn.remember(tasks)
+    if len(tasks) > 1:
+        text = f"已记下 {len(tasks)} 项任务。"
+        if keys:
+            text += (
+                f"已保存 {len(keys)} 条关联提醒。"
+                if turn.prefs["custom"]
+                else f"已保存 {len(keys)} 条关联提醒，自定义提醒仍处于暂停状态。"
+            )
+        return reply(text, "done", items=list(map(item, tasks)), changed=changed)
+    task = tasks[0]
     return reply(
-        f"已记下《{title}》，{stamp(due)}。" + note,
+        f"已记下《{task['title']}》，{stamp(task['due'])}。" + note,
         "done",
         items=[item(task)],
         changed=changed,
@@ -510,6 +577,8 @@ def run(turn, plan, *, confirmed=False):
     from . import preferences
 
     op = plan["op"]
+    if op == "create_batch":
+        return create_batch(turn, plan, confirmed)
     if op == "create":
         return create(turn, plan, confirmed)
     if op == "apply_proposal":

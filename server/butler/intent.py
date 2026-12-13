@@ -4,6 +4,7 @@ from datetime import timedelta
 import re
 
 from . import catalog, dates, mailbox, recall, selection
+from .creation import LEAD, LEAD_CLAUSE, TRIM, create
 from .dates import NUMBER, CLOCK, SPAN, norm, number, normalize
 
 YES = re.compile(
@@ -26,9 +27,7 @@ PREF = {
     "deadline": r"临期提醒|临近截止提醒|临近提醒|快到期提醒",
     "wechat": r"微信(?:主动)?(?:消息|提醒|推送|通知)",
 }
-CREATE = r"(?:新建|新增|创建|添加|加上?|记下|记一下|建|帮我记|记个|记一条|记一件|录入)(?:一?[件条个份]|一个新的|一项|下|新的?|一个)?(?:待办事项|待办|任务|作业|事项|日程)?(?:叫做|叫|是|为)?"
 IMPORT = r"^(?:(?:帮我|请|给我|直接|重新|麻烦|你|一下|从这段话里|把这段话|下面的内容|下面这段|把下面的|尝试)*)(?:识别|导入|提取|解析|录入文本)(?:一下|这段(?:文字|通知|话)?|以下(?:内容|文字|通知)?|文本|文字|作业|任务|待办|通知内容|通知|内容|出来|下|吧|[:\s,])*(.*)$"
-TRIM = " ，,。!！?？、:：～~"
 TASK_MUTATION = r"删除|移除|勾掉|勾上|勾选|打(?:上|个)?[勾钩]|设成|标记|标成|设为|改成|改为|改到|挪到|移到|推迟|延期|提前|取消完成|新建|添加|排程|归档|批量"
 COUNTER = r"(?:第)?(" + NUMBER + ")[个项件条份]"
 QUERY = r"瞧瞧|瞅瞅|哪[天些里个项]儿?|几[点号个项门份件条]|查|看|多少|清单|有啥|有哪些|还剩|什么|有没|啥时候|何时|总结|统计|列出|汇总|待办|日程|到期|逾期|过期|进度|完成了吗|做完了吗|截止|是否|最近|下周|近期|未完成|要做|ddl|deadline"
@@ -433,11 +432,6 @@ def source(text, original, *, material=False):
 
 # An offset tied to a particular assignment must not replace the user's account-wide
 # reminder schedule. Resolve the named task using the normal list selection path.
-LEAD = r"(?:在)?(?:截止前|到期前|提前)\s*" + SPAN
-NUDGE = r"(?:给我|向我|微信)?(?:提醒|通知|叫)(?:我|一下我?|我一下)?"
-LEAD_CLAUSE = rf"(?:{LEAD}\s*{NUDGE}|{NUDGE}\s*{LEAD})"
-
-
 def specific_reminder(turn, text):
     if not re.search("提醒|通知我|叫我", text) or not re.search(LEAD, text):
         return None
@@ -504,69 +498,6 @@ def specific_reminder(turn, text):
         scope=scope,
         lead=dates.spans(matches[0][0])[0],
         replace=bool(re.search("改成|改为|调整为|调到", turn.text)),
-    )
-
-
-def create(original, now):
-    core = re.sub("^(?:帮我|请|我想|我要|给我|在清单里|往清单里)*", "", original)
-    matched = re.match(CREATE, core)
-    if not matched or re.match("加入|加到|加进|加入到|记住|建[议筑]|加油|加个?提醒", core):
-        return None
-    title = core[matched.end() :].strip(TRIM)
-    if matched[0] in ("加", "建") and not re.search("任务|作业|待办|日程|事项|一条|一下|个|件", core):
-        return None
-    if not title:
-        return dict(op="request_title")
-    quoted = re.search(selection.QUOTED, title)
-    if quoted:
-        title = title.replace(quoted[0], " ")
-    lead = None
-    offset = re.search(rf"[,，\s]*(?:并且|并|然后|另外|记得|顺便|再)?\s*{LEAD_CLAUSE}(?:吧|哦)?$", title)
-    if offset:
-        lead = dates.spans(offset[0])[0]
-        title = title[: offset.start()].strip(TRIM)
-    if re.search(r"提醒我|通知我|给我提醒|提前.+提醒|设个?提醒", title):
-        return dict(
-            op="unclear",
-            message="要给新任务设提醒吗？请给我一个截止时间和提前量，比如“新建任务《报告》周五晚八点截止，提前两小时提醒我”。",
-        )
-    title = re.sub(r"^(?:我有个事|有个事|有个待办|我得|有件事)[,，]?", "", title)
-    day, clock, title = dates.extract(title, now)
-    if day and not clock and "中午" in title:
-        clock = "12:00"
-        title = title.replace("中午", "", 1)
-    if re.search(dates.DAY + "|" + dates.CLOCK, title):
-        return dict(
-            op="unclear", message="这里有多个时间。请告诉我一项任务的截止时间，或说“识别”后粘贴整段内容。"
-        )
-    priority = re.search("高优先级|低优先级|优先级高|优先级低|紧急", title)
-    if priority:
-        title = title.replace(priority[0], "")
-    course = re.search(r"(?:课程|科目)(?:是|为|[:=])\s*([^,，\s]+)", title)
-    if course:
-        title = title.replace(course[0], "")
-    title = re.sub(
-        r"^(?:[,:\s]|截止(?:时间|日期)?(?:是|为|到)?|之前|以前|前|提醒我|记得|要|需要|叫做|标题是|标题为)+",
-        "",
-        title,
-    )
-    title = re.sub(
-        r"(?:[,:\s]|截止(?:时间|日期)?(?:是|为|到)?|到期|之前|前交|前完成|前提交|要交|交上去|due|ddl)+$",
-        "",
-        title,
-        flags=re.I,
-    )
-    title = quoted[1] if quoted else re.sub("的任务$", "", title.strip(TRIM))
-    if not quoted and day:
-        title = re.sub(r"^把(.+?)(?:交一下|交上去|提交一下|提交了|交了)$", r"交\1", title)
-    return dict(
-        op="create",
-        title=title,
-        date=day,
-        time=clock,
-        course=course[1] if course else None,
-        priority="medium" if not priority else "low" if "低" in priority[0] else "high",
-        **({"lead": lead} if lead is not None else {}),
     )
 
 

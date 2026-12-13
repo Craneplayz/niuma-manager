@@ -35,6 +35,7 @@ from .store import (
 
 TASK_OPS = set(selection.ACTIONS) | {
     "create",
+    "create_batch",
     "duplicates",
     "more",
     "list",
