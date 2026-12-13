@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "牛马管家对话、设置和微信配对",
+  "oneOf": [
+    {"$ref":"#/$defs/turn"}, {"$ref":"#/$defs/state"}, {"$ref":"#/$defs/pair"},
+    {"$ref":"#/$defs/pairResult"}, {"$ref":"#/$defs/change"}, {"$ref":"#/$defs/open"},
+    {"$ref":"#/$defs/seen"}, {"$ref":"#/$defs/unchanged"}
+  ],
+  "$defs": {
+    "owner": {"type":"string","minLength":1,"maxLength":128},
+    "identity": {"type":"string","pattern":"^[A-Za-z0-9_-]{16,100}$"},
+    "open":{"type":"object","additionalProperties":false,"required":["owner"],
+      "properties":{"owner":{"$ref":"#/$defs/owner"}}},
+    "seen":{"type":"object","additionalProperties":false,"required":["owner","cursor"],
+      "properties":{"owner":{"$ref":"#/$defs/owner"},"cursor":{"type":"integer","minimum":0,"maximum":9007199254740991}}},
+    "unchanged":{"type":"object","additionalProperties":false,"required":["owner","unchanged"],
+      "properties":{"owner":{"$ref":"#/$defs/owner"},"unchanged":{"const":true}}},
+    "turn": {
+      "type":"object","additionalProperties":false,
+      "required":["owner","revision","turnId","text"],
+      "properties":{
+        "owner":{"$ref":"#/$defs/owner"},"revision":{"$ref":"#/$defs/identity"},
+        "turnId":{"$ref":"#/$defs/identity"},"text":{"type":"string","maxLength":4000},
+        "files":{"type":"array","minItems":1,"maxItems":10,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":512}},
+        "timetable":{"type":"string","minLength":1,"maxLength":699052},
+        "undo":{"type":"integer","minimum":1,"maximum":9007199254740991}
+      },
+      "not":{"anyOf":[{"required":["timetable","files"]},{"required":["timetable","undo"]},{"required":["undo","files"]}]}
+    },
+    "pair":{
+      "type":"object","additionalProperties":false,"required":["owner","operation"],
+      "properties":{
+        "owner":{"$ref":"#/$defs/owner"},"operation":{"enum":["start","poll","cancel","unlink"]},
+        "ticket":{"$ref":"#/$defs/identity"},"code":{"type":"string","pattern":"^[0-9]{4,10}$"}
+      }
+    },
+    "pairResult":{
+      "type":"object","additionalProperties":false,"required":["status"],
+      "properties":{
+        "status":{"enum":["wait","scaned","confirmed","need_verifycode","expired","unlinked"]},
+        "ticket":{"$ref":"#/$defs/identity"},"qr":{"type":"string","maxLength":65536}
+      }
+    },
+    "item":{
+      "type":"object","additionalProperties":false,"required":["id","title","course","date","time","status"],
+      "properties":{
+        "id":{"type":"string"},"title":{"type":"string"},"course":{"type":"string"},"dateChange":{"type":"string"},
+        "date":{"type":["string","null"]},"time":{"type":["string","null"]},"status":{"type":"string"}
+      }
+    },
+    "link":{
+      "type":"object","additionalProperties":false,"required":["target","label"],
+      "properties":{
+        "target":{"enum":["tasks","near","done","trash","calendar","settings","teaching","credentials","mail","history","public","push","availability","timetable","account","password","avatar","review","guide","focus","butler","memory","wechat","duplicates","planning","quick","feedback"]},
+        "label":{"type":"string"},"date":{"type":"string","format":"date"},
+        "focus":{"enum":["text","teaching"]},"record":{"type":"string","minLength":1,"maxLength":512},
+        "taskId":{"type":"string","minLength":1}
+      }
+    },
+    "message":{
+      "type":"object","additionalProperties":false,
+      "required":["id","role","channel","text","kind","createdAt"],
+      "properties":{
+        "id":{"type":"integer","minimum":1},"role":{"enum":["user","assistant"]},
+        "channel":{"enum":["web","wechat","system"]},"text":{"type":"string"},
+        "kind":{"enum":["text","answer","ask","done","queued","event","guide","error"]},
+        "createdAt":{"type":"number"},"undo":{"type":"boolean"},"silent":{"type":"boolean"},
+        "gesture":{"enum":["compare","read","write","calendar","celebrate","remind","timer","stretch","point","undo","ask","explain","show","nod","announce","speak"]},
+        "items":{"type":"array","items":{"$ref":"#/$defs/item"}},
+        "details":{"type":"array","items":{"type":"string"}},
+        "links":{"type":"array","items":{"$ref":"#/$defs/link"}},
+        "suggestions":{"type":"array","items":{"type":"string"}},
+        "changed":{"type":"array","items":{"type":"string"}}
+      }
+    },
+    "preferences":{
+      "type":"object","additionalProperties":false,
+      "required":["morning","evening","deadline","tips","custom","wechat","morningAt","eveningAt","tone","address","focusMinutes","stepMinutes","split","notes"],
+      "properties":{
+        "morning":{"type":"boolean"},"evening":{"type":"boolean"},"deadline":{"type":"boolean"},
+        "tips":{"type":"boolean"},"custom":{"type":"boolean"},"wechat":{"type":"boolean"},
+        "morningAt":{"type":"string"},"eveningAt":{"type":"string"},
+        "quiet":{"type":"boolean"},"quietStart":{"type":"string"},"quietEnd":{"type":"string"},
+        "snoozeUntil":{"type":"integer","minimum":0,"maximum":253402271999},
+        "tone":{"enum":["自然","简短","温柔"]},"address":{"type":"string"},
+        "focusMinutes":{"type":"integer"},"stepMinutes":{"type":"integer"},"split":{"type":"string"},
+        "notes":{"type":"array","items":{"type":"string"}}
+      }
+    },
+    "change":{
+      "type":"object","additionalProperties":false,
+      "required":["owner","revision","turnId","update"],
+      "properties":{
+        "owner":{"$ref":"#/$defs/owner"},"revision":{"$ref":"#/$defs/identity"},
+        "turnId":{"$ref":"#/$defs/identity"},
+        "update":{"oneOf":[
+          {"type":"object","additionalProperties":false,"required":["preferences"],"properties":{"preferences":{"$ref":"#/$defs/preferences"}}},
+          {"type":"object","additionalProperties":false,"required":["removeRule"],"properties":{"removeRule":{"type":"string"}}},
+          {"type":"object","additionalProperties":false,"required":["clear"],"properties":{"clear":{"const":"history"}}}
+        ]}
+      }
+    },
+    "state":{
+      "type":"object","additionalProperties":false,
+      "required":["contract_version","owner","revision","messages","preferences","rules","wechat","unread","cursor","materials"],
+      "properties":{
+        "contract_version":{"const":"butler/0.1"},"owner":{"$ref":"#/$defs/owner"},
+        "revision":{"$ref":"#/$defs/identity"},"cursor":{"type":"integer"},"seen":{"type":"integer"},"unread":{"type":"integer"},
+        "messages":{"type":"array","items":{"$ref":"#/$defs/message"}},
+        "preferences":{"$ref":"#/$defs/preferences"},
+        "rules":{"type":"array","items":{"type":"object","required":["id","label"],"additionalProperties":false,"properties":{"id":{"type":"string"},"label":{"type":"string"}}}},
+        "wechat":{"type":"object","required":["enabled","linked","status"],"additionalProperties":false,
+          "properties":{"enabled":{"type":"boolean"},"linked":{"type":"boolean"},"status":{"enum":["connected","unlinked","disabled","retrying","expired","blocked"]},
+            "tag":{"type":"string"},"pending":{"type":"integer","minimum":0},
+            "lastReceived":{"type":["number","null"]},"lastAccepted":{"type":["number","null"]}}},
+        "materials":{"type":"boolean"}
+      }
+    }
+  }
+}

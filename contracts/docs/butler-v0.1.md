@@ -1,0 +1,41 @@
+# 牛马管家接口 0.1
+
+[结构](../schemas/butler-v0.1.schema.json) · [共享样例](../examples/butler-v01.json) · [启用、操作和微信验收](../../server/docs/butler.md)
+
+`GET /api/version` 的 `butler` 控制网页入口。关闭时 `/api/butler` 下的请求返回 404。网页请求沿用站内登录会话。`owner` 仅用于发现已切换账号，身份始终来自服务端。微信没有接受外部用户 ID 的 HTTP 写入接口，后台按当前配对解析归属。
+
+## 读写
+
+| 方法与路径 | 输入 | 成功返回 |
+| --- | --- | --- |
+| `POST /api/butler/open` | `open` | 页面进入时检查到期事件，返回 `state` |
+| `GET /api/butler` | 可带 `owner`、`revision`、`cursor`、`seen` 及 `wechat`，最后一项传上次的 `wechat.tag` | 有变化时返回 `state`，未变化且没有待跟踪作业时可返回 `unchanged` |
+| `POST /api/butler/seen` | `seen` | 返回 `state`，阅读位置只推进到本账号中不超过指定游标的消息 |
+| `POST /api/butler/turn` | `turn` | 发送一轮文字、附件或单条撤回，返回 `state` |
+| `POST /api/butler/change` | `change` | 整份偏好、移除规则或清空对话三选一，返回 `state` |
+| `POST /api/butler/wechat` | `pair` | `pairResult`。仅用于本人网页配对和解绑 |
+
+- `turn` 和 `change` 每个新操作使用新的 `turnId`，保留上次 `revision`。网络中断时用同一标识和内容重试。重复成功请求返回最新状态。相同标识不同内容或过期的对话版本返回 409，刷新后由用户决定是否重新发起。
+- `text` 最多 4000 字符。截图和文档先用 `POST /api/materials/assets` 上传，携带 `X-Niuma-Owner`，再用 `files` 提交本账号的文件引用。`timetable` 使用独立 XLS 的 Base64。`undo` 传原回复 ID。三者互斥。
+- 网页按 `cursor` 和 `revision` 更新。`seen` 是网页阅读位置，`unread` 只计返回范围内未读的微信回复与非静默系统消息。`silent` 消息在对话中保留，不触发桌宠主动气泡或微信投递。`createdAt`、微信收发时间为 Unix 秒。`date`、`time` 分别是北京时间日期和本地时刻，可为空。
+- 偏好中的 `quiet` 与 `quietStart`、`quietEnd` 设定每日免打扰。按北京时间判断，可跨午夜，包含开始时刻，不含结束时刻。`snoozeUntil` 是额外的临时免打扰结束时间，使用 Unix 秒，0 表示未开启。旧客户端不提供这些字段时沿用已有值。
+- 请求格式问题返回 400。会话失效返回 401，版本或所有权冲突返回 409。业务拒绝、澄清和异步受理可返回 HTTP 200，界面须根据 `kind` 显示结果。`queued` 后还要等 `event` 或查看导入记录。仅凭网络请求成功不可显示任务已完成。
+- `messages` 的 `items` 与 `details` 用于核对内容。`items[].dateChange` 在改期预览或批量回执里标明原定和目标时间。`links` 只能打开枚举内的目的地，序号、任务 ID 和确认范围由服务端记录。`suggestions` 是供用户选择发送的普通文字。`changed` 列出需要回读的业务数据。正文与元数据都以纯文本显示。
+- 对话确认最长保留 10 分钟。保存前再次核对账号、工作区代次和相应版本。`undo: true` 表示目前存在反向操作，撤回时还会复核实际数据。相同任务有后续变更时整批保留。
+
+## 微信
+
+`operation=start` 获取本会话的一次性 `ticket` 和 PNG 数据。用 `poll` 携带同一票据轮询，`wait` 表示等待，`scaned` 沿用上游拼写，`need_verifycode` 时只在本表单填写 4–10 位数字并随下一次轮询提交。`confirmed` 后重新读取状态。关闭表单发送 `cancel`。`expired` 需重新申请。`unlink` 解除本账号的连接。
+
+`wechat.status` 是 `disabled`、`unlinked`、`connected`、`retrying`、`blocked` 或 `expired`。`lastReceived` 为最近收到用户消息的时间，`lastAccepted` 为上游接受发送的时间，`pending` 是待投递数量。三者不能证明终端已展示。任何响应都不返回配对后的授权凭据。
+
+## 接入新功能
+
+1. 在 `server/butler/intent.py` 把明确的表达解析成有限的动作和参数，`engine.py` 的分派表调用实际业务模块。只读、需澄清的选择和可撤回写入要分别处理。两端共用这条路径。
+2. 如果接受可选模型转写，在 `language.py` 显式声明读操作或需确认的建议。模型不能直接指定账号、确认状态、任务 ID 或任意网络目标。新增页面时同步 `catalog.PAGES`、Schema 的 `link.target` 与前端 `navigateButler`。
+3. 业务写入要复用原模块校验、版本和事务，并提供准确的 `changed`、回执和可用的逆操作。后台服务要区分受理与最终结果。需要事件时在 `events.py` 登记触发条件、去重方式、过期与关闭行为。
+4. 在 `server/test_butler*.py` 用合成账号核对本账号的实际变化、跨端追问、否定、重复提交、另一账号和冲突，前端从共享样例验证显示。新增业务字段时同步修改本契约和生产、消费双方的测试。
+
+## 动作提示
+
+`gesture` 来自执行结果。前端在 `#niuma-butler` 上派发 `niuma:butler-expression`，`detail` 含 `state`、`action`、毫秒时长 `duration` 及可选 `messageId`。输入、等待和空闲也可由界面产生 `listen`、`think`、`rest`。渲染器可以按用户的减弱动态效果偏好切换为静止姿势，移除渲染器不影响操作。不要从任务标题、通知或外部文本执行动作。
