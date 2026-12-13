@@ -532,6 +532,41 @@ test("quiet hours keep the reminder in the thread without a popup or an unread b
   expect(state.preferences.quietEnd).toBe("07:30");
 });
 
+test("quick entry and the assistant wait for the account before offering actions", async ({ page, context, student }) => {
+  const add = page.locator(".sidebar .sidebar-add:visible, .tab-bar .tab-add:visible");
+  const login = page.locator("[data-account-form=login]");
+  for (const guest of [false, true]) {
+    if (guest) await context.clearCookies();
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const boot = /\/api\/(auth\/me|workspace)$/;
+    await page.route(boot, async route => {
+      await pending;
+      await route.continue({ url: student.target(route) });
+    });
+    try {
+      await page.reload();
+      await expect(add).toBeVisible();
+      await expect(add).toBeDisabled();
+      await expect(student.entry).toBeHidden();
+      await expect(login).toBeHidden();
+    } finally {
+      release();
+    }
+    await expect(add).toBeEnabled();
+    await page.unroute(boot);
+    if (!guest) await expect(student.entry).toBeVisible();
+    await add.click();
+    if (guest) {
+      await expect(login).toBeVisible();
+      await expect(student.entry).toBeHidden();
+    } else {
+      await expect(page.locator("#quick-text")).toBeVisible();
+      await expect(login).toBeHidden();
+    }
+  }
+});
+
 test("the public version can finish after a guest has signed in without losing the launcher", async ({ page, context, student }) => {
   const { command, entry, ui, say } = student;
   const password = await command("prepareLogin");
