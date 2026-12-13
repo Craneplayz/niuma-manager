@@ -59,7 +59,11 @@ def status(db, uid):
     row = db.execute(
         """SELECT w.status,w.last_received,w.last_accepted,
                       (SELECT count(*) FROM butler_outbox o WHERE o.user_id=w.user_id AND o.binding=w.binding
-                       AND o.expires>?) AS pending FROM butler_wechat w WHERE w.user_id=?""",
+                       AND o.expires>?) AS pending, w.binding, m.created, w.probe_accepted, q.expires
+               FROM butler_wechat w
+               LEFT JOIN butler_messages m ON m.user_id=w.user_id AND m.id=w.probe_id
+               LEFT JOIN butler_outbox q ON q.user_id=w.user_id AND q.message_id=w.probe_id AND q.binding=w.binding
+               WHERE w.user_id=?""",
         (time.time(), uid),
     ).fetchone()
     result = dict(
@@ -69,7 +73,12 @@ def status(db, uid):
     )
     if row:
         result.update(lastReceived=row[1], lastAccepted=row[2], pending=row[3])
-    return dict(result, tag=digest(result)[:16])
+        if row[5] is not None:
+            pending = row[7] is not None and row[7] > time.time()
+            result.update(
+                probeAt=row[5], probeStatus="accepted" if row[6] else "queued" if pending else "expired"
+            )
+    return dict(result, tag=digest([result, row[4] if row else None])[:16])
 
 
 def report(turn):
@@ -128,6 +137,30 @@ def persist(db, secret, error, *, status=None):
     )
 
 
+def probe(db, uid, body, guard, error):
+    """Only a deliberate click sends this fixed message to this account's own linked chat."""
+    db.execute("BEGIN IMMEDIATE")
+    guard(db)
+    state = status(db, uid)
+    if state["status"] != "connected" or state["tag"] != body.get("tag"):
+        raise error(409, "微信连接已变化。请刷新连接状态后再测试。")
+    if state.get("probeStatus") == "queued":
+        db.commit()
+        return dict(status="queued")
+    now = time.time()
+    if state.get("probeAt", 0) > now - 60:
+        raise error(429, "刚刚已发送测试，请稍后再试。")
+    stamp = datetime.fromtimestamp(now, TZ).strftime("%m月%d日 %H:%M")
+    message = reply(
+        f"牛马管家 · 微信直聊测试（{stamp}）\n请看手机和电脑上的对话里是否都有这条消息。", "event"
+    )
+    mid = save_message(db, uid, "web", message, send=True, expires=now + 300)
+    db.execute("UPDATE butler_wechat SET probe_id=?,probe_accepted=0 WHERE user_id=?", (mid, uid))
+    db.commit()
+    WAKE.set()
+    return dict(status="queued")
+
+
 def pair(db, uid, session, body, guard, error):
     """One live QR per owner. Recheck the ticket *after* each network request."""
     engine.validate(body, "pair", error)
@@ -148,6 +181,8 @@ def pair(db, uid, session, body, guard, error):
 
     with account_lock(uid):
         guard(db)
+        if op == "probe":
+            return probe(db, uid, body, guard, error)
         if op == "start" and enabled(uid):
             ticket = token()
             db.execute("BEGIN IMMEDIATE")
@@ -736,8 +771,10 @@ def send_entry(db, uid, binding, mid, error):
                 (uid, binding, mid),
             )
             db.execute(
-                "UPDATE butler_wechat SET last_accepted=? WHERE user_id=? AND binding=?",
-                (time.time(), uid, binding),
+                """UPDATE butler_wechat SET last_accepted=?,
+                        probe_accepted=CASE WHEN probe_id=? THEN 1 ELSE probe_accepted END
+                        WHERE user_id=? AND binding=?""",
+                (time.time(), mid, uid, binding),
             )
         elif result == "retrying":
             wait = min(600, 5 * 2 ** min(message["attempts"], 7))

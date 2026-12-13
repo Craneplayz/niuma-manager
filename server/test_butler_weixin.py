@@ -208,6 +208,52 @@ class DirectChatTests(ButlerCase):
         self.assertEqual(self.tasks()["notes"]["status"], "completed")
         self.assertEqual(len(self.queue()), 4)
 
+    def test_explicit_delivery_probe_only_observes_its_own_receipt(self):
+        binding = self.bind()["binding"]
+        self.assertFalse(self.queue())
+        self.receive(binding, self.input(1, "查看线代的任务"))
+        initial = self.state()["wechat"]
+        self.assertEqual(self.pair("probe", tag=initial["tag"]), {"status": "queued"})
+        current = self.state()["wechat"]
+        self.assertEqual(current["probeStatus"], "queued")
+        self.assertEqual(self.pair("probe", tag=current["tag"])["status"], "queued")
+        self.assertEqual(len(self.queue()), 2)
+        self.assertTrue(self.deliver())
+        self.assertEqual(self.state()["wechat"]["probeStatus"], "queued")
+        self.assertTrue(self.deliver())
+        self.assertEqual(self.state()["wechat"]["probeStatus"], "accepted")
+        text = self.sends[-1]["item_list"][0]["text_item"]["text"]
+        self.assertIn("微信直聊测试", text)
+        self.assertNotIn("线代", text)
+        self.assertNotIn("送达", text)
+        self.assertEqual(self.sends[-1]["to_user_id"], self.peer)
+        self.assertNotIn("probeStatus", self.state("other")["wechat"])
+        with self.assertRaises(app.ApiError) as raised:
+            self.pair("probe", tag=self.state()["wechat"]["tag"])
+        self.assertEqual(raised.exception.status, 429)
+        self.db.rollback()
+        self.assertFalse(self.queue())
+
+    def test_delivery_probe_expires_and_cannot_be_sent_to_a_replacement_connection(self):
+        self.bind()
+        state = self.state()["wechat"]
+        self.pair("probe", tag=state["tag"])
+        now = self.state()["wechat"]["probeAt"]
+        with patch("time.time", return_value=now + 301):
+            self.assertEqual(self.state()["wechat"]["probeStatus"], "expired")
+            self.assertFalse(self.deliver())
+        self.pair("unlink")
+        self.bind()
+        self.assertNotIn("probeStatus", self.state()["wechat"])
+        with self.assertRaises(app.ApiError) as raised:
+            self.pair("probe", tag=state["tag"])
+        self.assertEqual(raised.exception.status, 409)
+        self.db.rollback()
+        self.assertFalse(self.queue())
+        self.assertFalse(self.sends)
+        help_text = self.turn("如果微信收不到提醒怎么办")
+        self.assertEqual(help_text["links"][0]["target"], "wechat")
+
     def test_connection_lifecycle_delivery_and_non_delivery_are_distinct(self):
         binding = self.bind()["binding"]
         self.receive(binding, self.input(1, "查看下一周任务"))

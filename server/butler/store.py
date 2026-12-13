@@ -99,6 +99,10 @@ def initialize(db):
     if not any(r[1] == "purpose" for r in db.execute("PRAGMA table_info(butler_outbox)")):
         db.execute("ALTER TABLE butler_outbox ADD COLUMN purpose TEXT NOT NULL DEFAULT ''")
     columns = {r[1] for r in db.execute("PRAGMA table_info(butler_wechat)")}
+    if "probe_id" not in columns:
+        db.execute("ALTER TABLE butler_wechat ADD COLUMN probe_id INTEGER")
+    if "probe_accepted" not in columns:
+        db.execute("ALTER TABLE butler_wechat ADD COLUMN probe_accepted INTEGER NOT NULL DEFAULT 0")
     for name in ("last_received", "last_accepted"):
         if name not in columns:
             db.execute(f"ALTER TABLE butler_wechat ADD COLUMN {name} REAL")

@@ -63,8 +63,13 @@ test("Weixin linking and blocked delivery never claim device receipt", () => {
   assert.match(active.textContent, /微信接受发送/);
   assert.match(active.textContent, /未提供各设备的送达/);
   assert.ok(active.querySelector("[data-nm=unlink]"));
+  assert.ok(active.querySelector("[data-nm=probe]"));
+  assert.match(active.textContent, /微信已接受测试消息，请核对手机和电脑/);
+  const queued = view(wechat({ wechat: { ...state.wechat, probeStatus: "queued" } }, null, esc));
+  assert.ok(queued.querySelector("[data-nm=probe]").hasAttribute("disabled"));
   const blocked = wechat({ wechat: { ...state.wechat, status: "blocked", pending: 2 } }, null, esc);
   assert.match(blocked, /2 条/);
+  assert.doesNotMatch(blocked, /data-nm="probe"/);
   assert.match(blocked, /暂未接收/);
   assert.doesNotMatch(wechat({ wechat: { status: "disabled" } }, null, esc), /data-nm="pair"/);
   const free = { wechat: { enabled: true, status: "unlinked", linked: false } };

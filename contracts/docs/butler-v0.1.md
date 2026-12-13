@@ -13,7 +13,7 @@
 | `POST /api/butler/seen` | `seen` | 返回 `state`，阅读位置只推进到本账号中不超过指定游标的消息 |
 | `POST /api/butler/turn` | `turn` | 发送一轮文字、附件或单条撤回，返回 `state` |
 | `POST /api/butler/change` | `change` | 整份偏好、移除规则或清空对话三选一，返回 `state` |
-| `POST /api/butler/wechat` | `pair` | `pairResult`。仅用于本人网页配对和解绑 |
+| `POST /api/butler/wechat` | `pair` | `pairResult`。仅用于本人网页配对、直聊测试和解绑 |
 
 - `turn` 和 `change` 每个新操作使用新的 `turnId`，保留上次 `revision`。网络中断时用同一标识和内容重试。重复成功请求返回最新状态。相同标识不同内容或过期的对话版本返回 409，刷新后由用户决定是否重新发起。
 - `text` 最多 4000 字符。截图和文档先用 `POST /api/materials/assets` 上传，携带 `X-Niuma-Owner`，再用 `files` 提交本账号的文件引用。`timetable` 使用独立 XLS 的 Base64。`undo` 传原回复 ID。三者互斥。
@@ -24,6 +24,8 @@
 - 对话确认最长保留 10 分钟。保存前再次核对账号、工作区代次和相应版本。`undo: true` 表示目前存在反向操作，撤回时还会复核实际数据。相同任务有后续变更时整批保留。
 
 ## 微信
+
+用户在网页点击测试按钮时，发送 `operation: "probe"` 和当前 `wechat.tag`。只给当前已连接的微信发送固定测试句，返回 `queued` 表示请求已受理。待发送时相同请求合并，已接受后一分钟内请勿重复发起。超时五分钟停止重试。网页从状态读取 `probeAt`（最近一次测试发起时间）和 `probeStatus`（`queued` 等待、`accepted` 微信接受、`expired` 测试过期），只关联这条测试，不把同一时段内另一条消息的回执当作结果。接受发送不能证明设备收到了通知。
 
 `operation=start` 获取本会话的一次性 `ticket` 和 PNG 数据。用 `poll` 携带同一票据轮询，`wait` 表示等待，`scaned` 沿用上游拼写，`need_verifycode` 时只在本表单填写 4–10 位数字并随下一次轮询提交。`confirmed` 后重新读取状态。关闭表单发送 `cancel`。`expired` 需重新申请。`unlink` 解除本账号的连接。
 

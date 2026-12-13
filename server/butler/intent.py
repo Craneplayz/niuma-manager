@@ -1098,7 +1098,10 @@ def _parse(turn, original):
         return dict(op="memory")
     if re.search(
         "微信.*(?:收不到|不同步|断线|连不上|掉线|连接过期|同步失败|失败|失效)|(?:收不到|连不上).*微信", text
-    ) and not re.search("以后|每次|如果|提醒我|告诉我", text):
+    ) and (
+        not re.search("以后|每次|如果|提醒我|告诉我", text)
+        or re.search("怎么办|怎么处理|怎么解决|怎么设置", text)
+    ):
         return dict(op="wechat_status")
     if re.search("怎么|如何|在哪里|在哪|去哪|教程|教我|解释|干什么用|有什么用|是什么意思", text):
         return dict(op="guide", text=text)

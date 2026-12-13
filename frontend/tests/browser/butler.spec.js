@@ -51,6 +51,10 @@ try:
                 with app.connection() as db:
                     emit({'tasks':store.workspace(db,'alice','tasks',[])[0],
                           'state':store.read_state(db,'alice')})
+            elif request=="deliver":
+                while weixin.deliver(app.DB,app.ApiError):
+                    pass
+                emit([call.args[2] for call in send.call_args_list])
             elif request=='tick':
                 with app.connection() as db:
                     events.tick(db,'alice',now=now+timedelta(hours=1,minutes=1),force=True)
@@ -186,6 +190,15 @@ test("Weixin replies resolve a web clarification, update the list, and deliver a
   await ui.locator('[data-nm="wechat"]').click();
   await ui.locator('[data-nm="pair"]').click();
   await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  expect(await command("deliver")).toEqual([]);
+  await ui.getByRole("button", { name: "发一条微信测试消息" }).click();
+  await expect(ui.locator(".nm-probe")).toContainText("等待微信接受");
+  await expect(ui.locator("[data-nm=probe]")).toBeDisabled();
+  const tests = await command("deliver");
+  expect(tests).toHaveLength(1);
+  expect(tests[0]).toContain("微信直聊测试");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(ui.locator(".nm-probe")).toContainText("微信已接受测试消息，请核对手机和电脑");
   await ui.locator(".nm-back").click();
   await ui.locator("[data-nm=memory]").click();
   await ui.locator('[name="address"]').fill("小余");

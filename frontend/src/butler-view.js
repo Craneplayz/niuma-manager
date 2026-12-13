@@ -190,20 +190,23 @@ function contactTime(timestamp) {
 }
 
 export function wechat(state, pairing, esc) {
-  const { status, linked, enabled } = state.wechat;
+  const { status, linked, enabled, probeStatus, probeAt } = state.wechat;
+  const probe = { queued: "等待微信接受", accepted: "微信已接受测试消息，请核对手机和电脑", expired: "未能确认发送，请再测试一次" };
   const label = { wait: "用自己的微信扫描，确认连接", scaned: "已扫码，请在微信确认", expired: "二维码已失效，请重新获取",
     need_verifycode: "请输入微信显示的配对码", loading: "正在获取二维码…" };
   return `<div class="nm-settings nm-wechat">
     <h3>${esc(messages[status] || "微信直聊")}</h3>
     <p>网页与微信共用同一份对话、任务和偏好。连接后，这个微信就可以替当前账号执行操作。</p>
     ${!enabled ? "<p>此环境尚未开通微信直聊，请联系管理员。</p>" : ""}
-    ${enabled && linked ? `<p>在微信消息列表点开 ClawBot，可以置顶聊天。服务器会维持连接。</p>
+    ${enabled && linked ? `<p>从微信消息列表点开 ClawBot 就能继续聊。可以长按会话置顶。</p>
+      ${status === "connected" ? `<button type="button" class="nm-primary" data-nm="probe"${probeStatus === "queued" ? " disabled" : ""}>发一条微信测试消息</button>` : ""}
+      ${probeStatus ? `<p class="nm-probe" role="status">${contactTime(probeAt)} · ${esc(probe[probeStatus])}</p>` : ""}
       <dl class="nm-delivery">
         <dt>收到你的微信</dt><dd>${contactTime(state.wechat.lastReceived)}</dd>
         <dt>微信接受发送</dt><dd>${contactTime(state.wechat.lastAccepted)}</dd>
         <dt>待发送</dt><dd>${Number(state.wechat.pending || 0)} 条</dd>
       </dl>
-      <p>时间为北京时间。微信未提供各设备的送达和已读状态。提醒也保存在管家对话里。</p>` : ""}
+      <p>北京时间。微信未提供各设备的送达和已读状态。提醒也会留在这里。</p>` : ""}
     ${pairing ? `<div class="nm-qr">${pairing.qr && pairing.status !== "expired" ?
        `<img src="${esc(pairing.qr)}" width="220" height="220" alt="牛马管家微信配对二维码">` : ""}
       <p role="status">${label[pairing.status] || ""}</p>

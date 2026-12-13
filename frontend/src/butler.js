@@ -430,6 +430,22 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
     else if (nm === "close") close();
     else if (nm === "dismiss") dismiss();
     else if (nm === "file") picker.click();
+    else if (nm === "probe") {
+      const current = epoch;
+      button.disabled = true;
+      notice();
+      try {
+        await request("/wechat", { owner: user, operation: "probe", tag: data.wechat.tag });
+        if (current === epoch) await poll();
+      } catch (err) {
+        if (current === epoch && page === "wechat") {
+          notice(err.message);
+          void poll();
+        }
+      } finally {
+        if (current === epoch && button.isConnected) button.disabled = false;
+      }
+    }
     else if (nm === "pair") void pair("start");
     else if (nm === "cancel-pair") { cancelPair(); draw(); }
     else if (nm === "unlink" && window.confirm("断开后，这个微信不能再访问本账号。确定断开吗？")) void pair("unlink");

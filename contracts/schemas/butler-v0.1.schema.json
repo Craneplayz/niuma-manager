@@ -29,15 +29,17 @@
     },
     "pair":{
       "type":"object","additionalProperties":false,"required":["owner","operation"],
+      "if":{"properties":{"operation":{"const":"probe"}}},"then":{"required":["tag"]},
       "properties":{
-        "owner":{"$ref":"#/$defs/owner"},"operation":{"enum":["start","poll","cancel","unlink"]},
+        "owner":{"$ref":"#/$defs/owner"},"operation":{"enum":["start","poll","cancel","unlink","probe"]},
+        "tag":{"type":"string","pattern":"^[0-9a-f]{16}$"},
         "ticket":{"$ref":"#/$defs/identity"},"code":{"type":"string","pattern":"^[0-9]{4,10}$"}
       }
     },
     "pairResult":{
       "type":"object","additionalProperties":false,"required":["status"],
       "properties":{
-        "status":{"enum":["wait","scaned","confirmed","need_verifycode","expired","unlinked"]},
+        "status":{"enum":["wait","scaned","confirmed","need_verifycode","expired","unlinked","queued"]},
         "ticket":{"$ref":"#/$defs/identity"},"qr":{"type":"string","maxLength":65536}
       }
     },
@@ -112,7 +114,8 @@
         "wechat":{"type":"object","required":["enabled","linked","status"],"additionalProperties":false,
           "properties":{"enabled":{"type":"boolean"},"linked":{"type":"boolean"},"status":{"enum":["connected","unlinked","disabled","retrying","expired","blocked"]},
             "tag":{"type":"string"},"pending":{"type":"integer","minimum":0},
-            "lastReceived":{"type":["number","null"]},"lastAccepted":{"type":["number","null"]}}},
+            "lastReceived":{"type":["number","null"]},"lastAccepted":{"type":["number","null"]},
+            "probeAt":{"type":"number"},"probeStatus":{"enum":["queued","accepted","expired"]}}},
         "materials":{"type":"boolean"}
       }
     }
