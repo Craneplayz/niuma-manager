@@ -49,6 +49,29 @@ RANGE = re.compile(rf"(?P<first>{DURATION}|{dates.NUMBER})(?:到|至|~|-|—)(?P
 INTERVAL = re.compile(rf"(?P<cmp>{COMPARE})?(?P<length>{DURATION})(?P<post>以内|内|以下|以上|左右|起)?")
 
 
+def completed_list(text):
+    """Both ‘做完了几项’ and ‘有几项做完了’ refer to completion time, not due time."""
+    if not re.search("哪[几些]|几[项个件份条]|多少|什么|有啥|啥|统计", text):
+        return None
+    if re.search(
+        r"没|未|不|该|必须|要做|要写|要完成|需要|得完成|预计|将|准备|截止|到期|提前|逾期|过期|通知|提醒|"
+        r"优先级|用时|专注|计时|补记|设置|推迟|改到|改回|改[为成]|取消|删除|删掉|恢复|重开|导入|哪些课",
+        text,
+    ):
+        return None
+    result = re.search(
+        r"(?:已(?:经)?)?(?:写完|搞定|弄好|做完|完成|勾掉)(?:了|过)?(?=什么|哪些|哪几|几[项个件份条]|多少|啥|$|的|[呢呀吧])|"
+        r"做了(?=什么|哪些|哪几|几[项个件份条]|多少|啥)",
+        text,
+    )
+    if not result:
+        return None
+    scope = text[: result.start()] + "已完成" + text[result.end() :]
+    scope = re.sub(r"一共|总共|有(?=哪[几些]|几[项个件份条]|多少)", "", scope)
+    scope = re.sub(r"(?:最近|近)(?=" + dates.NUMBER + r"(?:天|周|个?星期))", "过去", scope)
+    return dict(op="list", scope=scope, when="completedAt")
+
+
 def inspect(text):
     """Identify read requests before a word like '排一下' can start a calendar proposal."""
     if re.search(

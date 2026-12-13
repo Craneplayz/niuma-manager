@@ -30,9 +30,12 @@ def request(turn, text):
         return None
     if (
         re.search(FREE, text)
-        and not re.search(
-            r"(?:已经|已|有|安排了|排了|约了|预约了|排好|定好|已有|预留了)(?:什么|哪些|多少|几段|的)?学习(?:时间|时段|安排|计划)",
-            text,
+        and (
+            re.search("可用|可支配|空余|空着|能腾出", text)
+            or not re.search(
+                r"(?:已经|已|有|安排了|排了|约了|预约了|排好|定好|已有|预留了)(?:什么|哪些|多少|几段|的)?学习(?:时间|时段|安排|计划)",
+                text,
+            )
         )
         and (
             re.search(QUESTION, text)

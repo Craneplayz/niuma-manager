@@ -84,6 +84,12 @@ def weekly(db, uid, path, ApiError):
     now_ms = focus_history.now_ms()
     now = datetime.fromtimestamp(now_ms / 1000, TZ)
     start, end = week_bounds(path, now.date(), ApiError)
+    return period(db, uid, snapshot, start, end, now_ms)
+
+
+def period(db, uid, snapshot, start, end, now_ms, *, task_ids=None, course_names=None, rounds=None):
+    """Use identical time, completion and feedback semantics for any [start, end) in Beijing."""
+    now = datetime.fromtimestamp(now_ms / 1000, TZ)
     left, right = (int(datetime.combine(day, time(), TZ).timestamp()) * 1000 for day in (start, end))
     first = focus_history.first_start(db, uid)
     coverage = ('none' if first is None or first >= min(right, now_ms) else
@@ -99,6 +105,10 @@ def weekly(db, uid, path, ApiError):
     completed, overdue = [], []
     undated = 0
     for task in snapshot['value']:
+        if task_ids is not None and task['id'] not in task_ids:
+            continue
+        if course_names is not None and focus_history.course_name(task) not in course_names:
+            continue
         if task.get('content_type') == 'notice' or task.get('recycleBin') or task.get('status') == 'cancelled':
             continue
         done = task.get('status') == 'completed'
@@ -134,6 +144,12 @@ def weekly(db, uid, path, ApiError):
 
     unlinked = 0
     for segment, seconds in focus_history.intervals(db, uid, left, right, now_ms):
+        if task_ids is not None and segment['task_id'] not in task_ids:
+            continue
+        if course_names is not None and segment['course'] not in course_names:
+            continue
+        if rounds is not None:
+            rounds.add(segment['round_version'])
         if segment['task_id'] is None:
             unlinked += seconds
         else:

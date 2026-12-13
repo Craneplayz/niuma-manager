@@ -545,3 +545,49 @@ test("workload answers and cross-channel reordering keep the actual query scope"
   expect((await command("state")).tasks).toEqual(before);
   await expect(last.locator("[data-nm-undo]")).toHaveCount(0);
 });
+
+test("a real clock pauses on Weixin and the cross-channel recap matches the weekly page", async ({ student, page }) => {
+  const { command, ui, entry, last, say } = student;
+  await entry.click();
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  await ui.locator(".nm-back").click();
+
+  // Read through the same API the student sees in 周回顾. Only the transport
+  // to Tencent is simulated. The browser and the server use their real clocks.
+  const elapsed = () => page.evaluate(async () => {
+    const response = await fetch("/api/review/weekly");
+    const report = await response.json();
+    return report.courses.find(c => c.course === "线代")?.focusSeconds || 0;
+  });
+  const chat = async words => {
+    const result = await command({ chat: words });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(last.locator(".nm-origin")).toHaveText("微信");
+    return result;
+  };
+  const started = await say("开个三分钟的专注，帮我记在线代第六次作业上");
+  expect(started.items.map(task => task.id)).toEqual(["math"]);
+  expect(started.text).toContain("3 分钟");
+  await expect.poll(elapsed, { timeout: 7500 }).toBeGreaterThanOrEqual(2);
+  expect(await chat("暂停专注")).toContain("暂停");
+  const paused = await elapsed();
+  const recap = await say("这周我在线代上花了多久");
+  expect(recap.text).toContain(paused + " 秒");
+  expect(recap.text).toContain("1 轮");
+  expect(await chat("那数算呢")).toContain("没有专注记录");
+  expect(await elapsed()).toBe(paused);
+  await say("继续专注");
+  await expect.poll(elapsed, { timeout: 7500 }).toBeGreaterThan(paused);
+  expect(await chat("结束专注")).toContain("结束");
+  const seconds = await elapsed();
+  expect(seconds).toBeLessThan(180);
+  const weekly = await say("本周学习回顾");
+  expect(weekly.text).toContain(seconds + " 秒");
+  expect(weekly.text).toContain("1 轮");
+  await last.locator('[data-nm-link="review"]').click();
+  await expect(page.locator(".review-page")).toContainText("线代");
+});

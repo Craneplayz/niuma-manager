@@ -14,6 +14,7 @@ from . import (
     events,
     intent,
     language,
+    learning,
     preferences,
     recall,
     selection,
@@ -148,21 +149,7 @@ def run(turn, plan, *, confirmed=False):
 
         return agenda.summary(turn, plan)
     if op == "review":
-        from datetime import timedelta
-        import weekly_review
-
-        day = turn.now.date() + timedelta(weeks=plan["week"])
-        review = weekly_review.weekly(turn.db, turn.uid, "?week=" + day.isoformat(), turn.error)
-        totals = review["totals"]
-        return reply(
-            f"{review['weekStart']} 这一周完成了 {totals['completed']} 项，专注了 {totals['focusSeconds'] // 60} 分钟。",
-            details=[f"仍逾期 {totals['stillOverdue']} 项，补记用时 {totals['actualMinutes']:g} 分钟。"]
-            + [
-                f"{bucket['course'] or '未分课程'}　完成 {bucket['completed']} 项，专注 {bucket['focusSeconds'] // 60} 分钟"
-                for bucket in review["courses"][:12]
-            ],
-            links=[dict(target="review", label="查看学习回顾", date=day.isoformat())],
-        )
+        return learning.summary(turn, plan)
     if op == "memory" and plan.get("audit"):
         summary = preferences.summary(turn)
         summary["text"] = "我没有完整的操作人记录。这是当前设置。"

@@ -871,6 +871,109 @@ class StatementTests(ButlerCase):
         self.assertEqual(self.turn("结束专注")["kind"], "done")
 
 
+class LearningReviewTests(ButlerCase):
+    def segment(self, version, start, end, task_id="alg", name="数算 A", *, uid="student", round_id=None):
+        values = (
+            uid,
+            version,
+            round_id or version,
+            task_id,
+            name,
+            int(start.timestamp() * 1000),
+            int(end.timestamp() * 1000),
+        )
+        self.db.execute("INSERT INTO focus_segments VALUES (?,?,?,?,?,?,?)", values)
+        self.db.commit()
+
+    def seed_learning(self):
+        day = NOW.replace(hour=0)
+        self.segment(1, day - timedelta(minutes=7), day + timedelta(minutes=3))
+        self.segment(2, day + timedelta(minutes=8), day + timedelta(minutes=12), round_id=1)
+        self.segment(3, day + timedelta(hours=1), day + timedelta(hours=1, minutes=18), "lin", "线代")
+        self.segment(4, day + timedelta(hours=3), day + timedelta(hours=3, minutes=5), None, None)
+        self.segment(5, NOW - timedelta(seconds=69), NOW + timedelta(minutes=25))
+        self.segment(6, NOW + timedelta(minutes=45), NOW + timedelta(hours=1))
+        self.segment(1, day, day + timedelta(hours=2), uid="other")
+
+    def test_day_edges_rounds_pauses_and_remaining_time(self):
+        self.seed_learning()
+        before = self.business()
+        recap = self.turn("昨天专注多久了")
+        self.assertIn("7 分钟", recap["text"])
+        self.assertIn("2026-12-14", recap["links"][0]["date"])
+        now = self.turn("那今天呢", channel="wechat")
+        self.assertIn("31 分钟 9 秒", now["text"])
+        self.assertIn("4 轮", now["text"])
+        self.assertIn("未关联", str(now["details"]))
+        scoped = self.turn("数算呢")
+        self.assertIn("8 分钟 9 秒", scoped["text"])
+        self.assertIn("2 轮", scoped["text"])
+        for phrase in (
+            "本周我在数算上花了多长时间",
+            "这周我在数算上花了多久",
+            "最近两天数算一共专注了几分钟",
+        ):
+            self.assertIn("15 分钟 9 秒", self.turn(phrase)["text"], phrase)
+        self.assertEqual(before, self.business())
+        self.assertIn("没有进行中的专注", self.turn("本轮专注还剩多久")["text"])
+
+    def test_daily_breakdown_and_completion_questions_use_the_intended_clock(self):
+        self.seed_learning()
+        self.assertIn("38 分钟 9 秒", self.turn("最近两天专注多久")["text"])
+        daily = self.turn("按天列出来", channel="wechat")
+        self.assertIn("12月14日 · 7 分钟 · 完成 1 项", daily["details"])
+        self.assertIn("12月15日 · 31 分钟 9 秒 · 完成 0 项", daily["details"])
+        for text in (
+            "这周有哪些任务完成了",
+            "最近一周做了哪些作业",
+            "这周一共做完了几件事",
+            "这周我一共完成了几项",
+        ):
+            self.assertItems(self.turn(text), "done")
+        self.assertItems(self.turn("明天要完成的任务有哪些"), "lin", "eighth")
+        self.assertIn("课表", store.encode(self.turn("本周有多少学习时间可用")))
+        self.assertIn("没有进行中的专注", self.turn("这一轮还剩多长时间")["text"])
+
+    def test_feedback_does_not_add_to_timer_and_week_links_match_the_requested_week(self):
+        self.seed_learning()
+        self.assertEqual(self.turn("自测练习实际用了半小时")["kind"], "done")
+        before = self.business()
+        reply = self.turn("这周的学习回顾")
+        self.assertIn("完成了 1 项", reply["text"])
+        self.assertIn("38 分钟 9 秒", reply["text"])
+        self.assertIn("补记", store.encode(reply))
+        self.assertIn("30 分钟", store.encode(reply))
+        recap = self.turn("回顾一下上周", channel="wechat")
+        self.assertEqual(recap["links"][0]["date"], "2026-12-07")
+        self.assertIn("没有专注记录", store.encode(recap))
+        self.assertEqual(self.business(), before)
+
+    def test_named_scope_uses_only_linked_time_ask_when_ambiguous_or_unknown(self):
+        self.seed_learning()
+        before = self.business()
+        self.assertIn("18 分钟", self.turn("今天线代第六次作业用了多少时间")["text"])
+        self.assertEqual(self.turn("第六次作业今天专注了多久")["kind"], "ask")
+        self.assertEqual(self.turn("昨天地质学专注了多久")["kind"], "ask")
+        self.assertIn("线代", self.turn("这周我在哪门课上花的时间最多")["text"])
+        self.assertEqual(self.turn("明天我专注了多久")["kind"], "ask")
+        self.assertEqual(self.turn("过去两天的专注时长按课程统计")["kind"], "answer")
+        self.assertEqual(self.turn("新建任务《昨天专注了多久》")["kind"], "done")
+        self.turn("撤回")
+        self.assertEqual(before[1:], self.business()[1:])
+
+    def test_explicit_actions_and_reminders_keep_priority_over_reports(self):
+        self.assertEqual(self.turn("以后专注一结束就告诉我")["kind"], "done")
+        self.assertEqual(self.turn("以后每次专注三十五分钟")["kind"], "done")
+        self.assertEqual(self.state()["preferences"]["focusMinutes"], 35)
+        self.assertEqual(self.turn("开始专注")["kind"], "done")
+        self.assertEqual(self.turn("昨天专注多久了")["kind"], "answer")
+        self.assertIn("已计时", self.turn("这一轮专注了多久")["text"])
+        self.assertTrue(store.workspace(self.db, self.uid, "focus", {})[0]["running"])
+        self.assertEqual(self.turn("暂停专注")["kind"], "done")
+        self.assertEqual(self.turn("继续专注")["kind"], "done")
+        self.assertEqual(self.turn("结束专注")["kind"], "done")
+
+
 class TaskQueryTests(ButlerCase):
     def test_everyday_counts_keep_the_actual_deadline_filter(self):
         before = self.business()

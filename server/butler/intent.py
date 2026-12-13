@@ -3,7 +3,7 @@
 from datetime import timedelta
 import re
 
-from . import catalog, dates, mailbox, recall, selection, statements, study, task_queries
+from . import catalog, dates, learning, mailbox, recall, selection, statements, study, task_queries
 from .creation import LEAD, LEAD_CLAUSE, TRIM, create
 from .dates import NUMBER, CLOCK, SPAN, norm, number, normalize
 
@@ -621,12 +621,7 @@ def tasks(turn, text, original):
         )
     if re.search("通知", text) and re.search("处理|应用|按.*通知|接受|落实|采纳|执行", text):
         return dict(op="notice", scope=re.sub("处理|应用|按照?|接受|落实|采纳|执行", "", text))
-    if re.search(
-        "学习回顾|本周回顾|上周回顾|周报|复盘|学习了多久|学了多久|专注了多久|专注了多少|学习统计|学习报告|专注时长统计|累计专注|学习总结",
-        text,
-    ):
-        return dict(op="review", week=-1 if "上周" in text else 0)
-    if re.fullmatch("(?:现在|这轮|本轮)?(?:还有|还剩|剩下)(?:几|多少)(?:分|分钟|时间)", text):
+    if re.fullmatch("(?:现在|这一轮|这轮|本轮)?(?:还有|还剩|剩下)(?:几|多少|多长)(?:分|分钟|时间)", text):
         return dict(op="focus", mode="status")
     if "专注" in text or "番茄钟" in text or "计时" in text:
         if re.search("结束|停止|关掉|取消|完成本轮|停下|终止", text):
@@ -1125,7 +1120,8 @@ def _parse(turn, original):
     ):
         return dict(op="wechat_status")
     if re.search(
-        "怎么|如何|在哪里|在哪|去哪|哪里能|哪儿能|教程|教我|解释|干什么用|有什么用|是什么意思", text
+        "怎么|如何|在哪里|在哪(?!一?门课)|去哪|哪里能|哪儿能|教程|教我|解释|干什么用|有什么用|是什么意思",
+        text,
     ):
         return dict(op="guide", text=text)
     if re.search(catalog.OPEN, text) and re.search(
@@ -1143,6 +1139,12 @@ def _parse(turn, original):
         text = text.removeprefix("告诉我")
         original = original.removeprefix("告诉我")
     if not explicit_create:
+        history = learning.request(turn, text)
+        if history:
+            return history
+        done = task_queries.completed_list(text)
+        if done:
+            return done
         if task_queries.inspect(text):
             return dict(op="list_all" if re.search("含已完成|包括已完成", text) else "list", scope=text)
         booking = study.request(turn, text)

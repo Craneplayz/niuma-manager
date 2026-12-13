@@ -197,8 +197,10 @@ def focus(turn, plan, linked):
     paused = not old["running"] and remaining > 0 and old["endsAt"] > 0
     if mode == "status":
         if active or paused:
+            elapsed = max(0, old["duration"] - remaining)
             return reply(
                 ("正在专注" if active else "专注已暂停")
+                + f"，已计时 {elapsed // 60} 分 {elapsed % 60} 秒"
                 + f"，还剩 {remaining // 60} 分 {remaining % 60} 秒。",
                 links=[FOCUS_LINK],
             )
