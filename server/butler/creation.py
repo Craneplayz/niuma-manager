@@ -2,7 +2,7 @@
 
 import re
 
-from . import dates, selection
+from . import changes, dates, selection
 from .dates import NUMBER, SPAN, norm, number
 
 TRIM = " ，,。!！?？、:：～~"
@@ -156,6 +156,18 @@ def _single(title, now, *, strict=False):
     )
     if due_at_end and not re.search(dates.DAY, due_at_end[1]) and not quoted:
         title = "交" + due_at_end[1].strip(TRIM) + " " + due_at_end[2]
+    estimates = list(changes.ESTIMATE.finditer(title))
+    estimate = None
+    if estimates:
+        part = estimates[0]
+        estimate = dates.minutes(re.fullmatch(SPAN, part["length"]))
+        if (
+            len(estimates) > 1
+            or not 0 < estimate <= 100000
+            or re.match(r"(?:到|至|~|-|—|或|和)" + changes.LENGTH, title[part.end() :])
+        ):
+            return dict(op="unclear", message="每项任务请给一个明确的预计用时。我先不添加。")
+        title = (title[: part.start()].rstrip(TRIM) + " " + title[part.end() :].lstrip(TRIM)).strip()
     try:
         day, clock, title, period = dates.due_parts(title, now)
     except ValueError:
@@ -209,5 +221,6 @@ def _single(title, now, *, strict=False):
         course=course[1] if course else None,
         priority="medium" if not priority else "low" if "低" in priority[0] else "high",
         **({"lead": lead} if lead is not None else {}),
+        **({"estimatedMinutes": estimate} if estimate else {}),
         **({"period": period} if period else {}),
     )

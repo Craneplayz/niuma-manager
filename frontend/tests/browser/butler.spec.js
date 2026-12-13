@@ -50,6 +50,7 @@ try:
             elif request=='state':
                 with app.connection() as db:
                     emit({'tasks':store.workspace(db,'alice','tasks',[])[0],
+                          'feedback':store.workspace(db,'alice','feedback',[])[0],
                           'state':store.read_state(db,'alice')})
             elif request=="deliver":
                 while weixin.deliver(app.DB,app.ApiError):
@@ -590,4 +591,49 @@ test("a real clock pauses on Weixin and the cross-channel recap matches the week
   expect(weekly.text).toContain("1 轮");
   await last.locator('[data-nm-link="review"]').click();
   await expect(page.locator(".review-page")).toContainText("线代");
+});
+
+test("one receipt covers the combined edit, reminder and actual minutes across channels", async ({ student, page }) => {
+  const { command, ui, entry, last, say } = student;
+  await entry.click();
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  await ui.locator(".nm-back").click();
+  const initial = await command("state");
+  const web = await say("把第六次作业改到明天下午五点，设为高优先级，预估40分钟，提前半小时提醒我");
+  expect(web.kind).toBe("ask");
+  await expect(last.locator("[data-nm-item]")).toHaveCount(2);
+  await expect(last).toContainText("预计 40 分钟");
+  expect((await command("state")).tasks).toEqual(initial.tasks);
+  const saved = await command({ chat: "线代的" });
+  expect(saved).toContain("16:30");
+  expect(saved).toContain("17:00");
+  expect(saved).toContain("40");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last).toContainText("16:30");
+  await expect(last.locator(".nm-origin")).toHaveText("微信");
+  const changed = await command("state");
+  expect(changed.state.rules).toHaveLength(1);
+  expect(changed.tasks.find(t => t.id === "math")).toMatchObject({
+    priority: "high", estimatedMinutes: 40, due: { time: "17:00" },
+  });
+  expect(changed.tasks.find(t => t.id === "cs")).toEqual(initial.tasks.find(t => t.id === "cs"));
+  await last.locator("[data-nm-undo]").click();
+  await expect(last).toContainText("关联提醒已取消");
+  expect((await command("state")).tasks).toEqual(initial.tasks);
+  expect((await command("state")).state.rules).toEqual(initial.state.rules);
+
+  const done = await say("数算第六次作业做完了，一共用了45分钟");
+  expect(done.changed).toEqual(["tasks", "feedback"]);
+  expect((await command("state")).feedback).toMatchObject([{ taskId: "cs", actualMinutes: 45 }]);
+  expect(await command({ chat: "撤销" })).toContain("用时记录已还原");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last).toContainText("用时记录已还原");
+  const final = await command("state");
+  expect(final.feedback).toEqual(initial.feedback);
+  expect(final.tasks).toEqual(initial.tasks);
+  expect(await page.evaluate(() => document.querySelector(".nm-panel").scrollWidth <= document.querySelector(".nm-panel").clientWidth)).toBeTruthy();
 });

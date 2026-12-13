@@ -11,7 +11,7 @@ from .store import TZ
 # A time needed for work is independent of a deadline or an alarm. Parse it
 # before the calendar filter and only in the presence of an explicit cue.
 DURATION = rf"(?:{dates.NUMBER}|半)(?:个半|个)?(?:分钟|分|小时|钟头|刻钟|[mh])"
-ESTIMATE = r"(?:预计|预估|估计|估算|大约|大概)?(?:耗时|时长|用时|需要的?时间|花费时间|要花(?:多少)?时间)|预计|预估|估时|估计"
+ESTIMATE = r"(?:预计|预估|估计|估算|大约|大概)?(?:消?耗时间?|时长|用时|需要的?时间|花费时间|要花(?:多少)?时间)|(?:预计|预估|估时|估计)(?:时间)?"
 ORDER = r"从(?:高到低|低到高|长到短|短到长|早到晚|晚到早|多到少|少到多)|升序|倒序|降序|逆序|正序|由(?:高到低|低到高|长到短|短到长|早到晚|晚到早)"
 FIELD = r"优先级|重要(?:性|程度)|紧急(?:性|程度)|(?:截止|到期)(?:日(?:期)?|时间)?|日期|时间|(?:预计|估计|预估)?(?:耗时|用时|时长)|估时|创建时间|添加时间"
 SORT_END = r"(?:重新)?(?:排(?:个?序|一?下|列|好|一排)?|列(?:一下|出来|出)|展示|显示|给我看|看看|看|整理(?:一?下)?|顺序)"
@@ -33,7 +33,11 @@ BUDGET = re.compile(
     rf"(?:只(?:剩下?|有|能腾出|能抽出)|还剩下?|抽得出|有空|腾得出|能腾出|未来|接下来)({DURATION})(?:的?空闲时间|的?时间|可用|空档|空闲)?"
 )
 ASK_WORK = r"(?:可以|能|适合|建议|该|先|优先|过来)?(?:做|写|干|搞定|完成|处理)(?:完|些|点|一点|哪些|哪几[项份件条]|哪个|什么|啥|哪件|好|的)"
-WORK_FINISH = r"(?:就)?(?:能|可以|可|来得及)(?:写完|干完|做得完|搞定|干掉|做完|完成|解决|弄完|处理完)"
+FINISH = r"(?:写完|干完|做得完|搞定|干掉|做完|完成|解决|弄完|处理完)"
+WORK_FINISH = rf"(?:就)?(?:能够?|可以|可|来得及){FINISH}"
+# "预计用时半小时内完成" describes a workload. "过去半小时内完成"
+# is a historical question and must keep its completion-time filter.
+WITHIN_ESTIMATE = re.compile(rf"(?:{ESTIMATE})在?{DURATION}以?内(?P<verb>{FINISH})")
 LAST = re.compile(
     r"^(?:(?:再|重新|换成|现在|那|用|把|将|按|这些|它们|这几项|这几条|上面那些|就|从|都|呢|吧|给|的|我|看看|一下|显示|列出来)|[\W_])*$"
 )
@@ -58,6 +62,8 @@ def completed_list(text):
         r"优先级|用时|专注|计时|补记|设置|推迟|改到|改回|改[为成]|取消|删除|删掉|恢复|重开|导入|哪些课",
         text,
     ):
+        return None
+    if re.search(WORK_FINISH, text):
         return None
     result = re.search(
         r"(?:已(?:经)?)?(?:写完|搞定|弄好|做完|完成|勾掉)(?:了|过)?(?=什么|哪些|哪几|几[项个件份条]|多少|啥|$|的|[呢呀吧])|"
@@ -88,9 +94,11 @@ def inspect(text):
         or BUDGET.search(text)
         and re.search(ASK_WORK, text)
         or re.search(rf"{DURATION}(?:以内|内|以下|就)?{WORK_FINISH}", text)
+        or WITHIN_ESTIMATE.search(text)
         or re.search(ESTIMATE, text)
         and re.search(
-            rf"{COMPARE}|哪些|什么|多久|多长|多少|几[项件份]|查询|按|列出|几点|{RANGE.pattern}", text
+            rf"{COMPARE}|哪些|什么|多久|多长|多少|几[项件份]|查询|按|列出|几点|{RANGE.pattern}|{DURATION}(?:以内|以下|以上|内)",
+            text,
         )
         or re.search(
             r"每(?:门课|科)|各(?:科|门课)|事儿?多[么吗]|哪天最忙|还有多少事|优先做|做事的先后顺序|要紧的事",
@@ -125,6 +133,8 @@ def workload(text, options):
         text = "预计" + text
     if not re.search(ESTIMATE + "|" + WORK_FINISH, text):
         return text
+    text = WITHIN_ESTIMATE.sub(lambda m: m[0][: -len(m["verb"])], text)
+    text = re.sub(rf"({ESTIMATE})在(?={DURATION})", r"\1", text)
     total = re.search(
         r"共(?:计)?|合计|总共|加起来|总(?:耗时|时长|时间)|要多久|多长时间|多少(?:分钟|时间|小时)", text
     )

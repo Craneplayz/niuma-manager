@@ -14,7 +14,7 @@ import task_steps
 from server import event_api, event_store
 
 from . import dates, selection
-from .store import digest, item, reply, token
+from .store import digest, item, reply, token, version
 
 STATUS = {"not_started": "未开始", "in_progress": "进行中", "completed": "已完成", "cancelled": "已取消"}
 VALUES = {**STATUS, "low": "低", "medium": "中", "high": "高", "task": "任务", "notice": "通知"}
@@ -59,6 +59,21 @@ def receipt_date(due, year):
 
 
 def label(plan):
+    from .preferences import brief
+
+    extras = []
+    if "actual" in plan:
+        extras.append("记录实际用时 " + brief(plan["actual"]))
+    if "lead" in plan and plan["op"] in ("deadline", "edit"):
+        extras.append("提前 " + brief(plan["lead"]) + "提醒")
+    if "priority" in plan.get("patch", {}):
+        extras.append(VALUES[plan["patch"]["priority"]] + "优先级")
+    if "estimatedMinutes" in plan.get("patch", {}):
+        extras.append(f"预计 {plan['patch']['estimatedMinutes']} 分钟")
+    return "，".join([base_label(plan), *extras])
+
+
+def base_label(plan):
     action = selection.ACTIONS.get(plan["op"], "处理")
     if plan["op"] == "deadline":
         if plan.get("shiftMinutes"):
@@ -139,7 +154,15 @@ def undo(turn, inverse):
     )
     if any("created" in change for change in inverse["changes"]):
         text = "已把刚新增的任务移到回收站，仍可恢复。"
-    changed = ["tasks"]
+    changed = ["tasks"] if touched else []
+    if not touched:
+        text = ""
+    if "feedback" in inverse:
+        from . import preferences
+
+        preferences.restore_minutes(turn, inverse["feedback"])
+        text += "用时记录已还原。"
+        changed.append("feedback")
     keys = [inverse["rule"]] if inverse.get("rule") else inverse.get("rules", [])
     for key in keys:
         turn.db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, key))
@@ -247,6 +270,8 @@ def create_batch(turn, plan, confirmed=False):
         fields = [f"{index}. 《{title}》", stamp(task_bulk.due(*key[1:]))]
         if entry.get("course"):
             fields.append(entry["course"])
+        if entry.get("estimatedMinutes"):
+            fields.append(f"预计 {entry['estimatedMinutes']} 分钟")
         if entry["priority"] != "medium":
             fields.append(VALUES[entry["priority"]] + "优先级")
         if "lead" in entry:
@@ -273,6 +298,7 @@ def new_task(turn, plan):
         description=plan.get("notes", ""),
         course=plan.get("course") or None,
         priority=plan.get("priority", "medium"),
+        **({"estimatedMinutes": plan["estimatedMinutes"]} if "estimatedMinutes" in plan else {}),
         status="not_started",
         content_type="task",
         source="牛马管家",
@@ -319,7 +345,9 @@ def save_new(turn, entries):
     task = tasks[0]
     return reply(
         f"已记下《{task['title']}》，{stamp(task['due'])}。" + note,
-        "done",
+        details=([VALUES[task["priority"]] + "优先级"] if task["priority"] != "medium" else [])
+        + ([f"预计 {task['estimatedMinutes']} 分钟"] if task.get("estimatedMinutes") else []),
+        kind="done",
         items=[item(task)],
         changed=changed,
         suggestions=["拆解这项任务", "开始专注这项任务"],
@@ -388,6 +416,24 @@ def proposed_deadline(turn, plan, task):
     return task_bulk.due(day, clock)
 
 
+def direction_mismatch(turn, plan, rows):
+    direction = plan.get("direction")
+    if not direction:
+        return False
+    for task in rows:
+        old = dates.deadline(task)
+        new = proposed_deadline(turn, plan, task)
+        if not old.get("date") or not new.get("date"):
+            continue
+        before, after = old["date"], new["date"]
+        if old.get("time") and new.get("time"):
+            before += old["time"]
+            after += new["time"]
+        if (direction > 0 and after < before) or (direction < 0 and after > before):
+            return True
+    return False
+
+
 def date_change(before, after, year):
     old, new = receipt_date(before, year), receipt_date(after, year)
     return f"{old} → {new}" if old != new else f"{old}（不变）"
@@ -401,10 +447,39 @@ def preview_item(turn, plan, task):
     return result
 
 
+def edit_info(turn, task, updates):
+    """Apply validated, related fields inside the task transaction."""
+    lines = []
+    for field, value in updates.items():
+        if field not in FIELDS or field in ("eventAt", "due"):
+            raise turn.error(400, "暂不支持修改这一项。")
+        if field == "title" and not str(value).strip():
+            raise turn.error(400, "标题不能为空。")
+        if field == "priority" and value not in ("high", "medium", "low"):
+            raise turn.error(400, "优先级需要选高、中或低。")
+        if field == "estimatedMinutes":
+            if not 1 <= value <= 100000:
+                raise turn.error(400, "预计用时需要在 1 到 100000 分钟之间。")
+            if task.get("subtasks"):
+                raise turn.error(400, "这项任务已拆解，预计用时由未完成步骤合计。本次没有修改。")
+        old = task.get(field)
+        task[field] = value
+        if field == "status":
+            task["completedAt"] = ""
+        if field == "content_type":
+            task["planningExcluded"] = value == "notice"
+        lines.append(
+            f"{FIELDS[field]}　{VALUES.get(old, old) or '未设置'} → {VALUES.get(value, value) or '空'}"
+        )
+    return lines
+
+
 def edit(turn, plan, rows):
     turn.begin()
     op = plan["op"]
     ids = [t["id"] for t in rows]
+    annotations, alarms, notes = [], [], []
+    feedback = None
     with task_operations.task_write(turn.db, turn.uid, turn.error, expected=turn.expected) as (
         saved,
         previous,
@@ -428,30 +503,10 @@ def edit(turn, plan, rows):
                 lines.append(date_change(prior, task[field], turn.now.year))
         elif op == "edit":
             field = plan["field"]
-            if field not in (
-                "title",
-                "description",
-                "course",
-                "priority",
-                "estimatedMinutes",
-                "status",
-                "content_type",
-            ):
-                raise turn.error(400, "暂不支持修改这一项。")
-            if field == "title" and not str(plan["value"]).strip():
-                raise turn.error(400, "标题不能为空。")
-            target = touched[0]
-            old = target.get(field)
+            value = plan["value"]
             if plan.get("append"):
-                plan = dict(plan, value="\n".join(filter(None, [old, plan["value"]])))
-            target[field] = plan["value"]
-            if field == "status":
-                target["completedAt"] = ""
-            if field == "content_type":
-                target["planningExcluded"] = plan["value"] == "notice"
-            lines.append(
-                f"{FIELDS[field]}　{VALUES.get(old, old) or '未设置'} → {VALUES.get(plan['value'], plan['value']) or '空'}"
-            )
+                value = "\n".join(filter(None, [touched[0].get(field), value]))
+            lines.extend(edit_info(turn, touched[0], {field: value, **plan.get("patch", {})}))
         elif op == "step":
             task = task_steps.actionable(saved["value"], ids[0], turn.error)
             if not 1 <= plan["index"] <= len(task["subtasks"]):
@@ -461,16 +516,43 @@ def edit(turn, plan, rows):
             lines.append(step["title"])
         else:
             raise turn.error(400, "不能执行这项操作。")
+        if op == "deadline":
+            for task in touched:
+                updates = edit_info(turn, task, plan.get("patch", {}))
+                if len(touched) == 1:
+                    notes.extend(updates)
+        if "lead" in plan and op in ("deadline", "edit"):
+            from .events import bind_deadline
+
+            for task in touched:
+                key, note = bind_deadline(turn, task, plan["lead"])
+                if key:
+                    alarms.append(key)
+                annotations.append(note)
+        if op == "complete" and "actual" in plan:
+            from .preferences import record_minutes
+
+            feedback = record_minutes(turn, saved, ids[0], plan["actual"], plan["feedbackVersion"])
         submission_runtime.manual_task_write(turn.db, turn.uid, saved["value"], previous=previous)
         event_store.manual_write(turn.db, turn.uid, previous, saved["value"], turn.error)
     turn.inverse = snapshot_inverse(rows, touched)
+    changed = ["tasks"] if turn.inverse else []
+    if (alarms or feedback) and not turn.inverse:
+        turn.inverse = dict(kind="tasks", changes=[])
+    if alarms:
+        turn.inverse["rules"] = alarms
+        changed.append("rules")
+    if feedback:
+        turn.inverse["feedback"] = feedback
+        changed.append("feedback")
     turn.remember(touched)
     if not turn.inverse:
         return reply("这些内容已经是你要的状态了。", items=[item(t) for t in touched])
     label_text = label(plan)
-    subject = f"《{rows[0]['title']}》" if len(touched) == 1 else f"{len(turn.inverse['changes'])} 项"
+    subject = f"《{rows[0]['title']}》" if len(touched) == 1 else f"{len(touched)} 项"
     if op == "deadline" and len(touched) == 1:
-        text = f"{subject}已改期。\n{lines.pop()}"
+        same = dates.deadline(touched[0]) == dates.deadline(rows[0])
+        text = subject + ("截止时间不变。" if same else "已改期。") + "\n" + lines.pop()
     elif op == "edit":
         text = f"已修改{subject}。"
     elif op in ("complete", "trash", "reopen", "restore"):
@@ -481,6 +563,8 @@ def edit(turn, plan, rows):
         )
     else:
         text = f"已把 {subject}{label_text}。"
+    if len(annotations) == 1:
+        text = text.rstrip("。") + "。" + annotations[0]
     action = "write"
     if op == "deadline":
         action = "calendar"
@@ -491,7 +575,10 @@ def edit(turn, plan, rows):
         for entry, change in zip(items, lines, strict=True):
             entry["dateChange"] = change
         lines = []
-    return reply(text, "done", gesture=action, items=items, details=lines, changed=["tasks"])
+    if len(annotations) > 1:
+        for entry, note in zip(items, annotations, strict=True):
+            entry["annotation"] = note
+    return reply(text, "done", gesture=action, items=items, details=lines + notes, changed=changed)
 
 
 def proposal(turn, plan, rows):
@@ -599,6 +686,15 @@ def choose(turn, plan, rows):
     if len(rows) > selection.PAGE:
         return reply(f"找到 {len(rows)} 项，先按课程或日期缩小范围吧。", "ask", items=list(map(item, shown)))
     question = "你想给哪一项设提醒？" if plan["op"] == "watch_task" else f"你想{label(plan)}哪一项？"
+    if (
+        "actual" in plan
+        or plan.get("patch")
+        or plan["op"] == "deadline"
+        or (plan["op"] == "edit" and "lead" in plan)
+    ):
+        question = (
+            f"要对哪一项操作？我会{label(plan)}。" if plan["op"] == "edit" else f"要把哪一项{label(plan)}？"
+        )
     return turn.ask(
         f"找到 {len(rows)} 项，{question}",
         dict(op="choose", action=plan, ids=[t["id"] for t in shown], version=turn.snapshot["version"]),
@@ -611,6 +707,8 @@ def run(turn, plan, *, confirmed=False):
     from . import preferences
 
     op = plan["op"]
+    if op == "complete" and "actual" in plan:
+        plan.setdefault("feedbackVersion", version(turn.db, turn.uid, "feedback"))
     if op == "create_batch":
         return create_batch(turn, plan, confirmed)
     if op == "create":
@@ -647,7 +745,7 @@ def run(turn, plan, *, confirmed=False):
         return reply("没找到符合条件的内容，请核对名称、课程或日期。", "ask")
     if not meta["restricted"] and op not in ("plan", "notice"):
         return reply(f"要{label(plan)}哪项任务？可以告诉我任务名或先查清单。", "ask")
-    if len(rows) > 1 and (op in ONE or not meta["broad"] and op != "plan"):
+    if len(rows) > 1 and (op in ONE or "actual" in plan or not meta["broad"] and op != "plan"):
         return choose(turn, plan, rows)
     if len(rows) > 100 and op not in ("list", "list_all"):
         return reply("这次匹配超过 100 项，请先按课程或时间缩小范围。", "ask")
@@ -731,12 +829,22 @@ def run(turn, plan, *, confirmed=False):
         from . import agenda
 
         return agenda.set_lock(turn, plan, rows[0])
-    if op == "deadline" and plan.get("period"):
+    if op == "complete" and "actual" in plan and any(t.get("content_type") == "notice" for t in rows):
+        return reply("通知不能补记作业用时。这次没有做改动。", "ask")
+    if op == "deadline" and (
+        plan.get("period")
+        or plan.get("lead", 0) % 1440
+        and any(not (proposed_deadline(turn, plan, t) or {}).get("time") for t in rows)
+    ):
+        if plan.get("dateOnly"):
+            return reply("只留日期的任务需要提前整天提醒。这次没有修改。", "ask")
         return ask_clock(turn, dict(plan, ids=[t["id"] for t in rows]), rows)
     if op == "complete" and all(t.get("content_type") == "notice" for t in rows):
         plan = dict(plan, isNotice=True)
+    mismatch = op == "deadline" and direction_mismatch(turn, plan, rows)
     if not confirmed and (
-        plan.get("tentative")
+        mismatch
+        or plan.get("tentative")
         or len(rows) > 1
         or not meta["exact"]
         and op == "trash"
@@ -748,6 +856,9 @@ def run(turn, plan, *, confirmed=False):
         change = label(plan)
         gap = " " if change[-1].isascii() else ""
         question = f"要把这 {len(rows)} 项{change}{gap}吗？"
+        if mismatch:
+            word, actual = ("提前", "更晚") if plan["direction"] < 0 else ("推迟", "更早")
+            question = f"你说要{word}，但新时间比原定时间{actual}。" + question
         if op in ("edit", "step"):
             question = f"《{rows[0]['title']}》要{change}{gap}吗？"
         elif op in ("reopen", "restore") and not plan.get("isNotice"):

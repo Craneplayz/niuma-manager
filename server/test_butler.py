@@ -724,7 +724,9 @@ class CasualRequestTests(ButlerCase):
         self.assertEqual(self.business(), before)
         self.assertEqual(self.turn("七点一刻", channel="wechat")["kind"], "done")
         self.assertEqual(self.tasks()["report"]["due"]["time"], "19:15")
-        self.assertEqual(self.turn("把实验报告的截止时间延到这周五下午五点半谢谢")["kind"], "done")
+        self.assertEqual(self.turn("把实验报告的截止时间延到这周五下午五点半谢谢")["kind"], "ask")
+        self.assertEqual(self.tasks()["report"]["due"]["time"], "19:15")
+        self.assertEqual(self.turn("确认", channel="wechat")["kind"], "done")
         self.assertEqual(self.tasks()["report"]["due"]["time"], "17:30")
         self.assertEqual(self.turn("把它改到明早")["kind"], "ask")
         self.assertEqual(self.turn("只留日期")["kind"], "done")
@@ -972,6 +974,220 @@ class LearningReviewTests(ButlerCase):
         self.assertEqual(self.turn("暂停专注")["kind"], "done")
         self.assertEqual(self.turn("继续专注")["kind"], "done")
         self.assertEqual(self.turn("结束专注")["kind"], "done")
+
+
+class CombinedChangeTests(ButlerCase):
+    def test_priority_and_estimate_have_one_receipt_independent_of_word_order(self):
+        original = self.tasks()
+        for sentence in (
+            "把实验报告标成高优先级，估计要做90分钟",
+            "把实验报告的优先级改为高，预计用时改成1个半小时",
+            "把《实验报告》预计用时调整为一个半小时，优先级改高",
+            "实验报告改成高优先级，预计要花一个半小时",
+        ):
+            revision = store.version(self.db, self.uid)
+            m = self.turn(sentence)
+            self.assertEqual(m["kind"], "done", sentence)
+            self.assertIn("90", store.encode(m))
+            self.assertIn("优先级", store.encode(m))
+            row = self.tasks()["report"]
+            self.assertEqual(row["priority"], "high")
+            self.assertEqual(row["estimatedMinutes"], 90)
+            self.assertEqual(store.version(self.db, self.uid), revision + 1)
+            self.assertEqual(self.turn("撤回", channel="wechat")["kind"], "done")
+            self.assertEqual(self.tasks(), original)
+        self.assertEqual(self.tasks("other"), original)
+
+    def test_date_priority_estimate_and_lead_share_one_version_and_inverse(self):
+        before = self.tasks()
+        push = push_schedule.read(self.db, self.uid)
+        answer = self.turn("把实验报告改到明天下午五点，设置高优先级，预估40分钟，提前半小时提醒我")
+        self.assertEqual(answer["kind"], "done", answer)
+        self.assertIn("16:30", store.encode(answer))
+        self.assertIn("17:00", store.encode(answer))
+        self.assertIn("40", store.encode(answer))
+        self.assertCountEqual(answer["changed"], ["tasks", "rules"])
+        row = self.tasks()["report"]
+        self.assertEqual(row["due"]["date"], "2026-12-16")
+        self.assertEqual(row["due"]["time"], "17:00")
+        self.assertEqual(row["priority"], "high")
+        self.assertEqual(row["estimatedMinutes"], 40)
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.assertEqual(self.turn(undo=answer["id"], channel="wechat")["kind"], "done")
+        self.assertEqual(self.tasks(), before)
+        self.assertEqual(self.state()["rules"], [])
+        self.assertEqual(push_schedule.read(self.db, self.uid), push)
+
+    def test_alarms_also_work_with_a_stable_due_date_and_do_not_drop_ambiguous_directions(self):
+        before = self.tasks()
+        high = self.turn("把实验报告标为高优先级，提前15分钟提醒我")
+        self.assertIn("15:45", high["text"])
+        self.assertEqual(self.tasks()["report"]["priority"], "high")
+        self.assertCountEqual(high["changed"], ["tasks", "rules"])
+        self.turn("撤回")
+        estimate = self.turn("把实验报告的预估耗时改为30分钟，提前一小时提醒我")
+        self.assertIn("15:00", estimate["text"])
+        self.assertEqual(self.tasks()["report"]["estimatedMinutes"], 30)
+        self.assertEqual(self.tasks()["report"]["due"], before["report"]["due"])
+        self.turn("撤回")
+        prompt = self.turn("把读书笔记提前到明天，再提前一刻钟提醒我")
+        self.assertIn("更晚", prompt["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(self.tasks(), before)
+        self.turn("取消")
+        earlier = self.turn("把实验报告提前到明天，再提前一刻钟提醒我")
+        self.assertIn("15:45", earlier["text"])
+        self.turn("撤回")
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(self.tasks(), before)
+        self.assertEqual(self.turn("提前45分钟提醒我交实验报告")["kind"], "done")
+        self.assertEqual(self.tasks(), before)
+
+    def test_multi_step_reminders_and_existing_offsets(self):
+        result = self.turn("把实验报告改到周五晚上，提前30分钟提醒我")
+        self.assertEqual(result["kind"], "ask")
+        self.assertFalse(self.state()["rules"])
+        done = self.turn("八点", channel="wechat")
+        self.assertIn("19:30", done["text"])
+        prior = self.state()["rules"]
+        self.assertEqual(len(prior), 1)
+        self.assertEqual(self.turn("实验报告延期到周六晚上八点，设个提前30分钟的提醒")["kind"], "done")
+        self.assertEqual(self.state()["rules"], prior)
+        self.turn("撤回")
+        self.assertEqual(self.state()["rules"], prior)
+        self.assertEqual(self.tasks()["report"]["due"]["date"], "2026-12-18")
+        self.turn("撤回")
+        self.assertFalse(self.state()["rules"])
+        second = self.turn("实验报告截止时间往后推一天，并在截止前一小时通知我")
+        self.assertIn("2026-12-23 15:00", second["text"])
+        self.turn("撤回")
+        third = self.turn("把读书笔记改期到明天下午五点，十分钟前提醒我")
+        self.assertIn("16:50", third["text"])
+        self.assertIn("17:00", third["text"])
+
+    def test_one_estimate_and_alarm_can_accompany_a_new_task(self):
+        answer = self.turn("新建任务《写报告》周四下午三点截止，高优先级，预计一小时，提前半小时提醒我")
+        self.assertEqual(answer["kind"], "done", answer)
+        entry = self.tasks()[answer["items"][0]["id"]]
+        self.assertEqual(
+            (entry["title"], entry["estimatedMinutes"], entry["priority"]), ("写报告", 60, "high")
+        )
+        self.assertEqual(entry["due"]["time"], "15:00")
+        self.assertIn("14:30", answer["text"])
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.turn("撤销")
+        self.assertFalse(self.state()["rules"])
+        self.assertTrue(self.tasks()[entry["id"]]["recycleBin"])
+        saved = self.turn("新建任务《预计1小时》周五")
+        quoted = self.tasks()[saved["items"][0]["id"]]
+        self.assertNotIn("estimatedMinutes", quoted)
+        self.assertEqual(quoted["title"], "预计1小时")
+
+    def test_complete_and_record_actual_minutes_is_not_an_estimate(self):
+        for text, key in (
+            ("英语作文做完了，花了四十五分钟", "english"),
+            ("我把读书笔记写好了，一共用了45分钟", "notes"),
+            ("完成物理实验报告并记录用时四十五分钟", "report"),
+            ("把实验报告标成已完成，用时45分钟", "report"),
+        ):
+            initial = self.tasks()
+            reply = self.turn(text)
+            self.assertEqual(reply["kind"], "done", text)
+            self.assertCountEqual(reply["changed"], ["tasks", "feedback"])
+            self.assertEqual(self.tasks()[key]["status"], "completed")
+            self.assertNotIn("estimatedMinutes", self.tasks()[key])
+            self.assertIn("45 分钟", store.encode(self.turn("今天学习回顾", channel="wechat")))
+            self.assertEqual(self.turn("撤回")["kind"], "done")
+            self.assertEqual(self.tasks(), initial)
+            self.assertEqual(store.workspace(self.db, self.uid, "feedback", [])[0], [])
+        choice = self.turn("把第六次作业标完成，实际花了15分钟")
+        self.assertItems(choice, "alg", "lin")
+        self.assertIn("15", choice["text"])
+        self.assertEqual(self.turn("线代那份", channel="wechat")["kind"], "done")
+        self.assertEqual(store.workspace(self.db, self.uid, "feedback", [])[0][0]["taskId"], "lin")
+        self.turn("线代第六次作业实际用了25分钟")
+        before = self.business()
+        self.assertEqual(self.turn(undo=self.state()["messages"][-3]["id"])["kind"], "error")
+        self.assertEqual(self.business(), before)
+
+    def test_selective_minutes_undo_safely_preserves_other_tasks_and_later_corrections(self):
+        first = self.turn("英语作文做完了，花了45分钟")
+        changed = self.turn("英语作文实际用时一个小时")
+        separate = self.turn("自测练习用了20分钟")
+        self.assertEqual(self.turn(undo=first["id"])["kind"], "error")
+        self.assertEqual(self.tasks()["english"]["status"], "completed")
+        self.assertEqual(self.turn(undo=changed["id"])["kind"], "done")
+        self.assertEqual(self.turn(undo=first["id"])["kind"], "done")
+        self.assertEqual(self.tasks()["english"]["status"], "not_started")
+        entries, _ = store.workspace(self.db, self.uid, "feedback", [])
+        self.assertEqual([(r["taskId"], r["actualMinutes"]) for r in entries], [("done", 20)])
+        self.assertEqual(self.turn(undo=separate["id"])["kind"], "done")
+        self.assertEqual(store.workspace(self.db, self.uid, "feedback", [])[0], [])
+
+    def test_unrelated_read_and_opt_out_phrases_never_change_the_workload(self):
+        self.turn("实验报告预计需要二十分钟")
+        self.turn("每周二晚上八点提醒我写实验报告")
+        before = self.business()
+        for phrase in (
+            "预计用时半小时内完成的任务",
+            "查看未完成预计用时不超过1小时的任务",
+            "哪些任务半小时能够搞定",
+            "预计用时在半小时以内的任务",
+            "预计时间不到40分钟可以完成的任务",
+        ):
+            self.assertItems(self.turn(phrase), "report")
+        self.assertEqual(self.turn("以后不要提醒我写实验报告了")["kind"], "ask")
+        self.assertEqual(self.business(), before)
+        self.turn("确认", channel="wechat")
+        self.assertFalse(self.state()["rules"])
+        self.turn("撤回")
+        self.assertEqual(self.business(), before)
+        self.assertEqual(self.turn("以后每次完成后问我用时")["kind"], "done")
+        self.assertTrue(store.workspace(self.db, self.uid, "preferences", {})[0]["askCompletionMinutes"])
+
+    def test_unknown_target_or_invalid_field_never_commits_half_a_sentence(self):
+        for sentence in (
+            "把实验报告的优先级设为高，英语作文的优先级改为低",
+            "实验报告的优先级改成高，英语作文预估20分钟",
+            "把实验报告改到周五，物理第六次作业提前两天提醒",
+            "把实验报告改到周五，别提前一小时提醒",
+            "把所有过期的任务改到下周一，别再提醒我",
+            "把实验报告改到周五，提前半小时提醒我，再删掉英语作文",
+            "把读书笔记改到周三，提前100天提醒我",
+            "把实验报告改到今天上午十一点，提前半小时提醒我",
+            "把实验报告改为高优先级，预计10分钟到20分钟",
+            "把英语作文改为低优先级，记得明早叫我起床",
+            "把实验报告的优先级改为高，预计0分钟",
+            "英语作文做完了，花了0分钟",
+            "我可能没完成英语作文，花了半小时",
+        ):
+            with self.subTest(sentence=sentence):
+                initial = self.business()
+                self.turn(sentence)
+                self.turn("确认", channel="wechat")
+                self.assertEqual(self.business(), initial, sentence)
+
+    def test_multiple_deadlines_preview_every_change_and_cancel_the_entire_transaction(self):
+        before = self.tasks()
+        m = self.turn("把所有过期的任务改到明天，提前一小时提醒我")
+        self.assertItems(m, "english", "outline")
+        self.assertIn("提醒", m["text"])
+        self.assertEqual(self.tasks(), before)
+        self.assertEqual(self.turn("确认", channel="wechat")["kind"], "done")
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.assertEqual(self.turn("撤销")["kind"], "done")
+        self.assertEqual(self.tasks(), before)
+        self.assertFalse(self.state()["rules"])
+        rows = fixtures()
+        rows[4]["due"]["time"] = "08:00"
+        self.replace(rows)
+        self.turn("把所有过期的任务改到明天，提前十小时提醒我")
+        self.assertEqual(self.turn("确认")["kind"], "done")
+        self.turn("撤回")
+        before = self.business()
+        self.turn("把所有过期的任务改到明天，提前22小时提醒我")
+        self.assertEqual(self.turn("确认")["kind"], "error")
+        self.assertEqual(self.business(), before)
 
 
 class TaskQueryTests(ButlerCase):

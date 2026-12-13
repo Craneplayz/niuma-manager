@@ -3,7 +3,7 @@
 from datetime import timedelta
 import re
 
-from . import catalog, dates, learning, mailbox, recall, selection, statements, study, task_queries
+from . import catalog, changes, dates, learning, mailbox, recall, selection, statements, study, task_queries
 from .creation import LEAD, LEAD_CLAUSE, TRIM, create
 from .dates import NUMBER, CLOCK, SPAN, norm, number, normalize
 
@@ -249,6 +249,11 @@ def setting(turn, text):
                 )
             return dict(op="unclear", message="我听到不止一个时长。每轮专注需要多少分钟？")
         return dict(op="prefs", patch=dict(focusMinutes=spans[0]))
+    if re.fullmatch(
+        r"(?:以后|今后)?(?:每次|每当)?(?:我)?(?:完成|做完|勾掉|勾选)(?:作业|任务)?(?:以?后|时|的时候)(?:都|请|记得)*(?:问我|让我填|让我记)(?:一下|实际)?(?:用时|耗时|花了多久|用了多久|多长时间|用了多长时间)",
+        text,
+    ):
+        return dict(op="completion", enabled=True)
     if toggle is not None and re.search("用时|实际时长|花了多久|完成后.*问|耗时", text):
         return dict(op="completion", enabled=toggle)
     if re.search("定时同步|自动同步|同步间隔|同步频率|每隔?.*同步|同步间隔.*一次", text) and not re.search(
@@ -569,15 +574,13 @@ def tasks(turn, text, original):
             index=number(idx[1]) if idx else None,
             locked=not re.search("取消锁定|解除锁定|解锁", text),
         )
-    estimate = re.fullmatch(
-        r"(.+?)的?(?:预计|估计|估时)(?:大概|约|要用|用时|用|需要|要|需|为|是)*(" + SPAN + r")(?:左右)?", text
-    )
+    estimate = re.fullmatch(r"(.+?)" + changes.ESTIMATE.pattern, text)
     if estimate:
         return dict(
             op="edit",
             field="estimatedMinutes",
-            value=dates.spans(estimate[2])[0],
-            scope=clean_scope(estimate[1]),
+            value=dates.spans(estimate["length"])[0],
+            scope=clean_scope(re.sub("改为$|改成$|设为$|设成$", "", estimate[1])),
         )
     note = re.search(
         r"(?:(?:备注|描述)(?:写上|写下)|(?:加个|加上|添加|追加|补充|补个|写个|加一条|加)(?:备注|说明|描述))\s*[:,]?\s*(.+)$",
@@ -656,7 +659,11 @@ def tasks(turn, text, original):
             scope=scope,
             **({"minutes": spans[0]} if spans else {}),
         )
-    if re.search("补记|耗时|用了|用时|实际花了|花费", text) and "预计用时" not in text and dates.spans(text):
+    if (
+        re.search("补记|耗时|用了|用时|实际花了|花费", text)
+        and not re.search("预计|预估|估计|估时", text)
+        and dates.spans(text)
+    ):
         scope = clean_scope(
             re.sub("补记|耗时|用了|用时|实际花了|实际|花费|记录|登记|花了", "", re.sub(SPAN, "", text))
         )
@@ -747,7 +754,7 @@ def tasks(turn, text, original):
             tentative=True,
         )
     change = re.search(
-        r"(?:的?(截止(?:日期|时间)?|日期|时间|到期日|ddl|活动时间|标题|名称|名字|任务名|描述|备注|课程|科目|优先级|预计用时|估时|状态|类型|进度))?(?:调整(?:为|到|成)|改期(?:到|至|为)?|挪到|放到|移到|重新定到|定在|推迟到?|延期(?:到|至|(?=[明今后周下0-9]))|顺延到?|延至|推到|换到|延到|改到|改至|改回|改名为?|重命名为?|改为|改成|设(?:置)?(?:为|成)|修改为|更新为|变成|换成|改一下|改下)(.+)$",
+        r"(?:的?(截止(?:日期|时间)?|日期|时间|到期日|ddl|活动时间|标题|名称|名字|任务名|描述|备注|课程|科目|优先级|(?:预计|预估|估计)(?:用时|耗时|时长|时间)|估时|状态|类型|进度))?(?:调整(?:为|到|成)|改期(?:到|至|为)?|挪到|放到|移到|重新定到|定在|提前[到至]|推迟到?|延期(?:到|至|(?=[明今后周下0-9]))|顺延到?|延至|推到|换到|延到|改到|改至|改回|改名为?|重命名为?|改为|改成|设(?:置)?(?:为|成)|修改为|更新为|变成|换成|改一下|改下)(.+)$",
         original,
         re.I,
     )
@@ -773,12 +780,16 @@ def tasks(turn, text, original):
             return edit("description", right)
         if field in ("课程", "科目"):
             return edit("course", right)
-        if field in ("预计用时", "估时") and dates.spans(right):
-            return edit("estimatedMinutes", dates.spans(right)[0])
-        if field == "优先级" or "优先级" in right:
-            value = re.search("高|中|低|紧急|重要|普通", right)
-            if value:
-                return edit("priority", {"中": "medium", "普通": "medium", "低": "low"}.get(value[0], "high"))
+        if field.startswith(("估时", "预计", "预估", "估计")):
+            value = re.fullmatch(r"(?:约|大概)?(" + SPAN + r")(?:左右|吧|谢谢)?", norm(right))
+            if not value:
+                return dict(op="unclear", message="请告诉我一个明确的预计用时，例如 45 分钟。")
+            return edit("estimatedMinutes", dates.spans(value[1])[0])
+        if field == "优先级" or "优先级" in right and not quoted:
+            value = re.fullmatch(r"(高|中|低|紧急|重要|普通)(?:优先级)?(?:吧|谢谢)?", norm(right))
+            if not value:
+                return dict(op="unclear", message="请核对优先级，暂时没有改动。")
+            return edit("priority", {"中": "medium", "普通": "medium", "低": "low"}.get(value[1], "high"))
         if right in ("任务", "通知"):
             return edit("content_type", "notice" if right == "通知" else "task")
         if right in ("进行中", "正在做", "开始了", "已开始"):
@@ -799,9 +810,14 @@ def tasks(turn, text, original):
                     return dict(
                         op="unclear", message="我只看懂了部分改期要求。请告诉我一个明确的新日期或时间。"
                     )
+                verb = change[0][: change.start(2) - change.start()]
+                direction = (
+                    -1 if "提前" in verb else 1 if re.search("推迟|延至|延到|延期|顺延|推到", verb) else 0
+                )
                 return dict(
                     op="deadline",
                     scope=scope,
+                    **({"direction": direction} if direction else {}),
                     date=day,
                     time=clock,
                     dateOnly=bool(re.search("只留日期|不设时间|不要时间", right)),
@@ -1139,6 +1155,9 @@ def _parse(turn, original):
         text = text.removeprefix("告诉我")
         original = original.removeprefix("告诉我")
     if not explicit_create:
+        combined = changes.request(text, lambda core: tasks(turn, core, core), clean_scope)
+        if combined:
+            return combined
         history = learning.request(turn, text)
         if history:
             return history
@@ -1269,6 +1288,22 @@ def _parse(turn, original):
         made = create(original, turn.now)
         if made:
             return made
+    no_nudge = re.search(
+        r"(?:(?<![识特分区个类级告])别(?!忘了)|不[要用必]|不需要|无需|不想|不许).{0,20}?(?:提醒我|通知我|叫我起床|喊我|告诉我)",
+        text,
+    )
+    if no_nudge and not re.search("免打扰|作业提醒|主动消息|临期提醒|开场|收尾|早报|晚报", text):
+        if re.search("改到|推迟|更新|勾掉|删除|改为|改成|设置为|调整到", text):
+            return dict(
+                op="unclear", message="我听到了改动和取消提醒两个要求。哪条提醒要取消？任务和提醒都还没动。"
+            )
+        subject = (text[: no_nudge.start()] + text[no_nudge.end() :]).strip(TRIM)
+        subject = re.sub(
+            "^(?:以后|今后|关于|给我|再|请|了|要|交|提交|写|做)|(?:了|啦|吧)$", "", subject
+        ).strip(TRIM)
+        if subject:
+            return dict(op="unwatch", query=subject)
+        return dict(op="unclear", message="要停掉哪种提醒？可以说“查看提醒规则”或“关闭所有主动消息”。")
     task_rule = specific_reminder(turn, text)
     if task_rule:
         return task_rule

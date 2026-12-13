@@ -267,23 +267,49 @@ def focus(turn, plan, linked):
     )
 
 
-def feedback(turn, task, minutes):
+def record_minutes(turn, snapshot, task_id, minutes, expected):
+    """Reuse the same feedback write for stand-alone and combined completions."""
     import completion_minutes
 
-    turn.begin()
-    prior, rev = workspace(turn.db, turn.uid, "feedback", [])
     if not completion_minutes.valid_minutes(minutes):
         raise turn.error(400, "请告诉我实际用了多少分钟。")
+    prior, _ = workspace(turn.db, turn.uid, "feedback", [])
+    completion_minutes._minutes(
+        turn.db,
+        turn.uid,
+        task_id,
+        snapshot,
+        dict(actualMinutes=minutes, feedbackVersion=expected),
+        turn.error,
+    )
+    current, _ = workspace(turn.db, turn.uid, "feedback", [])
+    return dict(
+        kind="minutes",
+        task=task_id,
+        old=[[i, r] for i, r in enumerate(prior) if r.get("taskId") == task_id],
+        expected=digest([r for r in current if r.get("taskId") == task_id]),
+    )
+
+
+def restore_minutes(turn, inverse):
+    """Undo just this task. Independent feedback belongs to its own receipt."""
+    entries, rev = workspace(turn.db, turn.uid, "feedback", [])
+    task_id = inverse["task"]
+    saved = [r for r in entries if r.get("taskId") == task_id]
+    if digest(saved) != inverse["expected"]:
+        raise turn.error(409, "这项任务的实际用时后来改过了，原有记录和任务都保留。")
+    restored = [r for r in entries if r.get("taskId") != task_id]
+    for index, row in inverse["old"]:
+        restored.insert(index, row)
+    write(turn, "feedback", restored, [], expected=rev)
+
+
+def feedback(turn, task, minutes):
+    turn.begin()
     with task_operations.task_write(turn.db, turn.uid, turn.error, expected=turn.expected) as (snapshot, _):
-        completion_minutes._minutes(
-            turn.db,
-            turn.uid,
-            task["id"],
-            snapshot,
-            dict(actualMinutes=minutes, feedbackVersion=rev),
-            turn.error,
+        turn.inverse = record_minutes(
+            turn, snapshot, task["id"], minutes, version(turn.db, turn.uid, "feedback")
         )
-    turn.inverse = dict(kind="workspace", name="feedback", old=prior, version=rev + 1)
     return reply(
         f"已为《{task['title']}》记录 {minutes} 分钟。", "done", items=[item(task)], changed=["feedback"]
     )
@@ -455,6 +481,9 @@ def undo(turn, inverse):
         if not all(turn.prefs[k] == v for k, v in inverse["expected"].items()):
             raise turn.error(409, "偏好已有新改动，请在记忆里核对。")
         store_prefs(turn, inverse["old"])
+    elif kind == "minutes":
+        restore_minutes(turn, inverse)
+        return reply("已撤回这项任务的用时记录。", "done", changed=["feedback"])
     elif kind == "workspace":
         changed = inverse["name"]
         write(turn, changed, inverse["old"], {}, expected=inverse["version"])
