@@ -53,7 +53,7 @@ import { renderTaskList, renderTaskRow, renderDayPanel } from "./task-views.js";
 import { isBulkSelectable, selectedBulkTasks, recoveredBulkTasks, renderBulkToolbar, renderBulkCheckbox, renderBulkDeadlineForm } from './task-bulk-ui.js';
 import { renderCalendar, renderCalendarActivityLegend } from "./calendar.js";
 import { createTimetableUI } from "./timetable.js";
-import { nextCalendarActivityChange } from "./calendar-activity.js";
+import { buildCalendarActivity, nextCalendarActivityChange } from "./calendar-activity.js";
 import { createCalendarDrag } from "./calendar-drag.js";
 import { renderQuickEntry, bindQuickEntry } from "./quick-entry.js";
 import { createQuickAddJobs } from "./quick-add-jobs.js";
@@ -68,7 +68,7 @@ import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { createStepsController } from "./task-steps.js";
-import { createStudyPlanner, studyBlocks, studyDayMarkup } from "./study-plan.js";
+import { createStudyPlanner, studyBlocks, studyDayMarkup, studyTasksByDay } from "./study-plan.js";
 import { createDuplicateReview, createDuplicateSummary } from "./task-duplicates.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
@@ -823,9 +823,11 @@ function taskResults(tasks) {
   const activityTasks = demo ? state.tasks : readSavedTasks();
   scheduleDeadlineRefresh(activityTasks, now);
   const studies = studyBlocks(state.tasks);
-  const grid = renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), studies,
+  const studiesByDay = studyTasksByDay(studies);
+  const activityByDay = buildCalendarActivity(activityTasks, { today, now, studiesByDay });
+  const grid = renderCalendar({ tasks: items, activityByDay, classes: timetable.events(), studiesByDay,
     anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc });
-  const panel = renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane,
+  const panel = renderDayPanel({ tasks: items, activityTasks, activityByDay, selectedDate: ui.selectedDate, pane: ui.pane,
     classesMarkup: ui.pane === "day" ? timetable.day(ui.selectedDate) : "",
     studyMarkup: ui.pane === "day" ? studyDayMarkup(studies, ui.selectedDate, esc, icon) : "",
     allowDateDrag: true, escapeHtml: esc, icon, today, now });

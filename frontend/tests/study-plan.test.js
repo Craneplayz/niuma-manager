@@ -68,7 +68,7 @@ test("a standalone time slot shows the unsplit task just once", () => {
 test("a break between sessions stays a break, even when two tasks share a title", () => {
   const day = "2026-12-14";
   const slot = (taskId, start, end, done) => ({ day, taskId, taskTitle: "报告 <修订>", title: "拆分步骤", start, end, done });
-  const slots = [slot("a", "08:00", "08:30", true), slot("b", "09:00", "10:00", true),
+  const slots = [slot("a", "08:00", "08:30", true), slot("b", "09:00", "10:00", false),
     slot("a", "13:00", "14:00", false), { ...slot("a", "10:00", "11:00", false), day: "2026-12-15" }];
   const byDay = studyTasksByDay(slots);
   const { count, tasks } = byDay.get(day);
@@ -79,7 +79,19 @@ test("a break between sessions stays a break, even when two tasks share a title"
   assert.match(first, /08:00<span> 起 · 2 段/);
   assert.match(first, /08:00–08:30、13:00–14:00/);
   assert.doesNotMatch(first, /08:00–14:00|拆分步骤|is-done|<修订>/);
-  assert.match(studyChip(tasks.get("b"), esc), /calendar-study is-done/);
+  assert.match(studyChip(tasks.get("b"), esc), /09:00–10:00/);
+});
+
+test("a finished step stays on the timeline but drops out of the grid and pending count", () => {
+  const day = "2026-12-14";
+  const studies = studyBlocks([{ ...tasks[0], subtasks: [{ ...tasks[0].subtasks[0], status: "completed" }] }]);
+  const groups = studyTasksByDay(studies).get(day);
+  assert.equal(groups.count, 1);
+  assert.equal(groups.tasks.size, 0);
+  assert.match(studyDayMarkup(studies, day, esc), /study-slot is-done/);
+  const html = renderCalendar({ studies, mode: "week", anchorDate: day, today: day });
+  assert.doesNotMatch(html, /data-activity-kind|data-task-open="a"|calendar-day-count/);
+  assert.match(html, /1段学习安排/);
 });
 
 test("the grid counts tasks once and keeps a same-day deadline draggable", () => {
@@ -90,12 +102,15 @@ test("the grid counts tasks once and keeps a same-day deadline draggable", () =>
   const render = mode => renderCalendar({ tasks: [{ id: "a", title: "报告 a", due: day, status: "todo" }],
     studies, mode, anchorDate: day, today: day, allowDateDrag: true });
   const month = render("month");
+  assert.match(month, /data-activity-kind="pending" data-activity-count="3" data-activity-level="2"/);
+  assert.match(month, /待完成 3 项，5段学习安排/);
   assert.match(month, /data-calendar-drag-task="a"/);
   assert.match(month, /calendar-day-mobile-count">3 项/);
   assert.match(month, /全部 3 项内容">\+1 项/);
   assert.match(month, /5段学习安排/);
   assert.equal((month.match(/data-task-open="a"/g) || []).length, 1);
   const week = render("week");
+  assert.match(week, /data-activity-kind="pending" data-activity-count="3" data-activity-level="2"/);
   assert.deepEqual([...week.matchAll(/data-task-open="(.)"/g)].map(hit => hit[1]), ["b", "c", "a"]);
   assert.match(week, /13:00–15:00/);
 });

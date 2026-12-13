@@ -1,6 +1,7 @@
 // Study planning: adopted study blocks on the calendar and the planner dialog
 // (preview a schedule, read priorities and shortfalls, then adopt it).
 import { userErrorMarkup } from "./user-errors.js";
+import { renderCourseDot } from "./course-identity.js";
 
 const ZONE = "Asia/Shanghai";
 // One shared formatter: creating Intl formatters per block was the calendar's main cost.
@@ -37,7 +38,7 @@ export function studyBlocks(tasks = []) {
 function buildStudyBlocks(tasks) {
   const blocks = [];
   for (const task of tasks) {
-    if (task.recycleBin || task.status === "cancelled" || task.content_type === "notice") continue;
+    if (task.recycleBin || task.status === "cancelled" || task.content_type === "notice" || task.reviewCandidateId) continue;
     for (const plan of Array.isArray(task.plans) ? task.plans : []) {
       const start = partsOf(plan?.startAt);
       if (!start) continue;
@@ -57,7 +58,7 @@ function buildStudyBlocks(tasks) {
   return blocks.sort((a, b) => `${a.day} ${a.start}`.localeCompare(`${b.day} ${b.start}`));
 }
 
-// The grid needs one entry per task per day. Keep the original slots for the timeline.
+// The grid needs one entry per unfinished task per day. The timeline keeps all slots.
 export function studyTasksByDay(blocks) {
   const days = new Map();
   for (const block of blocks) {
@@ -66,6 +67,11 @@ export function studyTasksByDay(blocks) {
     day.count++;
     if (!day.tasks.has(block.taskId)) day.tasks.set(block.taskId, []);
     day.tasks.get(block.taskId).push(block);
+  }
+  for (const { tasks } of days.values()) {
+    for (const [id, slots] of tasks) {
+      if (slots.every(slot => slot.done)) tasks.delete(id);
+    }
   }
   return days;
 }
@@ -76,11 +82,10 @@ export function studyChip(slots, esc) {
   const continuous = slots.every((slot, i) => !i || slots[i - 1].end === slot.start);
   const suffix = continuous ? `–${slots.at(-1).end}` : ` 起 · ${slots.length} 段`;
   const ranges = continuous ? first.start + suffix : slots.map(slot => `${slot.start}–${slot.end}`).join("、");
-  const done = slots.every(slot => slot.done);
-  const label = `学习安排：${title}，${ranges}${done ? "，已完成" : ""}`;
-  return `<button type="button" class="calendar-study${done ? " is-done" : ""}" data-task-open="${esc(first.taskId)}" title="${esc(label)}" aria-label="${esc(label)}">
+  const label = `学习安排：${title}，${ranges}`;
+  return `<button type="button" class="calendar-study" data-task-open="${esc(first.taskId)}" title="${esc(label)}" aria-label="${esc(label)}">
     <span class="calendar-study-time">${esc(first.start)}<span>${esc(suffix)}</span></span>
-    <span class="calendar-study-title">${esc(title)}</span>
+    <span class="calendar-study-title">${renderCourseDot(first.course)}${esc(title)}</span>
   </button>`;
 }
 

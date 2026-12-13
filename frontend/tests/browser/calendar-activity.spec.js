@@ -253,7 +253,8 @@ test("long study steps use the day panel width and share one task in the month a
   const panel = page.locator(".day-panel-study");
   await expect(panel.locator(".study-row")).toHaveCount(3);
   await expect(panel.getByText(assignment.title, { exact: true })).toHaveCount(1);
-  await expect(page.locator(".day-panel")).not.toContainText("无任务活动");
+  await expect(page.locator(".day-panel-activity")).toHaveText("待完成 1 项");
+  await expect(page.locator('[data-calendar-pane="day"] span')).toHaveText("1");
   await expect(panel.locator('[data-study-block="slot-1"]')).toHaveAttribute("aria-pressed", "true");
   const sizes = await panel.evaluate(el => {
     const title = el.querySelector(".study-row-title").getBoundingClientRect();
@@ -266,11 +267,12 @@ test("long study steps use the day panel width and share one task in the month a
   expect(sizes.overlaps).toBe(false);
   expect(sizes.overflow).toBe(false);
   const date = cell(page, day);
-  await expectStatus(page, day, "study", 1);
+  await expectStatus(page, day, "pending", 1);
+  await expectStatus(page, "2026-12-15", "pending", 1);
   const monthColor = await color(date);
-  expect(monthColor).not.toEqual(await color(cell(page, "2026-12-15")));
+  expect(monthColor).toEqual(await color(cell(page, "2026-12-15")));
   expect(monthColor).not.toEqual(await color(cell(page, "2026-12-16")));
-  await expect(date.locator(".calendar-date-button")).toHaveAccessibleName(/3段学习安排/);
+  await expect(date.locator(".calendar-date-button")).toHaveAccessibleName(/1 项任务，待完成 1 项，3段学习安排，课程：数据结构/);
   const summary = date.locator(".calendar-study");
   await expect(summary).toHaveCount(1);
   await expect(summary.locator(".calendar-study-title")).toHaveText(assignment.title);
@@ -286,11 +288,17 @@ test("long study steps use the day panel width and share one task in the month a
     }
   } else {
     await expect(date.locator(".calendar-day-tasks")).toBeHidden();
-    await expect(date.locator(".calendar-day-mobile-count")).toBeVisible();
+    for (const target of [date, cell(page, "2026-12-15")]) {
+      await expect(target.locator(".calendar-day-mobile-count")).toBeVisible();
+      await expect(target.locator(".calendar-day-course-dots > .course-dot")).toBeVisible();
+    }
+    const tone = target => target.locator(".calendar-day-course-dots > .course-dot").getAttribute("data-course-tone");
+    expect(await tone(date)).toBe(await tone(cell(page, "2026-12-15")));
   }
   await page.locator('[data-calendar-mode="week"]').click();
-  await expectStatus(page, day, "study", 1);
+  await expectStatus(page, day, "pending", 1);
   expect(await color(date)).toBe(monthColor);
+  expect(await color(cell(page, "2026-12-15"))).toBe(monthColor);
   await expect(summary).toHaveCount(1);
   await expect(summary.locator(".calendar-study-time")).toHaveText("19:00–22:00");
   await expect(summary.locator(".calendar-study-title")).toHaveText(assignment.title);
@@ -305,37 +313,74 @@ test("long study steps use the day panel width and share one task in the month a
   noErrors(state);
 });
 
-test("study heat counts unique unfinished tasks and leaves mixed deadline colours intact", async ({ page }) => {
+test("study and deadlines share one pending colour and count each unfinished task once per day", async ({ page }) => {
   const plans = (...dates) => dates.map((date, i) => ({ id: "plan-" + i, startAt: date + "T13:00:00+08:00",
     endAt: date + "T14:00:00+08:00" }));
   const [one, two, late, mixed, due, finished] = [26, 27, 28, 29, 30, 31].map(n => "2026-10-" + n);
   const state = await workspace(page, { url: calendarURL, reviews: [], tasks: [
     task("reading", due, { plans: plans(one, two, late, mixed, due) }),
     task("writing", null, { plans: plans(two) }),
-    task("old", late), task("normal", mixed),
+    task("old", late, { plans: plans(late) }), task("normal", mixed, { course: "线性代数" }),
     task("finished", due, { status: "completed", completedAt: finished, plans: plans(two, finished) }),
   ] });
-  await expect(page.locator('.calendar-activity-key:has([data-activity="study"])')).toHaveText("学习安排");
+  await expect(page.locator(".calendar-activity-key")).toHaveText(["已逾期", "待完成"]);
   const alpha = async day => Number((await color(cell(page, day))).match(/[\d.]+/g).at(-1));
   for (const mode of ["month", "week"]) {
     await page.locator(`[data-calendar-mode="${mode}"]`).click();
-    await expectStatus(page, one, "study", 1);
-    await expectStatus(page, two, "study", 2);
+    await expectStatus(page, one, "pending", 1);
+    await expectStatus(page, two, "pending", 2);
     expect(await alpha(two)).toBeGreaterThan(await alpha(one));
     await expectStatus(page, late, "overdue", 1);
-    await expectStatus(page, mixed, "pending", 1);
+    await expectStatus(page, mixed, "pending", 2);
     await expectStatus(page, due, "pending", 1);
     await expectStatus(page, finished, null);
+    expect(await color(cell(page, one))).toBe(await color(cell(page, due)));
+    expect(await color(cell(page, two))).toBe(await color(cell(page, mixed)));
+    await expect(cell(page, mixed).locator(".calendar-date-button")).toHaveAccessibleName(/2 项任务，待完成 2 项，1段学习安排，课程：线性代数、数据结构/);
+    await expect(cell(page, finished).locator(".calendar-study")).toHaveCount(0);
+    await expect(cell(page, two).locator('[data-task-open="finished"]')).toHaveCount(0);
     await expect(cell(page, due).locator('[data-task-open="reading"]')).toHaveCount(1);
+    await expect(cell(page, due).locator('[data-calendar-drag-task="reading"]')).toHaveCount(1);
     for (const date of [late, mixed, due]) {
       const marker = await cell(page, date).locator(".calendar-day-number")
-        .evaluate(el => getComputedStyle(el, "::after").width);
-      expect(parseFloat(marker)).toBeGreaterThan(0);
+        .evaluate(el => getComputedStyle(el, "::after").content);
+      expect(marker).toBe("none");
     }
+    await cell(page, late).locator(".calendar-date-button").click();
+    await expect(page.locator(".day-panel-activity")).toHaveText("待完成 1 项，已逾期 1 项");
+    await cell(page, mixed).locator(".calendar-date-button").click();
+    await expect(page.locator(".day-panel-activity")).toHaveText("待完成 2 项");
+    await expect(page.locator('[data-calendar-pane="day"] span')).toHaveText("2");
     await cell(page, due).locator(".calendar-date-button").click();
+    await expect(page.locator(".day-panel-activity")).toHaveText("待完成 1 项");
+    await expect(page.locator('[data-calendar-pane="day"] span')).toHaveText("1");
     await expect(page.locator('.day-panel [data-study-lock="reading"]')).toHaveCount(1);
     await expect(page.locator('.day-panel-due [data-task-id="reading"]')).toHaveCount(1);
   }
   expect(state.writes).toEqual([]);
+  noErrors(state);
+});
+
+test("completing and undoing an overnight task updates both dates without hiding a different task of the same name", async ({ page }) => {
+  const start = "2026-10-31", end = "2026-11-01";
+  const title = "整理实验报告";
+  const state = await workspace(page, { url: calendarURL, reviews: [], tasks: [
+    task("overnight", end, { title, plans: [{ id: "night", startAt: start + "T23:30:00+08:00", endAt: end + "T00:30:00+08:00" }] }),
+    task("other", start, { title, course: "大学物理" }),
+  ] });
+  await expectStatus(page, start, "pending", 2);
+  await expectStatus(page, end, "pending", 1);
+  await cell(page, end).locator(".calendar-date-button").click();
+  await expect(page.locator(".day-panel-activity")).toHaveText("待完成 1 项");
+  await page.locator('.day-panel [data-task-complete="overnight"]').click();
+  await expectStatus(page, start, "pending", 1);
+  await expectStatus(page, end, null);
+  await expect(cell(page, start).locator('[data-task-open="other"]')).toHaveCount(1);
+  await expect(page.locator(".day-panel-study .study-slot.is-done")).toHaveCount(1);
+  await page.locator("#toast-undo").click();
+  await expectStatus(page, start, "pending", 2);
+  await expectStatus(page, end, "pending", 1);
+  await expect(page.locator(".day-panel-study .study-slot.is-done")).toHaveCount(0);
+  expect(state.writes).toHaveLength(2);
   noErrors(state);
 });

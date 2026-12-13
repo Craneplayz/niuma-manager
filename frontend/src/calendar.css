@@ -2,7 +2,6 @@
   min-width: 0;
   width: 100%;
   color: var(--ink);
-  --study-accent: #604095;
 }
 
 /* On the warm canvas the month sits on its own card, like the task groups. */
@@ -238,6 +237,7 @@ body.is-calendar-dragging * {
   display: none;
 }
 
+.calendar-day-meta { display: contents; }
 .calendar-view .calendar-day-course-dots {
   display: none;
   align-items: center;
@@ -965,19 +965,6 @@ body.is-calendar-dragging * {
 .calendar-activity-cell { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 2px; }
 .calendar-activity-cell[data-activity="overdue"], .calendar-day[data-activity-kind="overdue"] { --activity-rgb: 255 77 87; }
 .calendar-activity-cell[data-activity="pending"], .calendar-day[data-activity-kind="pending"] { --activity-rgb: 22 155 255; }
-.calendar-activity-cell[data-activity="study"], .calendar-day[data-activity-kind="study"] { --activity-rgb: 137 92 220; }
-/* A deadline keeps its own colour. A small marker indicates study on the same date. */
-.calendar-day.has-study:not([data-activity-kind="study"]) .calendar-day-number { position: relative; }
-.calendar-day.has-study:not([data-activity-kind="study"]) .calendar-day-number::after {
-  content: "";
-  position: absolute;
-  top: 1px;
-  right: -1px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--study-accent);
-}
 .calendar-activity-cell[data-activity="done"], .calendar-day[data-activity-kind="done"] { --activity-rgb: 23 217 138; }
 .calendar-activity-cell[data-level="1"], .calendar-day[data-activity-level="1"] { --activity-alpha: .10; }
 .calendar-activity-cell[data-level="2"], .calendar-day[data-activity-level="2"] { --activity-alpha: .18; }
@@ -999,14 +986,12 @@ body.is-calendar-dragging * {
 .day-panel-completed .task-empty, .day-panel-due .task-empty { padding: 8px 0; font-size: 12px; }
 @container calendar-day (max-height: 88px) {
   .calendar-month .calendar-day-tasks { display: none; }
-  .calendar-month .calendar-day-mobile-count { display: none; }
   .calendar-month .calendar-date-button { height: 100%; }
-  /* A study-only day has no deadline colour or course dots to signal an entry. */
-  .calendar-month [data-activity-kind="study"] .calendar-day-mobile-count {
-    display: block;
-    color: var(--study-accent);
-    line-height: 1.2;
-    white-space: nowrap;
+  .calendar-month .calendar-day-mobile-count { line-height: 1.2; white-space: nowrap; }
+}
+@media (min-width: 701px) {
+  @container calendar-day (max-height: 88px) {
+    .calendar-month .calendar-day-mobile-count { display: none; }
   }
 }
 /* Touch rows need a full 44px target. Keep one preview when three would spill. */
@@ -1028,12 +1013,11 @@ body.is-calendar-dragging * {
 /* In a compact desktop cell one header and the first deadline still fit together. */
 @media (min-width: 701px) and (pointer: fine) {
   @container calendar-day (height < 63px) {
-    .calendar-month .has-study .calendar-day-mobile-count { display: block; line-height: 1.2; }
-    .calendar-month .has-study .calendar-day-course-dots { display: none; }
+    .calendar-month .calendar-day-mobile-count:not(.calendar-day-mobile-empty) { display: block; }
+    .calendar-month .calendar-day-course-dots { display: none; }
   }
   @container calendar-day (min-height: 63px) and (max-height: 88px) {
     .calendar-month .calendar-day-tasks { display: block; }
-    .calendar-month [data-activity-kind="study"] .calendar-day-mobile-count { display: none; }
     .calendar-view.calendar-month .calendar-date-button {
       height: auto;
       min-height: 32px;
@@ -1048,6 +1032,15 @@ body.is-calendar-dragging * {
   .calendar-activity-keys { gap: 9px; }
   .calendar-activity-key { gap: 4px; }
   .calendar-view.calendar-month .calendar-day-number { width: 24px; height: 24px; font-size: 12px; }
+  .calendar-day-meta {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 100%;
+  }
+  .calendar-view .calendar-day-course-dots { gap: 2px; flex-shrink: 1; min-width: 0; overflow: hidden; }
+  .calendar-day-course-dots .course-dot { width: 4px; height: 4px; }
+  .calendar-view .calendar-day-mobile-count { font-size: 10px; white-space: nowrap; }
 }
 @media (max-width: 900px) {
   .calendar-view.calendar-week {
