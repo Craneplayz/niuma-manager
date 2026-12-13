@@ -9,7 +9,7 @@
   "state": {
     "contract_version":"butler/0.1","owner":"student-a","revision":"r012345678912346","cursor":2,"seen":2,"unread":0,
     "messages":[
-      {"id":1,"role":"assistant","channel":"wechat","kind":"done","text":"每天 20:30 提醒你。","createdAt":1800000000,"changed":["rules"],"gesture":"remind","reminderTime":"20:30"},
+      {"id":1,"role":"assistant","channel":"wechat","kind":"done","text":"每天 20:30 提醒你。","createdAt":1800000000,"changed":["rules"],"gesture":"remind","reminderTime":"20:30","reminderLabel":"每天 20:30"},
       {"id":2,"role":"assistant","channel":"wechat","kind":"answer","gesture":"show","text":"你还有 2 件待办。","createdAt":1800000001,
        "wechatDelivery":{"status":"accepted","acceptedAt":1800000002},
        "items":[{"id":"a","title":"交报告","course":"数算","date":"2027-03-01","time":null,"status":"not_started","annotation":"预计 25 分钟"},

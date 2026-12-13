@@ -141,6 +141,7 @@ class DirectChatTests(ButlerCase):
             self.receive(binding, self.input(1, "明天早上七点提醒我带书"))
             first = self.state()["messages"][-1]
             self.assertEqual(first["reminderTime"], "07:00")
+            self.assertTrue(first["reminderLabel"].endswith("07:00 · 带书"))
             self.assertTrue(self.deliver())
             self.turn("明天早上七点提醒我带卡")
             both = self.state()["rules"]
@@ -148,6 +149,7 @@ class DirectChatTests(ButlerCase):
             state = self.state()
             self.assertEqual(state["messages"][-2]["replyTo"], first["id"])
             self.assertEqual(state["messages"][-1]["reminderTime"], "07:30")
+            self.assertTrue(state["messages"][-1]["reminderLabel"].endswith("07:30 · 带书"))
             self.assertEqual(len(state["rules"]), 2)
             self.assertIn(both[1], state["rules"])
             self.assertNotIn(both[0], state["rules"])

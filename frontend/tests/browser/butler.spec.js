@@ -276,8 +276,17 @@ test("quoting an earlier reminder changes only that time and undo reactivates it
   const second = await say("明天早上七点提醒我带卡");
   const cite = ui.locator('[data-nm-reply="' + first.id + '"]');
   await cite.click();
-  await expect(ui.locator(".nm-replying")).toContainText("07:00");
+  const draft = ui.locator(".nm-replying span");
+  await expect(draft).toContainText("07:00 · 带书");
+  expect(await draft.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBeTruthy();
   const updated = await say("改到七点半");
+  await expect(ui.locator('[data-nm-jump="' + first.id + '"]')).toContainText("07:00 · 带书");
+  await ui.locator('[data-nm-reply="' + updated.id + '"]').click();
+  await expect(draft).toContainText("07:30 · 带书");
+  await ui.getByRole("button", { name: "取消引用" }).click();
+  await ui.locator('[data-nm-reply="' + second.id + '"]').click();
+  await expect(draft).toContainText("07:00 · 带卡");
+  await ui.getByRole("button", { name: "取消引用" }).click();
   expect(updated.reminderTime).toBe("07:30");
   await expect(cite).toHaveCount(0);
   await expect(ui.locator('[data-nm-reply="' + second.id + '"]')).toBeVisible();

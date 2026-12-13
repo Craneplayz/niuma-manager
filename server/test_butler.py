@@ -2729,6 +2729,7 @@ class ProactiveTests(ButlerCase):
         self.use_timetable(day=3)
         original = self.turn("明天早八前20分钟给我发微信提醒我拿书")
         self.assertEqual(original["reminderTime"], "07:40")
+        self.assertTrue(original["reminderLabel"].startswith("2026-12-16 07:40 · 拿书"))
         before = self.business()
         prompt = self.turn("改成提前半小时", channel="wechat")
         self.assertEqual(prompt["kind"], "ask")
@@ -2736,6 +2737,7 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(self.business(), before)
         saved = self.turn("确认")
         self.assertEqual(saved["reminderTime"], "07:30")
+        self.assertTrue(saved["reminderLabel"].startswith("2026-12-16 07:30 · 拿书"))
         self.assertIn("07:40", saved["text"])
         after = self.state()["rules"]
         self.assertEqual(len(after), 1)
@@ -2867,7 +2869,9 @@ class ProactiveTests(ButlerCase):
     def test_retime_keeps_weekdays_and_does_not_infer_hour_digits_from_the_day(self):
         self.quiet_defaults()
         self.assertEqual(self.turn("每周一七点提醒我背单词")["reminderTime"], "07:00")
-        self.assertEqual(self.turn("把刚刚的提醒改成七点半")["reminderTime"], "07:30")
+        changed = self.turn("把刚刚的提醒改成七点半")
+        self.assertEqual(changed["reminderTime"], "07:30")
+        self.assertEqual(changed["reminderLabel"], "周一 07:30 · 背单词")
         self.assertEqual(self.turn("周五七点提醒我带卡")["reminderTime"], "07:00")
         self.assertEqual(self.turn("每周三和周四七点半提醒我跑步")["reminderTime"], "07:30")
         self.assertEqual(self.turn("每周一三五晚上八点提醒我运动")["reminderTime"], "20:00")

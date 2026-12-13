@@ -905,10 +905,16 @@ def manage(turn, plan):
         from .preferences import brief
 
         msg = f"记下了，每隔 {brief(spec['minutes'])} 提醒你。"
+    reminder_label = None
+    details = [label]
+    condition = spec.get("when")
+    if condition:
+        note = condition.get("note", conditions.reminder_note(label))
+        details = [note] if note else []
     if spec["event"] == "clock":
         prefix = clock_label(spec)
         turn.reminder_times.add(spec["time"])
-        condition = spec.get("when")
+        criterion = ""
         if condition:
             criterion = conditions.describe(condition, on=spec.get("date"))
             msg = f"如果{criterion}，我会在 {prefix} {spec['time']} 提醒你。"
@@ -921,16 +927,25 @@ def manage(turn, plan):
                 msg += "请先导入课表。"
         else:
             msg = f"记下了，{prefix} {spec['time']} 提醒你。"
+        # Keep the subject and the saved time together in narrow quote previews.
+        # The first sentence can be identical for two classes or mention the old time.
+        subject = note if condition else alarm_series.message(label)
+        parts = [f"{prefix} {spec['time']}", subject, criterion]
+        reminder_label = " · ".join(part for part in parts if part)
     if prior:
         msg = f"已把“{prior['label']}”改到{clock_label(spec)} {spec['time']}。"
     msg, links = channel_notice(turn, plan, msg)
     if spec.get("when", {}).get("kind") in ("class", "exam"):
         links.append(dict(target="timetable", label="查看课表"))
-    details = [label]
-    if spec.get("when"):
-        note = spec["when"].get("note", conditions.reminder_note(label))
-        details = [note] if note else []
-    return reply(msg, "done", details=details, changed=["rules"], links=links, suggestions=["查看提醒规则"])
+    return reply(
+        msg,
+        "done",
+        reminderLabel=reminder_label,
+        details=details,
+        changed=["rules"],
+        links=links,
+        suggestions=["查看提醒规则"],
+    )
 
 
 def channel_notice(turn, plan, msg):

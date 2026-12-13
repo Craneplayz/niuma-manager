@@ -47,6 +47,22 @@ test("reply references display only the selected card summary, including while s
   assert.match(expired.textContent, /较早的消息/);
 });
 
+test("quotes keep the saved clock and subject before long class or edit explanations", () => {
+  const alarm = { ...state.messages[0], text: "已把 07:40 的提醒改到 07:30。", reminderTime: "07:30",
+    reminderLabel: "2026-12-16 07:30 · 带书 · 上午八点上课", details: ["带书"] };
+  const sent = { ...state.messages[0], id: 5, role: "user", replyTo: alarm.id, text: "改到七点" };
+  function label(receipt) {
+    const page = view(history({ ...state, messages: [receipt, sent] }, esc));
+    return page.querySelector(".nm-reference").textContent;
+  }
+  // The reply remains identifiable after the previous time is superseded.
+  assert.equal(label(alarm), "回复　" + alarm.reminderLabel);
+  assert.equal(label({ ...alarm, reminderLabel: undefined }), "回复　07:30 · 带书");
+  assert.equal(label({ ...alarm, reminderLabel: undefined, details: [] }), "回复　" + alarm.text);
+  assert.match(label({ ...alarm, kind: "ask" }), /已把 07:40/);
+  assert.match(label({ ...alarm, items: state.messages[1].items }), /交报告 等 2 项/);
+});
+
 test("only a live single-alarm receipt can be quoted and its restore reports the actual time", () => {
   const saved = { ...state.messages[0], undo: true };
   const restore = { ...saved, gesture: "undo", reminderTime: "07:40", text: "撤回 19:00 的变更", undo: false };

@@ -124,6 +124,10 @@ function deliveryLabel(receipt) {
 export function referenceLabel(source) {
   if (!source) return "先前的消息";
   const items = source.items || [];
+  if (!items.length && source.kind === "done" && source.gesture === "remind" && source.reminderTime) {
+    if (source.reminderLabel) return source.reminderLabel;
+    if (source.details?.[0]) return source.reminderTime + " · " + source.details[0];
+  }
   if (!items.length || source.kind === "ask") return source.text.split("\n")[0];
   const name = [items[0].course, items[0].title].filter(Boolean).join(" · ");
   return items.length === 1 ? name : `${name} 等 ${items.length} 项`;
