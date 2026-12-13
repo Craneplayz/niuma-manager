@@ -351,9 +351,9 @@ class Turn:
             self.db.execute("BEGIN IMMEDIATE")
         self.check()
 
-    def show_list(self, topic, values):
+    def show_list(self, topic, values, *, tasks=()):
         """Numbered selections always belong to the visible list, never an older task."""
-        self.remember([])
+        self.remember(tasks)
         self.context["list"] = dict(topic=topic, values=values)
 
     def displayed(self, topic):

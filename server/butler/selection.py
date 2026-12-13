@@ -96,6 +96,55 @@ def mentioned(text, labels):
     return found, rest
 
 
+def study_subject(turn, query):
+    """Remove only understood query words. Never turn an unknown name into a global sum."""
+    courses = course_aliases(turn.tasks)
+    quoted = re.findall(QUOTED, query)
+    if len(quoted) > 1:
+        return None, query
+    masked = re.sub(QUOTED, "", query)
+    names = {
+        title_key(t["title"])
+        for t in turn.tasks
+        if not t.get("recycleBin") and t.get("content_type") != "notice"
+    }
+    title = title_key(quoted[0]) if quoted else ""
+    if not quoted:
+        named, masked = mentioned(
+            title_key(masked),
+            [
+                n
+                for n in names
+                if len(n) >= 2
+                and n
+                not in (
+                    "专注",
+                    "任务",
+                    "作业",
+                    "学习",
+                    "回顾",
+                    "复习",
+                    "总结",
+                    "计时",
+                    "学习安排",
+                    "学习计划",
+                    "学习时间",
+                    "学习时段",
+                    "复习安排",
+                    "复习计划",
+                )
+            ],
+        )
+        if len(named) > 1:
+            return None, query
+        title = named[0] if named else ""
+    labels, masked = mentioned(masked, [v for names in courses.values() for v in names])
+    if title and title not in names:
+        return None, query
+    choices = sorted(c for c, keys in courses.items() if keys.intersection(labels))
+    return dict(courses=choices, title=title), masked
+
+
 def choose_refs(turn, raw, ids=None):
     refs = turn.context.get("refs", []) if ids is None else ids
     table = {t["id"]: t for t in turn.tasks}

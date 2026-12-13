@@ -3,7 +3,19 @@
 from datetime import timedelta
 import re
 
-from . import catalog, changes, dates, learning, mailbox, recall, selection, statements, study, task_queries
+from . import (
+    agenda,
+    catalog,
+    changes,
+    dates,
+    learning,
+    mailbox,
+    recall,
+    selection,
+    statements,
+    study,
+    task_queries,
+)
 from .creation import LEAD, LEAD_CLAUSE, TRIM, create
 from .dates import NUMBER, CLOCK, SPAN, norm, number, normalize
 
@@ -700,7 +712,7 @@ def tasks(turn, text, original):
     if re.search("拆成|拆一下|拆开|拆解|分解|拆分|分成几步|拆小|生成步骤|分步计划|拆任务", text):
         scope = clean_scope(
             re.sub(
-                "ai|拆成.*步.*|拆一下|拆开|拆解|分解|拆分|分成几步|拆小|生成步骤|分步计划|拆任务|步骤|成小任务",
+                "ai|拆成.*步.*|拆一下|拆开|拆解|分解|拆分|分成几步|拆小|生成步骤|分步计划|拆任务|成(?:几个|几|多个|一些)?小?(?:步骤|任务|步)|步骤",
                 "",
                 text,
             )
@@ -1202,6 +1214,9 @@ def _parse(turn, original):
         combined = changes.request(text, lambda core: tasks(turn, core, core), clean_scope)
         if combined:
             return combined
+        periods = agenda.study_inquiry(turn, text)
+        if periods:
+            return periods
         history = learning.request(turn, text)
         if history:
             return history

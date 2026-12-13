@@ -1474,6 +1474,85 @@ class StudyTimeTests(ButlerCase):
         )
         self.replace(list(rows.values()))
 
+    def test_scheduled_work_counts_tasks_and_minutes_separately_across_channels(self):
+        self.add_block("lin", 12, 13)
+        self.add_block("report", 13, 14)
+        self.add_block("lin", 15, 16, isLocked=True)
+        self.add_block("notice", 15, 16)
+        before = self.business()
+        for question in (
+            "明天有哪些学习安排",
+            "我这周都排了哪些任务",
+            "最近三天的复习安排",
+            "明天安排了几次学习",
+            "明天学习安排表",
+        ):
+            with self.subTest(question=question):
+                all_rows = self.turn(question)
+                self.assertIn("2 项任务、3 段学习时间，合计 180 分钟", all_rows["text"])
+                self.assertEqual([i["id"] for i in all_rows["items"]], ["lin", "report"])
+                self.assertIn("线代", all_rows["details"][0])
+                self.assertIn("物理", all_rows["details"][1])
+                self.assertIn("锁定", all_rows["details"][2])
+                self.assertEqual(all_rows["links"][0]["date"], "2026-12-16")
+        only = self.turn("那线代呢", channel="wechat")
+        self.assertItems(only, "lin")
+        self.assertIn("1 项任务、2 段学习时间，合计 120 分钟", only["text"])
+        self.assertItems(self.turn("后天呢"))
+        self.assertItems(self.turn("明天呢"), "lin")
+        self.assertItems(self.turn("我这周安排了多少时间给线代"), "lin")
+        self.assertItems(self.turn("明天线代有多少学习时段"), "lin")
+        self.assertItems(self.turn("明天《实验报告》的学习计划"), "report")
+        self.assertIn("空档", self.turn("明天有多久拿来学习")["text"])
+        self.assertEqual(self.business(), before)
+        self.turn("明天的学习时段")
+        self.assertEqual(self.turn("勾掉第二项", channel="wechat")["kind"], "done")
+        self.assertEqual(self.tasks()["report"]["status"], "completed")
+        self.assertEqual(self.tasks()["lin"]["status"], "not_started")
+
+    def test_study_scope_masks_names_and_never_falls_back_to_previous_cards(self):
+        rows = self.tasks()
+        rows["lin"]["title"] = "周日的约定"
+        self.replace(list(rows.values()))
+        self.add_block("lin", 12, 13)
+        self.add_block("alg", 14, 15)
+        before = self.business()
+        for phrase in ("明天周日的约定有哪些学习安排", "明天《周日的约定》的学习安排"):
+            self.assertItems(self.turn(phrase), "lin")
+        for query in ("明天日语有多少学习时段", "明天《没有的任务》的学习计划", "明天物理有哪些学习安排"):
+            self.turn("明天的复习计划")
+            answer = self.turn(query, channel="wechat")
+            self.assertItems(answer)
+            self.assertNotIn("合计", answer["text"])
+            self.assertNotEqual(self.turn("勾掉第一项")["kind"], "done")
+            self.assertEqual(self.business(), before)
+        self.turn("明天有哪些学习安排")
+        self.turn("查看实验报告")
+        self.assertNotIn("学习时间", self.turn("后天呢")["text"])
+
+    def test_calendar_clips_partial_and_overnight_intervals_to_the_requested_time(self):
+        self.add_block("report", 23, 23, endAt="2026-12-17T00:30:00+08:00")
+        self.add_block("lin", 12, 13)
+        self.add_block("alg", 14, 15)
+        before = self.business()
+        for phrase, count, duration in (
+            ("明天12:30到14:15有哪些学习安排", 2, 45),
+            ("明天线代12:30之后还有哪些学习时段", 1, 30),
+            ("接下来26小时有哪些学习安排", 1, 60),
+            ("接下来37小时有哪些学习安排", 3, 180),
+            ("明晚学习安排", 1, 60),
+            ("后天的复习计划", 1, 30),
+            ("明天和后天的学习安排", 4, 210),
+        ):
+            with self.subTest(query=phrase):
+                result = self.turn(phrase)
+                self.assertIn(f"{count} 段学习时间", result["text"])
+                self.assertIn(f"合计 {duration} 分钟", result["text"])
+        self.assertIn("00:00–00:30", self.turn("后天学习安排")["details"][0])
+        self.assertItems(self.turn("明天13:00有什么学习安排"))
+        self.assertItems(self.turn("明天12:00有什么学习安排"), "lin")
+        self.assertEqual(self.business(), before)
+
     def test_asking_for_a_gap_does_not_replace_weekly_preferences(self):
         before = self.business()
         for text in (

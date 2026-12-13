@@ -73,31 +73,9 @@ def window(text, now):
 
 
 def subject(turn, query):
-    """Remove only understood query words. Never turn an unknown name into a global sum."""
-    courses = selection.course_aliases(turn.tasks)
-    quoted = re.findall(selection.QUOTED, query)
-    if len(quoted) > 1:
+    filters, masked = selection.study_subject(turn, query)
+    if filters is None:
         return None, query
-    masked = re.sub(selection.QUOTED, "", query)
-    names = {
-        selection.title_key(t["title"])
-        for t in turn.tasks
-        if not t.get("recycleBin") and t.get("content_type") != "notice"
-    }
-    title = selection.title_key(quoted[0]) if quoted else ""
-    if not quoted:
-        named, masked = selection.mentioned(
-            selection.title_key(masked),
-            [
-                n
-                for n in names
-                if len(n) >= 2 and n not in ("专注", "任务", "作业", "学习", "回顾", "复习", "总结", "计时")
-            ],
-        )
-        if len(named) > 1:
-            return None, query
-        title = named[0] if named else ""
-    labels, masked = selection.mentioned(masked, [v for names in courses.values() for v in names])
     remainder = re.sub(RANGE, "", masked)
     remainder = re.sub(
         r"按(?:课(?:程)?|科目|日期|天)(?:分别)?|哪(?:一)?门课(?:程)?|每门课|分组|列出(?:来)?|分布|分别|最多|最长|"
@@ -108,10 +86,7 @@ def subject(turn, query):
         "",
         remainder,
     )
-    if remainder or title and title not in names:
-        return None, query
-    choices = sorted(c for c, keys in courses.items() if keys.intersection(labels))
-    return dict(courses=choices, title=title), masked
+    return (None, query) if remainder else (filters, masked)
 
 
 def duration(seconds):

@@ -657,7 +657,15 @@ test("a chosen gap becomes a visible study block, never a new deadline", async (
   await expect(cell).toHaveAttribute("data-activity-count", "1");
   await expect(page.locator('.day-panel .study-row[data-task-open="math"]')).toHaveCount(2);
   await entry.click();
-  await last.locator("[data-nm-undo]").click();
+  const summary = await say("明天线代有多少学习时段");
+  expect(summary.text).toContain("1 项任务、2 段学习时间，合计 120 分钟");
+  expect(summary.items.map(t => t.id)).toEqual(["math"]);
+  await expect(last).toContainText("12:00–13:00");
+  await expect(last).toContainText("15:00–16:00");
+  expect(await command({ chat: "后天呢" })).toContain("没有查到相关学习时段");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last).toContainText("没有查到相关学习时段");
+  await ui.locator("#nm-msg-" + second.id + " [data-nm-undo]").click();
   await expect(last).toContainText("已撤回");
   await expect(block).toHaveAttribute("aria-label", /12:00–13:00$/);
   await ui.locator("#nm-msg-" + confirmed.id + " [data-nm-undo]").click();

@@ -6,7 +6,7 @@ import re
 import planning_api
 import timetable
 
-from . import dates
+from . import dates, selection
 from .store import item, reply
 
 
@@ -27,10 +27,10 @@ def interval(text, now):
     return begin, finish, window.get("label", "今天"), window.get("days")
 
 
-def calendar_rows(db, uid, tasks, start, end):
+def calendar_rows(db, uid, tasks, start, end, *, study_only=False):
     scheduled = []
     for t in tasks:
-        if t.get("recycleBin") or t.get("status") == "cancelled":
+        if t.get("recycleBin") or t.get("status") == "cancelled" or t.get("content_type") == "notice":
             continue
         for plan in t.get("plans", []):
             if not isinstance(plan, dict):
@@ -41,25 +41,38 @@ def calendar_rows(db, uid, tasks, start, end):
                 continue
             if left.date() > end or (right - timedelta(microseconds=1)).date() < start:
                 continue
-            name = plan.get("title") or t["title"]
+            step = next(
+                (s for s in t.get("subtasks") or [] if plan.get("stepId") and s.get("id") == plan["stepId"]),
+                {},
+            )
+            name = step.get("title") or plan.get("title") or t["title"]
             if t["title"] not in name:
                 name = t["title"] + " · " + name
+            if t.get("course"):
+                name = t["course"] + " · " + name
             if plan.get("isLocked"):
                 name += "（已锁定）"
-            scheduled.append(
-                dict(
-                    kind="study",
-                    date=left.date().isoformat(),
-                    startTime=left.strftime("%H:%M"),
-                    endTime=right.strftime("%H:%M")
-                    if right.date() == left.date()
-                    else right.strftime("次日%H:%M"),
-                    title=name,
-                    task=t,
-                    block=plan.get("id"),
+            if t.get("status") in ("completed", "done") or step.get("status") == "completed":
+                name += "（已完成）"
+            # Mirror the calendar's day panel for overnight slots. Midnight at
+            # the right edge belongs to the day that just ended.
+            day = max(start, left.date())
+            last = min(end, (right - timedelta(microseconds=1)).date())
+            while day <= last:
+                scheduled.append(
+                    dict(
+                        kind="study",
+                        date=day.isoformat(),
+                        startTime=left.strftime("%H:%M") if day == left.date() else "00:00",
+                        endTime=right.strftime("%H:%M") if day == right.date() else "24:00",
+                        title=name if day == left.date() else name + "（续）",
+                        task=t,
+                        block=plan.get("id"),
+                    )
                 )
-            )
-    scheduled.extend(timetable.occurrences(timetable.read(db, uid)["value"], start, end))
+                day += timedelta(days=1)
+    if not study_only:
+        scheduled.extend(timetable.occurrences(timetable.read(db, uid)["value"], start, end))
     return sorted(scheduled, key=lambda e: (e["date"], e["startTime"], e["title"]))
 
 
@@ -83,34 +96,132 @@ def bounds(text, default=("00:00", "24:00"), *, free=False):
     return default
 
 
+# A saved block, an open gap and time already spent are three different ledgers.
+STUDY_LABEL = r"(?:学习|复习)(?:安排表?|计划表?|时段|时间表|日程|时长|块)|已排(?:好)?的?(?:任务|作业|时段)"
+BOOKED = r"(?:已(?:经)?|排了|安排了|排好|约了|预约了|预留了|有)(?:什么|哪些|多少|几[次段项]|的)?(?:学习|复习)(?:时间|计划|时段|安排)"
+COUNT = r"(?:已(?:经)?安排|已(?:经)?排|排了|排好|约了|安排了|预留了).*(?:学习|复习|任务|作业|几段|几次|多久|多少时间|多长时间)"
+RANGE = rf"(?:未来|近|最近|过去|接下来){dates.NUMBER}(?:天|周|个?星期|个?礼拜)|{dates.DAY}|上个?月|本月|这个?月|下个?月|(?:(?:上上|上|本|这|下|下下)个?)?(?:周|星期|礼拜)(?:末)?|最近|近期|接下来|这几天"
+QUERY_WORDS = (
+    r"学习安排表|学习时间表|安排表|计划表|按时间|总计|总共|一共|合计|分别|统计|汇总|列出|列一下|"
+    r"给我看|查看|看看|看一下|查询|查查|看下|只看|预约|预留|日历|日程|学习|复习|计划|安排|时间|时段|"
+    r"用来|花在|分配给|做了|多久|多长|多少|几[个次项段件份]|任务|作业|课程|哪[几些]|什么|小时|分钟|时长|"
+    r"已经|好的|之前|之后|以前|以后|[列看查排约好已块段我有的了在是都就那呢啊吗么着给共总到从至几哪啥要个和与还做写次项门为\W_]"
+)
+
+
+def study_inquiry(turn, text):
+    if re.search(
+        r"提醒|通知|专注|实际|偏好|作息|设置|默认|记住|每周|每天|打开|空余|空着|可用|空闲|空档|能学多久|可以学|"
+        r"修改|锁定|解锁|清空|删除|取消|移除|去掉|挪|改期|改到|改为|改成|调到|调整|设为|设成|推迟|提前|顺延|"
+        r"排进|安排在|安排到|安排一下|排一下|安排一段|规划|重排|生成|制订|制定|加到|添加|建个|新建|创建|"
+        r"安排学习|安排复习|排个|做个|安排一个|给我安排|帮我安排|做一份|截止|到期|导入",
+        text,
+    ):
+        return None
+    if re.search(STUDY_LABEL + "|" + BOOKED, text) or (
+        re.search(COUNT, text) and re.search(r"什么|哪些|多少|几段|几次|多久|多长|哪几|有没|[吗呢么]", text)
+    ):
+        return dict(op="agenda", mode="study", text=text)
+    previous = turn.displayed("study")
+    if previous:
+        bare = re.sub(r"^(?:那|只看|换成)|(?:的呢|呢|的)$", "", text)
+        if bare and bare != "周" and re.fullmatch(RANGE, bare):
+            return dict(op="agenda", mode="study", text=bare, inherit=previous["subject"])
+        if bare and any(bare in variants for variants in selection.course_aliases(turn.tasks).values()):
+            return dict(op="agenda", mode="study", text=bare, period=previous["period"])
+    return None
+
+
+def study_scope(turn, plan):
+    query = plan["text"]
+    if "inherit" in plan:
+        return plan["inherit"], query
+    filters, masked = selection.study_subject(turn, query)
+    if filters is None:
+        return None, ""
+    # Protect 周一共 and 周日程 from turning into Monday or Sunday.
+    masked = re.sub(r"(?<=周)一共|(?<=星期)一共|(?<=礼拜)一共", "总共", masked).replace("日程", "")
+    masked = dates.expand_ranges(masked)
+    remainder, _ = dates.time_filter(masked, turn.now)
+    remainder = re.sub(RANGE, "", remainder)
+    remainder = re.sub(dates.PERIOD, "", remainder)
+    if re.sub(QUERY_WORDS, "", remainder):
+        return None, ""
+    return filters, plan.get("period", masked)
+
+
+def study_minutes(row, left, right):
+    def minutes(clock):
+        hour, minute = map(int, clock.split(":"))
+        return hour * 60 + minute
+
+    return minutes(min(right, row["endTime"])) - minutes(max(left, row["startTime"]))
+
+
 def summary(turn, plan):
-    # The first character of 日程 is not the 日 in 周日.
-    start, end, label, days = interval(plan["text"].replace("日程", ""), turn.now)
-    rows = calendar_rows(turn.db, turn.uid, turn.tasks, start, end)
+    mode = plan["mode"]
+    query = plan["text"].replace("日程", "")
+    filters = None
+    if mode == "study":
+        filters, query = study_scope(turn, plan)
+        if filters is None:
+            turn.remember([])
+            return reply("要看哪门课、哪项任务的学习安排？请用清单里的课名或《任务名》。", "ask")
+    remaining, clock = dates.time_filter(query, turn.now)
+    relative = "after" in clock
+    if relative:
+        start, end = clock["after"].date(), (clock["before"] - timedelta(microseconds=1)).date()
+        if dates.window(remaining, turn.now) or (end - start).days > 279:
+            return reply("请指定一段连续的起止时间。", "ask")
+        label, days = clock["label"], None
+    else:
+        start, end, label, days = interval(query, turn.now)
+    source = turn.tasks
+    if filters:
+        names, title = filters["courses"], filters["title"]
+        source = [
+            t
+            for t in source
+            if (not names or t.get("course") in names)
+            and (not title or selection.title_key(t["title"]) == title)
+        ]
+        if names:
+            label += " · " + "、".join(names)
+        if title:
+            title = next((t["title"] for t in source), title)
+            label += "《" + title + "》"
+    rows = calendar_rows(turn.db, turn.uid, source, start, end, study_only=mode == "study")
     if days:
         rows = [r for r in rows if r["date"] in days]
-    mode = plan["mode"]
     if mode != "all":
         rows = [r for r in rows if r["kind"] == mode]
-    remaining, clock = dates.time_filter(plan["text"], turn.now)
     left, right = bounds(remaining)
     left = clock.get("earliest", left)
     right = clock.get("latest", right)
     point = left == right
 
-    def within(start_at, end_at):
-        return start_at <= left < end_at if point else start_at < right and left < end_at
+    def limits(day):
+        if not relative:
+            return left, right
+        return (
+            clock["after"].strftime("%H:%M") if day == start.isoformat() else "00:00",
+            clock["before"].strftime("%H:%M") if day == clock["before"].date().isoformat() else "24:00",
+        )
 
     def visible(row):
-        if row["kind"] == "exam":
-            return within(*bounds(row.get("period") or ""))
-        return within(row["startTime"], row["endTime"])
+        lo, hi = limits(row["date"])
+        a, b = (
+            bounds(row.get("period") or "") if row["kind"] == "exam" else (row["startTime"], row["endTime"])
+        )
+        return a <= lo < b if point else a < hi and lo < b
 
-    filtered = (left, right) != ("00:00", "24:00")
+    filtered = relative or (left, right) != ("00:00", "24:00")
     if filtered:
         rows = [r for r in rows if visible(r)]
-        label += " " + (left if point else left + "–" + right)
-    links = [dict(target="calendar", label="查看日历", date=start.isoformat())]
+        if not relative:
+            label += " " + (left if point else left + "–" + right)
+    target = rows[0]["date"] if mode == "study" and rows else start.isoformat()
+    links = [dict(target="calendar", label="查看日历", date=target)]
     name = {"class": "课程", "exam": "考试", "study": "学习时段", "all": "安排"}[mode]
     tasks = []
     if mode == "all":
@@ -128,6 +239,8 @@ def summary(turn, plan):
                     and (
                         moment.strftime("%H:%M") == left
                         if point
+                        else dates.within_clock(t, clock)
+                        if relative
                         else left <= moment.strftime("%H:%M") < right
                     )
                 )
@@ -135,6 +248,12 @@ def summary(turn, plan):
             ),
             key=dates.moment,
         )
+    if mode == "study":
+        # Follow-up ordinals always select task cards, never the individual slots.
+        tasks = list({r["task"]["id"]: r["task"] for r in rows}.values())
+        turn.show_list("study", dict(subject=filters, period=query), tasks=tasks[: selection.PAGE])
+    else:
+        turn.remember(tasks[: selection.PAGE])
     if not rows and not tasks:
         if mode in ("class", "exam") and not timetable.read(turn.db, turn.uid)["value"]:
             return reply(
@@ -142,13 +261,13 @@ def summary(turn, plan):
                 links=[dict(target="timetable", label="管理课表")],
             )
         return reply(f"{label}没有查到相关{name}。", links=links)
-    if mode == "study":
-        # Deduplicate tasks with several blocks. A follow-up ordinal refers to
-        # the numbered task cards, not to the number of calendar slots.
-        tasks = list({r["task"]["id"]: r["task"] for r in rows}.values())
-    shown = tasks[:8]
-    turn.remember(shown)
+    shown = tasks[: selection.PAGE]
     text = f"{label}有 {len(rows)} 项{name}"
+    if mode == "study":
+        text = f"{label}排了 {len(tasks)} 项任务、{len(rows)} 段学习时间"
+        if not point:
+            total = sum(study_minutes(r, *limits(r["date"])) for r in rows)
+            text += ("，区间内合计 " if filtered else "，合计 ") + f"{total} 分钟"
     if tasks and mode == "all":
         text += f"，另有 {len(tasks)} 项任务或活动"
     if len(rows) > 18 or len(tasks) > 8:
