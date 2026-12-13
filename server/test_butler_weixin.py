@@ -14,7 +14,7 @@ from PIL import Image
 import app
 import wechat_media
 from butler import events, ilink, store, weixin
-from test_butler import ButlerCase, NOW, task
+from test_butler import ButlerCase, NOW, ROOT, task
 
 
 FIRST_REPLY = 2**63 + 911
@@ -428,6 +428,47 @@ class DirectChatTests(ButlerCase):
             self.db.commit()
             self.assertFalse(self.deliver())
         self.assertIn("今天做完", self.state()["messages"][-1]["text"])
+
+    def test_class_day_rule_created_in_chat_checks_the_live_timetable_after_restart(self):
+        self.replace([])
+        with (
+            patch.object(time, "time", return_value=NOW.timestamp()),
+            patch.object(store, "datetime") as clock,
+        ):
+            clock.now.return_value = NOW
+            binding = self.bind()["binding"]
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.receive(binding, self.input(841, "每个上课日早上七点给我发微信提醒我带水"))
+            answer = self.state()["messages"][-1]
+            self.assertEqual(answer["kind"], "done", answer)
+            self.assertIn("导入课表", answer["text"])
+            self.assertTrue(self.deliver())
+            self.assertEqual(len(self.state()["rules"]), 1)
+        table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]
+        table[0].update(firstMonday="2026-12-07", lastDate="2026-12-27")
+        table[0]["meetings"] = table[0]["meetings"][:1]
+        table[0]["meetings"][0].update(weekday=6)
+        self.db.execute(
+            "INSERT INTO workspace VALUES(?,?,?,?)", (self.uid, "timetable", store.encode(table), 1)
+        )
+        self.db.commit()
+        for days in (1, 4):
+            check = (NOW + timedelta(days=days)).replace(hour=7)
+            with patch("time.time", return_value=check.timestamp()):
+                with store.connect(self.path) as db:
+                    events.tick(db, self.uid, now=check, force=True)
+                with store.connect(self.path) as db:
+                    events.tick(db, self.uid, now=check, force=True)
+                self.assertEqual(len(self.queue()), int(days == 4))
+                if days == 4:
+                    self.assertTrue(self.deliver())
+        self.assertEqual(len(self.sends), 2)
+        body = self.sends[-1]["item_list"][0]["text_item"]["text"]
+        self.assertIn("今天有课，带水", body)
+        self.assertIn("今天有课，带水", self.state()["messages"][-1]["text"])
+        self.assertEqual(self.state()["wechat"]["recentNotices"][0]["status"], "accepted")
+        self.assertFalse(self.state("other")["messages"])
 
     def test_quiet_hours_suppress_proactive_retries_but_allow_direct_answers(self):
         with patch.object(time, "time", return_value=NOW.timestamp()):

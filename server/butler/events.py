@@ -6,7 +6,7 @@ import re
 
 import push_schedule
 import task_operations
-from . import agenda, alarm_series, dates, focus_alerts, nudges, selection, sources
+from . import agenda, alarm_series, conditions, dates, focus_alerts, nudges, selection, sources
 from .store import (
     TZ,
     account,
@@ -54,55 +54,27 @@ def open_tasks(tasks):
     ]
 
 
-def timed_condition(raw):
-    """Split a clock from its condition; never downgrade an unknown condition to a daily alarm."""
-    found = re.search(r"(?:如果|要是|只要|若是?|假如)(.*?)(?:[,，]|就|那么|请|提醒我|通知我|告诉我|$)", raw)
-    if not found:
-        return raw, None
-    clause = found[1]
-    rest = raw[: found.start()] + raw[found.end() :]
-    if not re.search(dates.CLOCK, rest) and not re.search(dates.SPAN + r"(?:以|之)?后", rest):
-        return raw, {}
-    offset = 1 if "明天" in clause else 0
-    neutral = re.sub("今天|明天|当天|明日|我|还有|仍然|没做完的|一项|有个|有一节|了", "", clause)
-    if re.fullmatch(r"(?:有|要上|上)?课(?:程)?", neutral):
-        return rest, dict(kind="class", offset=offset)
-    if re.fullmatch(r"(?:有|还有|要)?考试", neutral):
-        return rest, dict(kind="exam", offset=offset)
-    if re.fullmatch(
-        r"(?:有)?(?:未完成|没完成|没做完|没写完|没开始|未开始|逾期|过期)?的?(?:任务|作业|待办)(?:没做完|未完成|没写完|没完成|没开始|未开始|逾期|过期)?",
-        neutral,
-    ):
-        return rest, dict(
-            kind="tasks",
-            offset=offset if re.search("今天|明天|当天", clause) else None,
-            overdue=bool(re.search("逾期|过期", clause)),
-            unstarted=bool(re.search("没开始|未开始", clause)),
-        )
-    if re.fullmatch("(?:还)?(?:没|没有|未)专注(?:过)?", neutral):
-        return rest, dict(kind="no_focus", offset=offset)
-    return raw, {}
-
-
 def eligible(db, uid, tasks, now, condition):
     if not condition:
         return True
     day = now.date() + timedelta(days=condition["offset"] or 0)
     kind = condition["kind"]
     if kind == "tasks":
-        return any(
+        return sum(
             (condition["offset"] is None or dates.deadline(t).get("date") == day.isoformat())
             and (not condition["unstarted"] or t.get("status") == "not_started")
             and (not condition["overdue"] or dates.overdue(t, now))
+            and (not condition.get("priority") or t.get("priority") == condition["priority"])
             for t in open_tasks(tasks)
-        )
+        ) >= condition.get("minimum", 1)
     if kind == "no_focus":
         return inactive(db, uid, now, 0)
     if kind in ("class", "exam"):
         import timetable
 
         return any(
-            o["kind"] == kind for o in timetable.occurrences(timetable.read(db, uid)["value"], day, day)
+            o["kind"] == kind and conditions.in_period(o, condition)
+            for o in timetable.occurrences(timetable.read(db, uid)["value"], day, day)
         )
     return False
 
@@ -134,7 +106,7 @@ def subscription(turn, raw):
         raw = re.sub(selection.QUOTED, "", raw)
     raw = raw.replace("每小时", "每1小时").replace("每过", "每隔")
     raw = re.sub(
-        r"((?:每|每个)(?:周|星期|礼拜))([一二三四五六日天1-7]{2,7})(?=早|上|中|晚|下|夜|凌晨|傍晚|[,、]|提醒|通知)",
+        r"((?:每|每个)(?:周|星期|礼拜))([一二三四五六日天1-7]{2,7})(?=早|上|中|晚|下|夜|凌晨|傍晚|[,、]|提醒|通知|\s)",
         lambda m: m[1] + "、".join(m[2]),
         raw,
     )
@@ -145,7 +117,7 @@ def subscription(turn, raw):
     before_class = re.search(r"(?:上课|开课|课程开始|每节课(?:开始)?)前" + dates.SPAN, raw)
     if before_class:
         lead = dates.minutes(before_class)
-        if not 1 <= lead <= 1440:
+        if not 1 <= lead <= 1440 or re.search("如果|要是|假如|若|的话|只要|除非", trigger):
             return None
         front = re.sub(
             "以后|每次|每天|每当|都|请|我|在|每节课|所有|每堂课|的|那门|,", "", raw[: before_class.start()]
@@ -173,12 +145,12 @@ def subscription(turn, raw):
         return None
     condition = None
     if re.search(dates.CLOCK, raw) or re.search(dates.SPAN + r"(?:以|之)?后", raw):
-        raw = re.sub(
-            r"(?:了)?(?:我|今天|我今天|今天我)?还没专注过?(?=就|,|请|叫我|提醒我)", "如果今天没专注", raw
-        )
-        raw, condition = timed_condition(raw)
-        if condition == {} or (
-            condition is None and re.search("当.+时|失败时|有新作业|有课|天气|下雨|新任务|才提醒", raw)
+        raw, condition = conditions.split(raw)
+        if (
+            condition == {}
+            or condition
+            and quoted
+            and re.search(selection.QUOTED, alarm_series.CALL.split(turn.text, maxsplit=1)[0])
         ):
             return None
     clock = re.search(dates.CLOCK, raw)
@@ -211,7 +183,7 @@ def subscription(turn, raw):
                     return None
                 days = list(range(days[0], days[1] + 1))
             spec["days"] = sorted(set(days))
-        elif re.search("工作日|上课日", raw):
+        elif "工作日" in raw:
             spec["days"] = list(range(5))
         elif "周末" in raw:
             spec["days"] = [5, 6]
@@ -337,7 +309,7 @@ def subscription(turn, raw):
                 if key in raw and key != "微信":
                     spec["source"] = key
                     break
-    if not spec:
+    if not spec or spec.get("when") and not conditions.bind(spec, turn.now):
         return None
     if quoted and not spec.get("term") and spec["event"] not in ("clock", "interval"):
         return None
@@ -465,15 +437,9 @@ def targets(db, uid, tasks, now, spec):
             else {}
         )
     if mode == "clock":
-        if spec.get("when"):
-            if (
-                spec.get("date", day) != day
-                or spec.get("days")
-                and now.weekday() not in spec["days"]
-                or stamp < spec["time"]
-                or not eligible(db, uid, tasks, now, spec["when"])
-            ):
-                return {}
+        # A timed condition is sampled once when the clock first becomes due.
+        # Returning the same key on later ticks prevents a 21:00 check that
+        # was false from firing at 23:00 when new homework arrives.
         if "date" in spec:
             when = datetime.fromisoformat(spec["date"] + "T" + spec["time"]).replace(tzinfo=TZ)
             if now.timestamp() < spec.get("notBefore", 0):
@@ -636,6 +602,49 @@ def class_sessions(turn, spec):
     )
 
 
+def clock_label(spec):
+    if "date" in spec:
+        return spec["date"]
+    if len(spec["days"]) == 7:
+        return "每天"
+    return "周" + "、".join("一二三四五六日"[d] for d in spec["days"])
+
+
+def proposed_label(spec, original):
+    # If "明晚" was changed to 08:00, the saved rule must not still say "明晚".
+    label = clock_label(spec) + " " + spec["time"]
+    if spec.get("when"):
+        label += " " + conditions.describe(spec["when"], on=spec.get("date"))
+    note = alarm_series.CALL.split(original, maxsplit=1)
+    if len(note) == 2 and note[1].strip(" ,，。"):
+        label += ("才提醒我" if spec.get("when") else " 提醒我") + note[1].strip(" ,，。")
+    return label
+
+
+def ask_clock(turn, plan):
+    raw = plan["text"]
+    if len(raw) > 200 or not alarm_series.CALL.search(raw):
+        return None
+    prepared = conditions.add_clock(raw, turn.now, push_schedule.read(turn.db, turn.uid)["dateTime"])
+    if not prepared:
+        return None
+    head, period, conditional = prepared
+    spec = subscription(turn, head)
+    if not spec or spec["event"] != "clock" or bool(spec.get("when")) != conditional:
+        return reply("日期或条件还不够明确，请告诉我在哪一天、几点、满足什么条件时提醒你。", "ask")
+    label = plan.get("label") or turn.text
+    when = clock_label(spec) + " " + spec["time"]
+    message = f"在 {when} 提醒你吗？"
+    if conditional:
+        criterion = conditions.describe(spec["when"], on=spec.get("date"))
+        message = f"{when} 检查，{criterion}时提醒你吗？"
+    return turn.ask(
+        message + "也可以直接告诉我具体几点。",
+        dict(op="reminder_time", action=dict(plan, proposedClock=spec, label=label, period=period)),
+        details=[label],
+    )
+
+
 def manage(turn, plan):
     op = plan["op"]
     rows = turn.db.execute(
@@ -687,37 +696,21 @@ def manage(turn, plan):
             return batch
         plan = batch
     plan = dict(plan, text=reminder_date(plan["text"], turn.now))
-    spec = subscription(turn, nudges.alarm_prefix(plan["text"]))
+    if not plan.get("proposedClock") and not plan.get("day"):
+        prompt = ask_clock(turn, plan)
+        if prompt:
+            return prompt
+    spec = plan.get("proposedClock") or subscription(turn, nudges.alarm_prefix(plan["text"]))
+    if (
+        plan.get("proposedClock")
+        and spec.get("date")
+        and (spec["date"], spec["time"]) <= (turn.now.date().isoformat(), turn.now.strftime("%H:%M"))
+    ):
+        return reply("原来提议的时刻已经过去了。这次没有保存，请重选日期和时间。", "ask")
     if spec and spec["event"] == "clock" and plan.get("day"):
         spec["date"] = plan["day"]
         if (spec["date"], spec["time"]) <= (turn.now.date().isoformat(), turn.now.strftime("%H:%M")):
             return reply("这个时刻已过，换个未来的时间吧。", "ask")
-    if not spec and len(plan["text"]) <= 200:
-        raw = plan["text"]
-        if (
-            not re.search(
-                dates.CLOCK
-                + "|每|如果|若|一旦|只要|当|以前|之后|课后|课前|开课|课程开始|失败|有课|下雨|天气|到时|过期|结束|截止",
-                raw,
-            )
-            and len(re.findall(dates.DAY, raw)) == 1
-        ):
-            day, _, _ = dates.extract(raw, turn.now)
-            if day and day >= turn.now.date().isoformat():
-                default = (
-                    "20:00"
-                    if re.search("明晚|今晚|晚上", raw)
-                    else push_schedule.read(turn.db, turn.uid)["dateTime"]
-                )
-                if day == turn.now.date().isoformat() and default <= turn.now.strftime("%H:%M"):
-                    default = (turn.now + timedelta(hours=1)).strftime("%H:%M")
-                if day != turn.now.date().isoformat() or default > turn.now.strftime("%H:%M"):
-                    plan = dict(plan, text=raw + " " + default, label=plan.get("label") or turn.text, day=day)
-                    return turn.ask(
-                        f"在 {day} {default} 提醒你吗？也可以直接告诉我具体几点。",
-                        dict(op="reminder_time", action=plan),
-                        suggestions=["确认", "取消"],
-                    )
     if not spec or len(plan["text"]) > 200:
         return reply(
             "这个条件我还不能可靠判断。可以按时间、任务变化、专注结束或导入结果来提醒。",
@@ -725,7 +718,9 @@ def manage(turn, plan):
             suggestions=SAMPLES,
         )
     label = plan.get("label") or plan.get("description") or turn.text
-    if plan.get("day"):
+    if plan.get("proposedClock"):
+        label = proposed_label(spec, label)
+    elif plan.get("day"):
         label = f"{spec['time']}　{label}"
     if (
         spec.get("date")
@@ -788,13 +783,22 @@ def manage(turn, plan):
 
         msg = f"记下了，每隔 {brief(spec['minutes'])} 提醒你。"
     if spec["event"] == "clock":
-        prefix = spec.get("date") or (
-            "每天" if len(spec["days"]) == 7 else "周" + "、".join("一二三四五六日"[d] for d in spec["days"])
-        )
+        prefix = clock_label(spec)
         turn.reminder_times.add(spec["time"])
-        condition = "，符合条件时" if spec.get("when") else ""
-        msg = f"记下了，{prefix} {spec['time']}{condition or ' '}提醒你。"
+        condition = spec.get("when")
+        if condition:
+            criterion = conditions.describe(condition, on=spec.get("date"))
+            msg = f"{prefix} {spec['time']} 检查，{criterion}时才提醒你。"
+            if (
+                condition["kind"] in ("class", "exam")
+                and not workspace(turn.db, turn.uid, "timetable", [])[0]
+            ):
+                msg += "请先导入课表。"
+        else:
+            msg = f"记下了，{prefix} {spec['time']} 提醒你。"
     msg, links = channel_notice(turn, plan, msg)
+    if spec.get("when", {}).get("kind") in ("class", "exam"):
+        links.append(dict(target="timetable", label="查看课表"))
     return reply(msg, "done", details=[label], changed=["rules"], links=links, suggestions=["查看提醒规则"])
 
 
@@ -987,11 +991,18 @@ def tick(db, uid, *, opened=False, now=None, force=False):
             continue
         if not prefs["custom"]:
             continue
+        if spec.get("when") and spec.get("date", day) < day:
+            finish_rule(db, uid, rule["id"])
+            continue
         if hits.keys() == past:
             continue
         fresh = hits.keys() - past
-        # A condition such as “still have homework tonight” may briefly
-        # become false, then true again. Notify at most once per civil day.
+        if fresh and spec.get("when") and not eligible(db, uid, tasks, now, spec["when"]):
+            if "date" in spec:
+                finish_rule(db, uid, rule["id"])
+                continue
+            fresh = set()
+        # A clock rule notifies at most once per civil day.
         if spec["event"] == "clock" and fresh and not once("clock:" + rule["id"] + ":" + day):
             fresh = set()
         if spec["event"] == "changed":
@@ -1033,6 +1044,8 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                 hint = "到时间了，" + match[1].strip(" ,，。") + "。" if match else "到时间了。"
                 if match and spec.get("createdDay"):
                     hint = f"你在{spec['createdDay']}留的提醒：“{match[1].strip(' ,，。')}”。"
+                if spec.get("when"):
+                    hint = conditions.notification(spec["when"], rule["label"])
                 if match and not spec.get("when"):
                     details = []
                 if spec.get("sequence"):

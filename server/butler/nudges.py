@@ -23,7 +23,8 @@ def alarm_prefix(raw):
         raw,
     )
     if timing and not re.search(
-        r"如果|要是|每当|一旦|只要|的话|才提醒|提醒我|通知我|喊我|告诉我|叫我", timing["content"]
+        r"如果|要是|若是?|假如|除非|仅当|前提是|每当|一旦|只要|的话|才提醒|提醒我|通知我|喊我|告诉我|叫我",
+        timing["content"],
     ):
         when = timing["when"]
         if re.fullmatch(rf"再?过{dates.SPAN}", when):

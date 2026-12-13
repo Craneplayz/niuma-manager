@@ -285,8 +285,25 @@ def follow_up(turn, pending, answer):
         match = re.fullmatch(r"(?:改成|改到|就|选|换成)?" + dates.CLOCK + r"(?:吧|就好)?", answer)
         if not match:
             return None
-        text = proposed["text"].rsplit(" ", 1)[0] + " " + dates.parse_clock(match)
-        return run(turn, dict(proposed, text=text), confirmed=True)
+        period = match[1] or ("" if match[3] and match[2].startswith("0") else proposed.get("period", ""))
+        clock = dates.parse_clock(match, period)
+        proposed = dict(proposed, period=period)
+        if "proposedClock" in proposed:
+            action = dict(proposed, proposedClock=dict(proposed["proposedClock"], time=clock))
+        else:
+            text = proposed["text"].rsplit(" ", 1)[0] + " " + clock
+            action = dict(proposed, text=text)
+        if re.search("[?？]", turn.text):
+            return turn.ask(
+                f"改成 {clock} 提醒你吗？",
+                dict(op="reminder_time", action=action),
+                details=[
+                    events.proposed_label(action["proposedClock"], proposed["label"])
+                    if "proposedClock" in action
+                    else proposed.get("label") or proposed["text"]
+                ],
+            )
+        return run(turn, action, confirmed=True)
     if op in ("supply_time", "supply_date"):
         if re.search(r"[?？]\s*$", turn.text):
             turn.context["pending"] = pending

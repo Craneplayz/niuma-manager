@@ -2610,6 +2610,7 @@ class ProactiveTests(ButlerCase):
         self.quiet_defaults()
         self.turn("如果明天有课就今晚九点提醒我备好书")
         self.assertFalse(self.tick(NOW.replace(hour=21)))
+        self.assertFalse(self.state()["rules"])  # a one-off check is spent even when the condition is false
         self.assertFalse(self.state("other")["messages"])
         self.turn("今晚9点如果还有没做完的作业就提醒我补作业")
         self.assertFalse(self.tick(NOW.replace(hour=20)))
@@ -2618,7 +2619,222 @@ class ProactiveTests(ButlerCase):
         self.assertIn("补作业", first[0]["text"])
         self.assertEqual(first, self.tick(NOW.replace(hour=21, minute=15)))
         self.assertEqual(self.turn("如果天气晴就每天上午9点提醒我出去跑步")["kind"], "ask")
+        self.assertFalse(self.state()["rules"])
+
+    def use_timetable(self, *, day=6, parity="all", exam=None):
+        tables = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]
+        first = tables[0]["meetings"][0]
+        first.update(weekday=day, parity=parity, exam=exam)
+        tables[0].update(firstMonday="2026-12-07", lastDate="2026-12-27", meetings=[first])
+        self.db.execute(
+            "INSERT OR REPLACE INTO workspace VALUES(?,?,?,?)",
+            (self.uid, "timetable", store.encode(tables), 1),
+        )
+        self.db.commit()
+
+    def test_school_day_follows_the_actual_timetable_including_weekends(self):
+        self.quiet_defaults()
+        note = self.turn("每个上课日早上七点提醒我带校园卡", channel="wechat")
+        self.assertIn("导入课表", note["text"])
+        self.assertEqual(note["links"][0]["target"], "timetable")
+        self.use_timetable(day=6, parity="even")  # Saturday, only in the even week
+        self.assertFalse(self.tick(NOW + timedelta(days=1)))
+        saturday = (NOW + timedelta(days=4)).replace(hour=7)
+        self.assertFalse(self.tick(saturday - timedelta(seconds=1)))
+        one = self.tick(saturday)
+        self.assertEqual(len(one), 1)
+        self.assertIn("今天有课", one[0]["text"])
+        self.assertIn("带校园卡", one[0]["text"])
+        self.assertEqual(one, self.tick(saturday + timedelta(days=7)))
         self.assertEqual(len(self.state()["rules"]), 1)
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_check_day_and_alarm_day_are_anchored_independently(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3, exam={"date": "2026-12-16", "period": "下午"})
+        for words, expected in [
+            ("明天要是有考试就今晚八点提醒我带证件", "20:00"),
+            ("如果明日有课，今晚九点提醒我备好书", "21:00"),
+            ("如果明天有课，明早七点提醒我去教室", "07:00"),
+            ("如果明天上午有考试，今晚十点提醒我打印", "22:00"),
+            ("明天有课的话今晚六点微信告诉我", "18:00"),
+            ("今晚七点提醒我，如果明天有课", "19:00"),
+            ("如果明早有课，今晚九点半叫我带书", "21:30"),
+        ]:
+            message = self.turn(words)
+            self.assertEqual(message.get("reminderTime"), expected, (words, message))
+            self.assertIn("12月16日", message["text"])
+        self.assertFalse(self.tick(NOW.replace(hour=17, minute=59)))
+        for i, (hour, minute, body) in enumerate(
+            [
+                (18, 0, "明天有课"),
+                (19, 0, "明天有课"),
+                (20, 0, "明天有考试"),
+                (21, 0, "备好书"),
+                (21, 30, "明天上午有课"),
+            ],
+            1,
+        ):
+            batch = self.tick(NOW.replace(hour=hour, minute=minute))
+            self.assertEqual(len(batch), i)
+            self.assertIn(body, batch[-1]["text"])
+        self.assertEqual(len(self.tick(NOW.replace(hour=22))), 5)
+        self.assertEqual(len(self.state()["rules"]), 1)
+        final = self.tick((NOW + timedelta(days=1)).replace(hour=7))
+        self.assertIn("今天有课", final[-1]["text"])
+        self.assertIn("去教室", final[-1]["text"])
+        self.assertFalse(self.state()["rules"])
+
+    def test_condition_samples_once_at_the_clock_and_survives_reopening(self):
+        self.quiet_defaults()
+        self.replace([])
+        first = self.turn("每天晚上9点如果还有至少两份高优先级作业没完成，微信告诉我")
+        self.assertIn("至少 2 项高优先级", first["text"])
+        self.assertEqual(self.turn("如果晚上十点还有未完成的任务就提醒我收尾")["reminderTime"], "22:00")
+        due = NOW.replace(hour=21)
+        few = [
+            task("p1", "作业甲", priority="high"),
+            task("p2", "作业乙", priority="medium"),
+            task("p3", "已完成", priority="high", status="completed"),
+            task("p4", "更新", priority="high", content_type="notice"),
+        ]
+        self.replace(few)
+        self.assertFalse(self.tick(due))
+        self.db.close()
+        self.db = sqlite3.connect(self.path)
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(self.db.close)
+        self.replace(few + [task("p5", "作业丙", priority="high")])
+        self.assertFalse(self.tick(due + timedelta(minutes=10)))
+        self.replace([])
+        self.assertFalse(self.tick(due + timedelta(hours=1)))
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.replace(few + [task("p6", "作业丁", priority="high")])
+        self.assertFalse(self.tick(due + timedelta(hours=2)))
+        self.assertEqual(len(self.tick(due + timedelta(days=1))), 1)
+        self.assertEqual(len(self.tick(due + timedelta(days=1, minutes=1))), 1)
+
+    def test_repeated_school_days_and_plain_weekdays_are_distinct(self):
+        self.quiet_defaults()
+        self.use_timetable(day=7)
+        self.turn("有课的日子早上七点提醒我带书")
+        self.turn("每个工作日早上七点提醒我带电脑")
+        friday = (NOW + timedelta(days=3)).replace(hour=7)
+        self.assertIn("带电脑", self.tick(friday)[0]["text"])
+        self.assertEqual(len(self.tick(friday + timedelta(days=1))), 1)
+        self.assertIn("带书", self.tick(friday + timedelta(days=2))[-1]["text"])
+        self.assertEqual(len(self.state()["rules"]), 2)
+
+    def test_clock_must_not_swallow_an_unknown_condition_or_infer_a_different_day(self):
+        self.quiet_defaults()
+        for text in (
+            "今晚八点提醒我，如果明天下雨",
+            "如果《人工智能》有课，明早七点提醒我带电脑",
+            "如果明晚有课，后天早上八点提醒我去教室",
+            "每天九点如果还有至少三项线代作业没完成就告诉我",
+            "如果明天没课，今晚八点提醒我看电影",
+            "每个上课日早上八点如果下雨就提醒我拿伞",
+            "如果明天要考试，今晚九点和十点提醒我带证件",
+            "如果天气好，每天晚上七点提醒我出去跑步",
+            "如果周五有课就每周四晚上七点提醒我拿书",
+            "每节课前十分钟如果下雨提醒我带伞",
+        ):
+            self.assertEqual(self.turn(text)["kind"], "ask", text)
+            self.assertFalse(self.state()["rules"], text)
+        self.assertEqual(self.turn("今晚八点提醒我看天气")["reminderTime"], "20:00")
+        self.assertIn("看天气", self.tick(NOW.replace(hour=20))[0]["text"])
+
+    def test_follow_up_freezes_date_and_latest_time_in_receipt_and_rule(self):
+        self.quiet_defaults()
+        self.assertIn("20:00", self.turn("明晚提醒我带书")["text"])
+        question = self.turn("上午八点？", channel="wechat")
+        self.assertEqual(question["kind"], "ask")
+        self.assertIn("08:00", question["text"])
+        self.assertFalse(self.state()["rules"])
+        changed = self.turn("确认")
+        self.assertIn("2026-12-16 08:00", changed["text"])
+        self.assertNotIn("明晚", self.state()["rules"][0]["label"])
+        self.assertIn("08:00", self.state()["rules"][0]["label"])
+        due = (NOW + timedelta(days=1)).replace(hour=8)
+        self.assertFalse(self.tick(due - timedelta(seconds=1)))
+        self.assertIn("带书", self.tick(due)[0]["text"])
+        self.assertEqual(len(self.tick(due.replace(hour=20))), 1)
+
+    def test_follow_up_reuses_the_most_recent_explicit_period(self):
+        self.quiet_defaults()
+        for words, answer, expected in [
+            ("明天下午提醒我打印", "两点", "14:00"),
+            ("每个考试日早上提醒我拿证件", "七点半", "07:30"),
+            ("明晚提醒我去操场", "八点半", "20:30"),
+            ("明晚提醒我喂猫", "08:00", "08:00"),
+        ]:
+            self.assertEqual(self.turn(words, channel="wechat")["kind"], "ask", words)
+            self.assertEqual(self.turn(answer)["reminderTime"], expected, words)
+        self.turn("明天提醒我整理书架")
+        self.assertEqual(self.turn("下午四点？")["kind"], "ask")
+        self.assertEqual(len(self.state()["rules"]), 4)
+        self.assertEqual(self.turn("五点吧", channel="wechat")["reminderTime"], "17:00")
+
+    def test_proposed_school_clock_keeps_the_condition_across_channels(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        late = NOW.replace(hour=20, minute=15)
+        question = self.turn("如果明天有课，今晚提醒我装书包", now=late)
+        self.assertIn("12月16日有课", question["text"])
+        self.assertFalse(self.state()["rules"])
+        result = self.turn("九点", now=late, channel="wechat")
+        self.assertIn("2026-12-15 21:00", result["text"])
+        self.assertIn("装书包", self.tick(NOW.replace(hour=21))[0]["text"])
+        first = self.turn("如果明天有课就提醒我带书", now=late)
+        self.assertIn("2026-12-16", first["text"])
+        self.assertFalse(self.state()["rules"])
+        self.turn("早上七点", now=late)
+        self.turn("每个上课日提醒我拿水", now=late)
+        self.turn("早上八点", channel="wechat", now=late)
+        self.assertEqual(len(self.tick(NOW + timedelta(days=1))), 3)
+        self.assertEqual(len(self.tick(NOW + timedelta(days=2))), 3)
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_proposed_weekly_clock_does_not_drop_days(self):
+        self.quiet_defaults()
+        question = self.turn("每周一三五提醒我运动")
+        self.assertIn("一、三、五", question["text"])
+        self.turn("下午三点", channel="wechat")
+        self.turn("每个工作日早上提醒我打卡")
+        self.turn("八点")
+        tomorrow = (NOW + timedelta(days=1)).replace(hour=16)
+        self.assertEqual(len(self.tick(tomorrow)), 2)
+        self.assertEqual(len(self.tick(tomorrow + timedelta(days=1))), 3)
+        self.assertEqual(len(self.tick(tomorrow + timedelta(days=2))), 5)
+        self.assertEqual(len(self.tick(tomorrow + timedelta(days=3))), 5)
+
+    def test_proposal_can_expire_or_be_dismissed_without_creating_a_rule(self):
+        self.quiet_defaults()
+        self.turn("每个上课日提醒我带水")
+        self.turn("下午四点？")
+        self.turn("取消", channel="wechat")
+        self.turn("确认")
+        self.assertFalse(self.state()["rules"])
+        self.turn("今晚提醒我看书", now=NOW.replace(hour=19, minute=59))
+        past = self.turn("确认", now=NOW.replace(hour=20, minute=1), channel="wechat")
+        self.assertIn("过去", past["text"])
+        self.assertFalse(self.state()["rules"])
+        self.focus_at("如果明天有课，今晚提醒我备好书")
+        self.assertIn("过期", self.focus_at("九点", 601)["text"])
+        self.assertFalse(self.state()["rules"])
+
+    def test_unknown_condition_without_time_is_not_a_subscription(self):
+        self.quiet_defaults()
+        for words in (
+            "如果明天有线代课，今晚提醒我带书",
+            "假如明天有考试，后天早上提醒我带笔",
+            "如果天气好，明天早上提醒我运动",
+            "今晚八点提醒我看书，除非今天有课",
+            "如果今天有3份作业未完成就今晚提醒我",
+        ):
+            self.assertEqual(self.turn(words)["kind"], "ask", words)
+            self.turn("确认")
+            self.assertFalse(self.state()["rules"], words)
 
     def test_timetable_drives_daily_brief_and_conditional_reminders(self):
         table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]

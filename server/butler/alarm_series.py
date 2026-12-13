@@ -6,7 +6,9 @@ import re
 from . import dates, nudges, selection
 from .store import TZ, encode, muted, reply, token
 
-CALL = re.compile(r"(?:提醒一下我|提醒我|告诉我|通知我|喊我|叫我)(?:一下)?")
+CALL = re.compile(
+    r"(?:在微信上?|通过微信|用微信|微信上?)?(?:提醒一下我|提醒我|告诉我|通知我|喊我|叫我|敲我|(?:给我发消息|发微信给我|给我发微信)(?:提醒我|告诉我|通知我)?|跟我说一声)(?:一下)?"
+)
 SEP = re.compile(r"(?:还有|以及|然后|和|及|、|,)")
 UNCLEAR = "我没分清每次提醒的时间，暂时没有设置。可以说“今晚八点和九点分别提醒我交表”。"
 
@@ -63,7 +65,7 @@ def parse(turn, plan):
     if len(spans) < 2 and len(clocks) < 2 and not repeated_days:
         return None
     if (
-        any(x in head for x in ("如果", "只要", "要是", "每", "当", "一旦"))
+        any(x in head for x in ("如果", "只要", "要是", "每", "当", "一旦", "的话", "若", "假如"))
         and len(clocks) < 2
         and len(spans) < 2
     ):
