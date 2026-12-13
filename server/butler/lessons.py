@@ -22,7 +22,7 @@ QUESTION_END = (
 )
 NUMBERED = rf"(?:第?{dates.NUMBER}|最后一)[门节项条]课?"
 LEAD = re.compile(
-    rf"(?:那|就|再|你|只给|给|这次|在|只在|只|帮我|为|记得|别忘了){{0,5}},?"
+    rf"(?:那时|到时|那|就|再|你|只给|给|这次|在|只在|只|帮我|为|记得|别忘了){{0,5}},?"
     rf"(?P<which>这[一1]?[节门堂]课?|刚才那[节门堂]课|它|{NUMBERED})?"
     rf"(?:的|,)?(?:上课|开课|开始|课)?(?:提前|前)(?P<lead>{dates.SPAN})(?:记得)?"
     rf"(?:{alarm_series.CALL.pattern}|(?:用微信|微信|在微信上)?提醒(?:一下|一声)?)(?P<note>.*)"
@@ -126,17 +126,39 @@ def recurring_early(turn, text):
     """A repeating reminder checks the live timetable on each matching day."""
     match = re.fullmatch(
         rf"(?:记得|帮我|在|,)*(?:(?:以后|今后)?(?:每次|每逢|每个|每当|每天)有?|以后有?|今后有?|只要有)"
-        rf"{PICKS['early']}(?:的日子|的时候|时)?(?:上课)?(?:都|就|,){{0,3}}(?:提前|前)(?P<lead>{dates.SPAN})(?:都|就|,){{0,3}}"
+        rf"{PICKS['early']}(?:的日子|的时候|时)?(?:上课)?(?:都|就|,){{0,3}}(?:微信上?)?(?:提前|前)(?P<lead>{dates.SPAN})(?:都|就|,){{0,3}}"
         rf"(?:{alarm_series.CALL.pattern}|提醒(?:一下|一声)?)(?P<note>.*)",
         text,
     )
     if not match:
-        return None
+        # A definite clock on the preceding evening is another way to
+        # specify a lead. Keep checking the *next* day's live timetable.
+        night = re.fullmatch(
+            rf"(?:以后|今后|每次|每逢|每当|每天)(?:只要|如果|每次|当)?(?:明天|第二天|次日)?有?{PICKS['early']}"
+            rf"(?:的话|的时候|时)?(?:,|就|都|在){{0,3}}(?:头一?天|前一天|前一晚|前晚)(?P<clock>{dates.CLOCK})"
+            rf"(?:都|就|,){{0,2}}(?:{alarm_series.CALL.pattern})(?P<note>.*)",
+            text,
+        )
+        if not night:
+            return None
+        match = night
+        raw = re.fullmatch(dates.CLOCK, night["clock"])
+        clock = dates.parse_clock(raw, "晚" if "晚" in text[: night.start("clock")] else "")
+        if clock < "12:00" or (
+            not raw[1] and "晚" not in text[: night.start("clock")] and dates.number(raw[2]) < 12
+        ):
+            return dict(
+                op="unclear", message="可以说“每次早八，前一天晚上十点提醒我”。请写清前一天的晚上几点。"
+            )
+        offset = 1
+    else:
+        lead = dates.minutes(re.fullmatch(dates.SPAN, match["lead"]))
+        if not 1 <= lead <= 1440:
+            return dict(op="unclear", message="请给早八一个明确的提前量，最少 1 分钟，最多 1 天。")
+        clock, offset = early_time(turn, lead)
     note = alarm_note(text, match)
-    lead = dates.minutes(re.fullmatch(dates.SPAN, match["lead"]))
-    if note is None or not 1 <= lead <= 1440:
-        return dict(op="unclear", message="请给早八一个明确的提前量，最少 1 分钟，最多 1 天。")
-    clock, offset = early_time(turn, lead)
+    if note is None:
+        return dict(op="unclear", message="这次还没设。请告诉我每次有早八时，想提前多久提醒你做什么。")
     when = dict(kind="class", early=True, beforeStart=EARLY, note=note, offset=offset)
     spec = dict(event="clock", days=list(range(7)), time=clock, when=when)
     prefix = "前一天" if offset else "当天"
@@ -216,6 +238,15 @@ def request(turn, text):
         ):
             return dict(op="agenda", mode="class", lesson=previous["pick"], text=previous["scope"], edge=edge)
     scope_pattern = rf"(?P<scope>(?:{RANGE})?(?:早上|上午|中午|下午|晚上)?)"
+    room = re.fullmatch(
+        scope_pattern
+        + r"(?:我|的)?(?:有什么课|有哪几门课|有哪些课|上什么课|有几[节门堂]课|课表|课)"
+        + r"(?:啊|呀|呢)?(?:,|、)?(?:都|分别|各|要)?(?:教室|上课地点)?(?:在?哪[里儿]?上(?:课)?|"
+        + r"在?哪[个间]教室|在?几教|在哪[里儿]?|教室[是在哪]*哪[个间里儿]?|什么地方上)[呢呀啊]?",
+        q,
+    )
+    if room:
+        return dict(op="agenda", mode="class", text=room["scope"] or "今天")
     general = re.fullmatch(scope_pattern + r"的?课(?:几点|什么时候)(?:开始|结束|上课|下课)[呢呀啊]?", q)
     if general:
         return dict(op="agenda", mode="class", text=general["scope"] or "今天", edge=edge)

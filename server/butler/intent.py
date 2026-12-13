@@ -712,6 +712,10 @@ def tasks(turn, text, original):
             )
         )
         scope = re.sub(r"^(?:先|一个|一段|一次|一轮|个|的|给|为)+|的$", "", scope)
+        without_verb = re.sub("^(?:写|做|复习|准备|看|用来写|用来做)", "", scope)
+        titles = {norm(t["title"]) for t in turn.tasks}
+        if without_verb in titles and scope not in titles:
+            scope = without_verb
         if len(spans) > 1:
             return dict(op="unclear", message="我听到多个时长，你想先专注多少分钟？")
         return dict(
@@ -1216,6 +1220,8 @@ def _parse(turn, original):
             return dict(op="unclear", message="要取消哪一条提醒？如果是改称呼，可以说“忘掉我的称呼”。")
         if re.fullmatch(r"(?:你|以前|一直|会|现在|一般|平时|都|是)*(?:叫我|称呼我为?)什么[呀啊呢]?", text):
             return dict(op="memory")
+        if short := focus_alerts.short_request(turn, text):
+            return short
         lesson = lessons.request(turn, text)
         if lesson:
             return lesson

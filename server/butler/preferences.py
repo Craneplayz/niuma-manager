@@ -206,6 +206,8 @@ def write(turn, name, value, default, *, expected=None):
 def focus(turn, plan, linked):
     turn.begin()
     current, rev = workspace(turn.db, turn.uid, "focus", {})
+    if plan.get("timerRevision", rev) != rev:
+        raise turn.error(409, "计时已在另一处更改，这次没有动。请先查看当前专注计时。")
     old = dict(DEFAULT_FOCUS, **current)
     state = deepcopy(old)
     now_ms = int(time.time() * 1000)

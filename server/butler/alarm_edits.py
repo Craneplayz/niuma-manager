@@ -42,6 +42,33 @@ def selected(turn, number):
 def request(turn, text, *, reference=None):
     if reference and re.search("第|上次|刚刚|刚才|上一|那条", text):
         return dict(op="unclear", message="请只说引用的这条提醒要怎么改，不要再指定其他条目。")
+    away = re.fullmatch(
+        r"(今天|明天|后天)(?:不(?:上课|用上课)|没(?:有)?课|停课|课取消)了?,?(?:帮我|请|先|就|,)*"
+        r"(?:取消|去掉|关掉)(?:这|那)(?:一?[个条次])(?:课前)?(?:提醒)?(?:了|吧)?",
+        text,
+    )
+    if away:
+        key = reference or latest(turn)
+        row = turn.db.execute(
+            "SELECT spec FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, key)
+        ).fetchone()
+        spec = json.loads(row["spec"]) if row else {}
+        test = spec.get("when", {})
+        target = turn.now.date() + timedelta(days=("今天", "明天", "后天").index(away[1]))
+        if (
+            not test.get("meetingId")
+            or not spec.get("date")
+            or (datetime.fromisoformat(spec["date"]).date() + timedelta(days=test["offset"]) != target)
+        ):
+            return dict(
+                op="unclear", message="没有对上那天的单次课前提醒，课表和规则都没动。可以先说“查看提醒规则”。"
+            )
+        return dict(
+            op="unwatch",
+            id=key,
+            tentative=True,
+            description=f"取消《{test['course']}》的 {spec['date']} {spec['time']} 提醒，课表不变",
+        )
     if not re.search("提醒|改|调|换", text):
         return None
     cancel = CANCEL.fullmatch(text) or re.fullmatch(

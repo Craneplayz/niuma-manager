@@ -16,6 +16,81 @@ START = r"开始|来一轮|来一次|来个|启动|开一个|开个|开一轮|�
 UNSURE = "本轮专注要在什么时候提醒你做什么？可以说“开始专注25分钟，结束时提醒我交卷”。"
 
 
+def track_reply(turn, mid, answer):
+    """Only an immediate reply about the same timer can give meaning to '继续'."""
+    turn.context.pop("timer", None)
+    if answer["kind"] not in ("done", "answer"):
+        return
+    inverse = turn.inverse or {}
+    ready = inverse.get("kind") == "prefs" and set(inverse["old"]) == {"focusMinutes"}
+    if (
+        not ready
+        and "focus" not in answer.get("changed", [])
+        and not any(link["target"] == "focus" for link in answer.get("links", []))
+    ):
+        return
+    state, revision = workspace(turn.db, turn.uid, "focus", {})
+    if ready:
+        mode = "default"
+    elif state.get("remaining") and state.get("endsAt"):
+        mode = "running" if state["running"] else "paused"
+    else:
+        return
+    turn.context["timer"] = dict(message=mid, revision=revision, mode=mode)
+
+
+def short_request(turn, text):
+    timer = turn.context.get("timer")
+    if not timer:
+        return None
+    if re.fullmatch(r"(?:现在|就|那|行,?|好,?){0,3}(?:开始|开始吧|来一轮|开一轮|开始一轮)(?:吧)?", text):
+        mode = "start"
+    elif re.fullmatch(
+        r"(?:那|先|帮我|稍微){0,2}(?:暂停|停一下|暂停一下|暂停一会儿?|停一会儿?)(?:吧)?"
+        r"(?:,?(?:我|我要|我得|我想|我先)?(?:下楼|出去|出门|离开|去)?"
+        r"(?:取外卖|拿外卖|拿快递|取快递|吃饭|休息一下|接电话|接水|喝水|上厕所|一下|一会儿?))?",
+        text,
+    ):
+        mode = "pause"
+    elif re.fullmatch(
+        r"(?:(?:我)?(?:回来|回来了|好了|可以了),?)?(?:那|现在|接着)?(?:继续|恢复)(?:吧|了|计时吧)?", text
+    ):
+        mode = "resume"
+    elif re.fullmatch(r"(?:现在|那|就|这轮|这一轮){0,2}(?:结束|结束这轮|到这里)(?:了|吧|就好)?", text):
+        mode = "end"
+    elif re.fullmatch(r"(?:现在|这轮|还|已经){0,3}(?:剩多久|剩多少|多长时间了|过了多久|到几点)", text):
+        mode = "status"
+    else:
+        return None
+    allowed = {
+        "default": ("start",),
+        "running": ("pause", "end", "status"),
+        "paused": ("resume", "end", "status"),
+    }
+    if mode not in allowed[timer["mode"]]:
+        return dict(op="unclear", message="我没改计时。可以说“查看专注计时”核对这一轮。")
+    previous = turn.db.execute(
+        "SELECT id,created FROM butler_messages WHERE user_id=? ORDER BY id DESC LIMIT 1", (turn.uid,)
+    ).fetchone()
+    if not previous or previous["id"] != timer["message"]:
+        return dict(op="unclear", message="刚才还有其他消息。要操作计时，请说明是要暂停、继续还是结束专注。")
+    label = {
+        "pause": "暂停本轮专注",
+        "resume": "继续刚才暂停的专注",
+        "end": "结束本轮专注",
+        "start": f"开始 {turn.prefs['focusMinutes']} 分钟专注",
+        "status": "查看当前计时",
+    }
+    old = not 0 <= turn.now.timestamp() - previous["created"] < 600
+    return dict(
+        op="focus",
+        mode=mode,
+        timerRevision=timer["revision"],
+        description=label[mode],
+        tentative=mode != "status" and (old or mode == "end"),
+    )
+
+
 def setting(lead):
     return f"还剩 {lead} 分钟时" if lead else "结束时"
 

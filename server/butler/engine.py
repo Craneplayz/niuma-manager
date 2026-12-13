@@ -13,6 +13,7 @@ from . import (
     classes,
     dates,
     events,
+    focus_alerts,
     intent,
     language,
     learning,
@@ -676,6 +677,7 @@ def execute(db, uid, body, error, *, channel="web", guard=None, now=None, kind="
         ):
             save_message(db, uid, channel, reply(display(body), "text", replyTo=turn.reply_to), role="user")
         mid = save_message(db, uid, channel, answer, inverse=turn.inverse, send=channel == "wechat")
+        focus_alerts.track_reply(turn, mid, answer)
         if lesson := turn.displayed("lesson"):
             lesson.setdefault("messageId", mid)
         if answer["kind"] == "ask" and turn.context.get("pending"):

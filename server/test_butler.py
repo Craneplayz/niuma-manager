@@ -654,6 +654,8 @@ class ConversationTests(ButlerCase):
                 ("给我改邮箱", "account"),
                 ("我要注销账号", "account"),
                 ("换绑定邮箱", "account"),
+                ("我想换绑学校邮箱", "account"),
+                ("校园邮箱怎么重新绑定", "account"),
                 ("把教学网账号改了", "credentials"),
                 ("教学网密码", "credentials"),
                 ("邮箱导入授权码", "mail"),
@@ -2215,6 +2217,51 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(self.tasks("other"), other)
         self.assertFalse(self.state("other")["messages"])
 
+    def test_short_timer_followups_cross_channels_and_keep_the_round_and_task(self):
+        self.quiet_defaults()
+        began = self.focus_at("现在开始专注30分钟写实验报告")
+        self.assertItems(began, "report")
+        self.assertEqual(began["focusMinutes"], 30)
+        pause = self.focus_at("暂停一下，我要下楼拿外卖", 65, "wechat")
+        self.assertIn("还剩 28 分 55 秒", pause["text"])
+        paused, version = store.workspace(self.db, self.uid, "focus", {})
+        self.assertEqual((paused["remaining"], paused["running"], paused["taskId"]), (1735, False, "report"))
+        resume = self.focus_at("回来了，继续吧", 180)
+        self.assertIn("已继续", resume["text"])
+        current, revision = store.workspace(self.db, self.uid, "focus", {})
+        self.assertTrue(current["running"])
+        self.assertEqual(
+            (current["endsAt"], revision), (int(NOW.timestamp() + 180 + 1735) * 1000, version + 1)
+        )
+        self.assertEqual(self.focus_at("结束吧", 200, "wechat")["kind"], "ask")
+        self.assertEqual(store.workspace(self.db, self.uid, "focus", {})[1], revision)
+        self.assertIn("1 分 35 秒", self.focus_at("确认", 210)["text"])
+        self.assertEqual(self.tasks()["report"]["status"], "not_started")
+        self.focus_at("以后每天专注默认都是40分钟", 214)
+        self.assertEqual(self.focus_at("现在开始", 215, "wechat")["focusMinutes"], 40)
+
+    def test_short_timer_controls_expire_and_cannot_affect_a_different_round(self):
+        self.quiet_defaults()
+        self.focus_at("专注30分钟")
+        self.focus_at("暂停一下", 15)
+        paused, revision = store.workspace(self.db, self.uid, "focus", {})
+        self.assertEqual(self.focus_at("我回来了，继续", 820, "wechat")["kind"], "ask")
+        self.assertEqual(store.workspace(self.db, self.uid, "focus", {})[1], revision)
+        # The timer page can replace this round after a question without changing the chat.
+        self.db.execute(
+            "UPDATE workspace SET version=version+1 WHERE name='focus' AND user_id=?", (self.uid,)
+        )
+        self.db.commit()
+        self.assertIn("另一处", self.focus_at("确认", 822)["text"])
+        self.assertEqual(store.workspace(self.db, self.uid, "focus", {}), (paused, revision + 1))
+        self.focus_at("查看专注计时", 825)
+        self.focus_at("查查明天的作业", 826, "wechat")
+        self.focus_at("继续", 827)
+        self.assertEqual(store.workspace(self.db, self.uid, "focus", {}), (paused, revision + 1))
+        self.assertEqual(self.focus_at("继续专注", 830)["kind"], "done")
+        self.focus_at("不要暂停", 833)
+        self.assertTrue(store.workspace(self.db, self.uid, "focus", {})[0]["running"])
+
     def test_round_finish_is_not_lost_if_the_next_timer_starts_before_the_tick(self):
         self.quiet_defaults()
         self.focus_at("给《实验报告》开个半小时的计时器，结束后提醒我交到 BlackBoard")
@@ -3486,6 +3533,58 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(len(self.tick(when + timedelta(days=7))), 1)
         self.assertEqual(self.business(), before)
         self.assertFalse(self.state("other")["messages"])
+
+    def test_room_question_and_follow_up_use_only_the_visible_meeting(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        for q in ("我明天有什么课，在哪上？", "明天上什么课，教室在哪儿", "我明天有几节课，各在哪个教室？"):
+            answer = self.turn(q)
+            self.assertIn("示例楼101", answer["details"][0])
+            self.assertEqual(answer["lessonTime"], dict(at="08:00", edge="start"))
+        ask = self.turn("提前十分钟喊我", channel="wechat")
+        self.assertEqual(ask["kind"], "ask")
+        self.assertIn("07:50", ask["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(self.turn("确认")["reminderTime"], "07:50")
+        prior = self.business()
+        proposal = self.turn("明天不上课，先取消这个", channel="wechat")
+        self.assertEqual(proposal["kind"], "ask")
+        self.assertIn("课表不变", proposal["text"])
+        self.assertEqual(prior, self.business())
+        self.turn("确认")
+        self.assertEqual(self.state()["rules"], [])
+        self.assertEqual(self.business()[0], prior[0])
+        self.turn("撤回")
+        self.assertEqual(self.business(), prior)
+        self.turn("明天下午两点提醒我拿快递")
+        two = self.business()
+        self.turn("明天不上课，先取消这个")
+        self.turn("确认")
+        self.assertEqual(two, self.business())
+
+    def test_preceding_evening_uses_the_next_day_and_does_not_repeat_after_a_timetable_change(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        saved = self.turn("以后只要明天有早八，头天晚上十点提醒我收拾书包")
+        self.assertEqual(saved["kind"], "done")
+        self.assertIn("前一天 22:00", saved["text"])
+        self.assertFalse(self.tick(NOW.replace(hour=21, minute=59)))
+        first = self.tick(NOW.replace(hour=22))
+        self.assertEqual(len(first), 1)
+        self.assertIn("明天有早八，收拾书包", first[0]["text"])
+        self.assertEqual(self.tick(NOW.replace(hour=22) + timedelta(days=1)), first)
+        self.lesson_table(dict(startTime="09:00"))
+        self.assertEqual(self.tick(NOW.replace(hour=22) + timedelta(days=7)), first)
+        before = self.business()
+        for question in (
+            "每次早八，前一天七点喊我",
+            "以后明天有早八，前一天早上六点叫我",
+            "每次早八，前一晚十点不要提醒我",
+        ):
+            self.turn(question)
+            self.assertEqual(before, self.business())
+        self.turn("每次早八，前一晚十点提醒我带卡")
+        self.assertEqual(len(self.state()["rules"]), 2)
 
     def test_lesson_first_last_and_next_use_actual_times_and_keep_ties(self):
         self.quiet_defaults()
