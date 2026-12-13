@@ -20,6 +20,7 @@ class ButlerHttpTests(AccountHttpFixture, unittest.TestCase):
             NIUMA_ENVIRONMENT="test",
             NIUMA_ENABLE_BUTLER="1",
             NIUMA_BUTLER_WEIXIN="1",
+            NIUMA_ENABLE_WECHAT="0",
             NIUMA_PUSH_TEST_USERS="alice",
             NIUMA_BUTLER_MODEL="0",
             NIUMA_BACKGROUND_RECOVERY="0",
@@ -28,6 +29,7 @@ class ButlerHttpTests(AccountHttpFixture, unittest.TestCase):
         self.addCleanup(env.stop)
         self.addCleanup(setattr, app, "DB", app.DB)
         super().setUp()
+        self.server.daemon_threads = False  # Join logging after the final HTTP response before cleanup.
 
     def read(self, user="alice"):
         status, state = self.call("/butler", user=user)
