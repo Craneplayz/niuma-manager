@@ -442,6 +442,8 @@ def respond_to(turn, pending):
             turn.context["pending"] = pending
             return reply("请回复这条问题的具体选项，或说“取消”。", "ask")
         return reply("这条提问已不能确认。请重新告诉我要办什么。", "ask")
+    if sources.retry_request(turn.text) and (key := sources.retry_target(message)):
+        return run(turn, dict(op="retry", source="teaching", job=key))
     cards = message.get("items", [])
     if not cards and message.get("reminderTime") and message.get("gesture") == "remind":
         inverse = json.loads(stored["inverse"] or "{}")

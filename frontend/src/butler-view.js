@@ -152,7 +152,9 @@ function bubble(m, esc, last, lookup) {
   }
   const alarm = m.kind === "done" && m.undo && m.gesture === "remind" && m.reminderTime &&
     m.changed?.length === 1 && m.changed[0] === "rules";
-  const cite = !user && (alarm || (m.items?.length && m.kind !== "ask"));
+  const retry = ["answer", "event"].includes(m.kind) && m.suggestions?.includes("重试教学网失败项") &&
+    m.links?.some(l => l.target === "history" && l.focus === "teaching" && l.record);
+  const cite = !user && (alarm || retry || (m.items?.length && m.kind !== "ask"));
   const info = m.details?.length ? `<div class="nm-details">${m.details.map(line => `<p>${prose(line, esc)}</p>`).join("")}</div>` : "";
   return `<article id="nm-msg-${m.id}" class="nm-message${user ? " is-me" : ""}" data-kind="${m.kind}">
     ${reference(m, lookup, esc)}

@@ -63,6 +63,20 @@ test("quotes keep the saved clock and subject before long class or edit explanat
   assert.match(label({ ...alarm, items: state.messages[1].items }), /交报告 等 2 项/);
 });
 
+test("only a retriable teaching result with an identified import can be cited to retry", () => {
+  const link = { target: "history", focus: "teaching", record: "example-run", label: "查看这次导入" };
+  const receipt = {
+    id: 1, role: "assistant", channel: "system", createdAt: 1, kind: "event", text: "教学网响应超时",
+    suggestions: ["重试教学网失败项"], links: [link],
+  };
+  for (const [patch, enabled] of [[{}, true], [{ kind: "answer" }, true], [{ kind: "queued" }, false],
+    [{ suggestions: [] }, false], [{ role: "user" }, false], [{ links: [{ ...link, record: "" }] }, false],
+    [{ links: [{ ...link, focus: "text" }] }, false]]) {
+    const page = view(history({ ...state, messages: [{ ...receipt, ...patch }] }, esc));
+    assert.equal(Boolean(page.querySelector("[data-nm-reply]")), enabled);
+  }
+});
+
 test("only a live single-alarm receipt can be quoted and its restore reports the actual time", () => {
   const saved = { ...state.messages[0], undo: true };
   const restore = { ...saved, gesture: "undo", reminderTime: "07:40", text: "撤回 19:00 的变更", undo: false };

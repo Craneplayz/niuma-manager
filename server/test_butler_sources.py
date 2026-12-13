@@ -1,6 +1,7 @@
 """Exercise real app adapters on isolated accounts, without contacting students' services."""
 
 import base64
+from datetime import timedelta
 import io
 import json
 import os
@@ -20,10 +21,10 @@ import source_jobs
 import source_schedule
 import text_jobs
 import wechat_media
-from butler import sources, store
-from contracts import mail_import
+from butler import events, sources, store
+from contracts import collection_failure, mail_import
 from server import mail_history
-from test_butler import ButlerCase, ROOT
+from test_butler import ButlerCase, NOW, ROOT
 from test_mail_import import MailCase
 
 
@@ -157,6 +158,161 @@ class SourcesTests(ButlerCase):
         self.turn("撤销")
         self.assertTrue(self.tasks()[key]["recycleBin"])
         self.assertNotIn(key, self.tasks("other"))
+
+    def run_teaching(self, code="timeout", *, via_chat=True):
+        self.db.execute(
+            "INSERT OR IGNORE INTO source_credentials VALUES(?,?,?)", (self.uid, "synthetic", b"synthetic")
+        )
+        self.db.commit()
+        failure = app.ApiError(503, "仅供内部诊断的原始错误")
+        failure.collection_failure = dict(
+            contract_version=collection_failure.VERSION, stage="login", code=code
+        )
+        with (
+            patch.object(source_jobs, "launch") as launch,
+            patch.object(
+                source_jobs.source_sync,
+                "collect",
+                side_effect=failure if code else None,
+                return_value={"requests": [], "summary": {"skipped": 0}},
+            ) as collect,
+        ):
+            if via_chat:
+                first = self.turn("同步一下教学网。")
+                self.assertEqual(first["kind"], "queued")
+                key = first["links"][0]["record"]
+                launch.assert_called_once()
+            else:
+                body = dict(
+                    contract_version=sources.source_sync.VERSION,
+                    operation_id=store.token(),
+                    sources=["teaching_web"],
+                    consent=True,
+                )
+                key = source_jobs.start(self.db, self.uid, body, app.ApiError)["run_id"]
+                self.db.commit()
+                launch.assert_not_called()
+            if code == "stopped":
+                self.turn("停止教学网同步")
+            else:
+                source_jobs.process(self.path, self.uid, key, app.ApiError)
+                collect.assert_called_once()
+        return key
+
+    def notices_at(self, minutes):
+        now = NOW + timedelta(minutes=minutes)
+        with patch("time.time", return_value=now.timestamp()):
+            with store.connect(self.path) as db:
+                events.tick(db, self.uid, now=now, force=True)
+        return [row for row in self.state()["messages"] if row["channel"] == "system"]
+
+    def test_teaching_timeout_reports_once_and_retries_only_the_requested_source(self):
+        self.replace([])
+        self.turn("以后教学网同步失败告诉我")
+        self.turn("以后导入失败就通知我")
+        with patch.object(text_jobs, "dispatch"):
+            self.turn("识别：各位同学，请于本周五提交书评。")
+        key = self.run_teaching()
+        self.db.execute("UPDATE text_import_jobs SET state='failed' WHERE user_id=?", (self.uid,))
+        self.db.commit()
+        first = self.notices_at(0)
+        self.assertEqual(len(first), 2)
+        notice = first[-1]
+        self.assertIn("教学网响应超时", notice["text"])
+        self.assertEqual(notice["links"][0]["record"], key)
+        self.assertEqual(notice["suggestions"], ["重试教学网失败项"])
+        self.assertNotIn("原始错误", str(notice))
+        self.assertEqual(first, self.notices_at(0))
+        self.assertFalse(source_jobs.active_runs(self.db, self.uid))
+        with patch.object(source_jobs, "launch") as launch, patch.object(text_jobs, "dispatch") as other:
+            with patch("time.time", return_value=NOW.timestamp() + 6):
+                retry = self.turn("重试", channel="wechat")
+            self.assertEqual(retry["kind"], "queued")
+            self.assertIn("教学网", retry["text"])
+            self.assertNotEqual(retry["links"][0]["record"], key)
+            launch.assert_called_once()
+            other.assert_not_called()
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_quoted_sync_failure_does_not_replace_a_recovered_job_with_a_new_failure(self):
+        self.replace([])
+        self.run_teaching()
+        prior = self.notices_at(0)[-1]
+        self.run_teaching(None)
+        self.notices_at(1)
+        self.run_teaching("site_unreachable")
+        latest = self.notices_at(2)[-1]
+        self.turn("查看明天的作业")
+        with patch.object(source_jobs, "launch") as launch:
+            self.assertNotEqual(self.turn("重试", replyTo=prior["id"])["kind"], "queued")
+            self.turn("重试？", replyTo=latest["id"])
+            self.turn("别重试", replyTo=latest["id"], channel="wechat")
+            launch.assert_not_called()
+            result = self.turn("重试", replyTo=latest["id"], channel="wechat")
+            self.assertEqual(result["kind"], "queued", result)
+            launch.assert_called_once()
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_sync_result_and_scheduled_failure_share_one_notification_across_restarts(self):
+        self.replace([])
+        self.turn("以后教学网同步失败告诉我")
+        self.turn("以后导入失败就通知我")
+        self.run_teaching()
+        notices = self.notices_at(0)
+        self.assertEqual(len(notices), 1)
+        self.assertEqual(notices, self.notices_at(31))
+        self.assertEqual(notices, self.notices_at(65))
+        self.run_teaching("site_unreachable", via_chat=False)
+        later = self.notices_at(66)
+        self.assertEqual(len(later), 2)
+        self.assertIn("连不上", later[-1]["text"])
+        self.assertEqual(later, self.notices_at(97))
+        self.assertNotEqual(later[-1]["links"][0]["record"], notices[0]["links"][0]["record"])
+
+    def test_verification_required_opens_connection_and_never_shows_a_blind_retry(self):
+        self.replace([])
+        self.turn("以后教学网同步失败告诉我")
+        key = self.run_teaching("verification_required", via_chat=False)
+        result = self.notices_at(0)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result, self.notices_at(31))
+        follow = self.turn("教学网同步进度", channel="wechat")
+        for notice in (result[0], follow):
+            self.assertIn("本人验证", notice["text"])
+            self.assertEqual(notice["links"][0]["target"], "credentials")
+            self.assertEqual(notice["links"][1]["record"], key)
+            self.assertNotIn("重试", str(notice))
+            self.assertNotIn("原始错误", str(notice))
+
+    def test_stopped_does_not_count_as_failure_or_interrupt_the_next_check(self):
+        self.replace([])
+        self.turn("以后教学网同步失败告诉我")
+        self.turn("以后导入失败就通知我")
+        self.turn("以后教学网同步完成告诉我")
+        self.run_teaching("stopped")
+        result = self.notices_at(0)
+        self.assertEqual(len(result), 1)
+        self.assertIn("已停止", result[0]["text"])
+        self.assertNotIn("重试", str(result[0]))
+        self.assertEqual(result, self.notices_at(31))
+        self.run_teaching(None)
+        result = self.notices_at(32)
+        self.assertEqual(len(result), 2)
+        self.assertIn("同步完成", result[-1]["text"])
+        self.assertEqual(result, self.notices_at(65))
+
+    def test_failed_external_sync_has_one_actionable_suggestion_even_after_reopening(self):
+        self.replace([])
+        self.run_teaching("site_unreachable", via_chat=False)
+        result = self.notices_at(0)
+        self.assertEqual(len(result), 1)
+        self.assertIn("连不上", result[0]["text"])
+        self.assertEqual(result[0]["suggestions"], ["重试教学网失败项"])
+        self.assertEqual(result, self.notices_at(31))
+        with patch("time.time", return_value=NOW.timestamp() + 3600):
+            self.assertIn(
+                "超过十分钟", self.turn("重试", channel="wechat", now=NOW + timedelta(hours=1))["text"]
+            )
 
     def test_teaching_schedule_sync_stop_and_follow_up(self):
         self.assertEqual(self.turn("同步教学网")["links"][0]["target"], "credentials")

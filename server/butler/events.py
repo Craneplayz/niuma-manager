@@ -509,12 +509,18 @@ def targets(db, uid, tasks, now, spec):
     if mode in ("sync_error", "sync_ok"):
         last = sources.latest_check(db, uid)
         if last and (
-            last.get("state") in sources.FAILED if mode == "sync_error" else last.get("state") == "succeeded"
+            last.get("state") in sources.REPORT_FAILURES
+            if mode == "sync_error"
+            else last.get("state") == "succeeded"
         ):
             return {last["run_id"]: None}
         return {}
     if mode == "import_error":
-        return {key: None for _, key, _, _, state, *_ in sources.recent(db, uid) if state in sources.FAILED}
+        return {
+            key: None
+            for _, key, _, _, state, *_ in sources.recent(db, uid)
+            if state in sources.REPORT_FAILURES
+        }
     if mode == "focus":
         timer, _ = workspace(db, uid, "focus", {})
         end = timer.get("endsAt", 0)
@@ -1039,7 +1045,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
     refresh = opened and stamp - row["last_open"] >= 60
     if not force and not refresh and stamp - row["last_tick"] < 20:
         if db.execute("SELECT 1 FROM butler_jobs WHERE user_id=?", (uid,)).fetchone():
-            sources.collect(db, uid)
+            sources.collect(db, uid, now=now)
         return
     if not db.in_transaction:
         db.execute("BEGIN IMMEDIATE")
@@ -1051,7 +1057,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
         "UPDATE butler_accounts SET last_tick=?,last_open=? WHERE user_id=?",
         (stamp, stamp if opened else row["last_open"], uid),
     )
-    sources.collect(db, uid)
+    sources.collect(db, uid, now=now)
     if not reminders_allowed(uid):
         prune(db, uid)
         return
@@ -1098,6 +1104,19 @@ def tick(db, uid, *, opened=False, now=None, force=False):
             purpose=purpose,
             condition=condition,
         )
+
+    def sync_notice(key, purpose):
+        result = sources.teaching_report(db, uid, key)
+        if result:
+            notify(
+                result["text"],
+                details=result.get("details", []),
+                suggestions=result.get("suggestions", []),
+                links=result["links"],
+                gesture=result["gesture"],
+                purpose=purpose,
+            )
+        return bool(result)
 
     alerted = set()
     reminded = set()
@@ -1179,6 +1198,10 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                 if "date" in spec:
                     finish_rule(db, uid, rule["id"])
                     continue
+                fresh = set()
+        if fresh and spec["event"] in ("sync_ok", "sync_error", "import_error"):
+            fresh = {key for key in fresh if sources.claim_result(db, uid, key, stamp)}
+            if len(fresh) == 1 and sync_notice(next(iter(fresh)), "rule:" + rule["id"]):
                 fresh = set()
         # A clock rule notifies at most once per civil day.
         if spec["event"] == "clock" and fresh and not once("clock:" + rule["id"] + ":" + day):
@@ -1387,16 +1410,18 @@ def tick(db, uid, *, opened=False, now=None, force=False):
         last = sources.latest_check(db, uid)
         schedule = push_schedule.read(db, uid)
         if (
-            last.get("state") in sources.FAILED
+            last.get("state") in sources.REPORT_FAILURES
             and "sync_error" not in alerted
             and once("failed:" + last["run_id"])
+            and sources.claim_result(db, uid, last["run_id"], stamp)
         ):
-            notify(
-                "上次教学网同步没能全部完成，要再试一次吗？",
-                gesture="explain",
-                suggestions=["重试教学网失败项", "查看导入记录"],
-                links=[sources.HISTORY],
-            )
+            if not sync_notice(last["run_id"], "tips"):
+                notify(
+                    "上次教学网同步没能全部完成，要再试一次吗？",
+                    gesture="explain",
+                    suggestions=["重试教学网失败项", "查看导入记录"],
+                    links=[sources.HISTORY],
+                )
         elif len(overdue) >= 3 and once("backlog:" + now.strftime("%G-%V")):
             notify(
                 f"有 {len(overdue)} 项已经过期。要不要一起整理？",

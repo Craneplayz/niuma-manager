@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import json
+import re
 import time
 
 from contracts import public_import, source_sync
@@ -12,8 +13,8 @@ import source_jobs
 import task_operations
 import text_jobs
 
-from . import mailbox
-from .store import TZ, account, item, preferences, reply, save_message
+from . import dates, mailbox
+from .store import TZ, account, item, muted, preferences, reply, save_message
 
 HISTORY = dict(target="history", label="查看导入记录")
 TEACHING = dict(target="teaching", label="教学网同步")
@@ -21,6 +22,7 @@ MAIL = dict(target="mail", label="管理邮箱")
 PUBLIC = dict(target="public", label="公开活动")
 ACTIVE = {"queued", "running", "crawling", "recognizing"}
 FAILED = {"failed", "partial_success", "partial_failed", "interrupted", "stopped"}
+REPORT_FAILURES = FAILED - {"stopped"}
 STATES = {
     "success": "识别完成",
     "succeeded": "完成",
@@ -367,7 +369,41 @@ def list_history(turn, plan):
     )
 
 
+def retry_target(message):
+    """A short reply to an identified teaching result never retries a different source."""
+    if message.get("role") != "assistant" or message.get("kind") not in ("event", "answer"):
+        return None
+    if "重试教学网失败项" not in message.get("suggestions", []):
+        return None
+    return next(
+        (
+            link.get("record")
+            for link in message.get("links", [])
+            if link["target"] == "history" and link.get("focus") == "teaching"
+        ),
+        None,
+    )
+
+
+def retry_request(text):
+    return bool(
+        re.fullmatch(
+            r"(?:请|帮我|再|那就|好,?)*(?:重试(?:一下|一次|教学网失败项)?|再试试|试一次|再试一下)(?:吧|好|谢谢)?[。.!]*",
+            dates.norm(text),
+        )
+    )
+
+
 def retry(turn, plan, confirmed):
+    if not plan.get("job") and not plan.get("index") and retry_request(turn.text):
+        row = turn.db.execute(
+            "SELECT payload,created FROM butler_messages WHERE user_id=? ORDER BY id DESC LIMIT 1",
+            (turn.uid,),
+        ).fetchone()
+        if row and (key := retry_target(json.loads(row["payload"]))):
+            if not 0 <= time.time() - row["created"] < 600:
+                return reply("这次同步结果已经超过十分钟。请先核对导入记录再重试。", "ask", links=[HISTORY])
+            plan = dict(plan, source="teaching", job=key)
     rows = [r for r in recent(turn.db, turn.uid) if not plan.get("source") or r[0] == plan["source"]]
     if plan.get("index") is not None:
         record = chosen_import(turn, plan, rows)
@@ -509,6 +545,15 @@ def run(turn, plan, confirmed=False):
     if active:
         return reply("教学网正在同步，还没有最终结果。", links=[TEACHING])
     if last:
+        if last["state"] in REPORT_FAILURES:
+            report = teaching_report(turn.db, turn.uid, last["run_id"])
+            if report:
+                return reply(
+                    report["text"],
+                    details=[last["updated_at"]],
+                    links=report["links"],
+                    suggestions=report.get("suggestions"),
+                )
         return reply(
             "最近一次教学网同步" + STATES.get(last["state"], "已结束") + "。",
             details=[last["updated_at"]],
@@ -517,29 +562,69 @@ def run(turn, plan, confirmed=False):
     return reply("还没有教学网检查记录。", links=[TEACHING])
 
 
+def sync_issue(run):
+    """Only use public failure codes. Provider text may contain sensitive details."""
+    error = run.get("error") or {}
+    return {
+        "teaching_login_failed": "教学网登录没有成功。请先确认能在学校网站登录，再检查教学网连接。",
+        "teaching_credentials": "请先到教学网账号页检查连接。",
+        "teaching_verification_required": "教学网需要本人验证。请先在学校网站完成验证。",
+        "teaching_unreachable": "暂时连不上学校网站。可以稍后重试。",
+        "teaching_timeout": "教学网响应超时，已保存的任务还在。回复“重试”可以再同步一次。",
+        "teaching_page_failed": "教学网页面没能打开。可以稍后重试，或直接发通知原文。",
+        "teaching_export_failed": "暂时读不到教学网返回的内容。可以先发通知原文。",
+    }.get(error.get("user_code"), "")
+
+
+def teaching_report(db, uid, key):
+    row = db.execute(
+        "SELECT state,snapshot FROM source_sync_runs WHERE user_id=? AND run_id=?", (uid, key)
+    ).fetchone()
+    if not row or row["state"] in ACTIVE:
+        return None
+    run = json.loads(row["snapshot"])
+    counts = run.get("counts", {})
+    state = row["state"]
+    failed = state in REPORT_FAILURES
+    lines = [r["label"] for r in run["records"] if r.get("added") or r["state"] == "failed"][:6]
+    links = [history_link("teaching", key)]
+    problem = sync_issue(run) if failed else ""
+    manual = (run.get("error") or {}).get("user_code") in (
+        "teaching_login_failed",
+        "teaching_verification_required",
+        "teaching_credentials",
+    )
+    if manual and failed:
+        links.insert(0, dict(target="credentials", label="检查教学网连接"))
+    if problem and not run["records"]:
+        message = problem
+    else:
+        message = f"教学网同步{STATES.get(state, '已结束')}，新增 {counts.get('added', 0)} 项。" + problem
+    return reply(
+        message,
+        "event",
+        details=lines,
+        gesture="explain" if failed else "announce",
+        links=links,
+        changed=["tasks"],
+        suggestions=["重试教学网失败项"] if failed and not manual else [],
+    )
+
+
+def claim_result(db, uid, key, stamp):
+    # A tracked job, an explicit subscription and a later suggestion can all
+    # observe the same completed run. Claim it in the same transaction as the notice.
+    return bool(
+        db.execute("INSERT OR IGNORE INTO butler_seen VALUES(?,?,?)", (uid, "result:" + key, stamp)).rowcount
+    )
+
+
 def observe(db, uid, job):
     kind, key = job["kind"], job["job_id"]
     if kind == "mail":
         return mailbox.observe(db, uid, job)
     if kind == "teaching":
-        row = db.execute(
-            "SELECT state,snapshot FROM source_sync_runs WHERE user_id=? AND run_id=?", (uid, key)
-        ).fetchone()
-        if not row or row["state"] in ACTIVE:
-            return None
-        run = json.loads(row["snapshot"])
-        counts = run.get("counts", {})
-        state = row["state"]
-        lines = [r["label"] for r in run["records"] if r.get("added") or r["state"] == "failed"][:6]
-        return reply(
-            f"教学网同步{STATES.get(state, '已结束')}，新增 {counts.get('added', 0)} 项。",
-            "event",
-            details=lines,
-            gesture="explain" if state in FAILED else "announce",
-            links=[history_link(kind, key)],
-            changed=["tasks"],
-            suggestions=["重试教学网失败项"] if state in FAILED else [],
-        )
+        return teaching_report(db, uid, key)
     if kind == "public":
         row = db.execute("SELECT * FROM public_source_runs WHERE user_id=? AND id=?", (uid, key)).fetchone()
         if not row or row["state"] in ACTIVE:
@@ -579,7 +664,7 @@ def observe(db, uid, job):
     )
 
 
-def collect(db, uid):
+def collect(db, uid, *, now=None):
     for job in db.execute(
         "SELECT * FROM butler_jobs WHERE user_id=? ORDER BY created LIMIT 20", (uid,)
     ).fetchall():
@@ -593,12 +678,18 @@ def collect(db, uid):
                 gesture="explain",
                 links=[HISTORY],
             )
+        clock = now or datetime.now(TZ)
+        prefs = preferences(account(db, uid))
+        silent = muted(prefs, clock)
+        if silent:
+            result["silent"] = True
+        claim_result(db, uid, job["job_id"], clock.timestamp())
         save_message(
             db,
             uid,
             "system",
             result,
-            send=job["channel"] == "wechat" or preferences(account(db, uid))["wechat"],
+            send=job["channel"] == "wechat" or prefs["wechat"] and not silent,
         )
         db.execute(
             "DELETE FROM butler_jobs WHERE user_id=? AND kind=? AND job_id=?",
