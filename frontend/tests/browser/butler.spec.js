@@ -350,9 +350,13 @@ test("Weixin replies resolve a web clarification, update the list, and deliver a
   await expect(last).toContainText("已将");
   await expect(last).toContainText("微信");
   await expect(page.locator('#app [data-task-id="math"]')).toHaveCount(0);
+  const prior = (await command("state")).state.cursor;
   await ui.locator(".nm-send").click();
   await expect(ui.getByRole("status")).toContainText("有新消息");
-  expect((await command("state")).tasks.some(t => t.recycleBin)).toBeFalsy();
+  await expect(input).toHaveValue("把它删掉");
+  const held = await command("state");
+  expect(held.state.cursor).toBe(prior);
+  expect(held.tasks.some(t => t.recycleBin)).toBeFalsy();
   await input.clear();
   await last.locator("[data-nm-undo]").click();
   await expect(last).toContainText("已撤回");
@@ -674,7 +678,12 @@ test("a chosen gap becomes a visible study block, never a new deadline", async (
   expect(dayReply).toContain("1 项待办");
   expect(dayReply).toContain("截止 " + planned.due.date);
   expect(dayReply).toContain("学习 12:00–13:00、15:00–16:00");
+  // Both answers start the same. Wait for the Weixin message itself, so
+  // the next draft starts against the correct conversation revision.
+  const receivedId = (await command("state")).state.messages.at(-1).id;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last).toHaveAttribute("id", "nm-msg-" + receivedId);
+  await expect(last.locator(".nm-origin")).toHaveText("微信");
   await expect(last).toContainText("没有截止事项");
   const deadlines = await say("明天要交什么");
   expect(deadlines.items || []).toEqual([]);
