@@ -645,10 +645,24 @@ test("a chosen gap becomes a visible study block, never a new deadline", async (
   await expect(page).toHaveURL(/view=calendar/);
   const block = page.locator('#app .calendar-study[data-task-open="math"]');
   await expect(block.first()).toHaveAttribute("aria-label", /12:00–13:00/);
+  const cell = page.locator('.calendar-day[data-calendar-drop-date="' + planned.plans[0].startAt.slice(0, 10) + '"]');
+  await expect(cell).toHaveAttribute("data-activity-kind", "study");
+  await expect(cell).toHaveAttribute("data-activity-count", "1");
+  await entry.click();
+  const second = await say("明天下午三点到四点写线代第六次作业");
+  expect(second.kind).toBe("done");
+  await last.getByRole("button", { name: "查看日历" }).click();
+  await expect(block).toHaveCount(1);
+  await expect(block).toHaveAttribute("aria-label", /12:00–13:00、15:00–16:00/);
+  await expect(cell).toHaveAttribute("data-activity-count", "1");
+  await expect(page.locator('.day-panel .study-row[data-task-open="math"]')).toHaveCount(2);
   await entry.click();
   await last.locator("[data-nm-undo]").click();
   await expect(last).toContainText("已撤回");
+  await expect(block).toHaveAttribute("aria-label", /12:00–13:00$/);
+  await ui.locator("#nm-msg-" + confirmed.id + " [data-nm-undo]").click();
   await expect(block).toHaveCount(0);
+  await expect(cell).not.toHaveAttribute("data-activity-kind");
   expect((await command("state")).tasks).toEqual(before);
 });
 
