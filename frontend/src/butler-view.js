@@ -54,7 +54,27 @@ export function cue(message) {
   const fallback = { ask: "ask", event: "announce", queued: "read", guide: "point", done: "nod" };
   const action = kind === "error" ? "explain" : Object.hasOwn(gestures, gesture) ? gesture :
     fallback[kind] || (items?.length ? "show" : "speak");
-  return { state: gestures[action], action };
+  const cue = { state: gestures[action], action };
+  if (kind !== "done") return cue;
+
+  // Only forward the small set of result values needed to present an action.
+  // A booked block can fall on a different day from the task's deadline.
+  const changes = new Set(message.changed);
+  const facts = {};
+  if (action === "calendar") {
+    const link = message.links?.find(link => link.target === "calendar");
+    const dates = new Set(items?.map(task => task.date));
+    const date = link ? link.date : dates.size === 1 ? items[0].date : null;
+    if (/^\d{4}-\d{2}-(0[1-9]|[12]\d|3[01])$/.test(date)) facts.day = Number(date.slice(-2));
+  }
+  const minutes = message.focusMinutes;
+  if (action === "timer" && changes.has("focus") && Number.isInteger(minutes) && minutes > 0 && minutes < 100)
+    facts.minutes = minutes;
+  if (changes.has("tasks") && changes.has("rules") && ["calendar", "write"].includes(action))
+    facts.reminderAdded = true;
+  if (action === "celebrate" && changes.has("feedback")) facts.minutesRecorded = true;
+  if (Object.keys(facts).length) cue.facts = facts;
+  return cue;
 }
 
 export function performanceMs(text) {

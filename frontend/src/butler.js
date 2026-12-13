@@ -51,11 +51,11 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
     status.hidden = !text;
     status.textContent = text;
   }
-  function express({ state, action }, duration = 0, messageId) {
+  function express({ state, action, facts }, duration = 0, messageId) {
     clearTimeout(gestureTimer);
     root.dataset.petState = state;
     root.dataset.petAction = action;
-    root.dispatchEvent(new CustomEvent("niuma:butler-expression", { detail: { state, action, duration, messageId } }));
+    root.dispatchEvent(new CustomEvent("niuma:butler-expression", { detail: { state, action, duration, messageId, facts } }));
     if (duration) gestureTimer = setTimeout(() => express({ state: "idle", action: "rest" }), duration);
   }
   function compose() {

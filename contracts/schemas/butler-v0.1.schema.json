@@ -68,6 +68,7 @@
         "kind":{"enum":["text","answer","ask","done","queued","event","guide","error"]},
         "createdAt":{"type":"number"},"undo":{"type":"boolean"},"silent":{"type":"boolean"},
         "gesture":{"enum":["compare","read","write","calendar","celebrate","remind","timer","stretch","point","undo","ask","explain","show","nod","announce","speak"]},
+        "focusMinutes":{"type":"integer","minimum":1,"maximum":99},
         "items":{"type":"array","items":{"$ref":"#/$defs/item"}},
         "details":{"type":"array","items":{"type":"string"}},
         "links":{"type":"array","items":{"$ref":"#/$defs/link"}},

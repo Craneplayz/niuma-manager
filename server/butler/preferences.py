@@ -259,6 +259,7 @@ def focus(turn, plan, linked):
         links=[FOCUS_LINK],
         changed=["focus"],
         gesture="stretch" if mode == "end" else "timer",
+        focusMinutes=state["duration"] // 60 if mode == "start" else None,
         suggestions=["暂停专注", "结束专注"]
         if state["running"]
         else ["继续专注"]

@@ -95,3 +95,22 @@ test("every semantic cue is recognized, without parsing titles or treating an er
   assert.ok(performanceMs("很长的提醒，".repeat(30)) <= 9000);
   assert.ok(performanceMs("好") < performanceMs("很长的提醒，".repeat(8)));
 });
+
+test("result presentation uses the booked day, verified timer and associated changes only", () => {
+  const task = { date: "2026-12-21", title: "《完成》提前 15 分钟，改到 12 月 20 日" };
+  const moved = { role: "assistant", kind: "done", gesture: "calendar", items: [task], changed: ["tasks"] };
+  assert.deepEqual(cue(moved).facts, { day: 21 });
+  assert.deepEqual(cue({ ...moved, links: [{ target: "calendar", date: "2026-12-13" }] }).facts, { day: 13 });
+  assert.deepEqual(cue({ ...moved, changed: ["tasks", "rules"] }).facts, { day: 21, reminderAdded: true });
+  assert.equal(cue({ ...moved, items: [task, { date: "2026-12-13" }] }).facts, undefined);
+  assert.equal(cue({ ...moved, kind: "ask" }).facts, undefined);
+  assert.equal(cue({ ...moved, kind: "error" }).facts, undefined);
+  const timer = { ...moved, gesture: "timer", changed: ["focus"], text: "已开始专注 90 分钟。" };
+  assert.deepEqual(cue({ ...timer, focusMinutes: 27 }).facts, { minutes: 27 });
+  for (const invalid of [undefined, "27", 0, -1, 100, 2.5]) {
+    assert.equal(cue({ ...timer, focusMinutes: invalid }).facts, undefined);
+  }
+  const done = { ...moved, gesture: "celebrate", changed: ["tasks", "feedback"] };
+  assert.deepEqual(cue(done).facts, { minutesRecorded: true });
+  assert.equal(cue({ ...done, gesture: "undo" }).facts, undefined);
+});

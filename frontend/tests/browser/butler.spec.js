@@ -106,7 +106,11 @@ const test = base.extend({
       await context.route("**/api/**", route => route.continue({ url: target(route) }));
       await page.addInitScript(() => {
         window.expressions = [];
-        document.addEventListener("niuma:butler-expression", event => window.expressions.push(event.detail.action), true);
+        window.receipts = {};
+        document.addEventListener("niuma:butler-expression", ({ detail }) => {
+          window.expressions.push(detail.action);
+          if (detail.messageId) window.receipts[detail.messageId] = detail.facts;
+        }, true);
       });
       await page.goto("/");
       const ui = page.locator("#niuma-butler");
@@ -497,6 +501,8 @@ test("a chosen gap becomes a visible study block, never a new deadline", async (
   expect((await command("state")).tasks).toEqual(before);
   const confirmed = await say("确认");
   expect(confirmed.gesture).toBe("calendar");
+  const plannedDay = Number(confirmed.links.find(l => l.target === "calendar").date.slice(-2));
+  expect(await page.evaluate(id => window.receipts[id], confirmed.id)).toEqual({ day: plannedDay });
   const after = (await command("state")).tasks;
   const planned = after.find(t => t.id === "math");
   expect(planned.due).toEqual(before.find(t => t.id === "math").due);
@@ -573,6 +579,7 @@ test("a real clock pauses on Weixin and the cross-channel recap matches the week
   const started = await say("开个三分钟的专注，帮我记在线代第六次作业上");
   expect(started.items.map(task => task.id)).toEqual(["math"]);
   expect(started.text).toContain("3 分钟");
+  expect(await page.evaluate(id => window.receipts[id], started.id)).toEqual({ minutes: 3 });
   await expect.poll(elapsed, { timeout: 7500 }).toBeGreaterThanOrEqual(2);
   expect(await chat("暂停专注")).toContain("暂停");
   const paused = await elapsed();
@@ -617,6 +624,10 @@ test("one receipt covers the combined edit, reminder and actual minutes across c
   await expect(last.locator(".nm-origin")).toHaveText("微信");
   const changed = await command("state");
   expect(changed.state.rules).toHaveLength(1);
+  const receipt = changed.state.messages.at(-1);
+  expect(await page.evaluate(id => window.receipts[id], receipt.id)).toEqual({
+    day: Number(receipt.items[0].date.slice(-2)), reminderAdded: true,
+  });
   expect(changed.tasks.find(t => t.id === "math")).toMatchObject({
     priority: "high", estimatedMinutes: 40, due: { time: "17:00" },
   });
@@ -628,6 +639,7 @@ test("one receipt covers the combined edit, reminder and actual minutes across c
 
   const done = await say("数算第六次作业做完了，一共用了45分钟");
   expect(done.changed).toEqual(["tasks", "feedback"]);
+  expect(await page.evaluate(id => window.receipts[id], done.id)).toEqual({ minutesRecorded: true });
   expect((await command("state")).feedback).toMatchObject([{ taskId: "cs", actualMinutes: 45 }]);
   expect(await command({ chat: "撤销" })).toContain("用时记录已还原");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
