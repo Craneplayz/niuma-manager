@@ -3,7 +3,7 @@
 from datetime import timedelta
 import re
 
-from . import catalog, dates, mailbox, recall, selection, study
+from . import catalog, dates, mailbox, recall, selection, study, task_queries
 from .creation import LEAD, LEAD_CLAUSE, TRIM, create
 from .dates import NUMBER, CLOCK, SPAN, norm, number, normalize
 
@@ -30,7 +30,7 @@ PREF = {
 IMPORT = r"^(?:(?:帮我|请|给我|直接|重新|麻烦|你|一下|从这段话里|把这段话|下面的内容|下面这段|把下面的|尝试)*)(?:识别|导入|提取|解析|录入文本)(?:一下|这段(?:文字|通知|话)?|以下(?:内容|文字|通知)?|文本|文字|作业|任务|待办|通知内容|通知|内容|出来|下|吧|[:\s,])*(.*)$"
 TASK_MUTATION = r"删除|移除|勾掉|勾上|勾选|打(?:上|个)?[勾钩]|设成|标记|标成|设为|改成|改为|改到|挪到|移到|推迟|延期|提前|取消完成|新建|添加|排程|归档|批量"
 COUNTER = r"(?:第)?(" + NUMBER + ")[个项件条份]"
-QUERY = r"瞧瞧|瞅瞅|哪[天些里个项]儿?|几[点号个项门份件条]|查|看|多少|清单|有啥|有哪些|还剩|什么|有没|啥时候|何时|总结|统计|列出|汇总|待办|日程|到期|逾期|过期|进度|完成了吗|做完了吗|截止|是否|最近|下周|近期|未完成|要做|ddl|deadline"
+QUERY = r"列一下|列一列|未做|瞧瞧|瞅瞅|哪[天些里个项]儿?|几[点号个项门份件条]|查|看|多少|清单|有啥|有哪些|还剩|什么|有没|啥时候|何时|总结|统计|列出|汇总|待办|日程|到期|逾期|过期|进度|完成了吗|做完了吗|截止|是否|最近|下周|近期|未完成|要做|ddl|deadline"
 
 
 def trim(text):
@@ -1139,6 +1139,8 @@ def _parse(turn, original):
         text = text.removeprefix("告诉我")
         original = original.removeprefix("告诉我")
     if not explicit_create:
+        if task_queries.inspect(text):
+            return dict(op="list_all" if re.search("含已完成|包括已完成", text) else "list", scope=text)
         booking = study.request(turn, text)
         if booking:
             return booking
@@ -1329,7 +1331,7 @@ def _parse(turn, original):
         "新建|移除|修改|删除|导入|提醒|通知|勾掉|取消|锁定|解锁|改到|改为|改成|备注|描述|记住|安排一下|日程表设置",
         text,
     ) and re.search(
-        r"课表|什么课|哪些课(?!程作业)|有课|上课(?!件)|几节课|几门考试|哪些考试|考试安排|日程|(?:查看|看看|查询|今天|明天|本周|下周).*(?:学习安排|学习时段|学习计划)|有(?:哪些|什么|啥|几项|多少)安排",
+        r"课表|什么课|哪些课(?!程作业)|有课|上课(?!件)|几节课|几门考试|哪些考试|有(?:没有|什么|几场)?考试|考试安排|日程|(?:查看|看看|查询|今天|明天|本周|下周).*(?:学习安排|学习时段|学习计划|安排了.*学习时间)|(?:安排了|排了|预约了|已安排|有)(?:什么|哪些|多少|几段|的)?学习时间|有(?:哪些|什么|啥|几项|多少)安排",
         text,
     ):
         mode = (

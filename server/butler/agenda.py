@@ -84,7 +84,8 @@ def bounds(text, default=("00:00", "24:00"), *, free=False):
 
 
 def summary(turn, plan):
-    start, end, label, days = interval(plan["text"], turn.now)
+    # The first character of 日程 is not the 日 in 周日.
+    start, end, label, days = interval(plan["text"].replace("日程", ""), turn.now)
     rows = calendar_rows(turn.db, turn.uid, turn.tasks, start, end)
     if days:
         rows = [r for r in rows if r["date"] in days]
@@ -141,10 +142,14 @@ def summary(turn, plan):
                 links=[dict(target="timetable", label="管理课表")],
             )
         return reply(f"{label}没有查到相关{name}。", links=links)
+    if mode == "study":
+        # Deduplicate tasks with several blocks. A follow-up ordinal refers to
+        # the numbered task cards, not to the number of calendar slots.
+        tasks = list({r["task"]["id"]: r["task"] for r in rows}.values())
     shown = tasks[:8]
     turn.remember(shown)
     text = f"{label}有 {len(rows)} 项{name}"
-    if tasks:
+    if tasks and mode == "all":
         text += f"，另有 {len(tasks)} 项任务或活动"
     if len(rows) > 18 or len(tasks) > 8:
         text += "。完整内容见日历"

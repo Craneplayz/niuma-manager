@@ -46,7 +46,7 @@
     "item":{
       "type":"object","additionalProperties":false,"required":["id","title","course","date","time","status"],
       "properties":{
-        "id":{"type":"string"},"title":{"type":"string"},"course":{"type":"string"},"dateChange":{"type":"string"},
+        "id":{"type":"string"},"title":{"type":"string"},"course":{"type":"string"},"dateChange":{"type":"string"},"annotation":{"type":"string","maxLength":80},
         "date":{"type":["string","null"]},"time":{"type":["string","null"]},"status":{"type":"string"}
       }
     },

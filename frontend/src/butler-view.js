@@ -74,7 +74,7 @@ function taskList(items, esc) {
   if (!items?.length) return "";
   return `<ol class="nm-items">${items.map((task, i) => {
     const meta = [task.course, task.dateChange || [task.date, task.time].filter(Boolean).join(" "),
-      ({ completed: "已完成", trash: "回收站", in_progress: "进行中" })[task.status]].filter(Boolean);
+      task.annotation, ({ completed: "已完成", trash: "回收站", in_progress: "进行中" })[task.status]].filter(Boolean);
     return `<li><button type="button" data-nm-item="${esc(task.id)}"><span>${i + 1}</span>
       <span><strong>${esc(task.title)}</strong>${meta.length ? `<small>${prose(meta.join(" · "), esc)}</small>` : ""}</span>${icon("chevron")}</button></li>`;
   }).join("")}</ol>`;

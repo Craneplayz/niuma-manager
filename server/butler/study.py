@@ -10,7 +10,7 @@ import timetable
 from . import agenda, dates
 from .store import TZ, item, reply, version, workspace
 
-FREE = r"有空(?!座|教室|位)|没课|空[档挡]|空闲|空余|空当|能学多久|可以学多久|空出多[长久]|连续.+(?:时间|小时|分钟)|学习时间|可用时段|学习时段"
+FREE = r"有空(?!座|教室|位)|没课|空[档挡]|空闲|空余|空当|空着|能学多久|可以学多久|空出多[长久]|连续.+(?:时间|小时|分钟)|学习时间|可用时段|学习时段"
 QUESTION = r"几[点段时]|多少|多久|哪|什么|有没|吗|么|[?？]|还剩|能不能|统计|查|看看|找|多长|是否"
 INDEX = rf"第({dates.NUMBER})段"
 BOOKING = rf"学习(?:时段|安排|计划|时间|块)|的计划|{INDEX}(?:的?学习)?"
@@ -30,6 +30,10 @@ def request(turn, text):
         return None
     if (
         re.search(FREE, text)
+        and not re.search(
+            r"(?:已经|已|有|安排了|排了|约了|预约了|排好|定好|已有|预留了)(?:什么|哪些|多少|几段|的)?学习(?:时间|时段|安排|计划)",
+            text,
+        )
         and (
             re.search(QUESTION, text)
             or re.search(r"[？?]$", turn.text)

@@ -22,6 +22,7 @@ test("the same conversation renders ordered Weixin replies, addressable choices 
   assert.equal(page.querySelector('[data-nm-link="history"]').dataset.nmRecord, "example-import");
   assert.equal(page.querySelector("[data-nm-say]").dataset.nmSay, "把第一项标为完成");
   assert.match(page.textContent, /进行中/);
+  assert.match(page.querySelector('[data-nm-item="a"]').textContent, /预计 25 分钟/);
   assert.doesNotMatch(page.textContent, /null|undefined/);
   const next = { ...state, cursor: 3, messages: [...state.messages,
     { ...state.messages[1], id: 3, kind: "done", undo: true, suggestions: ["继续"] }] };

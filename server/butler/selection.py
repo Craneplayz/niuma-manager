@@ -6,7 +6,7 @@ import re
 
 import submission_runtime as submissions
 import weekly_review
-from . import dates
+from . import dates, task_queries
 from .dates import norm, number, NUMBER
 from .store import digest, item, reply, TZ
 
@@ -301,6 +301,15 @@ def select(turn, plan, *, subset=None, group=True):
         text = rest
     if terms:
         text = re.sub("这份|那份|这一份|那一份|这个|那个", "", text)
+    options = {}
+    if op in ("list", "list_all"):
+        text, options = task_queries.modifiers(text, previous=not terms and turn.context.get("filter"))
+        if options.get("invalid"):
+            return (
+                [],
+                {},
+                "请核对筛选条件。我可以按截止时间、优先级或预计用时排序，也能按日期、课程、状态和来源统计。",
+            )
     if op in ("list", "list_all", "detail", "submission"):
         text = reading_scope(text)
     elif re.search(
@@ -501,7 +510,8 @@ def select(turn, plan, *, subset=None, group=True):
         text = re.sub("优先做什么|优先做|按优先级(?:排序)?|先做什么|最值得先做", "", text)
     if amount:
         n = number(amount[1])
-        rows = (rows[-n:] if "最后" in amount[0] else rows[:n]) if n else []
+        if op not in ("list", "list_all"):
+            rows = (rows[-n:] if "最后" in amount[0] else rows[:n]) if n else []
         text = text.replace(amount[0], "")
     elif "最晚" in text:
         moments = [dates.moment(t, end=True) for t in rows]
@@ -539,6 +549,10 @@ def select(turn, plan, *, subset=None, group=True):
         if not matched and op not in ("list", "detail", "list_all"):
             return [], {}, f"没找到符合“{residue[:36]}”的任务。可以用《》写出任务名。"
         rows = matched
+    if options:
+        rows = task_queries.filter_rows(rows, options)
+    if amount and op in ("list", "list_all"):
+        rows = (rows[-n:] if "最后" in amount[0] else rows[:n]) if n else []
     if (
         len(terms) > 1
         and op not in ("list", "list_all", "detail")
@@ -576,6 +590,8 @@ def select(turn, plan, *, subset=None, group=True):
             completed=completed,
             sources=sources,
             course="、".join(include),
+            filters=options,
+            keyword=residue[:36],
             when=when,
         ),
         "",
@@ -586,7 +602,9 @@ def describe_list(turn, plan, rows, meta, offset=0):
     count = len(rows)
     page = rows[offset : offset + PAGE]
     turn.remember(page)
-    if not offset:
+    options = meta.get("filters", {})
+    summary, extra = task_queries.describe(rows, options)
+    if count:
         turn.context["filter"] = dict(ids=[t["id"] for t in rows], version=turn.snapshot["version"])
     if count > offset + len(page):
         turn.context["more"] = dict(
@@ -601,22 +619,54 @@ def describe_list(turn, plan, rows, meta, offset=0):
     name = "通知" if meta.get("notice") else "任务"
     label = meta.get("course", "") + meta.get("label", "")
     if not count:
+        if meta.get("keyword"):
+            keyword = meta["keyword"]
+            simple = re.fullmatch(
+                r"(?:查(?:查|看|询)?|找找|找出|看看|搜(?:索)?|列出)?(?:有没?有)?"
+                + re.escape(keyword)
+                + r"(?:课|的)?(?:作业|任务|事项|待办|通知)(?:吗|呢)?",
+                dates.norm(plan.get("scope", "")),
+            )
+            return reply(
+                f"没查到与“{keyword}”相关的{name}。"
+                if simple
+                else f"我把“{keyword}”当成关键词，没找到匹配项。是要查某项任务，还是换个条件？",
+                "answer" if simple else "ask",
+                suggestions=["查看全部任务", "今天要做什么"],
+            )
+        if summary:
+            return reply(summary, details=extra)
         if meta.get("when"):
             return reply(f"没有查到{label}的{name}。", links=[dict(target="tasks", label="查看全部任务")])
-        return reply(f"{label}没有符合条件的{name}。", links=[dict(target="tasks", label="查看全部任务")])
+        return reply(
+            f"{label}没有符合条件的{name}。",
+            links=[dict(target="tasks", label="查看全部任务")],
+            details=extra,
+        )
     text = f"{label}了 {count} 项{name}。" if meta.get("when") else f"{label}共 {count} 条{name}。"
+    if summary:
+        text = summary
     if count > len(page):
         text += f"这里是第 {offset // PAGE + 1} 页，共 {(count + PAGE - 1) // PAGE} 页。"
-    details = []
-    if re.search("按课|汇总|统计|总结|分布|各科|几门", turn.text) or count > PAGE:
+    details = extra
+    if not options.get("group") and (
+        re.search("按课|汇总|统计|总结|分布|各科|几门", turn.text) or count > PAGE
+    ):
         counts = Counter(t.get("course") or "未分课程" for t in rows)
-        details = ["、".join(f"{c} {n} 项" for c, n in counts.most_common(8))]
+        details.append("、".join(f"{c} {n} 项" for c, n in counts.most_common(8)))
     if re.search("没交|未交|没有提交|未提交", turn.text):
         details.append("按站内未完成状态筛选，外站是否已交需单独查看。")
     suggestions = ["下一页"] if "more" in turn.context else []
     if any(dates.overdue(t, turn.now) and t.get("status") != "completed" for t in page):
         suggestions.append("看看哪些已经过期")
-    return reply(text, items=[item(t) for t in page], details=details, suggestions=suggestions)
+    cards = []
+    for task in page:
+        card = item(task)
+        note = task_queries.annotation(task, options)
+        if note:
+            card["annotation"] = note
+        cards.append(card)
+    return reply(text, items=cards, details=details, suggestions=suggestions)
 
 
 def submission(turn, task):

@@ -512,3 +512,36 @@ test("a chosen gap becomes a visible study block, never a new deadline", async (
   await expect(block).toHaveCount(0);
   expect((await command("state")).tasks).toEqual(before);
 });
+
+test("workload answers and cross-channel reordering keep the actual query scope", async ({ student, page }) => {
+  const { command, ui, entry, last, say } = student;
+  await entry.click();
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  await ui.locator(".nm-back").click();
+  expect((await say("线代第六次作业预计需要20分钟")).kind).toBe("done");
+  expect((await say("数算第六次作业估计1小时")).kind).toBe("done");
+  expect((await say("新建任务《准备下次课》，明晚九点交")).kind).toBe("done");
+  const before = (await command("state")).tasks;
+  expect((await say("现在一共有多少事没做")).items).toHaveLength(3);
+  const work = await say("后天的作业预计一共要多久？");
+  expect(work.items).toHaveLength(2);
+  await expect(last).toContainText("预计共 80 分钟");
+  const text = await command({ chat: "按预计用时从短到长" });
+  expect(text).toContain("预计 20 分钟");
+  expect(text.indexOf("线代")).toBeLessThan(text.indexOf("数算"));
+  expect(text).not.toContain("准备下次课");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last.locator(".nm-origin")).toHaveText("微信");
+  await expect(last.locator("[data-nm-item]").first()).toContainText("预计 20 分钟");
+  await expect(last.locator("[data-nm-item]").last()).toContainText("预计 60 分钟");
+  expect((await say("第二份什么时间交")).items.map(i => i.id)).toEqual(["cs"]);
+  const short = await say("我只有半小时，先做什么");
+  expect(short.items.map(i => i.id)).toEqual(["math"]);
+  await expect(last).toContainText("1 项没填预计用时");
+  expect((await command("state")).tasks).toEqual(before);
+  await expect(last.locator("[data-nm-undo]")).toHaveCount(0);
+});

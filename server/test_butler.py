@@ -679,6 +679,172 @@ class ConversationTests(ButlerCase):
         self.assertEqual(len(self.tasks("other")), 10)
 
 
+class TaskQueryTests(ButlerCase):
+    def test_everyday_counts_keep_the_actual_deadline_filter(self):
+        before = self.business()
+        for phrase, keys in (
+            ("这周作业多吗", {"english", "alg", "notes", "eighth", "lin"}),
+            (
+                "现在一共有多少事没做",
+                {"outline", "english", "alg", "notes", "eighth", "lin", "report", "survey"},
+            ),
+            ("昨天忘了交的有哪些", {"english"}),
+            ("给我看看哪些事已经超时了", {"outline", "english"}),
+            ("这礼拜二跟周三的事放一起看一下", {"alg", "notes", "eighth", "lin"}),
+            ("有哪些活儿没动过", {"alg", "outline", "english", "eighth", "lin", "report", "survey"}),
+            ("今天该写什么作业呀", {"alg", "notes"}),
+            ("我这周还有几份没交的作业", {"english", "alg", "notes", "eighth", "lin"}),
+            (
+                "从教学网来的课业还有哪些没有碰",
+                {"alg", "outline", "english", "eighth", "lin", "report", "survey"},
+            ),
+            ("数算还有多少份作业没写完啊", {"alg", "eighth"}),
+            ("下周的事都有哪些？按天归一下", {"report"}),
+            ("本周几门课有作业没交", {"english", "alg", "notes", "eighth", "lin"}),
+            ("手上有没有要紧的事", {"survey"}),
+        ):
+            with self.subTest(phrase=phrase):
+                answer = self.turn(phrase)
+                self.assertItems(answer, *keys)
+                self.assertEqual(answer["kind"], "answer")
+                self.assertEqual(before, self.business())
+
+    def estimates(self):
+        rows = self.tasks()
+        for key, duration in [("alg", 40), ("lin", 15), ("eighth", 90), ("notes", 30), ("report", 60)]:
+            rows[key]["estimatedMinutes"] = duration
+        rows["lin"]["priority"] = "high"
+        self.replace(list(rows.values()))
+
+    def test_workload_unknown_estimates_and_deadline_ranges_are_distinct(self):
+        self.estimates()
+        before = self.business()
+        for phrase, keys in (
+            ("还有哪些预计不到半小时能做完？", {"lin"}),
+            ("预计耗时在半小时以内的任务有哪些", {"lin", "notes"}),
+            ("哪些活预计超过一小时", {"eighth"}),
+            ("预计用时至少一小时的有哪些", {"report", "eighth"}),
+            ("列出估计30到60分钟的作业", {"alg", "notes", "report"}),
+            ("预计要做半小时到一个小时的任务", {"alg", "notes", "report"}),
+            ("哪些任务还没填预计用时", {"survey", "english", "outline"}),
+            ("今天一小时以内能搞定的任务", {"alg", "notes"}),
+            ("未来一小时内到期的任务", set()),
+            ("未来五小时内到期的任务", {"alg", "notes"}),
+        ):
+            with self.subTest(phrase=phrase):
+                out = self.turn(phrase)
+                self.assertItems(out, *keys)
+                self.assertEqual(out["kind"], "answer")
+                self.assertEqual(before, self.business())
+        work = self.turn("所有未完成的任务预计一共要多久？")
+        info = work["text"] + "".join(work.get("details", []))
+        self.assertIn("235 分钟", info)
+        self.assertIn("3 项", info)
+        self.assertEqual(before, self.business())
+
+    def test_time_budget_is_a_suggestion_not_a_booking(self):
+        self.estimates()
+        before = self.business()
+        out = self.turn("我今天只有一小时，干点啥好？")
+        self.assertEqual(out["kind"], "answer")
+        self.assertLessEqual(sum(self.tasks()[i["id"]]["estimatedMinutes"] for i in out["items"]), 60)
+        self.assertIn(out["items"][0]["id"], ("notes", "alg"))
+        self.assertIn("60 分钟", out["text"])
+        self.assertEqual(before, self.business())
+        self.assertNotIn("inverse", out)
+        self.assertNotIn("changed", out)
+        self.assertItems(self.turn("只有十分钟，先干什么？"))
+        self.assertEqual(before, self.business())
+
+    def test_grouping_and_sorting_remember_full_scope_on_another_channel(self):
+        self.estimates()
+        self.turn("明天要交什么")
+        order = self.turn("按优先级倒序", channel="wechat")
+        self.assertEqual([i["id"] for i in order["items"]], ["lin", "eighth"])
+        self.assertItems(self.turn("第二份什么时间交"), "eighth")
+        self.turn("这周作业多吗")
+        out = self.turn("按天归一下")
+        self.assertItems(out, "english", "alg", "notes", "eighth", "lin")
+        self.assertIn("12-16", "".join(out["details"]))
+        out = self.turn("按预计耗时从长到短", channel="wechat")
+        self.assertEqual([i["id"] for i in out["items"]], ["eighth", "alg", "notes", "lin", "english"])
+        self.assertItems(self.turn("第二个的详情"), "alg")
+
+    def test_largest_day_counts_the_whole_list_and_reports_ties(self):
+        rows = [
+            task(str(i), "合成课业" + str(i), "课程甲" if i < 9 else "课程乙", int(i >= 7)) for i in range(14)
+        ]
+        self.replace(rows)
+        out = self.turn("哪天最忙啊")
+        self.assertIn("12-15", out["text"])
+        self.assertIn("12-16", out["text"])
+        self.assertIn("7", out["text"])
+        self.assertEqual(len(out["items"]), 8)
+        summary = self.turn("按课程统计", channel="wechat")
+        self.assertIn("课程甲 9 项", "".join(summary["details"]))
+        self.assertIn("课程乙 5 项", "".join(summary["details"]))
+        self.assertEqual(len(self.turn("下一页")["items"]), 6)
+        result = self.turn("按日期排序")
+        self.assertIn("14", result["text"])
+
+    def test_a_new_question_does_not_inherit_an_old_date_or_drop_a_name(self):
+        self.estimates()
+        self.turn("明天要交什么")
+        self.assertItems(self.turn("今天的任务按优先级排一下"), "alg", "notes")
+        self.assertItems(self.turn("只看进行中的"), "notes")
+        unknown = self.turn("这周的事按论文相似度排序")
+        self.assertEqual(unknown["kind"], "ask")
+        self.assertNotIn("没有符合条件", unknown["text"])
+        self.assertItems(self.turn("这周有数算大作业吗"))
+        self.assertItems(self.turn("有哪些任务包含电路"))
+        self.assertItems(self.turn("数算还有几个作业"), "alg", "eighth")
+        self.assertItems(self.turn("只看明天要交的"), "eighth")
+        self.replace(fixtures())
+        self.assertEqual(self.turn("再按耗时从短到长")["kind"], "ask")
+
+    def test_queries_cannot_become_edit_or_bulk_actions(self):
+        self.estimates()
+        before = self.business()
+        for phrase in (
+            "我这周要完成的有哪些，按耗时排序",
+            "我只有30分钟，别改任务，帮我看看能做点什么",
+            "看看把任务按难度排有什么用",
+            "估计要1小时的任务有几件",
+            "把预计少于30分钟的任务全删了",
+            "帮我把实验报告和英语作文按时长排个序",
+            "有哪些事没估时",
+        ):
+            with self.subTest(phrase=phrase):
+                answer = self.turn(phrase)
+                self.assertNotIn(answer["kind"], ("done", "queued"))
+                self.assertEqual(before, self.business(), phrase)
+        self.turn("新建任务《优先级从高到低》下周一下午三点")
+        named = self.turn("看看《优先级从高到低》")
+        self.assertEqual([i["title"] for i in named["items"]], ["优先级从高到低"])
+
+    def test_short_orders_apply_to_filtered_results_and_ordinary_query_stays_empty(self):
+        self.estimates()
+        self.assertItems(self.turn("按预计耗时从短到长的前三项任务"), "lin", "notes", "alg")
+        self.assertItems(self.turn("这周哪门课的作业最多"), "alg", "eighth")
+        self.assertItems(self.turn("查查三天内到期的任务"), "alg", "notes", "eighth", "lin")
+        self.assertItems(self.turn("这周日程"), "english", "alg", "notes", "eighth", "lin")
+        self.assertItems(self.turn("这周日有什么日程"))
+        self.assertEqual(self.turn("查查法语作业")["kind"], "answer")
+        self.assertItems(self.turn("下周作业多吗"), "report")
+        self.assertIn("课表", self.turn("后天有没有考试")["text"])
+
+    def test_books_are_different_from_time_available(self):
+        booked = self.turn("明天下午三点到四点写《实验报告》")
+        if booked["kind"] == "ask":
+            self.turn("确认")
+        before = self.business()
+        answer = self.turn("我明天安排了哪些学习时间")
+        self.assertItems(answer, "report")
+        self.assertNotIn("空档", answer["text"])
+        self.assertIn("空档", self.turn("周三我哪段时间空着，够我腾出两个小时吗")["text"])
+        self.assertEqual(self.business(), before)
+
+
 class StudyTimeTests(ButlerCase):
     def timetable(self):
         table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]
