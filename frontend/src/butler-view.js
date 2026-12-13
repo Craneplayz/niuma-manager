@@ -208,6 +208,20 @@ const check = (label, k, prefs, at) => `<div class="nm-check">
 const save = `<button class="nm-primary" type="submit">保存设置</button>`;
 const go = (label, k, desc) => `<button type="button" class="nm-go" data-nm="${k}">${label}<small>${desc}</small>${icon("chevron")}</button>`;
 
+const forwards = {
+  wechatMorning: "每日开场", wechatEvening: "每日收尾", wechatDeadline: "临期提醒",
+  wechatTips: "主动建议", wechatCustom: "自定义提醒", wechatResult: "网页导入结果",
+};
+
+function forwarding(p) {
+  if (!Object.hasOwn(p, "wechatMorning")) return "";
+  return `<details class="nm-forwarding">
+    <summary>选择微信接收的消息</summary>
+    <p>上方已开启的提醒才会转发。微信里的提问和导入结果始终直接回复。</p>
+    <div>${Object.entries(forwards).map(([key, label]) => check(label, key, p)).join("")}</div>
+  </details>`;
+}
+
 export function settings(state, esc) {
   const p = state.preferences;
   return `<div class="nm-settings">
@@ -221,6 +235,7 @@ export function settings(state, esc) {
       ${check("积压与同步异常建议", "tips", p)}
       ${check("自定义提醒", "custom", p)}
       ${check("同时发到微信", "wechat", p)}
+      ${forwarding(p)}
       <p>临期提醒沿用作业提醒时间。暂停自定义提醒会保留规则，恢复时跳过错过的提醒。</p>
       ${check("每日免打扰", "quiet", p)}
       <div class="nm-pair">

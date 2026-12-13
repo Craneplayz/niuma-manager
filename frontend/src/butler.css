@@ -160,6 +160,9 @@ body:has(.sidebar-collapsed) .nm-launch span { display: none; }
 #niuma-butler .nm-settings p { color: var(--muted); font-size: 13px; margin: 7px 0 12px; }
 #niuma-butler .nm-settings .nm-go { padding: 11px 0; gap: 6px; }
 .nm-settings .nm-go small { margin-left: auto; }
+.nm-forwarding { margin: 0 0 10px 27px; font-size: 14px; }
+.nm-forwarding summary { cursor: pointer; color: var(--action-text); padding-block: 10px; }
+.nm-forwarding > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0 5px; }
 .nm-connection { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 #niuma-butler .nm-connection h3 { margin: 0; }
 #niuma-butler .nm-connection .nm-link { flex: none; min-height: 40px; }

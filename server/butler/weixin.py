@@ -18,7 +18,7 @@ import task_operations
 import timetable
 import wechat_media
 
-from . import engine, events, ilink
+from . import delivery, engine, events, ilink
 from .store import (
     TZ,
     account,
@@ -139,8 +139,10 @@ def report(turn, topic=None):
             if state.get(key):
                 details.append(label + "　" + datetime.fromtimestamp(state[key], TZ).strftime("%m-%d %H:%M"))
         details.append(f"待发送 {state['pending']} 条。时间按北京时间，微信没有提供各设备的已读或送达记录。")
-        if not turn.prefs["wechat"]:
-            details.append("微信主动提醒已关闭，仍可以直接提问。")
+    if topic in ("categories", "delivery") or state["linked"]:
+        details.append(delivery.describe(turn.prefs))
+        if topic == "categories":
+            details.append("系统作业通知单独设置。微信里的提问和导入结果仍会直接回复。")
     if topic == "receipts":
         recent = state.get("recentNotices", [])
         if recent:
@@ -150,6 +152,12 @@ def report(turn, topic=None):
                 links=[dict(target="wechat", label="查看微信直聊")],
             )
         details.append("这个连接还没有主动提醒的发送记录。测试消息和回复单独计算。")
+    if topic == "categories":
+        return reply(
+            tips[state["status"]],
+            details=details,
+            links=[dict(target="butler", label="选择微信消息"), dict(target="wechat", label="查看微信直聊")],
+        )
     return reply(tips[state["status"]], details=details, links=[dict(target="wechat", label="查看微信直聊")])
 
 
@@ -846,8 +854,10 @@ def send_entry(db, uid, binding, mid, error):
         # A proactive retry must respect quiet hours even when it was first
         # queued earlier. Replies to the user's own questions still go through.
         local_time = datetime.fromtimestamp(now, TZ)
-        quiet = message["purpose"] and muted(preferences(account(db, uid)), local_time)
-        text = None if quiet else delivery_text(db, uid, message, local_time)
+        purpose = message["purpose"]
+        prefs = preferences(account(db, uid))
+        skip = purpose and (not delivery.enabled(prefs, purpose) or muted(prefs, local_time))
+        text = None if skip else delivery_text(db, uid, message, local_time)
         if not text:
             db.execute(
                 "DELETE FROM butler_outbox WHERE user_id=? AND binding=? AND message_id=?",

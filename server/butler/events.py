@@ -12,6 +12,7 @@ from . import (
     alarm_series,
     conditions,
     dates,
+    delivery,
     focus_alerts,
     lessons,
     nudges,
@@ -968,6 +969,9 @@ def channel_notice(turn, plan, msg):
         if not turn.prefs["wechat"]:
             msg += "微信主动提醒已关闭，暂时只在网页提醒。"
             links.append(dict(target="butler", label="管理微信提醒"))
+        elif not delivery.enabled(turn.prefs, "custom"):
+            msg += "这类提醒没有勾选同时发到微信，暂时只在网页提醒。"
+            links.append(dict(target="butler", label="管理微信提醒"))
         elif state["status"] != "connected":
             msg += (
                 "这里还没开启微信直聊，先在网页提醒。"
@@ -1099,7 +1103,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
             uid,
             "system",
             payload,
-            send=prefs["wechat"] and not quiet,
+            send=delivery.enabled(prefs, purpose) and not quiet,
             expires=expires,
             purpose=purpose,
             condition=condition,

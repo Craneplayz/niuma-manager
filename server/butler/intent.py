@@ -9,6 +9,7 @@ from . import (
     catalog,
     changes,
     dates,
+    delivery,
     focus_alerts,
     learning,
     lessons,
@@ -1235,8 +1236,10 @@ def _parse(turn, original):
             return dict(op="memory", audit=True)
         return dict(op="unclear", message="我没有完整的操作人记录。可以告诉我任务名，查一下现在的状态。")
     if not explicit_create:
-        channel = wechat_request(text)
+        channel = wechat_request(text) or delivery.request(turn.prefs, text)
         if channel:
+            if channel["op"] == "prefs" and re.match("请问", norm(turn.text)):
+                return dict(op="wechat_status", topic="categories")
             return channel
     if not explicit_create and re.search("我不会|我还不会|我不懂|教教我|我没学过", text):
         return dict(op="guide", text=text)
@@ -1383,7 +1386,7 @@ def _parse(turn, original):
         quiet = quiet_plan(turn, text)
         if quiet:
             return quiet
-    switches = mixed_switches(text)
+    switches = delivery.scoped(text, mixed_switches(text))
     if switches:
         return switches
     if re.search(
@@ -1480,7 +1483,7 @@ def _parse(turn, original):
     if re.search("语气|口吻|说话|交流|措辞|回复", text) and re.search(
         "简短|精简|温柔|简洁|简明|少说点|温和|自然一点", text
     ):
-        return setting(turn, text)
+        return delivery.scoped(text, setting(turn, text))
     if (
         re.search(
             "告诉我|通知我|喊我|提醒我|敲我|叫我(?=起床|去|交|一下|一声|$)|(?<=[点半分])叫我|课前.{1,22}叫我|给我发消息|发微信给我|微信上告诉我|给我发微信|说一声|跟我说(?!话)|提醒一下我|提醒我一下",
@@ -1559,7 +1562,7 @@ def _parse(turn, original):
         "起床|睡觉|入睡|就寝|喜好|提醒|推送|通知我|偏好|记忆|时长|习惯|语气|专注|默认|定时|同步|作息|学习时间|学习时段|空闲|可用时|有空|问我|用时|记住|叫我|称呼|昵称|以后|收尾|开场|主动|邮件|邮箱|作业通知|系统通知|别打扰|我的设置|晨报|简报|早报|早安|晚报|晚安|总结|温柔|简洁|简短|说话|设置|截止前|每步|喜欢|每天",
         text,
     ):
-        plan = setting(turn, text)
+        plan = delivery.scoped(text, setting(turn, text))
         if plan:
             return plan
     plan = source(text, original)

@@ -482,6 +482,48 @@ test("Weixin replies resolve a web clarification, update the list, and deliver a
   await expect(alerts).toHaveCount(0);
 });
 
+test("web and Weixin select different proactive messages without muting direct replies", async ({ page, student }) => {
+  const { command, ui, entry, last, say } = student;
+  await entry.click();
+  const settings = ui.getByRole("button", { name: "管家设置" });
+  await settings.click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  const choices = ui.locator(".nm-forwarding");
+  await choices.locator("summary").click();
+  await expect(choices.getByRole("checkbox")).toHaveCount(6);
+  await choices.getByRole("checkbox", { name: "自定义提醒" }).uncheck();
+  await expect(ui.locator('[name="custom"]')).toBeChecked();
+  expect(await choices.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+  await ui.getByRole("button", { name: "保存设置" }).click();
+  await expect(last).toContainText("微信 · 自定义提醒");
+  const before = (await command("state")).state.preferences;
+  expect(before).toMatchObject({ custom: true, wechat: true, wechatCustom: false, wechatDeadline: true });
+  const ask = await say("把我微信里的作业提醒关了，网页里照常提醒我");
+  expect(ask.kind).toBe("ask");
+  expect((await command("state")).state.preferences).toEqual(before);
+  expect(await command({ chat: "确认" })).toContain("微信 · 临期提醒");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last).toContainText("微信 · 临期提醒");
+  await settings.click();
+  await choices.locator("summary").click();
+  await expect(choices.getByRole("checkbox", { name: "临期提醒" })).not.toBeChecked();
+  await expect(ui.locator('[name="deadline"]')).toBeChecked();
+  await ui.locator(".nm-back").click();
+  await last.locator("[data-nm-undo]").click();
+  await expect(last).toContainText("已恢复原来的设置");
+  await expect(last).toContainText("微信 · 临期提醒");
+  expect((await command("state")).state.preferences).toEqual(before);
+  await say("一小时后提醒我带词典");
+  const sent = await command("tick");
+  expect(sent.some(text => text.includes("带词典"))).toBeFalsy();
+  const events = (await command("state")).state.messages.filter(m => m.kind === "event" && m.text.includes("带词典"));
+  expect(events).toHaveLength(1);
+  expect(events[0].wechatDelivery).toBeUndefined();
+});
+
 test("a lost response can be retried once, and an account switch drops the entire conversation", async ({ page, student }) => {
   const { login, command, target, ui, entry, input, last } = student;
   await entry.click();

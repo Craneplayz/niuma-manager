@@ -13,7 +13,7 @@ from PIL import Image
 
 import app
 import wechat_media
-from butler import events, ilink, store, weixin
+from butler import delivery, engine, events, ilink, sources, store, weixin
 from test_butler import ButlerCase, NOW, ROOT, fixtures, task
 
 
@@ -1019,6 +1019,143 @@ class DirectChatTests(ButlerCase):
         self.turn("以后提醒也发到微信")
         self.assertEqual(self.business(), before)
         self.assertEqual(self.turn("新建任务《检查我的微信连接情况》")["kind"], "done")
+
+    def test_weixin_scope_never_changes_homework_leads_or_the_web_digest(self):
+        binding = self.bind()["binding"]
+        other = self.state("other")["preferences"]
+        original = self.business()
+        proposal = self.turn("把我微信里的作业提醒关了，网页里照常提醒我")
+        self.assertEqual(proposal["kind"], "ask")
+        self.assertIn("临期提醒", proposal["text"])
+        self.assertIn("网页设置不变", proposal["text"])
+        self.assertEqual(original, self.business())
+        self.receive(binding, self.input(701, "确认"))
+        prefs = self.state()["preferences"]
+        self.assertEqual(prefs, dict(original[1], wechatDeadline=False))
+        self.assertEqual(original[3], self.business()[3])
+        self.assertTrue(self.deliver())
+        self.assertIn("微信 · 临期提醒", self.sends[-1]["item_list"][0]["text_item"]["text"])
+        self.assertEqual("done", self.turn("以后不要在微信上发开场总结，但截止的提醒照旧")["kind"])
+        self.assertEqual(self.state()["preferences"], dict(prefs, wechatMorning=False))
+        self.assertEqual(self.state("other")["preferences"], other)
+        # An old client with no channel categories cannot reset existing selections.
+        old = {k: v for k, v in prefs.items() if k not in delivery.FIELDS.values()}
+        body = self.body("", update=dict(preferences=dict(old, address="同学")))
+        del body["text"]
+        engine.execute(self.db, self.uid, body, app.ApiError, kind="change", now=NOW)
+        self.assertEqual(self.state()["preferences"], dict(prefs, wechatMorning=False, address="同学"))
+        for _ in range(3):
+            self.turn("撤回")
+        self.assertEqual(original, self.business())
+
+    def test_selection_and_unmute_confirm_exact_scope_and_do_not_widen_a_partial_request(self):
+        self.bind()
+        self.turn("关闭每日收尾")
+        self.turn("关闭微信提醒")
+        original = self.business()
+        question = self.turn("开启微信收尾")
+        self.assertEqual(question["kind"], "ask")
+        self.assertIn("微信只接收每日收尾", question["text"])
+        self.assertIn("同时在网页开启每日收尾", question["text"])
+        self.turn("取消", channel="wechat")
+        self.assertEqual(original, self.business())
+        for text in (
+            "如果我说关闭微信早报",
+            "只通过微信给我发作业提醒",
+            "我没让你打开微信里的早报",
+            "怎么关闭微信晚报",
+            "请问开启微信晚报",
+            "昨天关闭微信的早报",
+            "不用关闭微信的早报",
+            "微信早报打开，晚报关上",
+            "微信开收尾，网页保持不变",
+            "把微信上作业提醒改成提前两小时",
+            "微信上的收尾改到晚上八点",
+            "周末别给我发微信提醒",
+            "为什么关闭微信早报",
+        ):
+            with self.subTest(text):
+                self.turn(text)
+                self.assertEqual(original, self.business())
+        self.assertEqual(self.turn("微信只发临期提醒和自定义提醒")["kind"], "ask")
+        self.turn("确认", channel="wechat")
+        choices = {name: name in ("wechatDeadline", "wechatCustom") for name in delivery.FIELDS.values()}
+        self.assertEqual(self.state()["preferences"], dict(original[1], wechat=True, **choices))
+        enabled = "".join(self.turn("微信会发哪些提醒")["details"])
+        self.assertIn("临期提醒、自定义提醒", enabled)
+        self.assertNotIn("每日开场", enabled)
+        self.assertIn("手机和电脑", "".join(self.turn("我的微信提醒有一周没收到了")["details"]))
+        self.turn("撤回")
+        self.assertEqual(original, self.business())
+        self.assertEqual(self.turn("新建任务《关闭微信里的早报》")["kind"], "done")
+        self.assertEqual(original[1], self.business()[1])
+
+    def test_filter_unsent_copies_and_keep_direct_imports_and_questions_after_channel_opt_out(self):
+        self.bind()
+        for purpose in ("morning", "evening", "deadline", "tips", "rule:one"):
+            store.save_message(
+                self.db, self.uid, "system", store.reply(purpose, "event"), send=True, purpose=purpose
+            )
+        for channel in ("web", "wechat"):
+            self.db.execute(
+                "INSERT INTO butler_jobs(user_id,kind,job_id,created,channel) VALUES(?,?,?,?,?)",
+                (self.uid, "teaching", channel, time.time(), channel),
+            )
+
+        def observe(db, uid, job):
+            return store.reply(job["channel"] + " 导入完成", "event")
+
+        with patch.object(sources, "observe", side_effect=observe):
+            sources.collect(self.db, self.uid, now=NOW)
+        self.db.commit()
+        self.assertEqual(len(self.queue()), 7)
+        self.assertEqual(len(self.state()["wechat"]["recentNotices"]), 5)
+        self.turn("关闭微信里的早报和自定义提醒")
+        self.assertEqual(
+            [row["purpose"] for row in self.queue()], ["evening", "deadline", "tips", "result", ""]
+        )
+        self.turn("撤回")
+        self.assertEqual(len(self.queue()), 5)
+        self.turn("微信消息关了", channel="wechat")
+        self.assertEqual([row["purpose"] for row in self.queue()], ["", ""])
+        self.assertTrue(self.deliver())
+        self.assertTrue(self.deliver())
+        self.assertFalse(self.deliver())
+        self.assertIn("wechat 导入完成", self.sends[0]["item_list"][0]["text_item"]["text"])
+        self.assertIn("微信主动提醒", self.sends[1]["item_list"][0]["text_item"]["text"])
+        self.assertTrue(any(r["text"] == "web 导入完成" for r in self.state()["messages"]))
+
+    def test_custom_web_alerts_still_fire_and_a_retry_rechecks_the_selected_channel(self):
+        self.replace([])
+        with patch("time.time", return_value=NOW.timestamp()):
+            self.bind()
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.turn("别在微信里发自定义提醒了")
+            alarm = self.turn("每天十一点二十分给我发微信提醒我去开会")
+            self.assertIn("只在网页提醒", alarm["text"])
+            self.assertTrue(self.state()["preferences"]["custom"])
+        at = NOW.replace(minute=20)
+        with patch("time.time", return_value=at.timestamp()):
+            events.tick(self.db, self.uid, now=at, force=True)
+            self.db.commit()
+            self.assertIn("开会", self.state()["messages"][-1]["text"])
+            self.assertFalse(self.queue())
+            # A worker that obtained the previous preference snapshot must recheck before sending.
+            store.save_message(
+                self.db, self.uid, "system", store.reply("旧选择", "event"), send=True, purpose="rule:old"
+            )
+            self.db.commit()
+            self.assertTrue(self.deliver())
+            self.assertFalse(self.sends)
+            self.turn("打开微信自定义提醒", now=at)
+            self.assertFalse(self.queue())
+        tomorrow = at + timedelta(days=1)
+        with patch("time.time", return_value=tomorrow.timestamp()):
+            events.tick(self.db, self.uid, now=tomorrow, force=True)
+            self.db.commit()
+            self.assertTrue(self.deliver())
+            self.assertIn("开会", self.sends[-1]["item_list"][0]["text_item"]["text"])
 
     def test_channel_opt_out_is_distinct_from_negative_calls_at_a_particular_time(self):
         self.bind()

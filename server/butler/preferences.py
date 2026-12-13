@@ -13,7 +13,7 @@ import push_schedule
 import source_schedule
 import task_operations
 from contracts import source_sync
-from . import focus_alerts, mailbox
+from . import delivery, focus_alerts, mailbox
 
 from .store import TZ, VALIDATORS, digest, encode, item, reply, version, workspace
 
@@ -25,6 +25,7 @@ NAMES = dict(
     tips="主动建议",
     custom="自定义提醒",
     wechat="微信主动提醒",
+    **{field: "微信 · " + delivery.CATEGORIES[key] for key, field in delivery.FIELDS.items()},
     morningAt="开场时间",
     quiet="每日免打扰",
     quietStart="免打扰开始",
@@ -73,6 +74,7 @@ def summary(turn):
         + "、".join("日一二三四五六"[d] for d in avail["weekdays"]),
         f"开场 {it['morningAt']}（{enabled(it['morning'])}）　收尾 {it['eveningAt']}（{enabled(it['evening'])}）",
         f"临期提醒 {enabled(it['deadline'])}　主动建议 {enabled(it['tips'])}　自定义 {enabled(it['custom'])}　微信提醒 {enabled(it['wechat'])}",
+        delivery.describe(it),
         f"完成后询问用时　{enabled(preference.get('askCompletionMinutes'))}",
         "定时同步　" + (f"每 {brief(schedule['interval_minutes'])}" if schedule["enabled"] else "关"),
     ]
@@ -90,7 +92,7 @@ def summary(turn):
     )
 
 
-def store_prefs(turn, patch):
+def store_prefs(turn, patch, *, restoring=False):
     values = dict(turn.prefs, **patch)
     if (
         not VALIDATORS["preferences"].is_valid(values)
@@ -115,7 +117,11 @@ def store_prefs(turn, patch):
     turn.begin()
     before = {k: v for k, v in turn.prefs.items() if values[k] != v}
     channel_tip = ""
-    if values["wechat"] and ("wechat" in before or set(patch) == {"wechat"}):
+    selected = set(delivery.FIELDS.values())
+    forwarding = selected.intersection(before) if before else patch if set(patch) <= selected else ()
+    if values["wechat"] and (
+        "wechat" in before or set(patch) == {"wechat"} or any(values[field] for field in forwarding)
+    ):
         from . import weixin
 
         state = weixin.status(turn.db, turn.uid)
@@ -134,23 +140,13 @@ def store_prefs(turn, patch):
         )
     turn.prefs = values
     turn.db.execute("UPDATE butler_accounts SET preferences=? WHERE user_id=?", (encode(values), turn.uid))
-    if "custom" in before:
-        if values["custom"]:
-            from .events import resume_rules
+    if "custom" in before and values["custom"]:
+        from .events import resume_rules
 
-            resume_rules(turn)
-        else:
-            turn.db.execute(
-                "DELETE FROM butler_outbox WHERE user_id=? AND purpose LIKE 'rule:%'", (turn.uid,)
-            )
-    if not values["wechat"]:
-        turn.db.execute(
-            """DELETE FROM butler_outbox WHERE user_id=? AND message_id IN
-                           (SELECT id FROM butler_messages WHERE user_id=? AND json_extract(payload,'$.channel')='system')""",
-            (turn.uid, turn.uid),
-        )
-    for field in ("morning", "evening", "tips", "deadline"):
-        if field in before and not values[field] or field + "At" in before:
+        resume_rules(turn)
+    delivery.prune(turn)
+    for field in ("morning", "evening"):
+        if field + "At" in before:
             turn.db.execute("DELETE FROM butler_outbox WHERE user_id=? AND purpose=?", (turn.uid, field))
     turn.inverse = dict(kind="prefs", old=before, expected={k: values[k] for k in before})
 
@@ -168,7 +164,16 @@ def store_prefs(turn, patch):
         return str(value) if value else "未设置"
 
     changes = [f"{NAMES[k]}　{display(k, v)} → {display(k, values[k])}" for k, v in before.items()]
+    if restoring:
+        return reply(
+            "已恢复原来的设置。" + channel_tip, "done", details=changes, links=links, changed=["preferences"]
+        )
     summary = "记好了。" if len(changes) > 1 else "已更新" + changes[0] + "。"
+    if selected.intersection(before):
+        if len(changes) > 1:
+            summary = delivery.describe(values)
+        elif not values["wechat"]:
+            summary += "微信主动提醒总开关仍关闭。"
     if values["quiet"] and any(k.startswith("quiet") for k in before):
         summary = f"每天 {values['quietStart']} 至 {values['quietEnd']} 免打扰。主动提醒只留在对话里。"
     if values["snoozeUntil"] > turn.now.timestamp() and "snoozeUntil" in before:
@@ -523,7 +528,7 @@ def undo(turn, inverse):
     if kind == "prefs":
         if not all(turn.prefs[k] == v for k, v in inverse["expected"].items()):
             raise turn.error(409, "偏好已有新改动，请在记忆里核对。")
-        store_prefs(turn, inverse["old"])
+        return store_prefs(turn, inverse["old"], restoring=True)
     elif kind == "minutes":
         restore_minutes(turn, inverse)
         return reply("已撤回这项任务的用时记录。", "done", changed=["feedback"])

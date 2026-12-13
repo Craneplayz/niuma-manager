@@ -19,6 +19,7 @@ import runtime_environment
 import web_push
 import task_operations
 import task_bulk
+from . import delivery
 
 TZ = timezone(timedelta(hours=8))
 DEFAULTS = dict(
@@ -28,6 +29,7 @@ DEFAULTS = dict(
     tips=True,
     custom=True,
     wechat=True,
+    **dict.fromkeys(delivery.FIELDS.values(), True),
     quiet=False,
     quietStart="23:00",
     quietEnd="08:00",
@@ -101,7 +103,7 @@ def initialize(db):
     # positive platform response can replace it with an acceptance timestamp.
     if not any(r[1] == "wechat_ack" for r in db.execute("PRAGMA table_info(butler_messages)")):
         db.execute("ALTER TABLE butler_messages ADD COLUMN wechat_ack REAL")
-    # Only scheduled notices have a purpose. NULL for other sends and old bindings.
+    # Only scheduled notices have a silence interval. Exclude replies and web job results.
     # Use -1 until a preceding inbound
     # message can be established at the successful send attempt.
     if not any(r[1] == "wechat_silence" for r in db.execute("PRAGMA table_info(butler_messages)")):
@@ -242,7 +244,7 @@ def save_message(
         if queued.rowcount:
             db.execute(
                 "UPDATE butler_messages SET wechat_ack=0,wechat_silence=? WHERE id=? AND user_id=?",
-                (-1 if purpose else None, mid, uid),
+                (-1 if purpose and purpose != "result" else None, mid, uid),
             )
     return mid
 

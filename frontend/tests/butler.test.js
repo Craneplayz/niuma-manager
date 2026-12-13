@@ -115,6 +115,18 @@ test("empty page, mobile controls and preference forms use accessible controls",
   assert.ok(prefs.querySelector("[data-nm=wechat]"));
 });
 
+test("only servers with category support expose Weixin forwarding choices", () => {
+  const fields = ["wechatMorning", "wechatEvening", "wechatDeadline", "wechatTips", "wechatCustom", "wechatResult"];
+  const preferences = { ...state.preferences };
+  for (const field of fields) delete preferences[field];
+  assert.equal(view(settings({ ...state, preferences }, esc)).querySelector(".nm-forwarding"), null);
+  for (const field of fields) preferences[field] = field !== "wechatEvening";
+  const form = view(settings({ ...state, preferences }, esc));
+  assert.equal(form.querySelectorAll(".nm-forwarding input").length, 6);
+  for (const field of fields)
+    assert.equal(form.querySelector('[name="' + field + '"]').hasAttribute("checked"), preferences[field]);
+});
+
 test("each proactive message shows its own transport receipt, never device delivery", () => {
   const example = state.messages[1];
   const messages = [example.wechatDelivery, { status: "queued" }, { status: "unconfirmed" }, undefined]

@@ -95,6 +95,8 @@
       "properties":{
         "morning":{"type":"boolean"},"evening":{"type":"boolean"},"deadline":{"type":"boolean"},
         "tips":{"type":"boolean"},"custom":{"type":"boolean"},"wechat":{"type":"boolean"},
+        "wechatMorning":{"type":"boolean"},"wechatEvening":{"type":"boolean"},"wechatDeadline":{"type":"boolean"},
+        "wechatTips":{"type":"boolean"},"wechatCustom":{"type":"boolean"},"wechatResult":{"type":"boolean"},
         "morningAt":{"type":"string"},"eveningAt":{"type":"string"},
         "quiet":{"type":"boolean"},"quietStart":{"type":"string"},"quietEnd":{"type":"string"},
         "snoozeUntil":{"type":"integer","minimum":0,"maximum":253402271999},

@@ -13,7 +13,7 @@ import source_jobs
 import task_operations
 import text_jobs
 
-from . import dates, mailbox
+from . import dates, delivery, mailbox
 from .store import TZ, account, item, muted, preferences, reply, save_message
 
 HISTORY = dict(target="history", label="查看导入记录")
@@ -684,12 +684,14 @@ def collect(db, uid, *, now=None):
         if silent:
             result["silent"] = True
         claim_result(db, uid, job["job_id"], clock.timestamp())
+        purpose = "" if job["channel"] == "wechat" else "result"
         save_message(
             db,
             uid,
             "system",
             result,
-            send=job["channel"] == "wechat" or prefs["wechat"] and not silent,
+            send=not purpose or delivery.enabled(prefs, purpose) and not silent,
+            purpose=purpose,
         )
         db.execute(
             "DELETE FROM butler_jobs WHERE user_id=? AND kind=? AND job_id=?",
