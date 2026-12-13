@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { studyBlocks, studyDayMarkup, studyChip, minutesText } from "../src/study-plan.js";
+import { studyBlocks, studyTasksByDay, studyDayMarkup, studyChip, minutesText } from "../src/study-plan.js";
+import { renderCalendar } from "../src/calendar.js";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const tasks = [
@@ -22,15 +23,18 @@ test("study blocks use Beijing days, step titles and skip notices or trash", () 
 
 test("day markup lists blocks with lock toggles", () => {
   const html = studyDayMarkup(studyBlocks(tasks), "2026-12-14", esc, name => `[${name}]`);
-  assert.match(html, /学习安排<span>1<\/span>/);
+  assert.match(html, /学习安排<span>1 段<\/span>/);
   assert.match(html, /data-study-lock="a" data-study-block="b1" aria-pressed="true"/);
   assert.match(html, /\[lock\]/);
   assert.match(html, /项目报告/);
   assert.equal(studyDayMarkup(studyBlocks(tasks), "2026-12-15", esc), "");
 });
 
-test("calendar chips open the task", () => {
-  assert.match(studyChip(studyBlocks(tasks)[0], esc), /data-task-open="a"/);
+test("calendar summaries use the parent title and open the original task", () => {
+  const html = studyChip([studyBlocks(tasks)[1]], esc);
+  assert.match(html, /data-task-open="a"/);
+  assert.match(html, /项目报告/);
+  assert.doesNotMatch(html, /写初稿/);
   assert.equal(minutesText(95), "1 小时 35 分钟");
 });
 
@@ -41,4 +45,57 @@ test("study blocks survive missing ends, midnight and damaged steps", async () =
   const a = blocks.filter(block => block.id === "a"), b = blocks.filter(block => block.id === "b");
   assert.deepEqual(a.map(block => [block.day, block.start, block.end]), [["2026-12-10", "22:00", "23:00"]]);
   assert.deepEqual(b.map(block => [block.day, block.start, block.end]), [["2026-12-10", "23:30", "次日 01:00"], ["2026-12-11", "00:00", "01:00"]]);
+});
+
+test("only neighbouring steps of the same task share a heading and every time stays actionable", () => {
+  const step = (id, taskId, start) => ({ id, taskId, title: "写<草稿>", taskTitle: "共同题名 & 附录",
+    day: "2026-12-14", start, end: "22:00", isLocked: false });
+  const rows = [step("1", "a", "18:00"), step("2", "a", "19:00"), step("3", "b", "20:00"), step("4", "a", "21:00")];
+  const html = studyDayMarkup(rows, "2026-12-14", esc);
+  assert.equal((html.match(/class="study-row-task"/g) || []).length, 3);
+  assert.deepEqual([...html.matchAll(/data-task-open="(.*?)"/g)].map(hit => hit[1]), ["a", "a", "b", "a"]);
+  assert.deepEqual([...html.matchAll(/data-study-block="(.*?)"/g)].map(hit => hit[1]), ["1", "2", "3", "4"]);
+  assert.match(html, /共同题名 &#38; 附录/);
+  assert.doesNotMatch(html, /<草稿>/);
+});
+
+test("a standalone time slot shows the unsplit task just once", () => {
+  const html = studyDayMarkup(studyBlocks(tasks), "2026-12-13", esc);
+  assert.doesNotMatch(html, /class="study-row-task"/);
+  assert.match(html, /class="study-row-title">项目报告<\/span>/);
+});
+
+test("a break between sessions stays a break, even when two tasks share a title", () => {
+  const day = "2026-12-14";
+  const slot = (taskId, start, end, done) => ({ day, taskId, taskTitle: "报告 <修订>", title: "拆分步骤", start, end, done });
+  const slots = [slot("a", "08:00", "08:30", true), slot("b", "09:00", "10:00", true),
+    slot("a", "13:00", "14:00", false), { ...slot("a", "10:00", "11:00", false), day: "2026-12-15" }];
+  const byDay = studyTasksByDay(slots);
+  const { count, tasks } = byDay.get(day);
+  assert.equal(count, 3);
+  assert.deepEqual([...tasks.keys()], ["a", "b"]);
+  assert.equal(byDay.get("2026-12-15").count, 1);
+  const first = studyChip(tasks.get("a"), esc);
+  assert.match(first, /08:00<span> 起 · 2 段/);
+  assert.match(first, /08:00–08:30、13:00–14:00/);
+  assert.doesNotMatch(first, /08:00–14:00|拆分步骤|is-done|<修订>/);
+  assert.match(studyChip(tasks.get("b"), esc), /calendar-study is-done/);
+});
+
+test("the grid counts tasks once and keeps a same-day deadline draggable", () => {
+  const day = "2026-12-14";
+  const studies = ["a", "a", "b", "c", "c"].map((taskId, index) => ({
+    taskId, taskTitle: "报告 " + taskId, day, start: (10 + index) + ":00", end: (11 + index) + ":00",
+  }));
+  const render = mode => renderCalendar({ tasks: [{ id: "a", title: "报告 a", due: day, status: "todo" }],
+    studies, mode, anchorDate: day, today: day, allowDateDrag: true });
+  const month = render("month");
+  assert.match(month, /data-calendar-drag-task="a"/);
+  assert.match(month, /calendar-day-mobile-count">3 项/);
+  assert.match(month, /全部 3 项内容">\+1 项/);
+  assert.match(month, /5段学习安排/);
+  assert.equal((month.match(/data-task-open="a"/g) || []).length, 1);
+  const week = render("week");
+  assert.deepEqual([...week.matchAll(/data-task-open="(.)"/g)].map(hit => hit[1]), ["b", "c", "a"]);
+  assert.match(week, /13:00–15:00/);
 });

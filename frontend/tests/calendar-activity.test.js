@@ -108,12 +108,15 @@ test("density bands use stable absolute counts, with empty and invalid counts re
   for (const count of [undefined, null, NaN, Infinity, -1, "4"]) assert.equal(activityLevel(count), 0);
 });
 
-test("a day's single color prioritizes overdue over pending over done and only counts the chosen category", () => {
+test("a day's colour prioritizes deadlines over study and only counts the chosen category", () => {
   const mixed = Object.freeze({ done: 100, pending: 50, overdue: 1 });
   assert.deepEqual(calendarDayAppearance(mixed), { kind: "overdue", count: 1, level: 1 });
   assert.deepEqual(calendarDayAppearance({ done: 100, pending: 50, overdue: 3 }), { kind: "overdue", count: 3, level: 2 });
   assert.deepEqual(calendarDayAppearance({ done: 100, pending: 2, overdue: 0 }), { kind: "pending", count: 2, level: 2 });
   assert.deepEqual(calendarDayAppearance({ done: 4, pending: 0, overdue: 0 }), { kind: "done", count: 4, level: 3 });
+  assert.deepEqual(calendarDayAppearance({ study: 3 }), { kind: "study", count: 3, level: 2 });
+  assert.deepEqual(calendarDayAppearance({ study: 8, pending: 1 }), { kind: "pending", count: 1, level: 1 });
+  assert.deepEqual(calendarDayAppearance({ study: 8, pending: 4, overdue: 1 }), { kind: "overdue", count: 1, level: 1 });
   assert.deepEqual([1, 2, 3, 4, 6, 7, 20].map(count => calendarDayAppearance({ done: 1000, pending: count }).level), [1, 2, 2, 3, 3, 4, 4]);
   assert.deepEqual(mixed, { done: 100, pending: 50, overdue: 1 });
 });
