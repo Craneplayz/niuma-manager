@@ -95,6 +95,7 @@ export function renderDayPanel({
   activityTasks = tasks,
   selectedDate,
   classesMarkup = '',
+  studyMarkup = '',
   pane = "day",
   allowDateDrag = false,
   escapeHtml = escape,
@@ -127,5 +128,13 @@ export function renderDayPanel({
     : `<p class="task-empty">${isUndated ? `没有无日期${kind}` : `当天没有${hasNotices ? "任务与通知" : "截止任务"}`}</p>`;
   const weekNavigation = isUndated ? "" : renderAgendaWeek(date, today, icon);
   const addToDay = isUndated ? "" : `<button type="button" id="agenda-add-task" class="btn agenda-add-task" data-action="task-new" data-quick-date="${date}">${icon("plus")}添加到这天</button>`;
-  return `<aside class="day-panel" aria-label="${isUndated ? `无日期${kind}` : `${escapeHtml(dateText)}任务活动与日程`}">${weekNavigation}<div class="calendar-pane-switch" role="group" aria-label="日历内容范围"><button type="button" data-calendar-pane="day" class="${isUndated ? "" : "is-selected"}" aria-pressed="${!isUndated}">当日${kind}${dated.length + completed.length ? `<span>${dated.length + completed.length}</span>` : ""}</button><button type="button" data-calendar-pane="undated" class="${isUndated ? "is-selected" : ""}" aria-pressed="${isUndated}">无日期${undated.length ? `<span>${undated.length}</span>` : ""}</button></div><header class="day-panel-heading"><h2 aria-live="polite">${isUndated ? hasNotices ? "无日期内容" : "无截止日期" : escapeHtml(dateText)}</h2>${isUndated ? "" : `<span>${date === today ? "今天 · " : ""}星期${weekday}</span>`}${addToDay}</header>${classesMarkup}${isUndated ? "" : `<p class="day-panel-activity">${escapeHtml(activity)}</p>`}${hint}<div class="day-panel-tasks">${isUndated ? dueRows : `<section class="day-panel-due" aria-label="当日安排"><h3>当日安排<span>${visible.length}</span></h3>${dueRows}</section><section class="day-panel-completed" aria-label="这天完成"><h3>这天完成<span>${completed.length}</span></h3>${completed.length ? completed.map(task => renderTaskRow({ ...task, status: "done" }, { escapeHtml, icon, today, compact: true, hideDeadline: true })).join("") : '<p class="task-empty">这天还没有完成记录</p>'}</section>`}</div></aside>`;
+  const activityLine = isUndated || (studyMarkup && !counts.pending && !counts.done && !counts.overdue)
+    ? "" : `<p class="day-panel-activity">${escapeHtml(activity)}</p>`;
+  const dueSection = studyMarkup && !visible.length ? "" : `<section class="day-panel-due" aria-label="当日安排">
+    <h3>当日安排<span>${visible.length}</span></h3>${dueRows}</section>`;
+  const completedSection = studyMarkup && !completed.length ? "" : `<section class="day-panel-completed" aria-label="这天完成">
+    <h3>这天完成<span>${completed.length}</span></h3>${completed.length ? completed.map(task => renderTaskRow({ ...task, status: "done" }, { escapeHtml, icon, today, compact: true, hideDeadline: true })).join("") : '<p class="task-empty">这天还没有完成记录</p>'}</section>`;
+  return `<aside class="day-panel" aria-label="${isUndated ? `无日期${kind}` : `${escapeHtml(dateText)}任务活动与日程`}">${weekNavigation}<div class="calendar-pane-switch" role="group" aria-label="日历内容范围"><button type="button" data-calendar-pane="day" class="${isUndated ? "" : "is-selected"}" aria-pressed="${!isUndated}">当日${kind}${dated.length + completed.length ? `<span>${dated.length + completed.length}</span>` : ""}</button><button type="button" data-calendar-pane="undated" class="${isUndated ? "is-selected" : ""}" aria-pressed="${isUndated}">无日期${undated.length ? `<span>${undated.length}</span>` : ""}</button></div><header class="day-panel-heading"><h2 aria-live="polite">${isUndated ? hasNotices ? "无日期内容" : "无截止日期" : escapeHtml(dateText)}</h2>${isUndated ? "" : `<span>${date === today ? "今天 · " : ""}星期${weekday}</span>`}${addToDay}</header>
+    ${classesMarkup}${studyMarkup}${activityLine}${hint}
+    <div class="day-panel-tasks">${isUndated ? dueRows : dueSection + completedSection}</div></aside>`;
 }

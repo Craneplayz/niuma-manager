@@ -64,9 +64,9 @@ export function activityLevel(count) {
   return value === 0 ? 0 : value === 1 ? 1 : value <= 3 ? 2 : value <= 6 ? 3 : 4;
 }
 
-/** One day, one status color; its density comes only from that priority category. */
+/** Study plans have their own colour and never increase a deadline's intensity. */
 export function calendarDayAppearance(counts = {}) {
-  for (const kind of ["overdue", "pending", "done"]) {
+  for (const kind of ["overdue", "pending", "study", "done"]) {
     const count = countValue(counts?.[kind]);
     if (count) return { kind, count, level: activityLevel(count) };
   }

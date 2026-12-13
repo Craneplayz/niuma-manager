@@ -57,17 +57,64 @@ function buildStudyBlocks(tasks) {
   return blocks.sort((a, b) => `${a.day} ${a.start}`.localeCompare(`${b.day} ${b.start}`));
 }
 
-export function studyChip(block, esc) {
-  return `<button type="button" class="calendar-study${block.done ? " is-done" : ""}" data-task-open="${esc(block.taskId)}" aria-label="${esc(`学习安排：${block.start}–${block.end} ${block.title}`)}"><span class="calendar-study-time">${esc(block.start)}</span><span class="calendar-study-title">${esc(block.title)}</span></button>`;
+// The grid needs one entry per task per day. Keep the original slots for the timeline.
+export function studyTasksByDay(blocks) {
+  const days = new Map();
+  for (const block of blocks) {
+    if (!days.has(block.day)) days.set(block.day, { count: 0, tasks: new Map() });
+    const day = days.get(block.day);
+    day.count++;
+    if (!day.tasks.has(block.taskId)) day.tasks.set(block.taskId, []);
+    day.tasks.get(block.taskId).push(block);
+  }
+  return days;
+}
+
+export function studyChip(slots, esc) {
+  const first = slots[0];
+  const title = first.taskTitle || first.title;
+  const continuous = slots.every((slot, i) => !i || slots[i - 1].end === slot.start);
+  const suffix = continuous ? `–${slots.at(-1).end}` : ` 起 · ${slots.length} 段`;
+  const ranges = continuous ? first.start + suffix : slots.map(slot => `${slot.start}–${slot.end}`).join("、");
+  const done = slots.every(slot => slot.done);
+  const label = `学习安排：${title}，${ranges}${done ? "，已完成" : ""}`;
+  return `<button type="button" class="calendar-study${done ? " is-done" : ""}" data-task-open="${esc(first.taskId)}" title="${esc(label)}" aria-label="${esc(label)}">
+    <span class="calendar-study-time">${esc(first.start)}<span>${esc(suffix)}</span></span>
+    <span class="calendar-study-title">${esc(title)}</span>
+  </button>`;
+}
+
+function studySlot(block, hasHeading, esc, icon) {
+  const time = `${block.start}–${block.end}`;
+  const title = hasHeading && block.title === block.taskTitle ? "" : block.title;
+  const label = [time, block.taskTitle, block.title !== block.taskTitle && block.title, block.done && "已完成"].filter(Boolean).join("，");
+  const lockHint = block.isLocked ? "已锁定，重新规划时不会移动，点击解锁" : "锁定这段时间，重新规划时保持不动";
+  return `<li class="study-slot${block.done ? " is-done" : ""}">
+    <button type="button" class="study-row" data-task-open="${esc(block.taskId)}" aria-label="${esc(label)}">
+      <span class="study-row-time">${esc(time)}</span>
+      ${title ? `<span class="study-row-title">${esc(title)}</span>` : ""}
+    </button>
+    <button type="button" class="icon-button study-lock${block.isLocked ? " is-locked" : ""}" data-study-lock="${esc(block.taskId)}" data-study-block="${esc(block.id)}" aria-pressed="${block.isLocked}" title="${lockHint}" aria-label="${block.isLocked ? "解锁" : "锁定"} ${esc(time)} 的学习安排">${icon(block.isLocked ? "lock" : "unlock")}</button>
+  </li>`;
 }
 
 export function studyDayMarkup(blocks, day, esc, icon = () => "") {
   const list = blocks.filter(block => block.day === day);
   if (!list.length) return "";
-  return `<section class="day-panel-study" aria-label="学习安排"><h3>学习安排<span>${list.length}</span></h3><ul>${list.map(block => `<li class="${block.done ? "is-done" : ""}">
-    <button type="button" class="study-row" data-task-open="${esc(block.taskId)}"><span class="study-row-time">${esc(block.start)}–${esc(block.end)}</span><span class="study-row-title">${esc(block.title)}</span>${block.title !== block.taskTitle ? `<span class="study-row-task">${esc(block.taskTitle)}</span>` : ""}</button>
-    <button type="button" class="icon-button study-lock${block.isLocked ? " is-locked" : ""}" data-study-lock="${esc(block.taskId)}" data-study-block="${esc(block.id)}" aria-pressed="${block.isLocked}" title="${block.isLocked ? "已锁定：重新规划时不会移动，点击解锁" : "锁定这段时间，重新规划时保持不动"}" aria-label="${block.isLocked ? "解锁" : "锁定"}这段学习时间">${icon(block.isLocked ? "lock" : "unlock")}</button>
-  </li>`).join("")}</ul></section>`;
+  // Group consecutive slots only. Returning to a task after another one starts a new heading.
+  const groups = [];
+  for (const block of list) {
+    const last = groups.at(-1);
+    if (last && last[0].taskId === block.taskId) last.push(block);
+    else groups.push([block]);
+  }
+  const rows = groups.map(group => {
+    const first = group[0];
+    const hasHeading = group.length > 1 || first.title !== first.taskTitle;
+    const heading = hasHeading ? `<h4 class="study-row-task">${esc(first.taskTitle)}</h4>` : "";
+    return `<div class="study-group">${heading}<ol>${group.map(block => studySlot(block, hasHeading, esc, icon)).join("")}</ol></div>`;
+  }).join("");
+  return `<section class="day-panel-study" aria-label="学习安排"><h3>学习安排<span>${list.length} 段</span></h3>${rows}</section>`;
 }
 
 function previewMarkup(proposal, tasks, esc) {

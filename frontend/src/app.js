@@ -823,7 +823,14 @@ function taskResults(tasks) {
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
   scheduleDeadlineRefresh(activityTasks, now);
-  return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), studies: studyBlocks(state.tasks), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) + studyDayMarkup(studyBlocks(state.tasks), ui.selectedDate, esc, icon) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
+  const studies = studyBlocks(state.tasks);
+  const grid = renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), studies,
+    anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc });
+  const panel = renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane,
+    classesMarkup: ui.pane === "day" ? timetable.day(ui.selectedDate) : "",
+    studyMarkup: ui.pane === "day" ? studyDayMarkup(studies, ui.selectedDate, esc, icon) : "",
+    allowDateDrag: true, escapeHtml: esc, icon, today, now });
+  return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout${studies.length ? " has-study" : ""}"><div class="calendar-grid-wrap" id="calendar-grid">${grid}</div>${panel}</div>`;
 }
 function bulkControls(trash = false, rows = trash ? state.trash : filtered()) {
   const visible = rows.filter(isBulkSelectable);
