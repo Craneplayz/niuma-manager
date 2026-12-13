@@ -940,6 +940,33 @@ class DirectChatTests(ButlerCase):
         self.assertEqual(self.business(), before)
         self.assertEqual(self.turn("新建任务《检查我的微信连接情况》")["kind"], "done")
 
+    def test_channel_opt_out_is_distinct_from_negative_calls_at_a_particular_time(self):
+        self.bind()
+        self.turn("每天七点提醒我看书")
+        before = self.business()
+        for words in (
+            "以后不要主动给我发微信",
+            "今后别再给我发微信了",
+            "不用在微信里给我发消息了",
+            "微信上不要再提醒我",
+        ):
+            with self.subTest(words=words):
+                self.assertEqual(self.turn(words)["kind"], "done")
+                self.assertFalse(self.state()["preferences"]["wechat"])
+                self.assertTrue(self.state()["preferences"]["custom"])
+                self.assertEqual(len(self.state()["rules"]), 1)
+                self.turn("撤回", channel="wechat")
+                self.assertEqual(before, self.business())
+        for words in (
+            "每天七点别给我发微信",
+            "不要在周一给我发微信",
+            "不是让你每次课前都给我发微信",
+            "我没说要关闭微信提醒",
+        ):
+            with self.subTest(words=words):
+                self.turn(words)
+                self.assertEqual(before, self.business())
+
     def test_expired_cancelled_and_unlinked_receipts_do_not_inherit_success(self):
         with patch("time.time", return_value=NOW.timestamp()):
             self.bind()

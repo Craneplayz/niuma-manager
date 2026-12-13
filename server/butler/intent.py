@@ -997,6 +997,17 @@ def wechat_request(text):
         text,
     ) and re.search("吗|么|多久|需要|能不能|能否|是否|可不可以|怎么|如何|为什么", text):
         return dict(op="wechat_status", topic="delivery")
+    # Whole-channel opt-out. Dated requests and specific reminders must
+    # continue through the rule selector without changing this switch.
+    if re.fullmatch(
+        r"(?:以后|今后|每天|再也|微信上?|在微信[里上]?|你|我)*"
+        r"(?:不要|别|不必|不用|不想|不需要|不再|停止|取消)"
+        r"(?:再|给我|跟我|向我|你|主动|通过微信|在微信[里上]?|用微信)*"
+        r"(?:发(?:送)?微信(?:消息|提醒|通知)?|发(?:送)?(?:主动)?(?:消息|提醒|通知)|"
+        r"发微信给我|提醒我|通知我|联系我)(?:啦|了|吧)?",
+        text,
+    ):
+        return dict(op="prefs", patch={"wechat": False})
     destination = re.fullmatch(
         r"(?:以后|今后)?(?P<stop>不要|别|不必|不用)?(?:再)?(?:把|将|收到)?(?:主动)?提醒(?:的时候|时|消息)?"
         r"(?:也|都|同时|一并)?(?:发|发送|同步|推送)(?:到|至|给)(?:我的?)?微信(?:上)?(?:了|吧)?",
@@ -1429,10 +1440,10 @@ def _parse(turn, original):
     ):
         return dict(op="prefs", patch={"morning": False})
     if re.fullmatch(
-        r"(?:以后|今后|早上|早晨|每天|再|不想|别|不要|不用|不必|给我|跟我|和我|主动|再也|发|发送)+(?:微信(?:消息)?|打招呼|问好)(?:啦|了|吧)?",
+        r"(?:以后|今后|早上|早晨|每天|再|不想|别|不要|不用|不必|给我|跟我|和我|主动|再也)+(?:打招呼|问好)(?:啦|了|吧)?",
         text,
     ) and re.search(OFF, text):
-        return dict(op="prefs", patch={"wechat" if "微信" in text else "morning": False})
+        return dict(op="prefs", patch={"morning": False})
     if re.search("(?:别|不要|不希望|不用|停止|取消).*(?:每周|每天|每晚|每日|每早).*(?:提醒我|叫我)", text):
         return dict(op="rules")
     if re.search("语气|口吻|说话|交流|措辞|回复", text) and re.search(
