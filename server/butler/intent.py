@@ -936,6 +936,39 @@ def declines_action(raw):
     )
 
 
+def wechat_request(text):
+    """Separate delivery questions from opt-in, pairing and one-off reminders."""
+    if "微信" not in text and "clawbot" not in text:
+        return None
+    text = text.replace("clawbot", "微信")
+    if re.fullmatch(
+        r"(?:查查|看看|查看|查询|检查|测试)?(?:一下)?(?:我的|你的?)?(?:现在|当前)?微信(?:现在|目前)?还?"
+        r"(?:连接|绑定|直聊|同步|连上|连着|在线|断开|掉线|断线|正常)(?:的)?"
+        r"(?:状态|情况|了吗|了没|了没有|没有|吗|正常吗|还好吗|怎么样)?",
+        text,
+    ) and text not in ("微信直聊", "微信绑定"):
+        return dict(op="wechat_status")
+    if re.fullmatch(
+        r"(?:怎么|如何)?(?:发|发送)?(?:一?[条个次])?(?:给我)?微信(?:直聊)?(?:测试消息|消息测试|连接测试|测试)(?:怎么发|怎么做|一下)?",
+        text,
+    ) or re.fullmatch(r"(?:测试|试试)(?:一下)?微信(?:直聊|提醒|消息|推送|收发)", text):
+        return dict(op="wechat_status", topic="test")
+    if re.search(
+        r"每天.{0,10}(?:说话|发消息|发言|报到|聊天|打招呼)|静默|保持连接|长期在线|不说话|不聊天|不发消息|多端|手机和电脑|"
+        r"(?:还|能|会|可以)(?:不能|不会|否|能|可以)?收到?(?:微信)?(?:通知|提醒|消息)|(?:提醒|消息|推送).{0,4}能收到",
+        text,
+    ) and re.search("吗|么|多久|需要|能不能|能否|是否|可不可以|怎么|如何|为什么", text):
+        return dict(op="wechat_status", topic="delivery")
+    destination = re.fullmatch(
+        r"(?:以后|今后)?(?P<stop>不要|别|不必|不用)?(?:再)?(?:把|将|收到)?(?:主动)?提醒(?:的时候|时|消息)?"
+        r"(?:也|都|同时|一并)?(?:发|发送|同步|推送)(?:到|至|给)(?:我的?)?微信(?:上)?(?:了|吧)?",
+        text,
+    )
+    if destination:
+        return dict(op="prefs", patch={"wechat": not destination["stop"]})
+    return None
+
+
 def needs_confirmation(text, plan):
     """Preserve uncertainty even when a polite prefix was removed to parse the action."""
     op = plan["op"]
@@ -952,6 +985,7 @@ def needs_confirmation(text, plan):
         "memory",
         "history",
         "sync_status",
+        "wechat_status",
         "rules",
         "recall",
         "detail",
@@ -1109,11 +1143,10 @@ def _parse(turn, original):
         if re.search("早报|开场|收尾|晨报|主动|提醒|推送|偏好|同步|晚安|晚报", text):
             return dict(op="memory", audit=True)
         return dict(op="unclear", message="我没有完整的操作人记录。可以告诉我任务名，查一下现在的状态。")
-    if re.fullmatch(
-        r"(?:查查|看看|查看|查询|检查|现在|当前|我的|你)?微信(?:连接|绑定|直聊|同步|连上)(?:状态|情况|了吗|了没|没有|正常吗|还好吗)?",
-        text,
-    ) and not re.fullmatch("微信直聊|微信绑定", text):
-        return dict(op="wechat_status")
+    if not explicit_create:
+        channel = wechat_request(text)
+        if channel:
+            return channel
     if not explicit_create and re.search("我不会|我还不会|我不懂|教教我|我没学过", text):
         return dict(op="guide", text=text)
     if (

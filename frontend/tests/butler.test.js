@@ -59,6 +59,22 @@ test("empty page, mobile controls and preference forms use accessible controls",
   assert.ok(prefs.querySelector("[data-nm=wechat]"));
 });
 
+test("each proactive message shows its own transport receipt, never device delivery", () => {
+  const example = state.messages[1];
+  const messages = [example.wechatDelivery, { status: "queued" }, { status: "unconfirmed" }, undefined]
+    .map((wechatDelivery, i) => ({ ...example, id: i + 1, channel: "system", kind: "event", wechatDelivery }));
+  const elements = view(history({ ...state, messages }, esc)).querySelectorAll(".nm-receipt");
+  assert.equal(elements.length, 3);
+  assert.match(elements[0].textContent, /微信已接受 · .+\d\d:\d\d/);
+  assert.match(elements[1].textContent, /等待微信接受/);
+  assert.match(elements[2].textContent, /微信发送未确认/);
+  for (const label of elements) {
+    assert.equal(label.dataset.nm, "wechat");
+    assert.doesNotMatch(label.textContent, /已送达|已读/);
+  }
+  assert.equal(view(history(state, esc)).querySelectorAll(".nm-receipt").length, 0);
+});
+
 test("Weixin linking and blocked delivery never claim device receipt", () => {
   const active = view(wechat(state, null, esc));
   assert.match(active.textContent, /微信接受发送/);

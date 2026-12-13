@@ -100,6 +100,14 @@ function taskList(items, esc) {
   }).join("")}</ol>`;
 }
 
+function deliveryLabel(receipt) {
+  if (!receipt) return "";
+  const accepted = receipt.status === "accepted" && Number.isFinite(receipt.acceptedAt);
+  const label = accepted ? "微信已接受 · " + contactTime(receipt.acceptedAt) :
+    receipt.status === "queued" ? "等待微信接受" : "微信发送未确认";
+  return `<button type="button" data-nm="wechat" class="nm-receipt" title="查看连接状态。微信未提供设备送达回执。">${label}${icon("chevron")}</button>`;
+}
+
 function bubble(m, esc, last) {
   const user = m.role === "user";
   const actions = (last ? m.suggestions || [] : []).map(label =>
@@ -111,6 +119,7 @@ function bubble(m, esc, last) {
   return `<article id="nm-msg-${m.id}" class="nm-message${user ? " is-me" : ""}" data-kind="${m.kind}">
     <div class="nm-text">${m.silent ? '<small class="nm-origin">免打扰</small>' : m.channel === "wechat" ? '<small class="nm-origin">微信</small>' : ""}${prose(m.text, esc)}</div>
     ${taskList(m.items, esc)}${info}
+    ${m.kind === "event" ? deliveryLabel(m.wechatDelivery) : ""}
     ${links.length ? `<div class="nm-links">${links.join("")}</div>` : ""}
     ${actions.length ? `<div class="nm-options">${actions.join("")}</div>` : ""}
   </article>`;

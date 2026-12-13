@@ -11,6 +11,7 @@
     "messages":[
       {"id":1,"role":"user","channel":"wechat","kind":"text","text":"我的待办","createdAt":1800000000},
       {"id":2,"role":"assistant","channel":"wechat","kind":"answer","gesture":"show","text":"你还有 2 件待办。","createdAt":1800000001,
+       "wechatDelivery":{"status":"accepted","acceptedAt":1800000002},
        "items":[{"id":"a","title":"交报告","course":"数算","date":"2027-03-01","time":null,"status":"not_started","annotation":"预计 25 分钟"},
                 {"id":"b","title":"选题","course":"","date":null,"time":null,"status":"in_progress"}],
        "links":[{"target":"calendar","label":"查看日历"},{"target":"history","label":"查看这次导入","focus":"text","record":"example-import"}],"suggestions":["把第一项标为完成"]}

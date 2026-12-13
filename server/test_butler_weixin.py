@@ -279,6 +279,8 @@ class DirectChatTests(ButlerCase):
         with patch.object(ilink, "send", side_effect=ilink.Expired):
             self.assertTrue(self.deliver())
         self.assertEqual(self.state()["wechat"]["status"], "expired")
+        self.assertFalse(self.queue())
+        self.assertEqual(self.state()["messages"][-2]["wechatDelivery"]["status"], "unconfirmed")
         self.assertFalse(self.receive(binding, self.input(5, "删除实验报告")))
         self.assertIn("重新扫码", self.state()["messages"][-1]["text"])
         self.assertFalse(self.tasks()["report"].get("recycleBin"))
@@ -432,6 +434,138 @@ class DirectChatTests(ButlerCase):
         self.assertEqual(weixin.load(self.db, row, app.ApiError)["cursor"], "good")
         self.assertEqual(len(self.queue()), len(malformed) + 1)
         self.assertEqual(sum(m["kind"] == "error" for m in self.state()["messages"]), len(malformed))
+
+    def test_silent_delivery_windows_with_one_disconnect_and_service_reopens(self):
+        # Exercise real account rules, the persistent outbox and the iLink request
+        # body. Only wall time and the remote service are simulated.
+        self.replace([])
+        with patch("time.time", return_value=NOW.timestamp()):
+            binding = self.bind()["binding"]
+            self.receive(binding, self.input(321, "今天做什么"), cursor="saved")
+            self.assertTrue(self.deliver())
+            for hour in (1, 25, 73):
+                answer = self.turn(f"{hour} 小时后提醒我核对第 {hour} 小时的聊天")
+                self.assertEqual(answer["kind"], "done")
+            self.assertEqual(len(self.state()["rules"]), 3)
+        self.sends.clear()
+        expected = {}
+        for hour in (1, 25, 73):
+            now = NOW + timedelta(hours=hour)
+            with patch("time.time", return_value=now.timestamp()):
+                with store.connect(self.path) as db:
+                    events.tick(db, self.uid, now=now, force=True)
+                    events.tick(db, self.uid, now=now, force=True)
+                state = self.state()
+                self.assertEqual(len(self.queue()), 1)
+                reminder = state["messages"][-1]
+                self.assertEqual(reminder["wechatDelivery"], dict(status="queued"))
+                self.assertEqual(reminder["kind"], "event")
+                self.assertEqual(state["wechat"]["lastReceived"], NOW.timestamp())
+                current = weixin.active(self.db, self.uid, binding)
+                self.assertEqual(weixin.load(self.db, current, app.ApiError)["cursor"], "saved")
+                if hour == 25:
+                    with patch.object(ilink, "send", side_effect=TimeoutError) as timeout:
+                        self.assertTrue(self.deliver())
+                    self.assertFalse(self.deliver())
+                    self.assertEqual(self.state()["messages"][-1]["wechatDelivery"]["status"], "queued")
+                    now += timedelta(seconds=6)
+            with patch("time.time", return_value=now.timestamp()):
+                self.assertTrue(self.deliver())
+                self.assertFalse(self.deliver())
+                if hour == 25:
+                    self.assertEqual(timeout.call_args.args[1], self.sends[-1]["client_id"])
+                expected[reminder["id"]] = now.timestamp()
+                state = self.state()
+                store.VALIDATORS["state"].validate(state)
+                for entry in state["messages"]:
+                    if entry["id"] in expected:
+                        self.assertEqual(
+                            entry["wechatDelivery"], dict(status="accepted", acceptedAt=expected[entry["id"]])
+                        )
+                self.assertEqual(self.sends[-1]["context_token"], "fixture-message-context")
+                self.assertEqual(
+                    self.sends[-1]["item_list"][0]["text_item"]["text"],
+                    f"到时间了，核对第 {hour} 小时的聊天。",
+                )
+                self.assertEqual(self.state()["wechat"]["lastReceived"], NOW.timestamp())
+        self.assertEqual(len(self.sends), 3)
+        self.assertEqual(len(set(msg["client_id"] for msg in self.sends)), 3)
+        self.assertFalse(self.state()["rules"])
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_silence_questions_are_read_only_and_forwarding_is_a_preference(self):
+        before = self.business()
+        for text in ("查看我的微信连接情况", "微信现在还连着吗？", "检查一下我的微信直聊"):
+            self.assertEqual(self.turn(text)["links"][0]["target"], "wechat")
+        for text in (
+            "我不说话的话微信还能收到消息吗？",
+            "需要每天给你发消息才能在微信收到提醒吗？",
+            "微信还能收提醒吗",
+        ):
+            self.assertIn("不要求每天发言", "".join(self.turn(text)["details"]))
+        self.assertIn("微信尚未连通", self.turn("开启微信提醒")["text"])
+        self.assertEqual(self.business(), before)
+        self.bind()
+        self.assertIn("手机和电脑", "".join(self.turn("给我发一条微信测试消息")["details"]))
+        self.assertFalse(self.queue())
+        self.assertEqual(self.business(), before)
+        self.turn("不要把提醒发到微信了")
+        self.assertFalse(self.state()["preferences"]["wechat"])
+        self.turn("收到提醒的时候也同步到微信")
+        self.assertEqual(self.business(), before)
+        self.turn("撤回")
+        self.assertFalse(self.state()["preferences"]["wechat"])
+        self.turn("以后提醒也发到微信")
+        self.assertEqual(self.business(), before)
+        self.assertEqual(self.turn("新建任务《检查我的微信连接情况》")["kind"], "done")
+
+    def test_expired_cancelled_and_unlinked_receipts_do_not_inherit_success(self):
+        with patch("time.time", return_value=NOW.timestamp()):
+            self.bind()
+            self.pair("probe", tag=self.state()["wechat"]["tag"])
+            first = self.state()["messages"][-1]
+            self.assertEqual(first["wechatDelivery"]["status"], "queued")
+        later = NOW + timedelta(minutes=6)
+        with patch("time.time", return_value=later.timestamp()):
+            self.assertEqual(self.state()["messages"][-1]["wechatDelivery"]["status"], "unconfirmed")
+            self.assertFalse(self.deliver())
+            self.pair("probe", tag=self.state()["wechat"]["tag"])
+            self.assertTrue(self.deliver())
+            self.assertEqual(self.state()["messages"][-2]["wechatDelivery"]["status"], "unconfirmed")
+            self.assertEqual(self.state()["messages"][-1]["wechatDelivery"]["acceptedAt"], later.timestamp())
+            unsent = store.save_message(
+                self.db, self.uid, "system", store.reply("不要补发", "event"), send=True, purpose="tips"
+            )
+            self.db.commit()
+            self.turn("关闭微信提醒")
+            self.assertFalse(self.queue())
+            self.assertEqual(
+                next(m for m in self.state()["messages"] if m["id"] == unsent)["wechatDelivery"]["status"],
+                "unconfirmed",
+            )
+            self.turn("开启微信提醒")
+            store.save_message(
+                self.db, self.uid, "system", store.reply("旧绑定", "event"), send=True, purpose="tips"
+            )
+            self.db.commit()
+            self.pair("unlink")
+            self.assertEqual(self.state()["messages"][-1]["wechatDelivery"]["status"], "unconfirmed")
+            self.bind()
+            self.assertFalse(self.deliver())
+            self.assertEqual(len(self.sends), 1)
+            self.assertNotIn("wechatDelivery", self.state()["messages"][-1])
+
+    def test_disabled_channel_does_not_release_new_alerts_on_reenable(self):
+        self.bind()
+        with patch.dict(os.environ, NIUMA_BUTLER_WEIXIN="0"):
+            store.save_message(
+                self.db, self.uid, "system", store.reply("只在网页显示", "event"), send=True, purpose="tips"
+            )
+            self.db.commit()
+            self.assertNotIn("wechatDelivery", self.state()["messages"][-1])
+        self.assertFalse(self.queue())
+        self.assertFalse(self.deliver())
+        self.assertEqual(self.state()["messages"][-1]["text"], "只在网页显示")
 
     def test_idle_72_hours_proactive_attempt_and_transparent_status(self):
         row = self.bind()

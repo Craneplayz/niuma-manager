@@ -30,10 +30,10 @@ from .store import (
     encode,
     invalidate_channel,
     item,
-    reminders_allowed,
     reply,
     save_message,
     token,
+    wechat_enabled as enabled,
 )
 
 WAKE = threading.Event()
@@ -49,10 +49,6 @@ class Pairing:
     host: str = ilink.BASE
     expires: float = field(default_factory=lambda: time.monotonic() + 300)
     poll: threading.Lock = field(default_factory=threading.Lock)
-
-
-def enabled(uid=None):
-    return os.environ.get("NIUMA_BUTLER_WEIXIN") == "1" and (uid is None or reminders_allowed(uid))
 
 
 def status(db, uid):
@@ -81,7 +77,7 @@ def status(db, uid):
     return dict(result, tag=digest([result, row[4] if row else None])[:16])
 
 
-def report(turn):
+def report(turn, topic=None):
     state = status(turn.db, turn.uid)
     tips = {
         "connected": "微信已连接，可在微信消息列表里打开 ClawBot 直接聊。",
@@ -92,6 +88,11 @@ def report(turn):
         "unlinked": "还没连接，请在网页的微信直聊页用自己的微信扫码。",
     }
     details = []
+    if topic == "test":
+        details.append("连接后，在网页「微信直聊」点“发一条微信测试消息”，分别核对手机和电脑上的会话与通知。")
+    if topic == "delivery":
+        details.append("管家不要求每天发言。长时间不说话后微信是否仍接受提醒，以微信当时的限制为准。")
+        details.append("手机和电脑需登录同一微信，分别检查聊天记录和通知设置。")
     if state["linked"]:
         for key, label in [("lastReceived", "收到你的微信"), ("lastAccepted", "微信接受发送")]:
             if state.get(key):
@@ -528,6 +529,10 @@ def set_status(db, uid, binding, value):
                          AND status!=? AND status!='expired'""",
         (value, uid, binding, value),
     )
+    if result.rowcount and value == "expired":
+        # A renewed authorization always has a new binding. These messages
+        # cannot be sent again and must not continue showing as queued.
+        db.execute("DELETE FROM butler_outbox WHERE user_id=? AND binding=?", (uid, binding))
     if result.rowcount and value in ("expired", "blocked"):
         msg = (
             "微信连接已过期，请重新扫码。"
@@ -768,6 +773,11 @@ def send_entry(db, uid, binding, mid, error):
         ):
             return True
         if result == "connected":
+            accepted = time.time()
+            db.execute(
+                "UPDATE butler_messages SET wechat_ack=? WHERE user_id=? AND id=?",
+                (accepted, uid, mid),
+            )
             db.execute(
                 "DELETE FROM butler_outbox WHERE user_id=? AND binding=? AND message_id=?",
                 (uid, binding, mid),
@@ -776,7 +786,7 @@ def send_entry(db, uid, binding, mid, error):
                 """UPDATE butler_wechat SET last_accepted=?,
                         probe_accepted=CASE WHEN probe_id=? THEN 1 ELSE probe_accepted END
                         WHERE user_id=? AND binding=?""",
-                (time.time(), mid, uid, binding),
+                (accepted, mid, uid, binding),
             )
         elif result == "retrying":
             wait = min(600, 5 * 2 ** min(message["attempts"], 7))

@@ -57,10 +57,12 @@ try:
                     pass
                 emit([call.args[2] for call in send.call_args_list])
             elif request=='tick':
-                with app.connection() as db:
-                    events.tick(db,'alice',now=now+timedelta(hours=1,minutes=1),force=True)
-                while weixin.deliver(app.DB,app.ApiError):
-                    pass
+                future=datetime.now(store.TZ)+timedelta(hours=1,minutes=1)
+                with patch.object(time,'time',return_value=future.timestamp()):
+                    with app.connection() as db:
+                        events.tick(db,'alice',now=future,force=True)
+                    while weixin.deliver(app.DB,app.ApiError):
+                        pass
                 emit([call.args[2] for call in send.call_args_list])
             else:
                 with app.connection() as db:
@@ -233,8 +235,10 @@ test("Weixin replies resolve a web clarification, update the list, and deliver a
   await expect(ui.locator(".nm-peek")).toContainText("复习听力");
   await ui.locator(".nm-peek [data-nm=chat]").click();
   await expect(last).toContainText("复习听力");
-  await ui.getByRole("button", { name: "管家设置" }).click();
-  await ui.locator('[data-nm="wechat"]').click();
+  await expect(last.locator(".nm-receipt")).toContainText("微信已接受");
+  await expect(last).not.toContainText("已送达");
+  await page.screenshot({ path: info.outputPath("proactive.png"), animations: "disabled" });
+  await last.locator(".nm-receipt").click();
   await expect(ui.locator(".nm-delivery")).toContainText("微信接受发送");
   await expect(ui.locator(".nm-delivery")).not.toContainText("暂无");
   await page.screenshot({ path: info.outputPath("connected.png"), animations: "disabled" });

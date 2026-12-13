@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import secrets
 import sqlite3
@@ -50,6 +51,10 @@ _LOCKS = weakref.WeakValueDictionary()
 _GUARD = threading.Lock()
 
 
+def wechat_enabled(uid=None):
+    return os.environ.get("NIUMA_BUTLER_WEIXIN") == "1" and (uid is None or reminders_allowed(uid))
+
+
 def reminders_allowed(uid):
     # Team test deployments share the existing opt-in list of synthetic users.
     return runtime_environment.environment() != "test" or web_push.allowed(uid)
@@ -92,6 +97,10 @@ def initialize(db):
       PRIMARY KEY(user_id,message_id));
     CREATE INDEX IF NOT EXISTS butler_pending ON butler_outbox(retry_at);
     """)
+    # Null means no attempt was scheduled. Zero marks a queued message. Only a
+    # positive platform response can replace it with an acceptance timestamp.
+    if not any(r[1] == "wechat_ack" for r in db.execute("PRAGMA table_info(butler_messages)")):
+        db.execute("ALTER TABLE butler_messages ADD COLUMN wechat_ack REAL")
     if not any(r[1] == "pair_key" for r in db.execute("PRAGMA table_info(butler_accounts)")):
         db.execute("ALTER TABLE butler_accounts ADD COLUMN pair_key TEXT")
     if not any(r[1] == "baseline" for r in db.execute("PRAGMA table_info(butler_jobs)")):
@@ -205,17 +214,25 @@ def save_message(
         db.execute(
             "UPDATE butler_accounts SET context=?,revision=? WHERE user_id=?", (encode(context), token(), uid)
         )
-    if send and reminders_allowed(uid):
-        db.execute(
+    if send and wechat_enabled(uid):
+        queued = db.execute(
             """INSERT INTO butler_outbox(user_id,binding,message_id,expires,purpose)
                       SELECT user_id,binding,?,?,? FROM butler_wechat WHERE user_id=? AND status!='expired' """,
             (mid, expires or created + 3600 * 12, purpose, uid),
         )
+        if queued.rowcount:
+            db.execute("UPDATE butler_messages SET wechat_ack=0 WHERE id=? AND user_id=?", (mid, uid))
     return mid
 
 
 def message(row):
     body = json.loads(row["payload"])
+    accepted = row["wechat_ack"]
+    if accepted:
+        body["wechatDelivery"] = dict(status="accepted", acceptedAt=accepted)
+    elif accepted == 0 or row["pending_until"] is not None:
+        pending = (row["pending_until"] or 0) > time.time()
+        body["wechatDelivery"] = dict(status="queued" if pending else "unconfirmed")
     if row["can_undo"]:
         body["undo"] = True
     return dict(body, id=row["id"], createdAt=row["created"])
@@ -226,8 +243,11 @@ def read_state(db, uid):
 
     row = account(db, uid)
     rows = db.execute(
-        """SELECT id,created,payload,inverse IS NOT NULL AS can_undo FROM butler_messages
-                         WHERE user_id=? ORDER BY id DESC LIMIT 80""",
+        """SELECT m.id,m.created,m.payload,m.inverse IS NOT NULL AS can_undo,m.wechat_ack,
+                  o.expires AS pending_until
+             FROM butler_messages m LEFT JOIN butler_outbox o
+               ON o.user_id=m.user_id AND o.message_id=m.id
+            WHERE m.user_id=? ORDER BY m.id DESC LIMIT 80""",
         (uid,),
     ).fetchall()
     messages = [message(r) for r in reversed(rows)]

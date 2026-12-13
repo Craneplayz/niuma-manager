@@ -114,8 +114,24 @@ def store_prefs(turn, patch):
         raise turn.error(400, "收尾时间应晚于开场。请按北京时间调整。")
     turn.begin()
     before = {k: v for k, v in turn.prefs.items() if values[k] != v}
+    channel_tip = ""
+    if values["wechat"] and ("wechat" in before or set(patch) == {"wechat"}):
+        from . import weixin
+
+        state = weixin.status(turn.db, turn.uid)
+        if state["status"] != "connected":
+            channel_tip = (
+                "微信尚未连通，先在网页提醒。"
+                if state["enabled"]
+                else "当前环境还没开启微信直聊，先在网页提醒。"
+            )
+    links = [dict(target="wechat", label="查看微信直聊")] if channel_tip else []
     if not before:
-        return reply("已经是这个设置了。")
+        return (
+            reply("微信提醒已开启。" + channel_tip, links=links)
+            if channel_tip
+            else reply("已经是这个设置了。")
+        )
     turn.prefs = values
     turn.db.execute("UPDATE butler_accounts SET preferences=? WHERE user_id=?", (encode(values), turn.uid))
     if "custom" in before:
@@ -158,8 +174,9 @@ def store_prefs(turn, patch):
     if values["snoozeUntil"] > turn.now.timestamp() and "snoozeUntil" in before:
         summary = "临时免打扰至 " + display("snoozeUntil", values["snoozeUntil"]) + "，主动提醒只留在对话里。"
     return reply(
-        summary,
+        summary + channel_tip,
         "done",
+        links=links,
         details=changes if len(changes) > 1 else [],
         changed=["preferences"],
     )

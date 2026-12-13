@@ -135,7 +135,7 @@ def run(turn, plan, *, confirmed=False):
     if op == "wechat_status":
         from .weixin import report
 
-        return report(turn)
+        return report(turn, plan.get("topic"))
     if op == "recall":
         return recall.summary(turn, plan)
     if op == "timetable":

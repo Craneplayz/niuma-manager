@@ -922,10 +922,13 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                         (encode(list(hits)), uid, rule["id"]),
                     )
                 continue
+            details = [rule["label"]]
             if event in ("clock", "interval"):
                 # Show the actual reminder in the collapsed bubble and in Weixin previews.
                 match = re.search(r"(?:提醒我|告诉我|喊我|叫我|通知我)(?:一下)?(.+)", rule["label"])
                 hint = "到时间了，" + match[1].strip(" ,，。") + "。" if match else "到时间了。"
+                if match and not spec.get("when"):
+                    details = []
             else:
                 hint = CHANGES[event] + "。"
             action = (
@@ -954,7 +957,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                 notify(
                     hint,
                     targets_now,
-                    details=[rule["label"]],
+                    details=details,
                     gesture=action,
                     suggestions=tips,
                     expires=expires,

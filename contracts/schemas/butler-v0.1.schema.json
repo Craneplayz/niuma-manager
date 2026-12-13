@@ -67,6 +67,12 @@
         "channel":{"enum":["web","wechat","system"]},"text":{"type":"string"},
         "kind":{"enum":["text","answer","ask","done","queued","event","guide","error"]},
         "createdAt":{"type":"number"},"undo":{"type":"boolean"},"silent":{"type":"boolean"},
+        "wechatDelivery":{"oneOf":[
+          {"type":"object","additionalProperties":false,"required":["status"],
+           "properties":{"status":{"enum":["queued","unconfirmed"]}}},
+          {"type":"object","additionalProperties":false,"required":["status","acceptedAt"],
+           "properties":{"status":{"const":"accepted"},"acceptedAt":{"type":"number","exclusiveMinimum":0}}}
+        ]},
         "gesture":{"enum":["compare","read","write","calendar","celebrate","remind","timer","stretch","point","undo","ask","explain","show","nod","announce","speak"]},
         "focusMinutes":{"type":"integer","minimum":1,"maximum":99},
         "items":{"type":"array","items":{"$ref":"#/$defs/item"}},

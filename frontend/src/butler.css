@@ -94,6 +94,12 @@ body:has(.sidebar-collapsed) .nm-launch span { display: none; }
 .nm-message.is-me .nm-text { max-width: 90%; color: var(--brand-ink); background: var(--action-soft); border-radius: 15px 15px 4px 15px; padding: 8px 13px; }
 .nm-message[data-kind=error] .nm-text { color: var(--danger); }
 .nm-message[data-kind=event] .nm-text { font-weight: 550; }
+#niuma-butler .nm-receipt {
+  display: inline-flex; align-items: center; gap: 3px; margin-block: -5px; min-height: 32px;
+  font-size: 12px; color: var(--muted);
+}
+#niuma-butler .nm-receipt .icon { width: 13px; height: 13px; }
+#niuma-butler .nm-receipt:hover { color: var(--action-text); }
 .nm-origin { color: var(--muted); font-size: 11px; margin-right: 8px; }
 .nm-details { font-size: 13px; color: #63574f; padding-left: 11px; border-left: 2px solid var(--action-border); white-space: pre-line; }
 #niuma-butler .nm-details p + p { margin-top: 5px; }
