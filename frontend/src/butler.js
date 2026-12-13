@@ -76,12 +76,14 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
     const count = data?.unread || 0;
     el(".nm-launch i").hidden = !count;
     launcher.setAttribute("aria-label", "打开牛马管家" + (count ? `，${count} 条未读` : ""));
-    if (!data || !count || !panel.hidden || document.hidden) return;
+    if (!data || !count) return dismiss();
+    // Leave the cue pending until the user is back from the last stacked dialog.
+    if (!panel.hidden || document.hidden || document.querySelector("dialog[open]")) return;
     const last = data.messages.at(-1);
     if (last?.silent || last?.id <= lastCue || last?.role !== "assistant") return;
     lastCue = last.id;
     express(cue(last), performanceMs(last.text), last.id);
-    if (last.channel !== "system" || document.querySelector("dialog[open]")) return;
+    if (last.channel !== "system") return;
     peek.querySelector("button").textContent = last.text;
     peek.hidden = false;
     clearTimeout(peekTimer);
@@ -166,6 +168,7 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
       const next = first ? await request("/open", { owner: user }) : await request("?" + query);
       if (current !== epoch || seq !== updateSeq || waiting) return;
       if (!next?.unchanged) accept(next, { initial: first });
+      else indicate();
       if (stale) { stale = false; notice(); }
       if (queuedDeepLink) {
         const destination = queuedDeepLink;
@@ -483,6 +486,9 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
       if (!send.disabled) input.form.requestSubmit();
     }
   });
+  document.addEventListener("close", event => {
+    if (user && event.target instanceof HTMLDialogElement) indicate();
+  }, true);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) clearTimeout(pollTimer);
     else if (user) { indicate(); markRead(); void poll(); }

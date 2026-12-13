@@ -8,6 +8,8 @@ import { delimiter, join, resolve } from "node:path";
 // workspace. Only the Tencent transport is simulated. No public service is called.
 const fixture = String.raw`
 import json, sys, time
+# Keep threaded API logs out of the line-delimited fixture responses.
+responses, sys.stdout = sys.stdout, sys.stderr
 from datetime import datetime, timedelta
 from unittest.mock import patch
 import app
@@ -15,7 +17,7 @@ from butler import events, ilink, store, weixin
 from test_event_publication import PublicationTests
 
 def emit(value):
-    print('BUTLER ' + json.dumps(value),flush=True)
+    print('BUTLER ' + json.dumps(value), file=responses, flush=True)
 
 case=PublicationTests()
 case.setUp()
@@ -385,4 +387,47 @@ test("the public version can finish after a guest has signed in without losing t
   await expect(ui.locator("textarea")).toBeEnabled();
   const reply = await say("查线代的任务");
   expect(reply.items.map(task => task.id)).toEqual(["math"]);
+});
+
+test("a reminder waits behind open dialogs and appears only once when the last one closes", async ({ student, page }) => {
+  const { command, ui, entry, say, input } = student;
+  await entry.click();
+  await expect(input).toBeEnabled();
+  await say("关闭每日开场");
+  await say("关闭每日收尾");
+  await say("一小时后提醒我检查实验数据");
+  await ui.locator("[data-nm=close]").click();
+  await page.evaluate(() => {
+    for (const id of ["task-dialog", "details-dialog"]) {
+      const popup = document.createElement("dialog");
+      popup.id = "fixture-" + id;
+      document.body.append(popup);
+      popup.showModal();
+    }
+  });
+  await command("tick");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  const peek = ui.locator(".nm-peek");
+  await expect(entry.locator("i")).toBeVisible();
+  await expect(peek).toBeHidden();
+  const closePopup = id => page.evaluate(id => new Promise(resolve => {
+    const popup = document.getElementById("fixture-" + id);
+    popup.addEventListener("close", () => resolve(), { once: true });
+    popup.close();
+  }), id);
+  await closePopup("details-dialog");
+  await expect(peek).toBeHidden();
+  await closePopup("task-dialog");
+  await expect(peek).toBeVisible({ timeout: 2500 });
+  await expect(peek).toContainText("检查实验数据");
+  await peek.getByRole("button", { name: "收起提醒" }).click();
+  await page.evaluate(() => document.getElementById("fixture-task-dialog").showModal());
+  await closePopup("task-dialog");
+  await expect(peek).toBeHidden();
+  await expect(entry.locator("i")).toBeVisible();
+  await entry.click();
+  await expect(entry.locator("i")).toHaveJSProperty("hidden", true);
+  await ui.locator("[data-nm=close]").click();
+  await expect(entry).toBeVisible();
+  await expect(peek).toBeHidden();
 });
