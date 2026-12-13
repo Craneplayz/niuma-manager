@@ -91,6 +91,19 @@ test("each proactive message shows its own transport receipt, never device deliv
 test("Weixin linking and blocked delivery never claim device receipt", () => {
   const active = view(wechat(state, null, esc));
   assert.match(active.textContent, /微信接受发送/);
+  assert.match(active.querySelector(".nm-notices").textContent, /距上次微信发言 25 小时/);
+  const samples = ["accepted", "queued", "unconfirmed"].map(status =>
+    ({ status, createdAt: 1800000001, summary: "复查 <img>" }));
+  const recent = view(wechat({ wechat: { ...state.wechat, recentNotices: samples } }, null, esc));
+  assert.equal(recent.querySelectorAll(".nm-notices li").length, 3);
+  assert.equal(recent.querySelectorAll(".nm-notices small").length, 1);
+  assert.match(recent.textContent, /当时还没收到你的微信/);
+  assert.match(recent.textContent, /未确认/);
+  assert.ok(!recent.querySelector(".nm-notices img"));
+  const full = view(wechat({ wechat: { ...state.wechat, recentNotices: samples.concat(samples) } }, null, esc));
+  assert.equal(full.querySelectorAll(".nm-notices > ol li").length, 3);
+  assert.equal(full.querySelectorAll(".nm-notices details li").length, 3);
+  assert.match(full.querySelector(".nm-notices summary").textContent, /再看 3 条/);
   assert.match(active.textContent, /未提供各设备的送达/);
   assert.ok(active.querySelector("[data-nm=unlink]"));
   assert.ok(active.querySelector("[data-nm=probe]"));

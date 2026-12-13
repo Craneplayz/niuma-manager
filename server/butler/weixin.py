@@ -51,6 +51,44 @@ class Pairing:
     poll: threading.Lock = field(default_factory=threading.Lock)
 
 
+def recent_notices(db, uid):
+    """Only proactive attempts from this binding. Unlink clears their interval markers."""
+    rows = db.execute(
+        """SELECT m.created,m.wechat_ack,m.wechat_silence,m.payload,o.expires FROM butler_messages m
+             LEFT JOIN butler_outbox o ON o.user_id=m.user_id AND o.message_id=m.id
+            WHERE m.user_id=? AND m.wechat_silence IS NOT NULL ORDER BY m.id DESC LIMIT 6""",
+        (uid,),
+    ).fetchall()
+    result = []
+    for created, accepted, silence, payload, expires in rows:
+        text = json.loads(payload)["text"].split("\n")[0]
+        notice = dict(createdAt=created, summary=text[:47] + "…" if len(text) > 48 else text)
+        if accepted:
+            notice.update(status="accepted", acceptedAt=accepted)
+            if silence >= 0:
+                notice["silentSeconds"] = silence
+        else:
+            notice.update(status="queued" if (expires or 0) > time.time() else "unconfirmed")
+        result.append(notice)
+    return result
+
+
+def notice_line(entry):
+    timestamp = entry.get("acceptedAt", entry["createdAt"])
+    date = datetime.fromtimestamp(timestamp, TZ).strftime("%m-%d %H:%M")
+    label = {"queued": "待发送", "accepted": "微信已接受", "unconfirmed": "未确认"}[entry["status"]]
+    age = entry.get("silentSeconds")
+    if age is not None:
+        hours, minutes = divmod(age // 60, 60)
+        elapsed = " ".join(
+            x for x in (f"{hours} 小时" if hours else "", f"{minutes} 分钟" if minutes else "") if x
+        )
+        label += "，距上次微信发言 " + (elapsed or "不到 1 分钟")
+    elif entry["status"] == "accepted":
+        label += "，当时还没收到你的微信"
+    return f"{date} · {label}\n{entry['summary']}"
+
+
 def status(db, uid):
     row = db.execute(
         """SELECT w.status,w.last_received,w.last_accepted,
@@ -69,6 +107,9 @@ def status(db, uid):
     )
     if row:
         result.update(lastReceived=row[1], lastAccepted=row[2], pending=row[3])
+        history = recent_notices(db, uid)
+        if history:
+            result["recentNotices"] = history
         if row[5] is not None:
             pending = row[7] is not None and row[7] > time.time()
             result.update(
@@ -100,6 +141,15 @@ def report(turn, topic=None):
         details.append(f"待发送 {state['pending']} 条。时间按北京时间，微信没有提供各设备的已读或送达记录。")
         if not turn.prefs["wechat"]:
             details.append("微信主动提醒已关闭，仍可以直接提问。")
+    if topic == "receipts":
+        recent = state.get("recentNotices", [])
+        if recent:
+            return reply(
+                f"最近 {len(recent)} 条主动提醒，按北京时间显示。手机和电脑是否收到，请分别在微信里核对。",
+                details=[notice_line(r) for r in recent],
+                links=[dict(target="wechat", label="查看微信直聊")],
+            )
+        details.append("这个连接还没有主动提醒的发送记录。测试消息和回复单独计算。")
     return reply(tips[state["status"]], details=details, links=[dict(target="wechat", label="查看微信直聊")])
 
 
@@ -821,9 +871,15 @@ def send_entry(db, uid, binding, mid, error):
                 and text == render(payload, bool(message["inverse"]))
             ):
                 reference = reference_key(binding, receipt.get("message_id"))
+            # Capture the interval at the attempt, not ACK time. An inbound
+            # message can arrive while the platform is still handling the send.
+            prior = row["last_received"]
+            silence = max(0, int(now - prior)) if prior is not None else -1
             db.execute(
-                "UPDATE butler_messages SET wechat_ack=?,wechat_ref=? WHERE user_id=? AND id=?",
-                (accepted, reference, uid, mid),
+                """UPDATE butler_messages SET wechat_ack=?,wechat_ref=?,
+                    wechat_silence=CASE WHEN wechat_silence IS NOT NULL THEN ? END
+                    WHERE user_id=? AND id=?""",
+                (accepted, reference, silence, uid, mid),
             )
             db.execute(
                 "DELETE FROM butler_outbox WHERE user_id=? AND binding=? AND message_id=?",

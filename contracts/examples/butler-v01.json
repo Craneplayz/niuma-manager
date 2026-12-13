@@ -18,6 +18,8 @@
     ],
     "preferences":{"morning":true,"evening":true,"deadline":true,"tips":true,"custom":true,"wechat":true,"morningAt":"08:00","quiet":false,"quietStart":"23:00","quietEnd":"08:00","eveningAt":"21:30","tone":"自然","address":"","focusMinutes":25,"stepMinutes":25,"split":"","notes":[]},
     "rules":[{"id":"reminder-1","label":"数算有新作业时告诉我"}],
-    "wechat":{"enabled":true,"linked":true,"status":"connected","pending":0,"lastReceived":1800000000,"lastAccepted":1800000002,"probeAt":1800000001,"probeStatus":"accepted","tag":"sample_connection"},"materials":true
+    "wechat":{"enabled":true,"linked":true,"status":"connected","pending":0,"lastReceived":1800000000,"lastAccepted":1800000002,"probeAt":1800000001,"probeStatus":"accepted",
+              "recentNotices":[{"status":"accepted","createdAt":1799999997,"acceptedAt":1799999998,"silentSeconds":90000,"summary":"第 2/3 次提醒 · 到时间了，核对微信消息。"}],
+              "tag":"sample_connection"},"materials":true
   }
 }

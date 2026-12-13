@@ -246,13 +246,42 @@ function contactTime(timestamp) {
   return date.format(moment) + " " + clock.format(moment);
 }
 
+function priorContact(seconds) {
+  if (!Number.isFinite(seconds)) return "当时还没收到你的微信";
+  if (seconds < 60) return "距上次微信发言不到 1 分钟";
+  const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
+  return "距上次微信发言 " + [hours && hours + " 小时", minutes && minutes + " 分钟"].filter(Boolean).join(" ");
+}
+
+function recentNotices(entries, esc) {
+  if (!entries?.length) return "";
+  const rows = entries.map(entry => {
+    const accepted = entry.status === "accepted";
+    const label = accepted ? "微信已接受" : entry.status === "queued" ? "待发送" : "未确认";
+    const moment = contactTime(accepted ? entry.acceptedAt : entry.createdAt);
+    return `<li>
+      <div><time>${moment}</time><b${accepted ? ' class="nm-accepted"' : ""}>${label}</b></div>
+      <span>${esc(entry.summary)}</span>
+      ${accepted ? `<small>${priorContact(entry.silentSeconds)}</small>` : ""}
+    </li>`;
+  });
+  return `<section class="nm-notices" aria-label="最近主动提醒">
+    <strong>最近主动提醒</strong>
+    <ol>${rows.slice(0, 3).join("")}</ol>
+    ${rows.length > 3 ? `<details><summary>再看 ${rows.length - 3} 条</summary><ol>${rows.slice(3).join("")}</ol></details>` : ""}
+  </section>`;
+}
+
 export function wechat(state, pairing, esc) {
   const { status, linked, enabled, probeStatus, probeAt } = state.wechat;
   const probe = { queued: "等待微信接受", accepted: "微信已接受测试消息，请核对手机和电脑", expired: "未能确认发送，请再测试一次" };
   const label = { wait: "用自己的微信扫描，确认连接", scaned: "已扫码，请在微信确认", expired: "二维码已失效，请重新获取",
     need_verifycode: "请输入微信显示的配对码", loading: "正在获取二维码…" };
   return `<div class="nm-settings nm-wechat">
-    <h3>${esc(messages[status] || "微信直聊")}</h3>
+    <div class="nm-connection">
+      <h3>${esc(messages[status] || "微信直聊")}</h3>
+      ${linked ? '<button type="button" class="nm-link" data-nm="unlink">断开微信连接</button>' : ""}
+    </div>
     <p>网页与微信共用同一份对话、任务和偏好。连接后，这个微信就可以替当前账号执行操作。</p>
     ${!enabled ? "<p>此环境尚未开通微信直聊，请联系管理员。</p>" : ""}
     ${enabled && linked ? `<p>从微信消息列表点开 ClawBot 就能继续聊。可以长按会话置顶。</p>
@@ -273,7 +302,7 @@ export function wechat(state, pairing, esc) {
       </div>` : enabled && (!linked || status === "expired") ?
       '<button type="button" class="nm-primary" data-nm="pair">获取配对二维码</button>' : ""}
     ${enabled && linked && status === "blocked" ? '<p>微信暂未接收消息，请先打开对话发一句“你好”。</p>' : ""}
-    ${linked ? '<button type="button" class="nm-link" data-nm="unlink">断开微信连接</button>' : ""}
     ${enabled && (!linked || status === "expired") ? "<p>仅限本人扫码。手机上可保存二维码，从微信扫一扫的相册里选择。请勿转发，也不要在聊天里发送密码或配对码。</p>" : ""}
+    ${enabled && linked && !pairing ? recentNotices(state.wechat.recentNotices, esc) : ""}
   </div>`;
 }

@@ -126,6 +126,12 @@
           "properties":{"enabled":{"type":"boolean"},"linked":{"type":"boolean"},"status":{"enum":["connected","unlinked","disabled","retrying","expired","blocked"]},
             "tag":{"type":"string"},"pending":{"type":"integer","minimum":0},
             "lastReceived":{"type":["number","null"]},"lastAccepted":{"type":["number","null"]},
+            "recentNotices":{"type":"array","maxItems":6,"items":{
+              "type":"object","additionalProperties":false,"required":["summary","status","createdAt"],
+              "properties":{"summary":{"type":"string","maxLength":48},"status":{"enum":["queued","accepted","unconfirmed"]},
+                            "createdAt":{"type":"number"},"acceptedAt":{"type":"number"},"silentSeconds":{"type":"integer","minimum":0}},
+              "if":{"properties":{"status":{"const":"accepted"}}},"then":{"required":["acceptedAt"]},
+              "else":{"not":{"anyOf":[{"required":["acceptedAt"]},{"required":["silentSeconds"]}]}}}},
             "probeAt":{"type":"number"},"probeStatus":{"enum":["queued","accepted","expired"]}}},
         "materials":{"type":"boolean"}
       }

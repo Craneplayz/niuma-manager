@@ -160,8 +160,17 @@ body:has(.sidebar-collapsed) .nm-launch span { display: none; }
 #niuma-butler .nm-settings p { color: var(--muted); font-size: 13px; margin: 7px 0 12px; }
 #niuma-butler .nm-settings .nm-go { padding: 11px 0; gap: 6px; }
 .nm-settings .nm-go small { margin-left: auto; }
+.nm-connection { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#niuma-butler .nm-connection h3 { margin: 0; }
+#niuma-butler .nm-connection .nm-link { flex: none; min-height: 40px; }
 .nm-delivery { display: grid; grid-template-columns: 1fr auto; gap: 8px; font-size: 13px; padding: 12px 0; border-block: 1px solid var(--line); }
 .nm-delivery dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.nm-notices { margin: 18px 0 12px; }
+.nm-notices ol { padding: 0; list-style: none; margin: 2px 0; }
+.nm-notices summary { padding: 12px 0; cursor: pointer; color: var(--action-text); font-size: 13px; }
+.nm-notices li { display: grid; gap: 3px; padding: 11px 0; font-size: 13px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.nm-notices li div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 12px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.nm-notices .nm-accepted { color: var(--action-text); }
 #niuma-butler .nm-go .icon { margin-left: 0; }
 .nm-check { display: flex; justify-content: space-between; align-items: center; min-height: 42px; gap: 6px; }
 .nm-settings .nm-check label { display: inline-flex; align-items: center; gap: 9px; cursor: pointer; min-height: 40px; }

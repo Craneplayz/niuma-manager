@@ -121,8 +121,10 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
       body.removeAttribute("role");
       body.removeAttribute("aria-label");
       if (reset) draftRevision = data.revision;
+      const expanded = !reset && body.querySelector(".nm-notices details[open]");
       body.innerHTML = page === "wechat" ? wechat(data, pairing, esc) :
         page === "memory" ? memory(data, esc) : settings(data, esc);
+      if (expanded) body.querySelector(".nm-notices details")?.setAttribute("open", "");
     }
     compose();
     if (page === "chat" && (bottom || nearEnd)) body.scrollTop = body.scrollHeight;

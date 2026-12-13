@@ -101,6 +101,11 @@ def initialize(db):
     # positive platform response can replace it with an acceptance timestamp.
     if not any(r[1] == "wechat_ack" for r in db.execute("PRAGMA table_info(butler_messages)")):
         db.execute("ALTER TABLE butler_messages ADD COLUMN wechat_ack REAL")
+    # Only scheduled notices have a purpose. NULL for other sends and old bindings.
+    # Use -1 until a preceding inbound
+    # message can be established at the successful send attempt.
+    if not any(r[1] == "wechat_silence" for r in db.execute("PRAGMA table_info(butler_messages)")):
+        db.execute("ALTER TABLE butler_messages ADD COLUMN wechat_silence INTEGER")
     if not any(r[1] == "wechat_ref" for r in db.execute("PRAGMA table_info(butler_messages)")):
         db.execute("ALTER TABLE butler_messages ADD COLUMN wechat_ref TEXT")
     if not any(r[1] == "pair_key" for r in db.execute("PRAGMA table_info(butler_accounts)")):
@@ -223,7 +228,10 @@ def save_message(
             (mid, expires or created + 3600 * 12, purpose, uid),
         )
         if queued.rowcount:
-            db.execute("UPDATE butler_messages SET wechat_ack=0 WHERE id=? AND user_id=?", (mid, uid))
+            db.execute(
+                "UPDATE butler_messages SET wechat_ack=0,wechat_silence=? WHERE id=? AND user_id=?",
+                (-1 if purpose else None, mid, uid),
+            )
     return mid
 
 
@@ -292,6 +300,10 @@ def prune(db, uid):
 def invalidate_channel(db, uid, *, preserve_context=False):
     db.execute("DELETE FROM butler_outbox WHERE user_id=?", (uid,))
     db.execute("DELETE FROM butler_wechat WHERE user_id=?", (uid,))
+    db.execute(
+        "UPDATE butler_messages SET wechat_silence=NULL WHERE user_id=? AND wechat_silence IS NOT NULL",
+        (uid,),
+    )
     if preserve_context:
         db.execute("UPDATE butler_accounts SET pair_key=NULL,revision=? WHERE user_id=?", (token(), uid))
     else:

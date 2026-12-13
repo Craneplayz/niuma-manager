@@ -371,10 +371,15 @@ test("Weixin replies resolve a web clarification, update the list, and deliver a
   await last.locator(".nm-receipt").click();
   await expect(ui.locator(".nm-delivery")).toContainText("微信接受发送");
   await expect(ui.locator(".nm-delivery")).not.toContainText("暂无");
+  const alerts = ui.getByRole("region", { name: "最近主动提醒" });
+  await expect(alerts).toContainText("复习听力");
+  await expect(alerts).toContainText("距上次微信发言 1 小时");
+  await expect(alerts).not.toContainText("微信直聊测试");
   await page.screenshot({ path: info.outputPath("connected.png"), animations: "disabled" });
   page.once("dialog", dialog => dialog.accept());
   await ui.locator('[data-nm="unlink"]').click();
   await expect(ui.locator(".nm-wechat h3")).toHaveText("未连接");
+  await expect(alerts).toHaveCount(0);
 });
 
 test("a lost response can be retried once, and an account switch drops the entire conversation", async ({ page, student }) => {

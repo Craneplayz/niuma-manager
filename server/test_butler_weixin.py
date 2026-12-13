@@ -575,6 +575,7 @@ class DirectChatTests(ButlerCase):
             binding = self.bind()["binding"]
             self.receive(binding, self.input(321, "今天做什么"), cursor="saved")
             self.assertTrue(self.deliver())
+            self.assertNotIn("recentNotices", self.state()["wechat"])
             preview = self.turn("1 小时、25 小时、73 小时后分别提醒我核对微信消息")
             self.assertEqual(preview["kind"], "ask")
             self.assertFalse(self.state()["rules"])
@@ -592,6 +593,11 @@ class DirectChatTests(ButlerCase):
                 self.assertEqual(len(self.queue()), 1)
                 reminder = state["messages"][-1]
                 self.assertEqual(reminder["wechatDelivery"], dict(status="queued"))
+                notices = state["wechat"]["recentNotices"]
+                self.assertEqual(len(notices), len(expected) + 1)
+                self.assertEqual(
+                    notices[0], dict(summary=reminder["text"], createdAt=now.timestamp(), status="queued")
+                )
                 self.assertEqual(reminder["kind"], "event")
                 self.assertEqual(state["wechat"]["lastReceived"], NOW.timestamp())
                 current = weixin.active(self.db, self.uid, binding)
@@ -609,6 +615,14 @@ class DirectChatTests(ButlerCase):
                     self.assertEqual(timeout.call_args.args[1], self.sends[-1]["client_id"])
                 expected[reminder["id"]] = now.timestamp()
                 state = self.state()
+                notices = state["wechat"]["recentNotices"]
+                self.assertEqual(
+                    [n["silentSeconds"] for n in notices],
+                    [int(t - NOW.timestamp()) for t in reversed(list(expected.values()))],
+                )
+                self.assertEqual(notices[0]["acceptedAt"], now.timestamp())
+                self.assertEqual(notices[0]["status"], "accepted")
+                self.assertEqual(notices[0]["createdAt"], NOW.timestamp() + hour * 3600)
                 store.VALIDATORS["state"].validate(state)
                 for entry in state["messages"]:
                     if entry["id"] in expected:
@@ -625,6 +639,79 @@ class DirectChatTests(ButlerCase):
         self.assertEqual(len(set(msg["client_id"] for msg in self.sends)), 3)
         self.assertFalse(self.state()["rules"])
         self.assertFalse(self.state("other")["messages"])
+
+        before = self.business()
+        for text in (
+            "查看微信发送记录",
+            "我的微信提醒记录",
+            "微信提醒发出去了吗？",
+            "微信通知送达了吗",
+            "最近的微信提醒历史",
+        ):
+            result = self.turn(text, now=now)
+            self.assertIn("最近 3 条主动提醒", result["text"])
+            for i, hour in enumerate((73, 25, 1)):
+                self.assertIn(f"距上次微信发言 {hour} 小时", result["details"][i])
+        self.assertFalse(self.queue())
+        self.assertEqual(self.business(), before)
+
+    def test_receipts_capture_prior_contact_at_send_even_during_an_inbound_message(self):
+        with patch("time.time", return_value=NOW.timestamp()):
+            binding = self.bind()["binding"]
+            self.receive(binding, self.input(1, "今天做什么"))
+            self.assertTrue(self.deliver())
+            store.save_message(
+                self.db, self.uid, "system", store.reply("背单词", "event"), send=True, purpose="tips"
+            )
+            self.db.commit()
+        attempted = NOW + timedelta(hours=2, minutes=5)
+        accepted = attempted + timedelta(minutes=1)
+
+        with patch("time.time", return_value=attempted.timestamp()) as clock:
+
+            def answer(*_):
+                clock.return_value = accepted.timestamp()
+                self.receive(binding, self.input(2, "现在几号"))
+                return dict(ret=0)
+
+            with patch.object(ilink, "send", side_effect=answer):
+                self.assertTrue(self.deliver())
+            state = self.state()["wechat"]
+            self.assertEqual(state["lastReceived"], accepted.timestamp())
+            self.assertEqual(len(state["recentNotices"]), 1)
+            notice = state["recentNotices"][0]
+            self.assertEqual(notice["silentSeconds"], 7500)
+            self.assertEqual(notice["acceptedAt"], accepted.timestamp())
+            self.assertIn("13:06 · 微信已接受，距上次微信发言 2 小时 5 分钟", weixin.notice_line(notice))
+
+    def test_recent_notices_are_limited_to_this_account_and_current_binding(self):
+        self.bind()
+        self.pair("probe", tag=self.state()["wechat"]["tag"])
+        self.assertTrue(self.deliver())
+        store.save_message(self.db, self.uid, "system", store.reply("导入完成", "event"), send=True)
+        self.db.commit()
+        self.assertTrue(self.deliver())
+        self.assertNotIn("recentNotices", self.state()["wechat"])
+        self.assertIn("没有主动提醒", "".join(self.turn("查看微信提醒记录")["details"]))
+        self.assertEqual(self.turn("新建任务《查看微信发送记录》")["kind"], "done")
+        for i in range(8):
+            store.save_message(
+                self.db,
+                self.uid,
+                "system",
+                store.reply(f"提醒 {i} " + "图" * 50, "event"),
+                send=True,
+                purpose="tips",
+            )
+        self.db.commit()
+        notices = self.state()["wechat"]["recentNotices"]
+        self.assertEqual([n["summary"][:4] for n in notices], [f"提醒 {i}" for i in range(7, 1, -1)])
+        self.assertTrue(all(len(n["summary"]) == 48 and n["summary"].endswith("…") for n in notices))
+        self.assertNotIn("recentNotices", self.state("other")["wechat"])
+        self.pair("unlink")
+        self.bind()
+        self.assertNotIn("recentNotices", self.state()["wechat"])
+        self.assertFalse(self.queue())
 
     def test_silence_questions_are_read_only_and_forwarding_is_a_preference(self):
         before = self.business()
@@ -673,6 +760,7 @@ class DirectChatTests(ButlerCase):
             self.db.commit()
             self.turn("关闭微信提醒")
             self.assertFalse(self.queue())
+            self.assertEqual(self.state()["wechat"]["recentNotices"][0]["status"], "unconfirmed")
             self.assertEqual(
                 next(m for m in self.state()["messages"] if m["id"] == unsent)["wechatDelivery"]["status"],
                 "unconfirmed",
@@ -721,6 +809,9 @@ class DirectChatTests(ButlerCase):
             sent = self.state()["wechat"]
             self.assertIsNone(sent["lastReceived"])
             self.assertEqual(sent["lastAccepted"], when.timestamp())
+            accepted = next(r for r in sent["recentNotices"] if r["status"] == "accepted")
+            self.assertNotIn("silentSeconds", accepted)
+            self.assertIn("当时还没收到你的微信", weixin.notice_line(accepted))
             self.assertEqual(sent["pending"], due["pending"] - 1)
             self.assertNotEqual(sent["tag"], due["tag"])
             self.receive(row["binding"], self.input(42, "你好"))
