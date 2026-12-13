@@ -249,8 +249,7 @@ def describe(condition, *, on=None, live=False):
 
 
 def reminder_note(label):
-    parts = alarm_series.CALL.split(label, maxsplit=1)
-    note = parts[1].strip(" ,，。") if len(parts) > 1 else ""
+    note = alarm_series.message(label)
     return "" if MARK.match(note) else note
 
 

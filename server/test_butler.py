@@ -2684,6 +2684,46 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(self.state()["preferences"]["address"], "")
         self.assertEqual(len(self.state()["rules"]), 1)
 
+    def test_weixin_wording_keeps_the_selected_lesson_and_separate_recurrence(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        direct = self.turn("明天早八前20分钟给我发微信提醒我拿书")
+        self.assertEqual(direct["reminderTime"], "07:40")
+        self.assertIn("先在网页提醒", direct["text"])
+        self.assertEqual(direct["links"][0]["target"], "wechat")
+        self.assertEqual(self.turn("明天第一节课在哪上")["lessonTime"]["at"], "08:00")
+        question = self.turn("上课前半小时给我发微信")
+        self.assertEqual(question["kind"], "ask")
+        self.assertIn("只给", question["text"])
+        self.assertIn("07:30", question["text"])
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.assertEqual(self.turn("确认", channel="wechat")["reminderTime"], "07:30")
+        recurring = self.turn("每节课前15分钟发微信给我")
+        self.assertIn("每次", recurring["text"])
+        self.assertEqual(len(self.state()["rules"]), 3)
+        when = (NOW + timedelta(days=1)).replace(hour=7, minute=30)
+        self.assertFalse(self.tick(when - timedelta(seconds=1)))
+        self.assertEqual(len(self.tick(when)), 1)
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.assertIn("拿书", self.tick(when + timedelta(minutes=10))[-1]["text"])
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.assertEqual(len(self.tick(when + timedelta(minutes=15))), 3)
+        self.assertEqual(len(self.state()["rules"]), 1)
+
+    def test_empty_wake_calls_do_not_repeat_a_filler_or_change_an_address(self):
+        self.quiet_defaults()
+        self.turn("以后叫我小雨")
+        self.assertEqual(self.turn("十分钟后叫我一下")["reminderTime"], "11:10")
+        self.assertEqual(self.turn("每过两个小时叫我一声", channel="wechat")["kind"], "done")
+        self.assertEqual(self.turn("半小时后给我发微信提醒我拿水杯")["kind"], "done")
+        self.assertEqual(self.state()["preferences"]["address"], "小雨")
+        self.assertFalse(self.tick(NOW + timedelta(minutes=9)))
+        for minutes, message in ((10, "到时间了。"), (30, "到时间了，拿水杯。"), (120, "到时间了。")):
+            with self.subTest(minutes=minutes):
+                alert = self.tick(NOW + timedelta(minutes=minutes))[-1]
+                self.assertTrue(alert["text"].endswith(message), alert)
+        self.assertEqual(len(self.state()["rules"]), 1)
+
     def test_negative_or_recounted_alert_cannot_be_armed_by_a_clock(self):
         self.quiet_defaults()
         self.use_timetable(day=3)
@@ -2698,6 +2738,8 @@ class ProactiveTests(ButlerCase):
             "比如明天早八前半小时提醒我拿书",
             "不是让你明天上课前半小时给我发微信",
             "先不每过两小时提醒我喝水",
+            "十分钟后别叫我一下",
+            "我没让你下节课前15分钟发微信给我",
         ):
             with self.subTest(word=word):
                 self.turn(word)

@@ -7,10 +7,16 @@ from . import dates, nudges, selection
 from .store import TZ, encode, muted, reply, token
 
 CALL = re.compile(
-    r"(?:在微信上?|通过微信|用微信|微信上?)?(?:提醒一下我|提醒我|告诉我|通知我|喊我|叫我|敲我|(?:给我发消息|发微信给我|给我发微信)(?:提醒我|告诉我|通知我)?|跟我说一声)(?:一下)?"
+    r"(?:在微信上?|通过微信|用微信|微信上?)?(?:提醒一下我|提醒我|告诉我|通知我|喊我|叫我|敲我|(?:给我发消息|发微信给我|给我发微信)(?:提醒我|告诉我|通知我)?|跟我说一声)(?:一下|一声)?"
 )
 SEP = re.compile(r"(?:还有|以及|然后|和|及|、|,)")
 UNCLEAR = "我没分清每次提醒的时间，暂时没有设置。可以说“今晚八点和九点分别提醒我交表”。"
+
+
+def message(label):
+    """Extract the user's words without turning an empty call (叫我一下) into a note."""
+    parts = CALL.split(label, maxsplit=1)
+    return parts[1].strip(" ,，。") if len(parts) == 2 else ""
 
 
 def times(parts, now):
@@ -93,7 +99,7 @@ def parse(turn, plan):
         head,
     )
     parts = SEP.split(lead)
-    content = CALL.split(plan.get("label") or raw, maxsplit=1)[-1].strip(" ,，。")
+    content = message(plan.get("label") or raw)
     if (
         len(parts) == 1
         and len(spans) == 2

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 import re
 
 import timetable
-from . import dates, selection
+from . import alarm_series, dates, selection
 from .store import TZ, reply, version
 
 EARLY = "08:00"
@@ -25,7 +25,7 @@ LEAD = re.compile(
     rf"(?:那|就|再|你|只给|给|这次|在|只在|只|帮我|为|记得|别忘了){{0,5}},?"
     rf"(?P<which>这[一1]?[节门堂]课?|刚才那[节门堂]课|它|{NUMBERED})?"
     rf"(?:的|,)?(?:上课|开课|开始|课)?(?:提前|前)(?P<lead>{dates.SPAN})(?:记得)?"
-    rf"(?:用微信|微信|在微信上)?(?:提醒我|提醒一下我|通知我|叫我|喊我|提醒)(?:一下|一声)?(?P<note>.*)"
+    rf"(?:{alarm_series.CALL.pattern}|(?:用微信|微信|在微信上)?提醒(?:一下|一声)?)(?P<note>.*)"
 )
 WAKE = re.compile(
     rf"(?:那|就|你|再|在|帮我){{0,4}}(?P<clock>{dates.CLOCK})(?:用微信|微信)?"

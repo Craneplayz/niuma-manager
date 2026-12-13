@@ -651,9 +651,9 @@ def proposed_label(spec, original):
     label = clock_label(spec) + " " + spec["time"]
     if spec.get("when"):
         label += " " + conditions.describe(spec["when"], on=spec.get("date"))
-    note = alarm_series.CALL.split(original, maxsplit=1)
-    if len(note) == 2 and note[1].strip(" ,，。"):
-        label += ("才提醒我" if spec.get("when") else " 提醒我") + note[1].strip(" ,，。")
+    note = alarm_series.message(original)
+    if note:
+        label += ("才提醒我" if spec.get("when") else " 提醒我") + note
     return label
 
 
@@ -769,7 +769,7 @@ def manage(turn, plan):
         spec.get("date")
         and spec.get("notBefore")
         and spec["date"] != turn.now.date().isoformat()
-        and re.search(r"(?:提醒我|告诉我|喊我|叫我|通知我).*(?:今天|明天|后天|今晚|明晚|明早|昨天)", label)
+        and re.search(r"今天|明天|后天|今晚|明晚|明早|昨天", alarm_series.message(label))
     ):
         spec["createdDay"] = turn.now.strftime("%m月%d日")
     if any(encode(spec) == r["spec"] and label == r["label"] for r in rows):
@@ -1114,14 +1114,14 @@ def tick(db, uid, *, opened=False, now=None, force=False):
             details = [rule["label"]]
             if event in ("clock", "interval"):
                 # Show the actual reminder in the collapsed bubble and in Weixin previews.
-                match = re.search(r"(?:提醒我|告诉我|喊我|叫我|通知我)(?:一下)?(.+)", rule["label"])
-                hint = "到时间了，" + match[1].strip(" ,，。") + "。" if match else "到时间了。"
-                if match and spec.get("createdDay"):
-                    hint = f"你在{spec['createdDay']}留的提醒：“{match[1].strip(' ,，。')}”。"
+                note = alarm_series.message(rule["label"])
+                hint = "到时间了，" + note + "。" if note else "到时间了。"
+                if note and spec.get("createdDay"):
+                    hint = f"你在{spec['createdDay']}留的提醒：“{note}”。"
                 if spec.get("when"):
                     hint = conditions.notification(spec["when"], rule["label"], room=context.get("room"))
                     details = context.get("details", [])
-                elif match:
+                elif note:
                     details = []
                 if spec.get("sequence"):
                     index, total = spec["sequence"]
