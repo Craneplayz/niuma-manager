@@ -6,7 +6,7 @@ function row({ icon, name, title, copy, action, label }) {
   return `<div class="settings-row"><span class="settings-row-icon" aria-hidden="true">${icon(name)}</span><div class="settings-row-copy"><h3>${title}</h3><p>${copy}</p></div><button type="button" class="btn" ${action}>${label}</button></div>`;
 }
 
-export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, demo, user, profile, tools, feedback, signingOut, accountBusy = signingOut, teaching = null, feedbackOpen = false, readingCredentials = false, completionPrompt = null }) {
+export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, demo, user, profile, tools, feedback, signingOut, accountBusy = signingOut, teaching = null, feedbackOpen = false, readingCredentials = false, completionPrompt = null, butler = false }) {
   if (!user) {
     return `<section class="settings-page">${heading({ title: "我的" })}<div class="settings-signin"><img src="${esc(mascot)}" width="156" height="84" alt="" aria-hidden="true" decoding="async"><h2>${demo ? "示例预览不会保存任何修改" : "登录后使用全部功能"}</h2><p>同步教学网、保存任务和设置作业提醒都需要账号。</p><div class="settings-signin-actions"><button type="button" class="btn primary" data-account-action="open">登录</button><button type="button" class="btn" data-account-action="register">注册账号</button>${demo ? "" : '<a class="btn quiet" href="/?demo=1">先看示例 ↗</a>'}</div></div></section>`;
   }
@@ -19,6 +19,7 @@ export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, dem
     row({ icon, name: "tasks", title: "导入记录", copy: "教学网、邮箱、文本与文件和公开活动的每次导入结果", action: 'data-nav="history"', label: "查看" }),
   ].join("");
   const study = [
+    butler ? row({ icon, name: "chat", title: "牛马管家", copy: "设置每日简报、主动提醒、个人偏好和微信直聊", action: 'data-action="butler-settings" aria-haspopup="dialog"', label: "管理" }) : "",
     row({ icon, name: "chart", title: "周回顾", copy: "看看每周完成了什么、哪些还逾期，以及各门课花了多少时间", action: 'data-nav="review"', label: "查看" }),
     row({ icon, name: "bell", title: "作业提醒", copy: "截止前通过系统通知提醒，关闭网页也能收到", action: 'data-account-action="system-push" aria-haspopup="dialog"', label: "设置提醒" }),
     row({ icon, name: "clock", title: "学习时间", copy: "设置你通常可以学习的日子和时段，「安排学习」只会在这些时间里排", action: 'data-action="open-study-availability" aria-haspopup="dialog"', label: "设置时间" }),

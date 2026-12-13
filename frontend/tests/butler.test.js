@@ -1,0 +1,91 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+import { cue, frame, header, history, memory, performanceMs, settings, wechat } from "../src/butler-view.js";
+import { Element } from "./harness/dom.js";
+
+const contract = name => JSON.parse(readFileSync(new URL("../../contracts/" + name, import.meta.url), "utf8"));
+const { state, pairResult } = contract("examples/butler-v01.json");
+const schema = contract("schemas/butler-v0.1.schema.json");
+const esc = text => String(text).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+function view(markup) {
+  const root = new Element("div");
+  root.innerHTML = markup;
+  return root;
+}
+
+test("the same conversation renders ordered Weixin replies, addressable choices and deep links", () => {
+  const page = view(history(state, esc));
+  assert.equal(page.querySelectorAll(".nm-origin").length, 2);
+  assert.deepEqual(page.querySelectorAll("[data-nm-item]").map(b => b.dataset.nmItem), ["a", "b"]);
+  assert.equal(page.querySelector('[data-nm-link="history"]').dataset.nmRecord, "example-import");
+  assert.equal(page.querySelector("[data-nm-say]").dataset.nmSay, "把第一项标为完成");
+  assert.match(page.textContent, /进行中/);
+  assert.doesNotMatch(page.textContent, /null|undefined/);
+  const next = { ...state, cursor: 3, messages: [...state.messages,
+    { ...state.messages[1], id: 3, kind: "done", undo: true, suggestions: ["继续"] }] };
+  const done = view(history(next, esc));
+  assert.equal(done.querySelectorAll("[data-nm-say]").length, 1);
+  assert.equal(done.querySelector("[data-nm-undo]").dataset.nmUndo, "3");
+  const pending = view(history(state, esc, { text: "下一步", hint: "正在处理" }));
+  assert.equal(pending.querySelectorAll("[data-nm-say]").length, 0);
+  assert.match(pending.textContent, /下一步正在处理/);
+});
+
+test("task titles, rule labels and account preferences render only as text", () => {
+  const extra = '"><strong id="unexpected">示例</strong>';
+  const data = structuredClone(state);
+  data.messages[1].items[0].title = data.messages[1].text = extra;
+  data.messages[1].links[0].label = extra;
+  data.messages[1].suggestions.push(extra);
+  data.rules[0].label = extra;
+  Object.assign(data.preferences, { address: extra, notes: [extra], split: extra });
+  for (const markup of [history(data, esc), memory(data, esc), settings(data, esc)]) {
+    assert.ok(markup.includes("&lt;strong"));
+    assert.equal(view(markup).querySelector("#unexpected"), null);
+  }
+});
+
+test("empty page, mobile controls and preference forms use accessible controls", () => {
+  const root = view(frame() + header("chat") + history({ ...state, messages: [] }, esc));
+  assert.equal(root.querySelector(".nm-launch").getAttribute("aria-controls"), "nm-panel");
+  assert.equal(root.querySelector(".nm-draft textarea").getAttribute("maxlength"), "4000");
+  assert.equal(root.querySelectorAll(".nm-starts button").length, 3);
+  const prefs = view(memory(state, esc) + settings(state, esc));
+  for (const field of Object.keys(state.preferences)) assert.ok(prefs.querySelector('[name="' + field + '"]'), field);
+  assert.equal(prefs.querySelector("[data-nm-remove]").dataset.nmRemove, "reminder-1");
+  assert.ok(prefs.querySelector("[data-nm=wechat]"));
+});
+
+test("Weixin linking and blocked delivery never claim device receipt", () => {
+  const active = view(wechat(state, null, esc));
+  assert.match(active.textContent, /微信接受发送/);
+  assert.match(active.textContent, /未提供各设备的送达/);
+  assert.ok(active.querySelector("[data-nm=unlink]"));
+  const blocked = wechat({ wechat: { ...state.wechat, status: "blocked", pending: 2 } }, null, esc);
+  assert.match(blocked, /2 条/);
+  assert.match(blocked, /暂未接收/);
+  assert.doesNotMatch(wechat({ wechat: { status: "disabled" } }, null, esc), /data-nm="pair"/);
+  const free = { wechat: { enabled: true, status: "unlinked", linked: false } };
+  const code = view(wechat(free, pairResult, esc));
+  assert.ok(code.querySelector("img"));
+  assert.ok(code.querySelector("[data-nm=cancel-pair]"));
+  assert.ok(view(wechat(free, { ...pairResult, status: "need_verifycode" }, esc)).querySelector("[name=code]"));
+  assert.doesNotMatch(wechat(free, { ...pairResult, status: "expired" }, esc), /<img/);
+});
+
+test("every semantic cue is recognized, without parsing titles or treating an error as success", () => {
+  for (const gesture of schema.$defs.message.properties.gesture.enum) {
+    const action = cue({ kind: "event", gesture, text: "《撤回办法》已完成" });
+    assert.equal(action.action, gesture);
+    assert.ok(action.state);
+  }
+  assert.equal(cue({ kind: "done", text: "《撤回》已完成" }).action, "nod");
+  assert.equal(cue({ kind: "error", gesture: "celebrate" }).action, "explain");
+  assert.equal(cue({ kind: "event", gesture: "explain" }).state, "oops");
+  assert.equal(cue({ kind: "event", gesture: "constructor" }).action, "announce");
+  assert.equal(cue({ role: "user", text: "完成" }).action, "listen");
+  assert.ok(performanceMs("很长的提醒，".repeat(30)) <= 9000);
+  assert.ok(performanceMs("好") < performanceMs("很长的提醒，".repeat(8)));
+});

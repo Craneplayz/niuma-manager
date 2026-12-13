@@ -1,0 +1,388 @@
+import { test as base, expect } from "@playwright/test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { delimiter, join, resolve } from "node:path";
+
+// Run the app's actual authenticated HTTP routes on a temporary two-account
+// workspace. Only the Tencent transport is simulated. No public service is called.
+const fixture = String.raw`
+import json, sys, time
+from datetime import datetime, timedelta
+from unittest.mock import patch
+import app
+from butler import events, ilink, store, weixin
+from test_event_publication import PublicationTests
+
+def emit(value):
+    print('BUTLER ' + json.dumps(value),flush=True)
+
+case=PublicationTests()
+case.setUp()
+try:
+    now=datetime.now(store.TZ)
+    day=(now+timedelta(days=2)).date().isoformat()
+    case.put([dict(case.task,id=key,title='第六次作业',course=label,
+                   due=dict(date=day,precision='datetime',time='19:00'))
+              for key,label in (('math','线代'),('cs','数算'))])
+    emit([case.url[:-4],app.runtime_environment.cookie_name()])
+    fake=dict(status='confirmed',ilink_user_id='peer',ilink_bot_id='bot',bot_token='fixture',baseurl=ilink.BASE)
+    with patch.object(ilink,'start',return_value={'qrcode':'local','qrcode_img_content':'https://example.invalid/local'}), \
+         patch.object(ilink,'poll',return_value=fake),patch.object(ilink,'send') as send, \
+         patch.object(ilink,'updates') as updates:
+        for index,line in enumerate(sys.stdin,1):
+            request=json.loads(line)
+            if request=='prepareLogin':
+                import secrets
+                password=secrets.token_urlsafe(18)
+                with app.connection() as db:
+                    db.execute("UPDATE users SET hash=? WHERE id='alice'",(app.password_hash(password,'00'*16),))
+                emit(password)
+            elif request=='xls':
+                from test_timetable import xls
+                emit(xls())
+            elif request=='tables':
+                import timetable
+                with app.connection() as db:
+                    emit(timetable.read(db,'alice')['value'])
+            elif request=='state':
+                with app.connection() as db:
+                    emit({'tasks':store.workspace(db,'alice','tasks',[])[0],
+                          'state':store.read_state(db,'alice')})
+            elif request=='tick':
+                with app.connection() as db:
+                    events.tick(db,'alice',now=now+timedelta(hours=1,minutes=1),force=True)
+                while weixin.deliver(app.DB,app.ApiError):
+                    pass
+                emit([call.args[2] for call in send.call_args_list])
+            else:
+                with app.connection() as db:
+                    key=db.execute("SELECT binding FROM butler_wechat WHERE user_id='alice'").fetchone()[0]
+                updates.return_value={'msgs':[dict(message_id=index,message_type=1,message_state=2,
+                    from_user_id='peer',to_user_id='bot',create_time_ms=int(time.time()*1000),
+                    item_list=[dict(type=1,text_item=dict(text=request['chat']))])]}
+                weixin.receive(app.DB,'alice',key,app.ApiError)
+                while weixin.deliver(app.DB,app.ApiError):
+                    pass
+                emit(send.call_args.args[2])
+finally:
+    case.tearDown()
+`;
+
+const test = base.extend({
+  student: async ({ page, context, baseURL }, use) => {
+    const root = resolve("..");
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(NIUMA_|DDL_|VITE_|WECHAT_)/.test(key)));
+    Object.assign(env, { PYTHONPATH: [root, join(root, "server")].join(delimiter), NIUMA_ALLOWED_ORIGINS: baseURL,
+      NIUMA_BUTLER_MODEL: "0", NIUMA_ENABLE_BUTLER: "1", NIUMA_BUTLER_WEIXIN: "1", NIUMA_ENABLE_MANUAL_MATERIALS: "1" });
+    const child = spawn(process.env.NIUMA_TEST_PYTHON || "python3", ["-u", "-c", fixture], { cwd: root, env });
+    const exited = once(child, "exit");
+    let errors = "";
+    child.stderr.on("data", chunk => { errors += chunk; });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const command = async value => {
+      if (value !== undefined) child.stdin.write(JSON.stringify(value) + "\n");
+      for (;;) {
+        const row = await lines.next();
+        if (row.done) throw new Error("Fixture exited. " + errors);
+        if (row.value.startsWith("BUTLER ")) return JSON.parse(row.value.slice(7));
+      }
+    };
+    try {
+      const [origin, name] = await command();
+      const login = value => context.addCookies([{ name, value, url: baseURL }]);
+      await login("alice");
+      const target = route => {
+        const { pathname, search } = new URL(route.request().url());
+        return origin + pathname + search;
+      };
+      await context.route("**/api/**", route => route.continue({ url: target(route) }));
+      await page.addInitScript(() => {
+        window.expressions = [];
+        document.addEventListener("niuma:butler-expression", event => window.expressions.push(event.detail.action), true);
+      });
+      await page.goto("/");
+      const ui = page.locator("#niuma-butler");
+      const entry = ui.locator(".nm-launch");
+      const input = ui.getByRole("textbox", { name: "给牛马管家发消息" });
+      const last = ui.locator("article").last();
+      const say = async text => {
+        await input.fill(text);
+        const result = page.waitForResponse(r => r.url().endsWith("/api/butler/turn"));
+        await ui.locator(".nm-send").click();
+        const response = await result;
+        expect(response.status()).toBe(200);
+        const message = (await response.json()).messages.at(-1);
+        await expect(ui.locator("#nm-msg-" + message.id)).toBeAttached();
+        return message;
+      };
+      await expect(entry).toBeVisible();
+      await use({ command, target, login, ui, entry, input, last, say });
+    } finally {
+      child.stdin.end();
+      const [code] = await exited;
+      expect(code, errors).toBe(0);
+    }
+  },
+});
+
+test("the fixed launcher opens on every screen, a task is persisted, moved and undone", async ({ page, student }, info) => {
+  const { command, ui, entry, last, say, input } = student;
+  await entry.click();
+  await expect(input).toBeEnabled();
+  await expect(ui.getByRole("dialog")).toBeInViewport();
+  const created = await say("新建任务《准备物理报告》，明晚九点截止");
+  expect(created.gesture).toBe("write");
+  const id = created.items[0].id;
+  const inStore = async () => (await command("state")).tasks.find(t => t.id === id);
+  const before = await inStore();
+  expect(before.due.time).toBe("21:00");
+  await expect(page.locator('#app [data-task-id="' + id + '"]')).toBeAttached();
+  const changed = await say("把它改到后天晚上八点半");
+  expect(changed.gesture).toBe("calendar");
+  await expect(last.locator(".nm-text .nm-date")).toHaveCount(2);
+  if (page.viewportSize().width >= 1260) {
+    const panel = await ui.getByRole("dialog").boundingBox();
+    const task = await page.locator('#app [data-task-id="' + id + '"]').first().boundingBox();
+    expect(panel.x + panel.width).toBeLessThanOrEqual(task.x);
+  }
+  await expect(last).toContainText("20:30");
+  expect((await inStore()).due.time).toBe("20:30");
+  await last.locator("[data-nm-undo]").click();
+  await expect(last).toContainText("已撤回");
+  expect(await inStore()).toEqual(before);
+  await say("把第六次作业勾掉");
+  await expect(last.locator("[data-nm-item]")).toHaveCount(2);
+  await expect(last).toContainText("线代");
+  await expect(last).toContainText("数算");
+  await page.screenshot({ path: info.outputPath("choose.png"), animations: "disabled" });
+  await last.locator("[data-nm-say='第1项']").click();
+  await expect(last).toContainText("已将");
+  expect((await command("state")).tasks.filter(t => t.status === "completed")).toHaveLength(1);
+  expect(await page.evaluate(() => document.querySelector(".nm-panel").scrollWidth <= document.querySelector(".nm-panel").clientWidth)).toBeTruthy();
+  expect(await page.evaluate(() => window.expressions)).toEqual(expect.arrayContaining([
+    "listen", "think", "write", "calendar", "undo", "compare", "celebrate",
+  ]));
+  await page.keyboard.press("Escape");
+  await expect(entry).toBeVisible();
+  await page.reload();
+  await entry.click();
+  await expect(last).toContainText("已将");
+  await say("打开日历");
+  await expect(page).toHaveURL(/view=calendar/);
+  await expect(entry).toBeVisible();
+  await entry.click();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await say("帮我修改密码");
+  await expect(page.locator("[data-account-form=password]")).toBeVisible();
+});
+
+test("Weixin replies resolve a web clarification, update the list, and deliver a scheduled reminder", async ({ page, student }, info) => {
+  const { command, ui, entry, last, say, input } = student;
+  await entry.click();
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  await ui.locator("[data-nm=memory]").click();
+  await ui.locator('[name="address"]').fill("小余");
+  await ui.getByRole("button", { name: "保存设置" }).click();
+  await expect(last).toContainText("小余");
+  await say("把第六次作业勾掉");
+  await input.fill("把它删掉");
+  const direct = await command({ chat: "线代的" });
+  expect(direct).toContain("小余");
+  expect(direct).toContain("撤回");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last).toContainText("已将");
+  await expect(last).toContainText("微信");
+  await expect(page.locator('#app [data-task-id="math"]')).toHaveCount(0);
+  await ui.locator(".nm-send").click();
+  await expect(ui.getByRole("status")).toContainText("有新消息");
+  expect((await command("state")).tasks.some(t => t.recycleBin)).toBeFalsy();
+  await input.clear();
+  await last.locator("[data-nm-undo]").click();
+  await expect(last).toContainText("已撤回");
+  expect((await command("state")).tasks.every(t => t.status === "not_started")).toBeTruthy();
+  await say("一小时后提醒我复习听力");
+  await ui.locator('[data-nm="close"]').click();
+  const sent = await command("tick");
+  expect(sent.some(text => text.includes("复习听力"))).toBeTruthy();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(ui.locator(".nm-peek")).toContainText("复习听力");
+  await ui.locator(".nm-peek [data-nm=chat]").click();
+  await expect(last).toContainText("复习听力");
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await expect(ui.locator(".nm-delivery")).toContainText("微信接受发送");
+  await expect(ui.locator(".nm-delivery")).not.toContainText("暂无");
+  await page.screenshot({ path: info.outputPath("connected.png"), animations: "disabled" });
+  page.once("dialog", dialog => dialog.accept());
+  await ui.locator('[data-nm="unlink"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("未连接");
+});
+
+test("a lost response can be retried once, and an account switch drops the entire conversation", async ({ page, student }) => {
+  const { login, command, target, ui, entry, input, last } = student;
+  await entry.click();
+  const ids = [];
+  await page.route("**/api/butler/turn", async route => {
+    ids.push(route.request().postDataJSON().turnId);
+    const response = await route.fetch({ url: target(route) });
+    if (ids.length === 1) return route.abort("connectionreset");
+    await route.fulfill({ response });
+  });
+  await input.fill("新建任务《网络重试验证》");
+  await ui.locator(".nm-send").click();
+  await expect(ui.locator(".nm-status")).toBeVisible();
+  await expect(input).toHaveValue("新建任务《网络重试验证》");
+  await ui.locator(".nm-send").click();
+  await expect(last).toContainText("已记下");
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toEqual(ids[1]);
+  expect((await command("state")).tasks.filter(t => t.title === "网络重试验证")).toHaveLength(1);
+  await login("bob");
+  await page.reload();
+  await entry.click();
+  await expect(input).toBeEnabled();
+  await expect(ui.locator(".nm-welcome")).toBeVisible();
+  await expect(ui).not.toContainText("网络重试验证");
+  await expect(ui.locator("[data-nm-undo]")).toHaveCount(0);
+});
+
+test("an upload retry keeps the next draft separate and never repeats the file", async ({ page, student }) => {
+  const { ui, entry, input, last, command, target } = student;
+  const file = { name: "fixture.png", mimeType: "image/png", buffer: await page.screenshot({ clip: { x: 0, y: 0, width: 96, height: 96 } }) };
+  await entry.click();
+  await expect(input).toBeEnabled();
+  let uploads = 0;
+  page.on("request", r => { if (r.url().endsWith("/api/materials/assets")) uploads++; });
+  const turns = [];
+  let proceed;
+  const pending = new Promise(resolve => { proceed = resolve; });
+  await page.route("**/api/butler/turn", async route => {
+    turns.push(route.request().postDataJSON());
+    const response = await route.fetch({ url: target(route) });
+    if (turns.length !== 1) return route.fulfill({ response });
+    await pending;
+    await route.abort("connectionreset");
+  });
+  await ui.locator(".nm-picker").setInputFiles(file);
+  await input.fill("用这张图换头像");
+  await ui.locator(".nm-send").click();
+  await expect.poll(() => turns.length).toBe(1);
+  await input.fill("查看明天的作业");
+  proceed();
+  const failed = ui.locator(".nm-failure");
+  await expect(failed).toContainText("用这张图换头像");
+  await expect(failed).toContainText("fixture.png");
+  await expect(ui.locator(".nm-files button")).toHaveCount(0);
+  await expect(input).toHaveValue("查看明天的作业");
+  await failed.getByRole("button", { name: "重试上条" }).click();
+  await expect(last).toContainText("设为牛马管理器头像吗");
+  await expect(input).toHaveValue("查看明天的作业");
+  expect(turns[1]).toEqual(turns[0]);
+  expect(uploads).toBe(1);
+  await ui.locator(".nm-send").click();
+  await expect(ui.locator(".nm-status")).toContainText("有新消息");
+  expect(turns).toHaveLength(2);
+  await ui.locator(".nm-send").click();
+  await expect(last).toContainText("明天");
+  expect(turns[2].text).toBe("查看明天的作业");
+  expect(turns[2]).not.toHaveProperty("files");
+  expect((await command("state")).state.messages.filter(m => m.text.includes("附件"))).toHaveLength(1);
+});
+
+test("a portal XLS is previewed, corrected and saved without entering file recognition", async ({ page, student }) => {
+  const { ui, entry, command, input, last, say } = student;
+  await entry.click();
+  await expect(input).toBeEnabled();
+  const file = { name: "合成课表.xls", mimeType: "application/vnd.ms-excel", buffer: Buffer.from(await command("xls"), "base64") };
+  const picker = ui.locator(".nm-picker");
+  await picker.setInputFiles([file, { ...file, name: "另一份.xls" }]);
+  await expect(ui.locator(".nm-status")).toContainText("单独发送");
+  await expect(ui.locator(".nm-send")).toBeDisabled();
+  await picker.setInputFiles(file);
+  await ui.locator(".nm-send").click();
+  await expect(last).toContainText("示例原理");
+  expect(await command("tables")).toHaveLength(0);
+  await say("第一条改成08:15到09:40");
+  await expect(last).toContainText("08:15–09:40");
+  await last.getByRole("button", { name: "确认" }).click();
+  await expect(last).toContainText("加入日历");
+  expect((await command("tables"))[0].meetings[0].startTime).toBe("08:15");
+  await last.locator("[data-nm-undo]").click();
+  await expect(last).toContainText("课表改动已撤回");
+  expect(await command("tables")).toHaveLength(0);
+  expect(await page.evaluate(() => document.querySelector(".nm-panel").scrollWidth <= document.querySelector(".nm-panel").clientWidth)).toBe(true);
+});
+
+test("quiet hours keep the reminder in the thread without a popup or an unread badge", async ({ student, page }) => {
+  const { command, ui, entry, last, say, input } = student;
+  await entry.click();
+  await expect(input).toBeEnabled();
+  await say("关闭每日开场");
+  await say("关闭每日收尾");
+  await say("一小时后提醒我去借书");
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  const quiet = ui.locator('[name="quiet"]');
+  await quiet.check();
+  await ui.locator('[name="quietStart"]').fill("23:00");
+  await ui.locator('[name="quietEnd"]').fill("23:00");
+  await ui.getByRole("button", { name: "保存设置" }).click();
+  await expect(ui.locator(".nm-status")).toContainText("不能相同");
+  await ui.locator('[name="quietEnd"]').fill("07:30");
+  await ui.getByRole("button", { name: "保存设置" }).click();
+  await expect(last).toContainText("07:30");
+  await say("接下来两小时别打扰我");
+  await ui.locator("[data-nm=close]").click();
+  expect(await command("tick")).toEqual([]);
+  await page.reload();
+  await expect(entry).toBeVisible();
+  await expect(ui.locator(".nm-peek")).toBeHidden();
+  await expect(entry.locator("i")).toBeHidden();
+  await entry.click();
+  await expect(last).toContainText("借书");
+  await expect(last).toContainText("免打扰");
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await expect(quiet).toBeChecked();
+  await ui.locator('[name="snoozeUntil"]').uncheck();
+  await ui.getByRole("button", { name: "保存设置" }).click();
+  await expect(last).toContainText("临时免打扰");
+  const { state } = await command("state");
+  expect(state.preferences.snoozeUntil).toBe(0);
+  expect(state.preferences.quiet).toBe(true);
+  expect(state.preferences.quietEnd).toBe("07:30");
+});
+
+test("the public version can finish after a guest has signed in without losing the launcher", async ({ page, context, student }) => {
+  const { command, entry, ui, say } = student;
+  const password = await command("prepareLogin");
+  // Each test owns a disposable context. A guest 401 and a login each reset the account.
+  await context.clearCookies();
+  let release;
+  const slowVersion = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/version", async route => {
+    await slowVersion;
+    await route.fallback();
+  });
+  await page.reload();
+  await expect(entry).toBeHidden();
+  try {
+    await page.locator('[data-account-action="open"]:visible').first().click();
+    const form = page.locator("[data-account-form=login]");
+    await form.locator('[name="email"]').fill("alice@test.local");
+    await form.locator('[name="password"]').fill(password);
+    await form.locator('[type="submit"]').click();
+    await expect(form).toBeHidden();
+    await expect(page.locator('#app [data-task-id="math"]').first()).toBeAttached();
+  } finally {
+    release();
+  }
+  await expect(entry).toBeVisible({ timeout: 4000 });
+  await entry.click();
+  await expect(ui.locator("textarea")).toBeEnabled();
+  const reply = await say("查线代的任务");
+  expect(reply.items.map(task => task.id)).toEqual(["math"]);
+});

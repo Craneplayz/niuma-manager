@@ -91,8 +91,12 @@ button .icon {
   white-space: nowrap;
   border: 0;
 }
+:root {
+  --nav-width: 232px;
+  --nav-compact-width: 72px;
+}
 .workspace {
-  --sidebar-width: 232px;
+  --sidebar-width: var(--nav-width);
   display: grid;
   grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   min-height: 100dvh;
@@ -431,7 +435,7 @@ button .icon {
 .deadline-summary .is-today b { color: var(--action-text); }
 .deadline-summary + .main-date { padding-left: 14px; border-left: 1px solid var(--line); }
 .workspace.sidebar-collapsed {
-  --sidebar-width: 72px;
+  --sidebar-width: var(--nav-compact-width);
 }
 .sidebar-tooltip {
   position: fixed;
