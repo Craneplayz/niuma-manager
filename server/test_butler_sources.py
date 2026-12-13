@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import os
 import time
 from unittest.mock import patch
 
@@ -23,6 +24,55 @@ from butler import sources, store
 from contracts import mail_import
 from server import mail_history
 from test_butler import ButlerCase, ROOT
+from test_mail_import import MailCase
+
+
+class MailHistoryConversationTests(MailCase):
+    def setUp(self):
+        super().setUp()
+        self.enable(patch.dict(os.environ, NIUMA_ENABLE_BUTLER="1", NIUMA_BUTLER_MODEL="0"))
+
+    def say(self, text, user="a"):
+        code, state = self.api("/butler", user=user)
+        self.assertEqual(code, 200, state)
+        body = dict(owner=user, turnId=store.token(), text=text, revision=state["revision"])
+        code, result = self.api("/butler/turn", body, user=user)
+        self.assertEqual(code, 200, result)
+        store.VALIDATORS["state"].validate(result)
+        return result["messages"][-1]
+
+    def test_only_the_visible_mail_run_is_opened_and_a_new_check_cannot_redirect_a_reply(self):
+        aid, now = self.bind(), time.time()
+        self.box.put(100, now, "提交证明")
+        self.check(aid, now)
+        (task,) = self.tasks()
+        first = self.say("查看邮箱导入记录")
+        link = first["links"][0]
+        self.assertEqual((link["target"], link["focus"]), ("history", "mail"))
+        self.assertIn(task["title"], first["details"][0])
+        self.assertNotIn(link["record"], json.dumps(self.say("查看邮箱导入记录", "b")))
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {})[0], 200)
+        self.box.messages.clear()
+        self.box.put(101, now, "校运会通知")
+        self.check(self.bind(), now + 7200)
+        detail = self.say("看看第1条")
+        self.assertEqual(detail["links"][0]["record"], link["record"])
+        self.assertEqual([i["id"] for i in detail["items"]], [task["id"]])
+        batch = next(b for b in self.api("/recognition/batches")[1] if b["importId"] == link["record"])
+        self.api("/recognition/imports/archive", dict(request_ids=[batch["request"]["request_id"]]))
+        self.assertNotIn(link["record"], json.dumps(self.say("查看邮件导入记录")))
+
+    def test_mail_only_error_is_not_partial_success_or_a_generic_retry(self):
+        aid, now = self.bind(), time.time()
+        self.box.put(100, now, "提交证明")
+        self.model.side_effect = app.ApiError(502, "private provider detail")
+        self.check(aid, now)
+        answer = self.say("看看邮件导入失败项")
+        self.assertEqual(answer["links"][0]["focus"], "mail")
+        self.assertTrue(answer["details"][0].endswith("失败"))
+        self.assertNotIn("部分失败", answer["details"][0])
+        self.assertNotIn("private provider detail", json.dumps(answer))
+        self.assertFalse(answer.get("suggestions"))
 
 
 class SourcesTests(ButlerCase):
@@ -96,7 +146,14 @@ class SourcesTests(ButlerCase):
         self.assertEqual(after[key]["content_type"], "notice")
         self.assertIsNone(after[key]["due"])
         self.assertIn("重复", self.turn("加入第1个活动")["text"])
-        self.assertTrue(self.turn("查看公开活动导入记录")["details"])
+        public = self.turn("查看公开活动导入记录")
+        self.assertTrue(public["details"])
+        self.assertEqual(public["links"][0]["focus"], "public")
+        record = public["links"][0]["record"]
+        self.assertTrue(record.startswith("pi_"))
+        detail = self.turn("看看第1条", channel="wechat")
+        self.assertEqual(detail["links"][0]["record"], record)
+        self.assertItems(detail, key)
         self.turn("撤销")
         self.assertTrue(self.tasks()[key]["recycleBin"])
         self.assertNotIn(key, self.tasks("other"))

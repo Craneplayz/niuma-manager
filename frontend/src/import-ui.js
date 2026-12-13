@@ -450,10 +450,21 @@ export function createImportUI(host) {
       if (!live()) return false;
       if (historyError) { clearHistoryTarget(); return false; }
       if (!teaching) return missing();
-      if (focus !== "teaching" && target.receipt?.listed !== false) {
-        const findGroup = () => independentHistory().find(group =>
-          (account ? group.kind === "mail" && group.mail?.accountId === account : group.kind === "text") &&
-          (group.id === id || !account && group.batches.some(batch => batch.request.request_id === id)));
+      if (focus === "public") {
+        const found = () => publicImports.some(row => row.import_id === id);
+        if (!found() && sharedRead) await loadHistory();
+        if (!live()) return false;
+        if (historyError || publicFailed) { clearHistoryTarget(); return false; }
+        if (!found()) return missing();
+      } else if (focus !== "teaching" && target.receipt?.listed !== false) {
+        // A link from the assistant identifies a run. Resolve its mailbox only after
+        // loading the signed-in user's history, including groups for unbound mailboxes.
+        const findGroup = () => independentHistory().find(group => {
+          if (account || focus === "mail")
+            return group.kind === "mail" && group.id === id && (!account || group.mail?.accountId === account);
+          return focus === "text" && group.kind === "text" &&
+            (group.id === id || group.batches.some(batch => batch.request.request_id === id));
+        });
         let group = findGroup();
         // An already pending read may have started before the import committed.
         // Only re-read on a miss, once, and never fall back to a different run.
@@ -465,11 +476,15 @@ export function createImportUI(host) {
         }
         if (!group) return missing();
         target.id = group.id;
+        if (focus === "mail") {
+          target.account = group.mail?.accountId;
+          target.focus = "mail:" + (target.account || "unknown");
+        }
         const category = group.problems.length ? "error" : ["added", "updated", "review"].find(key => group[key].length);
         historyCategories.set(group.id, category);
         if (category === "error") historyProblems.set(group.id, 0);
       }
-      for (const key of focusKeys(focus)) historyOpen.set(key, true);
+      for (const key of focusKeys(target.focus)) historyOpen.set(key, true);
       target.ready = true;
       refresh();
       const reveal = () => { if (live()) host.revealImportResult?.("history-target"); };
@@ -510,7 +525,7 @@ export function createImportUI(host) {
           render: () => `<article class="sync-run"><strong>${receipt.error_code ? "检查未完成" : "检查完成"}</strong><p class="status-note">${esc(receipt.summary)}</p></article>` });
       }
       const row = entries.find(entry => entry.id === target.id && (target.account
-        ? entry.kind === "mail" && entry.mail?.accountId === target.account : entry.kind === target.focus));
+        ? entry.kind === "mail" && entry.mail?.accountId === target.account : entry.kind === target.focus.split(":")[0]));
       if (row) {
         row.pinned = row.selected = true;
         if (receipt?.listed && receipt.error_code) {

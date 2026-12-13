@@ -302,7 +302,7 @@ def link(target, *, date=None, task_id=None, focus=None, record=None):
         params["date"] = date
     if task_id:
         params["task"] = task_id
-    if target == "history" and focus in ("text", "teaching") and record:
+    if target == "history" and focus in ("text", "teaching", "mail", "public") and record:
         params.update(focus=focus, record=record)
     return site + "/?" + urlencode(params)
 

@@ -46,11 +46,9 @@ FILE_TYPES = {
 def history_link(kind, key):
     # Imports with attachments have a job id for retries and a different
     # recognition request id for the shared "文本与文件" history section.
-    if not key or kind not in ("text", "teaching", "file"):
+    if not key or kind not in ("text", "teaching", "file", "mail", "public"):
         return HISTORY
-    return dict(
-        target="history", label="查看这次导入", focus="teaching" if kind == "teaching" else "text", record=key
-    )
+    return dict(target="history", label="查看这次导入", focus="text" if kind == "file" else kind, record=key)
 
 
 class MaterialReply:
@@ -259,13 +257,12 @@ def recent(db, uid):
                            WHERE user_id=? AND archived=0 ORDER BY imported_at DESC LIMIT 8""",
         (uid,),
     ):
-        failed = db.execute(
-            "SELECT 1 FROM mail_import_members WHERE user_id=? AND import_id=? AND error IS NOT NULL",
+        total, failed = db.execute(
+            "SELECT count(*), count(error) FROM mail_import_members WHERE user_id=? AND import_id=?",
             (uid, row[0]),
         ).fetchone()
-        entries.append(
-            ("mail", row[0], row[1], "邮箱", "partial_failed" if failed else "succeeded", False, [])
-        )
+        state = "succeeded" if not failed else "failed" if total == failed else "partial_failed"
+        entries.append(("mail", row[0], row[1], "邮箱", state, False, []))
 
     def instant(entry):
         try:
@@ -303,7 +300,22 @@ def import_summary(turn, row):
             "SELECT request_id FROM wechat_jobs WHERE user_id=? AND id=?", (turn.uid, key)
         ).fetchone()
         record = receipt[0] if receipt else None
-    tasks = matching_tasks(turn.tasks, record) if kind in ("text", "file") and record else []
+    requests = {record} if kind in ("text", "file") and record else set()
+    if kind == "mail":
+        requests = {
+            row[0]
+            for row in turn.db.execute(
+                "SELECT request_id FROM mail_import_members WHERE user_id=? AND import_id=? AND error IS NULL",
+                (turn.uid, key),
+            )
+        }
+    tasks = matching_tasks(turn.tasks, requests) if requests else []
+    if kind == "public":
+        saved = turn.db.execute(
+            "SELECT added FROM public_import_history WHERE user_id=? AND import_id=?", (turn.uid, key)
+        ).fetchone()
+        ids = {e["task_id"] for e in json.loads(saved[0])} if saved else set()
+        tasks = [t for t in turn.tasks if not t.get("recycleBin") and t["id"] in ids]
     if tasks:
         names = [t["title"] for t in tasks[:3]]
     try:
@@ -397,12 +409,15 @@ def retry(turn, plan, confirmed):
     return reply("已重新提交这段文字，结果会出现在这里。", "queued", links=[history_link("text", key)])
 
 
-def matching_tasks(tasks, rid):
+def matching_tasks(tasks, request_ids):
     return [
         t
         for t in tasks
         if not t.get("recycleBin")
-        and any(isinstance(h, dict) and h.get("requestId") == rid for h in t.get("recognitionHistory") or [])
+        and any(
+            isinstance(h, dict) and h.get("requestId") in request_ids
+            for h in t.get("recognitionHistory") or []
+        )
     ]
 
 
@@ -545,7 +560,7 @@ def observe(db, uid, job):
         return None
     if not row or row[0] in ACTIVE:
         return None
-    rows = matching_tasks(task_operations.workspace(db, uid)["value"], row[1])
+    rows = matching_tasks(task_operations.workspace(db, uid)["value"], {row[1]})
     failed = row[0] in FAILED
     if failed:
         message = "有一部分没能识别，已保存的内容还在。" if rows else "识别没能完成，请在导入记录查看原因。"

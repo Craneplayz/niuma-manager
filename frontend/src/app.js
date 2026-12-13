@@ -1171,7 +1171,7 @@ async function navigateButler({ target, date, taskId, focus, record }) {
       return;
     }
     openTask(taskId);
-  } else if (target === "history" && ["text", "teaching"].includes(focus) && record) {
+  } else if (target === "history" && ["text", "teaching", "mail", "public"].includes(focus) && record) {
     await openImportResult(focus, record);
   } else if (target === "tasks") {
     ui.view = "list";

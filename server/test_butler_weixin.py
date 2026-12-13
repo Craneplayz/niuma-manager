@@ -481,6 +481,12 @@ class DirectChatTests(ButlerCase):
             )
         )
         self.assertIn("https://student.example/?butler=history&focus=text&record=material%3A0123", rendered)
+        for focus in ("mail", "public"):
+            self.assertEqual(
+                weixin.link("history", focus=focus, record="run:1"),
+                f"https://student.example/?butler=history&focus={focus}&record=run%3A1",
+            )
+        self.assertNotIn("record", weixin.link("history", focus="mail:a@example.test", record="run:1"))
         with patch.dict(os.environ, NIUMA_BUTLER_SITE="http://127.0.0.1:1531"):
             self.assertEqual(weixin.link("tasks", task_id="demo"), "")
         msg = weixin.render(dict(text="安全设置", links=[dict(target="password", label="修改密码")]))

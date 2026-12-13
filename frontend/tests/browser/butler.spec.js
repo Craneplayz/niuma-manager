@@ -41,6 +41,16 @@ try:
                 with app.connection() as db:
                     db.execute("UPDATE users SET hash=? WHERE id='alice'",(app.password_hash(password,'00'*16),))
                 emit(password)
+            elif request=='history':
+                with app.connection() as db:
+                    for key,account in [('old','ma_old'),('new','ma_new')]:
+                        db.execute("INSERT INTO mail_import_runs VALUES(?,?,?,?,?,?,?,0)",
+                            ('alice','trial:'+key,account,'a@example.test','trial',
+                             '2026-12-0'+('1' if key=='old' else '2')+'T08:00:00Z',int(key=='old')))
+                    db.execute("INSERT INTO public_import_history VALUES(?,?,?,?,?)",
+                        ('alice','pi_demo','2026-12-01T08:15:00Z','公开讲座',
+                        json.dumps([dict(task_id='gone',title='天文系公开课')])))
+                emit(True)
             elif request=='xls':
                 from test_timetable import xls
                 emit(xls())
@@ -141,6 +151,29 @@ const test = base.extend({
       expect(code, errors).toBe(0);
     }
   },
+});
+
+test("import receipts and Weixin links open just the named run, including an unbound mailbox", async ({ page, student }) => {
+  const { command, entry, say, last } = student;
+  await command("history");
+  await entry.click();
+  const results = await say("查看邮箱导入记录");
+  expect(results.links[0].record).toBe("trial:new");
+  const second = await say("看看第2条");
+  expect(second.links[0]).toMatchObject({ focus: "mail", record: "trial:old" });
+  await last.locator('[data-nm-link="history"]').click();
+  const row = page.locator("#history-target");
+  await expect(row).toBeInViewport();
+  await expect(row).toHaveAttribute("data-history-entry", "trial:old");
+  await expect(page.locator('[data-history-group="mail:ma_old"]')).toHaveAttribute("open", "");
+  await page.goto("/?butler=history&focus=public&record=pi_demo");
+  await expect(row).toBeInViewport();
+  await expect(row).toHaveAttribute("data-history-entry", "pi_demo");
+  await expect(row).toContainText("天文系公开课");
+  expect(new URL(page.url()).searchParams.has("record")).toBe(false);
+  await page.goto("/?butler=history&focus=mail&record=trial%3Agone");
+  await expect(page.getByText(/这次导入记录已无法查看/)).toBeVisible();
+  await expect(row).toHaveCount(0);
 });
 
 test("the fixed launcher opens on every screen, a task is persisted, moved and undone", async ({ page, student }, info) => {

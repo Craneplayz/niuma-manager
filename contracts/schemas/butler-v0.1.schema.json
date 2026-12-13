@@ -57,7 +57,7 @@
       "properties":{
         "target":{"enum":["tasks","near","done","trash","calendar","settings","teaching","credentials","mail","history","public","push","availability","timetable","account","password","avatar","review","guide","focus","butler","memory","wechat","duplicates","planning","quick","feedback"]},
         "label":{"type":"string"},"date":{"type":"string","format":"date"},
-        "focus":{"enum":["text","teaching"]},"record":{"type":"string","minLength":1,"maxLength":512},
+        "focus":{"enum":["text","teaching","mail","public"]},"record":{"type":"string","minLength":1,"maxLength":512},
         "taskId":{"type":"string","minLength":1}
       }
     },

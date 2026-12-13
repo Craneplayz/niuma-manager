@@ -118,6 +118,7 @@ class MailCase(unittest.TestCase):
                            (user, user+"@example.test", user, "", ""))
                 db.execute("INSERT INTO sessions VALUES(?,?,?)", (hashlib.sha256(user.encode()).hexdigest(), user, time.time()+600))
         server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        server.daemon_threads = False  # Join response logging before deleting the temporary database.
         thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=.01), daemon=True)
         thread.start()
         self.addCleanup(server.server_close)

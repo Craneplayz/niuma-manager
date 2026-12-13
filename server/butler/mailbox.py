@@ -312,6 +312,11 @@ def observe(db, uid, job):
     text = f"邮箱已检查，新增 {result['added']} 项，更新 {result['updated']} 项。"
     if result["failed"]:
         text += f"还有 {result['failed']} 项没能处理。"
+    link = (
+        dict(target="history", focus="mail", record=result["import_id"], label="查看这次导入")
+        if result["listed"]
+        else MAIL
+    )
     return reply(
-        text, "event", gesture="explain" if result["failed"] else "announce", links=[MAIL], changed=["tasks"]
+        text, "event", gesture="explain" if result["failed"] else "announce", links=[link], changed=["tasks"]
     )
