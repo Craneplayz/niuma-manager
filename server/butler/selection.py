@@ -394,8 +394,8 @@ def select(turn, plan, *, subset=None, group=True):
         if not all(any(term in title_key(t["title"]) for t in rows) for term in terms):
             return [], {}, "有任务名没有匹配上，能再说一下完整名称吗？"
     text = dates.expand_ranges(text)
-    text, clock = dates.time_filter(text, turn.now)
     when = plan.get("when")
+    text, clock = dates.time_filter(text, turn.now, history=bool(when))
     include_late = bool(re.search(r"(?:包括|包含|含|算上|加上)(?:已(?:经)?)?(?:过期|逾期)(?:的)?", text))
     if include_late:
         text = re.sub(r"(?:包括|包含|含|算上|加上)(?:已(?:经)?)?(?:过期|逾期)(?:的)?", "", text)
@@ -415,7 +415,6 @@ def select(turn, plan, *, subset=None, group=True):
             rows = [t for t in rows if dates.in_window(t, other, turn.now)]
             win["label"] = other.get("label", "") + win["label"]
     if clock:
-        rows = [t for t in rows if dates.within_clock(time_reference(t, when), clock)]
         win["label"] = win.get("label", "") + clock["label"]
     notice = bool(re.search(r"通知|已读|未读", text)) or op == "notice" or plan.get("noticeOnly", False)
     in_trash = op == "restore" or bool(re.search("回收站|垃圾箱", text))
@@ -488,6 +487,20 @@ def select(turn, plan, *, subset=None, group=True):
         level = "low" if "低" in priority[0] else "medium" if "中" in priority[0] else "high"
         rows = [t for t in rows if (t.get("priority") or "medium") == level]
         text = text.replace(priority[0], "")
+    missing_time = False
+    if clock and when and "after" in clock:
+        # Keep the stored seconds for trailing windows. A day without a
+        # timestamp cannot establish whether the task finished in that window.
+        matches = []
+        for task in rows:
+            day, instant = weekly_review._completion(task.get(when))
+            if instant and clock["after"] < instant <= clock["before"]:
+                matches.append(task)
+            elif day and not instant and clock["after"].date() <= day <= clock["before"].date():
+                missing_time = True
+        rows = matches
+    elif clock:
+        rows = [t for t in rows if dates.within_clock(time_reference(t, when), clock)]
     part = re.search(r"早上|上午|中午|下午|晚上|明晚|今晚", text)
     if part:
         lo, hi = {"早上": (5, 12), "上午": (0, 12), "中午": (11, 14), "下午": (12, 18)}.get(part[0], (18, 24))
@@ -593,6 +606,7 @@ def select(turn, plan, *, subset=None, group=True):
             filters=options,
             keyword=residue[:36],
             when=when,
+            missingTime=missing_time,
         ),
         "",
     )
@@ -604,6 +618,8 @@ def describe_list(turn, plan, rows, meta, offset=0):
     turn.remember(page)
     options = meta.get("filters", {})
     summary, extra = task_queries.describe(rows, options)
+    if meta.get("missingTime"):
+        extra.append("有些记录只有日期，无法确认是否在这段时间内，已排除。可以按天查询。")
     if count:
         turn.context["filter"] = dict(ids=[t["id"] for t in rows], version=turn.snapshot["version"])
     if count > offset + len(page):
@@ -637,7 +653,11 @@ def describe_list(turn, plan, rows, meta, offset=0):
         if summary:
             return reply(summary, details=extra)
         if meta.get("when"):
-            return reply(f"没有查到{label}的{name}。", links=[dict(target="tasks", label="查看全部任务")])
+            return reply(
+                f"没有查到{label}的{name}。",
+                details=extra,
+                links=[dict(target="tasks", label="查看全部任务")],
+            )
         return reply(
             f"{label}没有符合条件的{name}。",
             links=[dict(target="tasks", label="查看全部任务")],

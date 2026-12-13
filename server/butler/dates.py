@@ -282,10 +282,10 @@ def in_window(task, filt, now):
 
 # Resolve intraday boundaries separately. A missing time is not midnight, so
 # date-only tasks do not match "下午三点前" or "未来两个小时".
-HORIZON = rf"(?:(?:接下来|未来|近|最近|接着|随后|从现在起)({NUMBER}|半)(?:个)?(小时|分钟|钟头)(?:内|以内)?|({NUMBER}|半)(?:个)?(小时|分钟|钟头)(?:内|以内))"
+HORIZON = rf"(?:(?:过去|接下来|未来|近|最近|接着|随后|从现在起)({NUMBER}|半)(?:个)?(小时|分钟|钟头)(?:内|以内)?|({NUMBER}|半)(?:个)?(小时|分钟|钟头)(?:内|以内))"
 
 
-def time_filter(text, now):
+def time_filter(text, now, *, history=False):
     window = re.search(
         rf"(?:还剩|未来|接下来|再过)({NUMBER})(?:小时|分钟)?(?:到|至|-|~)({NUMBER})(小时|分钟)", text
     )
@@ -302,10 +302,16 @@ def time_filter(text, now):
         magnitude = horizon[1] or horizon[3]
         unit = horizon[2] or horizon[4]
         n = 0.5 if magnitude == "半" else number(magnitude)
-        limit = now + timedelta(minutes=n * (1 if unit == "分钟" else 60))
+        delta = timedelta(minutes=n * (1 if unit == "分钟" else 60))
         if n <= 0:
             raise ValueError()
-        return text.replace(horizon[0], ""), dict(after=now, before=limit, label=horizon[0])
+        past = (
+            horizon[0].startswith("过去")
+            or history
+            and not re.match("接下来|未来|接着|随后|从现在起", horizon[0])
+        )
+        after, before = (now - delta, now) if past else (now, now + delta)
+        return text.replace(horizon[0], ""), dict(after=after, before=before, label=horizon[0])
     start = re.search(r"(凌晨|早上|上午|中午|下午|傍晚|晚上)(?:到|至|~|-)(?=" + CLOCK + ")", text)
     if start:
         # A period followed by a clock is a range, not an equality at the end.

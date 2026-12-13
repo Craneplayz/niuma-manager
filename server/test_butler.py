@@ -1191,6 +1191,25 @@ class CombinedChangeTests(ButlerCase):
 
 
 class TaskQueryTests(ButlerCase):
+    def test_history_looks_back_with_second_precision_and_workload_looks_at_pending_tasks(self):
+        entries = fixtures()
+        entries[2]["estimatedMinutes"] = 25
+        for name, delta in (("old", 1801), ("edge", 1800), ("within", 1799), ("now", 0), ("later", -1)):
+            stamp = NOW - timedelta(seconds=delta)
+            entries.append(task(name, "记录" + name, status="completed", completedAt=stamp.isoformat()))
+        self.replace(entries)
+        before = self.business()
+        self.assertItems(self.turn("预计用时半小时内完成的任务"), "report")
+        for text in ("过去半小时内完成的任务", "最近30分钟内完成了哪些作业", "过去30分钟完成了几项"):
+            self.assertItems(self.turn(text), "within", "now")
+        self.assertItems(self.turn("未来五小时内到期的任务"), "alg", "notes")
+        self.assertEqual(before, self.business())
+        self.turn("把英语作文勾掉")
+        answer = self.turn("过去半小时内完成的任务")
+        self.assertItems(answer, "within", "now")
+        self.assertIn("只有日期", store.encode(answer))
+        self.assertIn("english", [item["id"] for item in self.turn("今天完成的任务")["items"]])
+
     def test_everyday_counts_keep_the_actual_deadline_filter(self):
         before = self.business()
         for phrase, keys in (
