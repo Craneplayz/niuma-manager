@@ -65,7 +65,24 @@ def parse(turn, plan):
     if len(spans) < 2 and len(clocks) < 2 and not repeated_days:
         return None
     if (
-        any(x in head for x in ("如果", "只要", "要是", "每", "当", "一旦", "的话", "若", "假如"))
+        any(
+            x in head
+            for x in (
+                "如果",
+                "只要",
+                "要是",
+                "每",
+                "当",
+                "一旦",
+                "的话",
+                "若",
+                "假如",
+                "有课就",
+                "有早八就",
+                "有早8就",
+                "有考试就",
+            )
+        )
         and len(clocks) < 2
         and len(spans) < 2
     ):

@@ -58,7 +58,11 @@ export function cue(message) {
   const action = kind === "error" ? "explain" : Object.hasOwn(gestures, gesture) ? gesture :
     fallback[kind] || (items?.length ? "show" : "speak");
   const cue = { state: gestures[action], action };
-  const hasClock = typeof message.reminderTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(message.reminderTime);
+  const isClock = time => typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+  const hasClock = isClock(message.reminderTime);
+  const { edge, at } = message.lessonTime || {};
+  if (kind === "answer" && action === "point" && ["start", "end"].includes(edge) && isClock(at))
+    cue.facts = { clock: at, lesson: edge };
   if (kind === "event" && message.channel === "system" && action === "remind" && hasClock)
     cue.facts = { clock: message.reminderTime };
   if (kind !== "done") return cue;

@@ -15,6 +15,7 @@ from . import (
     intent,
     language,
     learning,
+    lessons,
     preferences,
     recall,
     selection,
@@ -73,6 +74,7 @@ PREF_OPS = {
 }
 PENDING_INPUT = {
     "class_preview",
+    "choose_lesson",
     "choose",
     "notice_target",
     "duplicate_choice",
@@ -142,6 +144,8 @@ def run(turn, plan, *, confirmed=False):
         return recall.summary(turn, plan)
     if op == "timetable":
         return classes.manage(turn, plan)
+    if op == "choose_lesson":
+        return lessons.choose(turn, plan)
     if op == "free":
         from . import study
 
@@ -267,6 +271,11 @@ def follow_up(turn, pending, answer):
         return None
     if op == "class_preview":
         return classes.correct(turn, plan, answer, yes)
+    if op == "choose_lesson":
+        if yes:
+            return lessons.choose(turn, plan)
+        selected = lessons.choose_answer(turn, plan, answer)
+        return interpreted(turn, selected) if selected else None
     if op == "request_avatar":
         return None
     if op == "nudge_time":

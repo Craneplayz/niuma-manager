@@ -6,7 +6,7 @@ import re
 import planning_api
 import timetable
 
-from . import dates, selection
+from . import dates, lessons, selection
 from .store import item, reply
 
 
@@ -355,7 +355,9 @@ def summary(turn, plan):
         rows = [r for r in rows if visible(r)]
         if not relative:
             label += " " + (left if point else left + "–" + right)
-    target = rows[0]["date"] if mode == "study" and rows else start.isoformat()
+    if plan.get("lesson"):
+        return lessons.summary(turn, rows, plan["lesson"], label, query, start, plan.get("edge", "start"))
+    target = rows[0]["date"] if mode in ("study", "class", "exam") and rows else start.isoformat()
     links = [dict(target="calendar", label="查看日历", date=target)]
     if mode in ("all", "work"):
         tasks = sorted(
@@ -389,6 +391,8 @@ def summary(turn, plan):
         # Follow-up ordinals always select task cards, never the individual slots.
         tasks = list({r["task"]["id"]: r["task"] for r in rows}.values())
         turn.show_list("study", dict(subject=filters, period=query), tasks=tasks[: selection.PAGE])
+    elif mode == "class":
+        lessons.remember(turn, rows, query)
     else:
         turn.remember(tasks[: selection.PAGE])
     if not rows and not tasks:
@@ -407,8 +411,16 @@ def summary(turn, plan):
             text += ("，区间内合计 " if filtered else "，合计 ") + f"{total} 分钟"
     if len(rows) > 18 or len(tasks) > 8:
         text += "。完整内容见日历"
+    presentation = {}
+    if mode == "class" and len(rows) == 1:
+        edge = plan.get("edge") or ("end" if re.search("下课|结束", query) else "start")
+        presentation = lessons.presentation(rows[0], edge)
     return reply(
-        text + "。", details=[line(r) for r in rows[:18]], items=[item(t) for t in shown], links=links
+        text + "。",
+        details=[line(r) for r in rows[:18]],
+        items=[item(t) for t in shown],
+        links=links,
+        **presentation,
     )
 
 

@@ -138,6 +138,18 @@ test("every semantic cue is recognized, without parsing titles or treating an er
   assert.ok(performanceMs("好") < performanceMs("很长的提醒，".repeat(8)));
 });
 
+test("a single lesson points to the requested bell, never a classroom number or an alert", () => {
+  const answer = { role: "assistant", kind: "answer", gesture: "point", text: "《21:30 讨论》08:00–09:50，101 教室", reminderTime: "07:30" };
+  for (const [edge, at] of [["start", "08:00"], ["end", "09:50"]]) {
+    const message = { ...answer, lessonTime: { edge, at } };
+    assert.deepEqual(cue(message).facts, { clock: at, lesson: edge });
+    for (const change of [{ kind: "guide" }, { kind: "event" }, { role: "user" }, { gesture: "show" },
+      { lessonTime: null }, { lessonTime: { edge, at: "08:72" } }, { lessonTime: { edge: "other", at } }])
+      assert.equal(cue({ ...message, ...change }).facts, undefined);
+  }
+  assert.equal(cue(answer).facts, undefined);
+});
+
 test("a fired alarm shows its own saved time even when the app opens late", () => {
   const event = { kind: "event", channel: "system", gesture: "remind", text: "23:45 前交作业", reminderTime: "00:02" };
   assert.deepEqual(cue(event).facts, { clock: "00:02" });

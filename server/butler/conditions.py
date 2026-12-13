@@ -3,12 +3,13 @@
 from datetime import date, timedelta
 import re
 
-from . import alarm_series, dates
+from . import alarm_series, dates, lessons
 
 MARK = re.compile("如果|要是|假如|若是?|只要|每当")
-SCHOOL = re.compile("上课日|有课的日子|上课的日子|考试日|有考试的日子")
+SCHOOL = re.compile("上课日|有课的日子|上课的日子|考试日|有考试的日子|有早[八8]的日子")
 DAY = rf"(?:当天|次日|第二天|{dates.DAY})"
 TIME = rf"(?:(?:{dates.DAY})?{dates.CLOCK}|{dates.SPAN}(?:以|之)?后)"
+SCHEDULE = rf"(?:{TIME}|(?:每天|每日|每晚|每早|工作日|周末|每个?(?:周|星期|礼拜)[一二三四五六日天1-7、和至到-]+){dates.CLOCK})"
 PRIORITY = {"高": "high", "中": "medium", "低": "low"}
 STATUS = r"没(?:有)?(?:完成|做完|写完|开始)|未完成|未开始|过期|逾期"
 
@@ -26,15 +27,25 @@ def predicate(clause):
     if period:
         at["period"] = "上午" if period[0] == "早上" else period[0]
         clause = clause[period.end() :]
+    if re.fullmatch(r"(?:有|要上|上)?早[八8](?:的?课)?", clause):
+        return dict(kind="class", offset=0, early=True, **at) if not period or at["period"] == "上午" else {}
     if re.fullmatch(r"(?:有|要上|上)?(?:一节)?课(?:程)?", clause):
         return dict(kind="class", offset=0, **at)
     if re.fullmatch(r"(?:有|要|有一场)?考试", clause):
         return dict(kind="exam", offset=0, **at)
+    named = re.fullmatch(r"(?:有|要上|上)(.{1,60}?)(课|考试)", clause)
+    if named:
+        # Only a candidate. The account's timetable must resolve the whole name.
+        return dict(kind="class" if named[2] == "课" else "exam", offset=0, course=named[1], **at)
     if period:
         return {}
     if re.fullmatch(r"(?:没|没有|未)(?:进行)?专注(?:过)?", clause):
         return dict(kind="no_focus", offset=0, **at)
     rest = re.sub(r"^有", "", clause)
+    if day and re.fullmatch(
+        r"(?:要交|要提交|需交|需要交|截止)的?(?:任务|作业)|(?:任务|作业)(?:要交|要提交|要截止|截止)", rest
+    ):
+        rest = "作业"
     threshold = re.match(rf"(超过|至少|多于|达到|不少于|大于)({dates.NUMBER})[个项件份条]", rest)
     minimum = 1
     if threshold:
@@ -72,7 +83,7 @@ def split(raw):
     if re.search("除非|仅当|才提醒|前提是|一旦", note):
         return raw, {}
     if MARK.search(note) or "的话" in note:
-        if not MARK.match(note) or MARK.search(head) or not re.fullmatch(TIME, head):
+        if not MARK.match(note) or MARK.search(head) or not re.fullmatch(SCHEDULE, head):
             return raw, {}
         head += note
     school = SCHOOL.search(head)
@@ -82,6 +93,8 @@ def split(raw):
         clock = head[school.end() :].strip(",")
         if not re.fullmatch(rf"(?:的|每天)?{dates.CLOCK}(?:都|就)?", clock):
             return raw, {}
+        if "早" in school[0]:
+            return "每天" + clock, dict(kind="class", offset=0, early=True)
         return "每天" + clock, dict(kind="exam" if "考试" in school[0] else "class", offset=0)
     marker = MARK.search(head)
     if marker:
@@ -104,23 +117,23 @@ def split(raw):
         schedule = before + after
     elif "的话" in head:
         clause, schedule = head.split("的话", 1)
+    elif "就" in head and predicate(head.split("就", 1)[0].rstrip(",")):
+        clause, schedule = head.split("就", 1)
+        clause = clause.rstrip(",")
     elif m := re.fullmatch(
         rf"(?P<time>.+?(?:{dates.CLOCK})),?(?P<check>(?:今天|今日|我)?还没专注过?)就?", head
     ):
         schedule, clause = m["time"], m["check"]
     else:
         if re.search(
-            r"当.+时|失败时|有新作业|有课|没课|有考试|下雨|天气|新任务|才提醒|上课日|考试日|除非|仅当|未完成|没做完",
+            r"当.+时|失败时|有新作业|有课|没课|有考试|早[八8](?!点|时|:)|下雨|天气|新任务|才提醒|上课日|考试日|除非|仅当|未完成|没做完",
             head,
         ):
             return raw, {}
         return raw, None
 
     schedule = re.sub(r"^(?:在|帮我|请|,)+|(?:都|就|再|,|用微信|微信|在微信上)+$", "", schedule)
-    if not re.fullmatch(
-        rf"(?:{TIME}|(?:每天|每日|每晚|每早|工作日|周末|每个?(?:周|星期|礼拜)[一二三四五六日天1-7、和至到-]+){dates.CLOCK})",
-        schedule,
-    ):
+    if not re.fullmatch(SCHEDULE, schedule):
         return raw, {}
     return schedule, predicate(clause)
 
@@ -188,7 +201,15 @@ def bind(spec, now):
     return True
 
 
-def in_period(meeting, condition):
+def matches_lesson(meeting, condition):
+    if condition.get("meetingId") and (
+        meeting["id"] != condition["meetingId"] or meeting["startTime"] != condition["start"]
+    ):
+        return False
+    if condition.get("early") and meeting["startTime"] != lessons.EARLY:
+        return False
+    if condition.get("course") and condition["course"] != meeting["title"]:
+        return False
     period = condition.get("period")
     if not period:
         return True
@@ -207,6 +228,13 @@ def describe(condition, *, on=None, live=False):
         target = date.fromisoformat(on) + timedelta(days=offset)
         when = f"{target.month}月{target.day}日"
     kind = condition["kind"]
+    if condition.get("early"):
+        return when + ("有早八" if live else "有早八（08:00 开课）")
+    if condition.get("meetingId"):
+        return f"{when} {condition['start']} 上《{condition['course']}》"
+    if condition.get("course"):
+        fact = "课" if kind == "class" else "考试"
+        return when + condition.get("period", "") + "有《" + condition["course"] + "》" + fact
     if kind != "tasks":
         return (
             when
@@ -220,9 +248,12 @@ def describe(condition, *, on=None, live=False):
     return "还有" + amount + (when + "截止的" if when else "") + priority + "任务" + state
 
 
-def notification(condition, label):
+def reminder_note(label):
     parts = alarm_series.CALL.split(label, maxsplit=1)
     note = parts[1].strip(" ,，。") if len(parts) > 1 else ""
-    if MARK.match(note):
-        note = ""
+    return "" if MARK.match(note) else note
+
+
+def notification(condition, label):
+    note = condition["note"] if "note" in condition else reminder_note(label)
     return describe(condition, live=True) + ("，" + note if note else "") + "。"

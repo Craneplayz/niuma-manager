@@ -6,7 +6,7 @@ import re
 
 import push_schedule
 import task_operations
-from . import agenda, alarm_series, conditions, dates, focus_alerts, nudges, selection, sources
+from . import agenda, alarm_series, conditions, dates, focus_alerts, lessons, nudges, selection, sources
 from .store import (
     TZ,
     account,
@@ -20,6 +20,7 @@ from .store import (
     reply,
     save_message,
     token,
+    version,
     workspace,
 )
 
@@ -82,9 +83,15 @@ def condition_result(db, uid, tasks, now, condition):
         meetings = [
             o
             for o in timetable.occurrences(timetable.read(db, uid)["value"], day, day)
-            if o["kind"] == kind and conditions.in_period(o, condition)
+            if o["kind"] == kind and conditions.matches_lesson(o, condition)
         ]
         if not meetings:
+            return None
+        if (
+            condition.get("meetingId")
+            and not condition["offset"]
+            and now.strftime("%H:%M") >= condition["start"]
+        ):
             return None
         order = {"上午": 0, "下午": 1, "晚上": 2}
         meetings.sort(key=lambda m: (order.get(m.get("period"), 0), m["startTime"], m["title"]))
@@ -133,7 +140,7 @@ def subscription(turn, raw):
     trigger = focus_alerts.CALL.split(raw, maxsplit=1)[0].strip(",")
     if re.search("每次|每一?轮|每当|以后|今后|一旦", trigger) and focus_alerts.recurring(trigger):
         return dict(event="focus")
-    before_class = re.search(r"(?:上课|开课|课程开始|每节课(?:开始)?)前" + dates.SPAN, raw)
+    before_class = re.search(r"(?:上课|开课|课程开始|每节课(?:开始)?|每次课)前" + dates.SPAN, raw)
     if before_class:
         lead = dates.minutes(before_class)
         if not 1 <= lead <= 1440 or re.search("如果|要是|假如|若|的话|只要|除非", trigger):
@@ -165,6 +172,11 @@ def subscription(turn, raw):
     condition = None
     if re.search(dates.CLOCK, raw) or re.search(dates.SPAN + r"(?:以|之)?后", raw):
         raw, condition = conditions.split(raw)
+        if condition and condition.get("course"):
+            course = lessons.title(turn, condition["course"])
+            if not course:
+                return None
+            condition["course"] = course
         if (
             condition == {}
             or condition
@@ -656,7 +668,7 @@ def ask_clock(turn, plan):
     message = f"在 {when} 提醒你吗？"
     if conditional:
         criterion = conditions.describe(spec["when"], on=spec.get("date"))
-        message = f"{when} 检查，{criterion}时提醒你吗？"
+        message = f"如果{criterion}，在 {when} 提醒你吗？"
     return turn.ask(
         message + "也可以直接告诉我具体几点。",
         dict(op="reminder_time", action=dict(plan, proposedClock=spec, label=label, period=period)),
@@ -709,6 +721,8 @@ def manage(turn, plan):
         return reply("已取消“" + row["label"] + "”。", "done", changed=["rules"])
     if not reminders_allowed(turn.uid):
         return reply("测试站仅向指定的体验账号发送提醒。当前账号还没有开启。", "guide")
+    if "lessonVersion" in plan and version(turn.db, turn.uid, "timetable") != plan["lessonVersion"]:
+        return reply("课表已经变化，没有保存。请重新查一下这节课。", "ask")
     batch = alarm_series.prepare(turn, plan, rows, channel_notice)
     if batch:
         if "kind" in batch:
@@ -737,7 +751,12 @@ def manage(turn, plan):
             suggestions=SAMPLES,
         )
     label = plan.get("label") or plan.get("description") or turn.text
-    if plan.get("proposedClock"):
+    if "lessonVersion" in plan:
+        lesson = spec["when"]
+        label = f"{spec['date']} {spec['time']}　《{lesson['course']}》课前提醒"
+        if lesson["note"]:
+            label += " · " + lesson["note"]
+    elif plan.get("proposedClock"):
         label = proposed_label(spec, label)
     elif plan.get("day"):
         label = f"{spec['time']}　{label}"
@@ -807,7 +826,9 @@ def manage(turn, plan):
         condition = spec.get("when")
         if condition:
             criterion = conditions.describe(condition, on=spec.get("date"))
-            msg = f"{prefix} {spec['time']} 检查，{criterion}时才提醒你。"
+            msg = f"如果{criterion}，我会在 {prefix} {spec['time']} 提醒你。"
+            if condition.get("meetingId"):
+                msg = f"只提醒一次，{prefix} {spec['time']} 提醒你。{criterion}。"
             if (
                 condition["kind"] in ("class", "exam")
                 and not workspace(turn.db, turn.uid, "timetable", [])[0]
@@ -818,7 +839,11 @@ def manage(turn, plan):
     msg, links = channel_notice(turn, plan, msg)
     if spec.get("when", {}).get("kind") in ("class", "exam"):
         links.append(dict(target="timetable", label="查看课表"))
-    return reply(msg, "done", details=[label], changed=["rules"], links=links, suggestions=["查看提醒规则"])
+    details = [label]
+    if spec.get("when"):
+        note = spec["when"].get("note", conditions.reminder_note(label))
+        details = [note] if note else []
+    return reply(msg, "done", details=details, changed=["rules"], links=links, suggestions=["查看提醒规则"])
 
 
 def channel_notice(turn, plan, msg):
@@ -1128,7 +1153,9 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                     links=context.get("links"),
                     suggestions=context.get("suggestions", tips),
                     reminder_time=spec["time"] if event == "clock" else None,
-                    condition=spec.get("when"),
+                    condition={k: v for k, v in spec["when"].items() if k != "note"}
+                    if spec.get("when")
+                    else None,
                     expires=expires,
                     purpose="rule:" + rule["id"],
                 )

@@ -475,6 +475,63 @@ class DirectChatTests(ButlerCase):
         self.assertEqual(self.state()["wechat"]["recentNotices"][0]["status"], "accepted")
         self.assertFalse(self.state("other")["messages"])
 
+    def test_web_lesson_to_weixin_lead_checks_room_and_drops_retries_after_class_starts(self):
+        self.replace([])
+        table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]
+        lesson = table[0]["meetings"][0]
+        lesson.update(weekday=3)
+        table[0].update(firstMonday="2026-12-07", lastDate="2026-12-27", meetings=[lesson])
+
+        def room(value, revision):
+            lesson["location"] = value
+            self.db.execute(
+                "INSERT OR REPLACE INTO workspace VALUES(?,?,?,?)",
+                (self.uid, "timetable", store.encode(table), revision),
+            )
+            self.db.commit()
+
+        room("原教室", 1)
+        with patch("time.time", return_value=NOW.timestamp()), patch.object(store, "datetime") as clock:
+            clock.now.return_value = NOW
+            binding = self.bind()["binding"]
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.turn("明天第一节课在哪上")
+            self.receive(binding, self.input(9421, "那提前半个小时提醒我带耳机"))
+            self.assertFalse(self.state()["rules"])
+            self.assertTrue(self.deliver())
+            self.assertIn("07:30", self.sends[-1]["item_list"][0]["text_item"]["text"])
+            self.turn("确认")
+            self.receive(binding, self.input(9422, "我下一节课在哪上"))
+            self.assertTrue(self.deliver())
+            self.assertIn("原教室", self.sends[-1]["item_list"][0]["text_item"]["text"])
+            self.turn("这节课提前15分钟提醒我拿书")
+            self.turn("这节课提前5分钟提醒我拿听力材料")
+            self.assertEqual(len(self.state()["rules"]), 3)
+        morning = (NOW + timedelta(days=1)).replace(hour=7)
+        for minute in (30, 45, 55):
+            at = morning.replace(minute=minute)
+            with patch("time.time", return_value=at.timestamp()):
+                with store.connect(self.path) as db:
+                    events.tick(db, self.uid, now=at, force=True)
+                self.assertEqual(len(self.queue()), 1)
+                if minute == 30:
+                    room("新教室", 2)
+                    self.assertTrue(self.deliver())
+                    self.assertEqual(len(self.sends), 2)
+                elif minute == 45:
+                    self.assertTrue(self.deliver())
+                    body = self.sends[-1]["item_list"][0]["text_item"]["text"]
+                    self.assertIn("新教室", body)
+                    self.assertEqual(body.count("拿书"), 1)
+                    self.assertNotIn("原教室", body)
+        with patch("time.time", return_value=morning.replace(hour=8).timestamp()):
+            self.assertTrue(self.deliver())
+            self.assertFalse(self.queue())
+        self.assertEqual(len(self.sends), 3)
+        self.assertFalse(self.state()["rules"])
+        self.assertFalse(self.state("other")["messages"])
+
     def test_stale_condition_on_retry_cannot_become_a_deadline(self):
         with patch("time.time", return_value=NOW.timestamp()):
             self.bind()

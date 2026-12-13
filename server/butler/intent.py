@@ -10,6 +10,7 @@ from . import (
     dates,
     focus_alerts,
     learning,
+    lessons,
     mailbox,
     recall,
     selection,
@@ -492,10 +493,13 @@ def specific_reminder(turn, text):
         bare,
     )
     if not bare:
-        if turn.context.get("refs") and re.fullmatch(
-            rf"(?:再|在|请|就|也)*{LEAD_CLAUSE}(?:一下|吧|哦)?", text
-        ):
-            return dict(op="watch_task", scope="它", lead=dates.spans(text)[0])
+        if re.fullmatch(rf"(?:再|在|请|就|也)*{LEAD_CLAUSE}(?:一下|吧|哦)?", text):
+            if turn.context.get("refs"):
+                return dict(op="watch_task", scope="它", lead=dates.spans(text)[0])
+            return dict(
+                op="unclear",
+                message="想提醒哪一项？请给我任务名或先查课表。如果是所有作业，请明确说“所有作业”。",
+            )
         return None
     unclear = dict(op="unclear", message="请说清要提醒的任务和提前多久。其他作业的提醒时间没有变。")
     if re.search("每当|以后|每次|每周|每晚|每天|如果|一旦|只要|有新|所有|全部|默认|每一", text):
@@ -1142,6 +1146,9 @@ def _parse(turn, original):
         re.match(r"^(?:新建|创建|添加|新增)(?:一?[条个项件份])?(?:任务|作业|待办|日程)", text)
     )
     if not explicit_create:
+        lesson = lessons.request(turn, text)
+        if lesson:
+            return lesson
         question = recall.question(text)
         if question:
             return question
