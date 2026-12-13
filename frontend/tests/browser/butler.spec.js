@@ -444,3 +444,35 @@ test("a reminder waits behind open dialogs and appears only once when the last o
   await expect(entry).toBeVisible();
   await expect(peek).toBeHidden();
 });
+
+test("a batch preview can be accepted on Weixin and reversed together on the web", async ({ student, page }) => {
+  const { command, ui, entry, last, say } = student;
+  await entry.click();
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  await ui.locator(".nm-back").click();
+  const before = (await command("state")).tasks;
+  const reply = await say("添加两项任务《牛顿环测量》和《核对周期》后天晚上七点截止，提前一小时提醒我");
+  expect(reply.kind).toBe("ask");
+  await expect(last.locator(".nm-details p")).toHaveCount(2);
+  await expect(last).toContainText("牛顿环测量");
+  await expect(last).toContainText("核对周期");
+  await expect(last).toContainText("19:00");
+  expect((await command("state")).tasks).toEqual(before);
+  const direct = await command({ chat: "确认" });
+  expect(direct).toContain("已记下 2 项任务");
+  expect(direct).toContain("核对周期");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last.locator("[data-nm-item]")).toHaveCount(2);
+  const after = await command("state");
+  expect(after.tasks.length).toBe(before.length + 2);
+  expect(after.state.rules.length).toBe(2);
+  await last.locator("[data-nm-undo]").click();
+  await expect(last).toContainText("关联提醒已取消");
+  const undone = await command("state");
+  expect(undone.tasks.filter(t => !t.recycleBin)).toEqual(before);
+  expect(undone.state.rules).toHaveLength(0);
+});
