@@ -21,6 +21,8 @@ def emit(value):
 
 case=PublicationTests()
 case.setUp()
+# server_close must join the HTTP handlers still recording the last response.
+case.server.daemon_threads = False
 try:
     now=datetime.now(store.TZ)
     day=(now+timedelta(days=2)).date().isoformat()
