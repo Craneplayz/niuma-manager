@@ -259,8 +259,12 @@ def follow_up(turn, pending, answer):
     plan = pending["plan"]
     op = plan["op"]
     yes = intent.YES.fullmatch(answer)
+    adjust = None
     if not yes and op not in PENDING_INPUT:
-        return None
+        if op == "watch" and "lessonVersion" in plan:
+            adjust = alarm_edits.proposed_change(answer)
+        if not adjust:
+            return None
     if pending["expires"] < time.time() or pending["generation"] != turn.generation:
         return reply("上次的问题已经过期，麻烦重新说一次。", "ask")
     if "version" in plan and plan["version"] != version(turn.db, turn.uid) and op not in ("prefs", "push"):
@@ -271,6 +275,8 @@ def follow_up(turn, pending, answer):
         turn, None
     ):
         return None
+    if adjust:
+        return alarm_edits.revise_lesson(turn, plan, adjust)
     if op == "class_preview":
         return classes.correct(turn, plan, answer, yes)
     if op == "choose_lesson":

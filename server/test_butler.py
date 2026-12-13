@@ -2809,6 +2809,47 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(self.state()["rules"], newer)
         self.assertFalse(self.tick((NOW + timedelta(days=1)).replace(hour=7, minute=46)))
 
+    def test_an_unconfirmed_lesson_clock_can_be_corrected_without_creating_both(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        self.turn("明天早八在哪上")
+        self.assertIn("07:40", self.turn("提前20分钟提醒我带书")["text"])
+        question = self.turn("改成提前半小时", channel="wechat")
+        self.assertEqual(question["kind"], "ask")
+        self.assertIn("07:30", question["text"])
+        self.assertIn("带书", question["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertIn("07:20", self.turn("七点二十分？")["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(self.turn("确认", channel="wechat")["reminderTime"], "07:20")
+        self.assertEqual(len(self.state()["rules"]), 1)
+        previous = self.business()
+        self.assertEqual(self.turn("改到七点")["kind"], "ask")
+        self.assertIn("07:15", self.turn("改成提前45分钟")["text"])
+        self.assertEqual(self.business(), previous)
+        self.assertEqual(self.turn("确认")["reminderTime"], "07:15")
+        self.turn("撤回")
+        self.assertEqual(self.business(), previous)
+        when = (NOW + timedelta(days=1)).replace(hour=7, minute=20)
+        self.assertFalse(self.tick(when - timedelta(seconds=1)))
+        self.assertIn("带书", self.tick(when)[0]["text"])
+        self.assertEqual(len(self.tick(when + timedelta(minutes=20))), 1)
+
+    def test_invalid_or_expired_proposal_corrections_cannot_be_confirmed(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        before = self.business()
+        for word in ("改到八点半", "改成提前两天", "改成提前0分钟", "先不要改成提前半小时"):
+            self.turn("明天早八在哪上")
+            self.assertIn("07:40", self.turn("提前20分钟叫我")["text"])
+            self.turn(word, channel="wechat")
+            self.turn("确认")
+            self.assertEqual(self.business(), before, word)
+        self.focus_at("明天早八在哪上")
+        self.focus_at("提前20分钟叫我")
+        self.assertIn("过期", self.focus_at("改到七点半", 601)["text"])
+        self.assertEqual(self.business(), before)
+
     def test_earlier_time_expiring_does_not_erase_the_replacement_during_undo(self):
         self.quiet_defaults()
         self.turn("十分钟后叫我一下")
@@ -3341,6 +3382,38 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(len(self.tick(NOW + timedelta(days=1))), 3)
         self.assertEqual(len(self.tick(NOW + timedelta(days=2))), 3)
         self.assertFalse(self.state("other")["messages"])
+
+    def test_late_same_day_suggestion_never_rolls_a_lesson_predicate_to_tomorrow(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        late = NOW.replace(hour=23, minute=23)
+        question = self.turn("如果明天有课，今天提醒我装上教材", now=late)
+        self.assertIn("2026-12-15 23:33", question["text"])
+        self.assertIn("12月16日有课", question["text"])
+        self.assertEqual(self.turn("23:27？", now=late, channel="wechat")["kind"], "ask")
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(self.turn("确认", now=late)["reminderTime"], "23:27")
+        self.assertFalse(self.tick(late.replace(minute=26, second=59)))
+        self.assertIn("装上教材", self.tick(late.replace(minute=27))[0]["text"])
+        self.assertEqual(len(self.tick(late + timedelta(days=1))), 1)
+
+    def test_last_usable_minute_is_asked_and_past_periods_cannot_be_confirmed(self):
+        self.quiet_defaults()
+        for hour, minute, text in (
+            (11, 58, "今天上午提醒我去图书馆"),
+            (17, 58, "今天下午提醒我查作业"),
+            (23, 58, "今晚提醒我拿书"),
+        ):
+            with self.subTest(text=text):
+                now = NOW.replace(hour=hour, minute=minute)
+                question = self.turn(text, now=now)
+                self.assertIn(f"{hour}:59", question["text"])
+                self.assertEqual(question["kind"], "ask")
+                self.turn("取消", now=now)
+                later = now + timedelta(minutes=1)
+                self.assertIn("时段", self.turn(text, now=later)["text"])
+                self.turn("确认", now=later, channel="wechat")
+                self.assertFalse(self.state()["rules"])
 
     def test_proposed_weekly_clock_does_not_drop_days(self):
         self.quiet_defaults()

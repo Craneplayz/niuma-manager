@@ -173,9 +173,17 @@ def add_clock(raw, now, preferred):
         clock = {"下午": "15:00", "中午": "12:00", "凌晨": "06:00"}.get(period, preferred)
     if re.fullmatch(dates.DAY, key) and dates.parse_day(key, now.date()) == now.date():
         if clock <= now.strftime("%H:%M"):
-            clock = (now + timedelta(hours=1)).strftime("%H:%M")
-            if clock <= now.strftime("%H:%M"):
-                return None
+            from .agenda import bounds
+
+            # A bare “今天” still has usable minutes after 23:00. Never move
+            # “今晚” to tomorrow, or “上午” into the afternoon.
+            end = bounds(key + period)[1]
+            hour, minute = map(int, end.split(":"))
+            available = hour * 60 + minute - now.hour * 60 - now.minute - 1
+            if available < 1:
+                return "", period, conditional
+            advance = 60 if available >= 60 else min(10, available)
+            clock = (now + timedelta(minutes=advance)).strftime("%H:%M")
     return head + " " + clock, period, conditional
 
 

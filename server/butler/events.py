@@ -693,6 +693,8 @@ def ask_clock(turn, plan):
     if not prepared:
         return None
     head, period, conditional = prepared
+    if not head:
+        return reply("今天这个时段没有剩余的整分钟了。请给一个新的日期和时间，暂时没有设置。", "ask")
     spec = subscription(turn, head)
     if not spec or spec["event"] != "clock" or bool(spec.get("when")) != conditional:
         return reply("日期或条件还不够明确，请告诉我在哪一天、几点、满足什么条件时提醒你。", "ask")

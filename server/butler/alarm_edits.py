@@ -6,7 +6,7 @@ import re
 import time
 
 from . import dates, lessons
-from .store import TZ, version
+from .store import TZ, reply, version
 
 RECENT = r"(?:(?:刚才|刚刚|刚|上次)(?:设好|设的|加的|设置的|设置|设|添加的)?的?(?:那|这)?|这|那|上一)"
 WHICH = rf"(?:(?:{RECENT})一?[个条次]?|第(?P<number>{dates.NUMBER})[个条])的?(?:定时|课前|自定义)?提醒"
@@ -79,6 +79,33 @@ def request(turn, text, *, reference=None):
             return dict(
                 op="unclear", message="这会改变重复日期，原提醒没有修改。可以先取消，再按新的日期设置。"
             )
+    revised = adjust(turn, spec, change)
+    if revised["op"] != "watch":
+        return revised
+    lesson = spec.get("when", {}).get("meetingId")
+    day, clock = spec.get("date"), spec["time"]
+    if spec == json.loads(row["spec"]):
+        return dict(op="unclear", message="原来就是这个时间，提醒没有变。")
+    name = change["name"] or ""
+    plan = dict(
+        op="watch",
+        text="修改提醒",
+        label=row["label"],
+        proposedClock=spec,
+        replaceRule=key,
+        tentative=not reference
+        and (
+            not name or name in ("它", "提醒", "提醒时间") or not lesson and change["target"].endswith("后")
+        ),
+        description=f"把提醒从「{row['label']}」改到{(day + ' ') if day else ''}{clock}，其他内容不变",
+    )
+    if lesson:
+        plan["lessonVersion"] = version(turn.db, turn.uid, "timetable")
+    return plan
+
+
+def adjust(turn, spec, change):
+    """Amend a private copy of a saved or proposed clock. No writes."""
     before = spec.get("date")
     if before and expired(spec, turn.now):
         return dict(op="unclear", message="原来的提醒时间已经到了，请重新设一个提醒。")
@@ -107,34 +134,40 @@ def request(turn, text, *, reference=None):
         day = day or before
         target = local(day, clock) if day else None
     if target and target <= turn.now:
-        return dict(op="unclear", message="这个时刻已经过去，原来的提醒还在。请给一个未来的时间。")
+        return dict(op="unclear", message="这个时刻已经过去，没有改动。请给一个未来的时间。")
     if (not offset or offset[1]) and (clock != spec["time"] or day != before):
         spec.pop("notBefore", None)
     if lesson:
         if not 0 < (start - target).total_seconds() <= 86400:
-            return dict(op="unclear", message="课前提醒要在开课前 1 天以内，原来的提醒没有改。")
+            return dict(op="unclear", message="课前提醒要在开课前 1 天以内，这次没有改动。")
         when["offset"] = (start.date() - target.date()).days
     elif when and day != before:
         return dict(op="unclear", message="改日期会影响原来的判断条件。请取消后重新说明条件和时间。")
     if before:
         spec["date"] = day
     spec["time"] = clock
-    if spec == json.loads(row["spec"]):
-        return dict(op="unclear", message="原来就是这个时间，提醒没有变。")
-    name = change["name"] or ""
-    plan = dict(
-        op="watch",
-        text="修改提醒",
-        label=row["label"],
-        proposedClock=spec,
-        replaceRule=key,
-        tentative=not reference
-        and (not name or name in ("它", "提醒", "提醒时间") or not lesson and bool(offset)),
-        description=f"把提醒从「{row['label']}」改到{(day + ' ') if day else ''}{clock}，其他内容不变",
-    )
-    if lesson:
-        plan["lessonVersion"] = version(turn.db, turn.uid, "timetable")
-    return plan
+    return dict(op="watch", proposedClock=spec)
+
+
+def proposed_change(answer):
+    change = CHANGE.fullmatch(answer) or CHANGE.fullmatch("改成" + answer)
+    if change and not change["name"] and not change["repeat"]:
+        return change
+    return None
+
+
+def revise_lesson(turn, plan, change):
+    if version(turn.db, turn.uid, "timetable") != plan["lessonVersion"]:
+        return reply("课表已经变化，请重新查课再设提醒。", "ask")
+    revised = adjust(turn, plan["proposedClock"], change)
+    if revised["op"] != "watch":
+        return reply(revised["message"], "ask")
+    spec = revised["proposedClock"]
+    lesson = spec["when"]
+    what = lesson["note"] or "去上课"
+    prefix = "修改" if plan.get("replaceRule") else "只设一次"
+    prompt = f"{prefix}《{lesson['course']}》的课前提醒，{spec['date']} {spec['time']} 提醒你{what}，可以吗？"
+    return turn.ask(prompt, plan)
 
 
 def local(day, clock):
