@@ -82,7 +82,7 @@ export function cue(message) {
     facts.minutes = minutes;
   if (changes.has("rules") && (facts.minutes || (changes.has("tasks") && ["calendar", "write"].includes(action))))
     facts.reminderAdded = true;
-  if ((action === "remind" || facts.reminderAdded) && changes.has("rules") && hasClock)
+  if ((action === "remind" || (action === "undo" && changes.size === 1) || facts.reminderAdded) && changes.has("rules") && hasClock)
     facts.clock = message.reminderTime;
   if (action === "celebrate" && changes.has("feedback")) facts.minutesRecorded = true;
   if (Object.keys(facts).length) cue.facts = facts;
@@ -146,7 +146,9 @@ function bubble(m, esc, last, lookup) {
     const undoLabel = m.changed?.includes("focus") && m.changed.includes("rules") ? "撤回提醒" : "撤回";
     links.push(`<button type="button" data-nm-undo="${m.id}" class="nm-link">${icon("undo")}${undoLabel}</button>`);
   }
-  const cite = !user && m.items?.length && m.kind !== "ask";
+  const alarm = m.kind === "done" && m.undo && m.gesture === "remind" && m.reminderTime &&
+    m.changed?.length === 1 && m.changed[0] === "rules";
+  const cite = !user && (alarm || (m.items?.length && m.kind !== "ask"));
   const info = m.details?.length ? `<div class="nm-details">${m.details.map(line => `<p>${prose(line, esc)}</p>`).join("")}</div>` : "";
   return `<article id="nm-msg-${m.id}" class="nm-message${user ? " is-me" : ""}" data-kind="${m.kind}">
     ${reference(m, lookup, esc)}

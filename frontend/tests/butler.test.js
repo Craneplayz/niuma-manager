@@ -47,6 +47,19 @@ test("reply references display only the selected card summary, including while s
   assert.match(expired.textContent, /较早的消息/);
 });
 
+test("only a live single-alarm receipt can be quoted and its restore reports the actual time", () => {
+  const saved = { ...state.messages[0], undo: true };
+  const restore = { ...saved, gesture: "undo", reminderTime: "07:40", text: "撤回 19:00 的变更", undo: false };
+  assert.deepEqual(cue(restore).facts, { clock: "07:40" });
+  for (const invalid of [{ reminderTime: "31:55" }, { changed: ["tasks"] }, { changed: ["rules", "tasks"] },
+    { kind: "ask" }, { kind: "error" }]) assert.equal(cue({ ...restore, ...invalid }).facts, undefined);
+  for (const [message, enabled] of [[saved, true], [restore, false], [{ ...saved, undo: false }, false],
+    [{ ...saved, reminderTime: undefined }, false], [{ ...saved, role: "user" }, false]]) {
+    const root = view(history({ ...state, messages: [message] }, esc));
+    assert.equal(Boolean(root.querySelector("[data-nm-reply]")), enabled);
+  }
+});
+
 test("task titles, rule labels and account preferences render only as text", () => {
   const extra = '"><strong id="unexpected">示例</strong>';
   const data = structuredClone(state);

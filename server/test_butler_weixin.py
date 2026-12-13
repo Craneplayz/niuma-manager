@@ -135,6 +135,38 @@ class DirectChatTests(ButlerCase):
             self.receive(binding, self.quote(3, "撤回", FIRST_REPLY + 1))
             self.assertEqual(self.tasks()["report"]["status"], "completed")
 
+    def test_quote_retimes_only_the_cited_alarm_and_retiring_the_original_is_reversible(self):
+        binding = self.bind()["binding"]
+        with patch("time.time", return_value=NOW.timestamp()):
+            self.receive(binding, self.input(1, "明天早上七点提醒我带书"))
+            first = self.state()["messages"][-1]
+            self.assertEqual(first["reminderTime"], "07:00")
+            self.assertTrue(self.deliver())
+            self.turn("明天早上七点提醒我带卡")
+            both = self.state()["rules"]
+            self.receive(binding, self.quote(2, "改到七点半"))
+            state = self.state()
+            self.assertEqual(state["messages"][-2]["replyTo"], first["id"])
+            self.assertEqual(state["messages"][-1]["reminderTime"], "07:30")
+            self.assertEqual(len(state["rules"]), 2)
+            self.assertIn(both[1], state["rules"])
+            self.assertNotIn(both[0], state["rules"])
+            self.assertNotIn("undo", next(m for m in state["messages"] if m["id"] == first["id"]))
+            self.assertTrue(self.deliver())
+            self.receive(binding, self.quote(3, "改到上午八点"))
+            self.assertEqual(self.state()["messages"][-1]["kind"], "ask")
+            self.assertEqual(self.state()["rules"], state["rules"])
+            self.assertTrue(self.deliver())
+            self.receive(binding, self.quote(4, "撤回", FIRST_REPLY + 1))
+            restored = self.state()
+            self.assertEqual(restored["messages"][-1]["reminderTime"], "07:00")
+            self.assertCountEqual(restored["rules"], both)
+            self.assertTrue(next(m for m in restored["messages"] if m["id"] == first["id"])["undo"])
+            self.assertTrue(self.deliver())
+            self.receive(binding, self.quote(5, "取消这条提醒"))
+            self.assertEqual(self.state()["rules"], both[1:])
+            self.assertFalse(self.state("other")["messages"])
+
     def test_quote_uses_original_order_and_checks_card_state_and_binding(self):
         binding = self.bind()["binding"]
         shown = self.turn("查看第六次作业", channel="wechat")

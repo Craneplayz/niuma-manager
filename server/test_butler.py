@@ -2724,6 +2724,148 @@ class ProactiveTests(ButlerCase):
                 self.assertTrue(alert["text"].endswith(message), alert)
         self.assertEqual(len(self.state()["rules"]), 1)
 
+    def test_retime_one_class_from_weixin_and_undo_the_change_without_losing_the_note(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        original = self.turn("明天早八前20分钟给我发微信提醒我拿书")
+        self.assertEqual(original["reminderTime"], "07:40")
+        before = self.business()
+        prompt = self.turn("改成提前半小时", channel="wechat")
+        self.assertEqual(prompt["kind"], "ask")
+        self.assertIn("07:30", prompt["text"])
+        self.assertEqual(self.business(), before)
+        saved = self.turn("确认")
+        self.assertEqual(saved["reminderTime"], "07:30")
+        self.assertIn("07:40", saved["text"])
+        after = self.state()["rules"]
+        self.assertEqual(len(after), 1)
+        self.assertIn("拿书", after[0]["label"])
+        self.assertNotEqual(after, before[2])
+        self.assertEqual(self.turn("撤回", channel="wechat")["reminderTime"], "07:40")
+        self.assertEqual(self.business(), before)
+        when = (NOW + timedelta(days=1)).replace(hour=7, minute=40)
+        self.assertFalse(self.tick(when - timedelta(seconds=1)))
+        self.assertIn("拿书", self.tick(when)[0]["text"])
+        self.assertEqual(len(self.tick(when + timedelta(days=7))), 1)
+
+    def test_lesson_cancellation_resolves_the_date_offset_not_digits_from_the_date(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        self.turn("明天早八前20分钟给我发微信")
+        self.turn("明天早八前10分钟提醒我拿书")
+        self.turn("每天晚上八点提醒我背单词")
+        before = self.state()["rules"]
+        ask = self.turn("明天早八前20分钟别给我发微信", channel="wechat")
+        self.assertEqual(ask["kind"], "ask")
+        self.assertIn("07:40", ask["text"])
+        self.assertEqual(self.state()["rules"], before)
+        self.turn("确认")
+        self.assertEqual(self.state()["rules"], before[1:])
+        self.assertIn("07:50", self.turn("取消拿书的提醒")["text"])
+        self.turn("取消")
+        self.assertEqual(self.state()["rules"], before[1:])
+        self.assertIn("八点", self.turn("取消每天20:00背单词的提醒")["text"])
+        self.turn("确认")
+        self.assertEqual(self.state()["rules"], before[1:2])
+
+    def test_only_the_last_single_receipt_or_displayed_rule_can_be_changed(self):
+        self.quiet_defaults()
+        self.turn("明天下午三点提醒我带卡")
+        self.turn("明天下午四点提醒我带卡")
+        saved = self.state()["rules"]
+        self.assertIn("相同提醒", self.turn("把刚才的提醒改到15:00")["text"])
+        self.assertEqual(saved, self.state()["rules"])
+        self.turn("取消刚刚的提醒")
+        self.assertEqual(saved, self.state()["rules"])
+        self.turn("取消带卡的提醒")
+        out = self.turn("把第2条提醒改到下午五点", channel="wechat")
+        self.assertEqual(out["reminderTime"], "17:00")
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.assertEqual(self.turn("取消刚才的提醒")["kind"], "done")
+        self.assertEqual(self.state()["rules"], saved[:1])
+        self.turn("撤回")
+        self.assertEqual(self.turn("撤回")["reminderTime"], "16:00")
+        self.assertEqual(self.state()["rules"], saved)
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_class_retiming_rechecks_the_timetable_before_saving_or_restoring(self):
+        self.quiet_defaults()
+        self.lesson_table(dict())
+        self.turn("明天早八前20分钟提醒我")
+        before = self.state()["rules"]
+        self.assertEqual(self.turn("改到七点半叫我")["kind"], "ask")
+        self.lesson_table(dict(startTime="08:20"))
+        self.assertIn("课表", self.turn("确认", channel="wechat")["text"])
+        self.assertEqual(self.state()["rules"], before)
+        self.turn("查看提醒规则")
+        self.assertIn("课表", self.turn("把第一条提醒改到七点半")["text"])
+        self.assertEqual(self.state()["rules"], before)
+        self.lesson_table(dict())
+        self.turn("查看提醒规则")
+        self.assertEqual(self.turn("把第一条提醒改成提前十五分钟")["reminderTime"], "07:45")
+        newer = self.state()["rules"]
+        self.lesson_table(dict(title="另一门课"))
+        self.assertEqual(self.turn("撤回")["kind"], "error")
+        self.assertEqual(self.state()["rules"], newer)
+        self.assertFalse(self.tick((NOW + timedelta(days=1)).replace(hour=7, minute=46)))
+
+    def test_earlier_time_expiring_does_not_erase_the_replacement_during_undo(self):
+        self.quiet_defaults()
+        self.turn("十分钟后叫我一下")
+        self.assertEqual(self.turn("还是改成十五分钟后吧")["kind"], "ask")
+        self.assertEqual(self.turn("确认")["reminderTime"], "11:15")
+        after = self.state()["rules"]
+        self.assertFalse(self.tick(NOW + timedelta(minutes=10)))
+        late = self.turn("撤回", now=NOW + timedelta(minutes=11))
+        self.assertEqual(late["kind"], "error")
+        self.assertIn("过去", late["text"])
+        self.assertEqual(self.state()["rules"], after)
+        self.assertEqual(len(self.tick(NOW + timedelta(minutes=15))), 1)
+        self.assertFalse(self.state()["rules"])
+
+    def test_retime_keeps_weekdays_and_does_not_infer_hour_digits_from_the_day(self):
+        self.quiet_defaults()
+        self.assertEqual(self.turn("每周一七点提醒我背单词")["reminderTime"], "07:00")
+        self.assertEqual(self.turn("把刚刚的提醒改成七点半")["reminderTime"], "07:30")
+        self.assertEqual(self.turn("周五七点提醒我带卡")["reminderTime"], "07:00")
+        self.assertEqual(self.turn("每周三和周四七点半提醒我跑步")["reminderTime"], "07:30")
+        self.assertEqual(self.turn("每周一三五晚上八点提醒我运动")["reminderTime"], "20:00")
+        wed = (NOW + timedelta(days=1)).replace(hour=7, minute=30)
+        self.assertFalse(self.tick(wed - timedelta(seconds=1)))
+        self.assertIn("跑步", self.tick(wed)[-1]["text"])
+        self.assertIn("运动", self.tick(wed.replace(hour=20, minute=0))[-1]["text"])
+        self.assertIn("带卡", self.tick((wed + timedelta(days=2)).replace(minute=0))[-1]["text"])
+        monday = wed + timedelta(days=5)
+        self.assertNotIn("背单词", self.tick(monday - timedelta(seconds=1))[-1]["text"])
+        self.assertIn("背单词", self.tick(monday)[-1]["text"])
+
+    def test_retime_blocks_stale_ambiguous_negative_and_non_matching_requests(self):
+        self.quiet_defaults()
+        self.turn("每天七点叫我")
+        self.assertEqual(self.turn("把刚才的提醒改到每天七点半")["reminderTime"], "07:30")
+        before = self.business()
+        self.turn("取消刚才的课前提醒")
+        self.turn("确认", channel="wechat")
+        self.assertEqual(self.business(), before)
+        for word in (
+            "把第1条提醒改到周末七点",
+            "不要把第1条提醒改到六点",
+            "如果把第一条提醒改到六点",
+            "把第1条提醒改到七点还是八点",
+        ):
+            with self.subTest(word=word):
+                self.turn("查看提醒规则")
+                self.turn(word)
+                self.turn("确认", channel="wechat")
+                self.assertEqual(self.business(), before)
+        with patch.object(time, "time", return_value=NOW.timestamp()):
+            self.turn("明天上午九点提醒我发邮件")
+        before = self.business()
+        with patch.object(time, "time", return_value=NOW.timestamp() + 601):
+            self.turn("把刚才的提醒改成八点")
+            self.turn("确认")
+            self.assertEqual(self.business(), before)
+
     def test_negative_or_recounted_alert_cannot_be_armed_by_a_clock(self):
         self.quiet_defaults()
         self.use_timetable(day=3)

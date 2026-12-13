@@ -269,6 +269,32 @@ test("Weixin and web can return to different older cards without borrowing the l
   expect((await command("state")).tasks.find(t => t.id === "math")).toEqual(tasks.find(t => t.id === "math"));
 });
 
+test("quoting an earlier reminder changes only that time and undo reactivates its receipt", async ({ page, student }) => {
+  const { ui, entry, say, last } = student;
+  await entry.click();
+  const first = await say("明天早上七点提醒我带书");
+  const second = await say("明天早上七点提醒我带卡");
+  const cite = ui.locator('[data-nm-reply="' + first.id + '"]');
+  await cite.click();
+  await expect(ui.locator(".nm-replying")).toContainText("07:00");
+  const updated = await say("改到七点半");
+  expect(updated.reminderTime).toBe("07:30");
+  await expect(cite).toHaveCount(0);
+  await expect(ui.locator('[data-nm-reply="' + second.id + '"]')).toBeVisible();
+  const rules = () => page.evaluate(async () => (await (await fetch("/api/butler")).json()).rules);
+  const current = await rules();
+  expect(current).toHaveLength(2);
+  expect(current.some(r => r.label.includes("07:30") && r.label.includes("带书"))).toBeTruthy();
+  await ui.locator('[data-nm-undo="' + updated.id + '"]').click();
+  await expect(last).toContainText("恢复到");
+  await expect(cite).toBeVisible();
+  await expect.poll(() => page.evaluate(() => Object.values(window.receipts).at(-1)?.clock)).toBe("07:00");
+  const restored = await rules();
+  expect(restored).toHaveLength(2);
+  expect(restored.every(r => !r.label.includes("07:30"))).toBeTruthy();
+  expect(restored.some(r => r.label.includes("带卡"))).toBeTruthy();
+});
+
 test("one Weixin observation schedule has three times and undo only cancels future reminders", async ({ page, student }) => {
   const { command, ui, entry, last, say } = student;
   await entry.click();

@@ -450,7 +450,7 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
       target?.focus({ preventScroll: true });
     }
     else if (button.dataset.nmReply || nm === "cancel-reply") {
-      if (files.length) return notice("请先发送或移除附件，再引用任务。");
+      if (files.length) return notice("请先发送或移除附件，再引用消息。");
       replyTo = Number(button.dataset.nmReply) || undefined;
       if (!input.value.trim()) typingRevision = replyTo ? data.revision : undefined;
       retry = null;

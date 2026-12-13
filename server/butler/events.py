@@ -6,7 +6,18 @@ import re
 
 import push_schedule
 import task_operations
-from . import agenda, alarm_series, conditions, dates, focus_alerts, lessons, nudges, selection, sources
+from . import (
+    agenda,
+    alarm_edits,
+    alarm_series,
+    conditions,
+    dates,
+    focus_alerts,
+    lessons,
+    nudges,
+    selection,
+    sources,
+)
 from .store import (
     TZ,
     account,
@@ -123,6 +134,17 @@ def reminder_date(raw, now):
     return raw[: match.start()] + day.isoformat() + " " + raw[match.end() :]
 
 
+WEEKLY = re.compile(
+    r"每(?:个)?(?:周|星期|礼拜)([一二三四五六日天1-7](?:(?:、|,|和|及|到|至|-|与)(?:每?周|星期|礼拜)?[一二三四五六日天1-7])*)"
+)
+DAY_BEFORE_CLOCK = re.compile(rf"(?:{WEEKLY.pattern}|{dates.DAY})(?={dates.CLOCK})")
+
+
+def separate_clock(text):
+    # Do not merge a weekday with the hour (周一七点 is 07:00, not 17:00).
+    return DAY_BEFORE_CLOCK.sub(lambda m: m[0] + " ", text)
+
+
 def subscription(turn, raw):
     spec = {}
     # A quoted name (even 《微信通知》) is a filter, not the event itself.
@@ -189,11 +211,9 @@ def subscription(turn, raw):
             and re.search(selection.QUOTED, alarm_series.CALL.split(turn.text, maxsplit=1)[0])
         ):
             return None
+    raw = separate_clock(raw)
     clock = re.search(dates.CLOCK, raw)
-    weekday = re.search(
-        r"每(?:个)?(?:周|星期|礼拜)([一二三四五六日天1-7](?:(?:、|,|和|及|到|至|-|与)(?:每?周|星期|礼拜)?[一二三四五六日天1-7])*)",
-        raw,
-    )
+    weekday = WEEKLY.search(raw)
     relative = re.search(dates.SPAN + r"(?:以|之)?后", raw)
     if len(list(re.finditer(dates.CLOCK, raw))) > 1:
         return None
@@ -572,10 +592,18 @@ def targets(db, uid, tasks, now, spec):
 
 def rule_key(value):
     """Match the described time and content independent of Chinese or Arabic numerals."""
-    text = dates.norm(value)
+
+    # Retain the boundary in "2026-12-16 07:40" while parsing the clock.
+    def display(match):
+        try:
+            return dates.parse_clock(match)
+        except (ValueError, OverflowError):
+            return match[0]  # A course title or user's note can also look like a clock.
+
+    text = separate_clock(dates.normalize(value))
     if re.search("每晚|每夜", text):
         text = re.sub("每晚|每夜", "每天晚上", text)
-    text = re.sub(dates.CLOCK, lambda m: dates.parse_clock(m), text)
+    text = dates.norm(re.sub(dates.CLOCK, display, text))
     return re.sub(
         "以后|在|自定义|提醒我|通知我|到时|告诉我|这条|那条|的|跟我说|规则|提醒|订阅|[，,。!《》“”]", "", text
     )
@@ -681,6 +709,16 @@ def ask_clock(turn, plan):
     )
 
 
+def same_rule(row, spec, label):
+    if encode(spec) != row["spec"]:
+        return False
+    if label == row["label"]:
+        return True
+    if spec["event"] != "clock":
+        return False
+    return dates.normalize(alarm_series.message(label)) == dates.normalize(alarm_series.message(row["label"]))
+
+
 def manage(turn, plan):
     op = plan["op"]
     rows = turn.db.execute(
@@ -706,6 +744,8 @@ def manage(turn, plan):
         if not key and plan.get("query"):
             query = rule_key(plan["query"])
             hits = [r for r in rows if query and query in rule_key(r["label"])]
+            if not hits and rows:
+                hits = alarm_edits.matches(turn, plan["query"], rows)
             if len(hits) == 1:
                 return turn.ask("取消“" + hits[0]["label"] + "”吗？", dict(op="unwatch", id=hits[0]["id"]))
             if len(hits) > 1:
@@ -718,7 +758,9 @@ def manage(turn, plan):
                 )
         row = next((r for r in rows if r["id"] == key), None)
         if not row:
-            return manage(turn, dict(op="rules"))
+            result = manage(turn, dict(op="rules"))
+            result["text"] = "没找到对应的提醒，没有取消或新增。" + result["text"]
+            return result
         turn.begin()
         turn.db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, key))
         turn.db.execute("DELETE FROM butler_outbox WHERE user_id=? AND purpose=?", (turn.uid, "rule:" + key))
@@ -728,6 +770,21 @@ def manage(turn, plan):
         return reply("测试站仅向指定的体验账号发送提醒。当前账号还没有开启。", "guide")
     if "lessonVersion" in plan and version(turn.db, turn.uid, "timetable") != plan["lessonVersion"]:
         return reply("课表已经变化，没有保存。请重新查一下这节课。", "ask")
+    prior = None
+    if "replaceRule" in plan:
+        prior = next((r for r in rows if r["id"] == plan["replaceRule"]), None)
+        if not prior or alarm_edits.expired(json.loads(prior["spec"]), turn.now):
+            return reply("原提醒已取消或时间已到，没有修改。", "ask")
+        replacement = plan["proposedClock"]
+        if "lessonVersion" in plan and not condition_result(
+            turn.db,
+            turn.uid,
+            turn.tasks,
+            alarm_edits.local(replacement["date"], replacement["time"]),
+            replacement["when"],
+        ):
+            return reply("课表里的这节课已经变化，请重新查课。原提醒没有修改。", "ask")
+        rows = [r for r in rows if r["id"] != prior["id"]]
     batch = alarm_series.prepare(turn, plan, rows, channel_notice)
     if batch:
         if "kind" in batch:
@@ -772,8 +829,11 @@ def manage(turn, plan):
         and re.search(r"今天|明天|后天|今晚|明晚|明早|昨天", alarm_series.message(label))
     ):
         spec["createdDay"] = turn.now.strftime("%m月%d日")
-    if any(encode(spec) == r["spec"] and label == r["label"] for r in rows):
-        return reply("这条提醒已经记下了。", suggestions=["查看提醒规则"])
+    if any(same_rule(r, spec, label) for r in rows):
+        return reply(
+            "已有相同提醒，原来的也保留了。" if prior else "这条提醒已经记下了。",
+            suggestions=["查看提醒规则"],
+        )
     if len(rows) >= 30:
         return reply(
             "已经有 30 条提醒了。请先清掉不用的规则。", links=[dict(target="butler", label="管理提醒")]
@@ -809,6 +869,12 @@ def manage(turn, plan):
         (turn.uid, key, label, encode(spec), encode(list(initial))),
     )
     turn.inverse = dict(kind="rule", remove=key)
+    if prior:
+        turn.db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, prior["id"]))
+        turn.db.execute(
+            "DELETE FROM butler_outbox WHERE user_id=? AND purpose=?", (turn.uid, "rule:" + prior["id"])
+        )
+        turn.inverse["restore"] = dict(prior)
     msg = "记下了，满足条件就告诉你。"
     if spec["event"] == "deadline":
         from .preferences import brief
@@ -853,6 +919,8 @@ def manage(turn, plan):
                 msg += "请先导入课表。"
         else:
             msg = f"记下了，{prefix} {spec['time']} 提醒你。"
+    if prior:
+        msg = f"已把“{prior['label']}”改到{clock_label(spec)} {spec['time']}。"
     msg, links = channel_notice(turn, plan, msg)
     if spec.get("when", {}).get("kind") in ("class", "exam"):
         links.append(dict(target="timetable", label="查看课表"))
@@ -905,6 +973,15 @@ def undo(turn, inverse):
         ):
             raise turn.error(409, "已有 30 条提醒，无法恢复。请先清掉不用的规则。")
         spec = json.loads(row["spec"])
+        current = turn.db.execute("SELECT label,spec FROM butler_rules WHERE user_id=?", (turn.uid,))
+        if any(same_rule(other, spec, row["label"]) for other in current):
+            raise turn.error(409, "已经有相同的提醒，没有重复恢复。")
+        if alarm_edits.expired(spec, turn.now):
+            raise turn.error(409, "原来的提醒时间已经过去，不能恢复。")
+        if spec.get("when", {}).get("meetingId") and not condition_result(
+            turn.db, turn.uid, turn.tasks, alarm_edits.local(spec["date"], spec["time"]), spec["when"]
+        ):
+            raise turn.error(409, "原来的课程已经变化，不能恢复这条提醒。")
         if (
             "focusVersion" in spec
             and focus_alerts.trigger(turn.db, turn.uid, spec, turn.now.timestamp()) is not None
@@ -923,6 +1000,14 @@ def undo(turn, inverse):
             "INSERT INTO butler_rules VALUES(?,?,?,?,?)",
             (turn.uid, row["id"], row["label"], row["spec"], row["checkpoint"]),
         )
+        if spec["event"] == "clock":
+            turn.reminder_times.add(spec["time"])
+            return reply(
+                f"已撤回这次改动。提醒恢复到{clock_label(spec)} {spec['time']}。",
+                "done",
+                details=[row["label"]],
+                changed=["rules"],
+            )
     if inverse.get("focusAlert"):
         return reply("已撤回本轮提醒，计时状态不变。", "done", changed=["rules"])
     return reply("已撤回提醒规则的改动。", "done", changed=["rules"])

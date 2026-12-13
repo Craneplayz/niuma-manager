@@ -247,6 +247,14 @@ def save_message(
     return mid
 
 
+# Replacing a rule temporarily disables its earlier receipt. Restoring the
+# original id makes that receipt available again, without matching by label.
+CAN_UNDO = """m.inverse IS NOT NULL AND (
+    json_extract(m.inverse,'$.kind') != 'rule' OR json_extract(m.inverse,'$.remove') IS NULL
+    OR EXISTS (SELECT 1 FROM butler_rules r WHERE r.user_id=m.user_id AND r.id=json_extract(m.inverse,'$.remove'))
+)"""
+
+
 def message(row):
     body = json.loads(row["payload"])
     accepted = row["wechat_ack"]
@@ -265,7 +273,7 @@ def read_state(db, uid):
 
     row = account(db, uid)
     rows = db.execute(
-        """SELECT m.id,m.created,m.payload,m.inverse IS NOT NULL AS can_undo,m.wechat_ack,
+        f"""SELECT m.id,m.created,m.payload,({CAN_UNDO}) AS can_undo,m.wechat_ack,
                   o.expires AS pending_until
              FROM butler_messages m LEFT JOIN butler_outbox o
                ON o.user_id=m.user_id AND o.message_id=m.id

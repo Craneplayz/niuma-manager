@@ -8,6 +8,7 @@ import wechat_media
 
 from . import (
     actions,
+    alarm_edits,
     catalog,
     classes,
     dates,
@@ -24,6 +25,7 @@ from . import (
 )
 from .store import (
     Turn,
+    CAN_UNDO,
     VALIDATORS,
     account_lock,
     digest,
@@ -100,7 +102,7 @@ def validate(body, kind, error):
 
 def undo(turn, message_id=None):
     turn.begin()
-    query = "SELECT * FROM butler_messages WHERE user_id=? AND inverse IS NOT NULL"
+    query = f"SELECT m.* FROM butler_messages m WHERE m.user_id=? AND {CAN_UNDO}"
     args = [turn.uid]
     if message_id is not None:
         query += " AND id=?"
@@ -381,7 +383,7 @@ def respond_to(turn, pending):
     turn.context = {}
     mid = turn.body["replyTo"]
     stored = turn.db.execute(
-        "SELECT payload FROM butler_messages WHERE user_id=? AND id=?", (turn.uid, mid)
+        "SELECT payload,inverse FROM butler_messages WHERE user_id=? AND id=?", (turn.uid, mid)
     ).fetchone()
     message = json.loads(stored[0]) if stored else {}
     if message.get("role") != "assistant":
@@ -402,6 +404,20 @@ def respond_to(turn, pending):
             return reply("请回复这条问题的具体选项，或说“取消”。", "ask")
         return reply("这条提问已不能确认。请重新告诉我要办什么。", "ask")
     cards = message.get("items", [])
+    if not cards and message.get("reminderTime") and message.get("gesture") == "remind":
+        inverse = json.loads(stored["inverse"] or "{}")
+        key = inverse.get("remove") if inverse.get("kind") == "rule" else None
+        if (
+            not key
+            or not turn.db.execute(
+                "SELECT 1 FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, key)
+            ).fetchone()
+        ):
+            return reply("引用的提醒已经变化或到点，请重新查看提醒规则。", "ask")
+        plan = statements.protect(turn, alarm_edits.request(turn, answer, reference=key))
+        if plan and plan["op"] in ("unwatch", "watch", "unclear"):
+            return interpreted(turn, plan)
+        return reply("引用的提醒没有改动。可以说“改到七点半”或“取消这条提醒”。", "ask")
     if not cards or intent.YES.fullmatch(answer):
         return reply("请直接告诉我要处理哪项任务、怎么处理。这次没有做改动。", "ask")
     by_id = {task["id"]: task for task in turn.tasks}

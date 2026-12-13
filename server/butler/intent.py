@@ -5,6 +5,7 @@ import re
 
 from . import (
     agenda,
+    alarm_edits,
     catalog,
     changes,
     dates,
@@ -1163,6 +1164,8 @@ def _parse(turn, original):
         re.match(r"^(?:新建|创建|添加|新增)(?:一?[条个项件份])?(?:任务|作业|待办|日程)", text)
     )
     if not explicit_create:
+        if correction := alarm_edits.request(turn, text):
+            return correction
         stop = re.fullmatch(
             r"(?:以后|今后|请|你|管家|,)*(?:不要|不用|别|停止|不再)(?:再)?(?:叫我|称呼我为?)(.{0,24}?)(?:了|吧)?",
             text,
@@ -1424,7 +1427,10 @@ def _parse(turn, original):
             return dict(
                 op="unclear", message="我听到了改动和取消提醒两个要求。哪条提醒要取消？任务和提醒都还没动。"
             )
-        subject = (text[: no_nudge.start()] + text[no_nudge.end() :]).strip(TRIM)
+        before = text[: no_nudge.start()].strip(TRIM)
+        subject = (("" if before in ("我", "我也", "你", "请你") else before) + text[no_nudge.end() :]).strip(
+            TRIM
+        )
         subject = re.sub(
             "^(?:以后|今后|关于|给我|再|请|了|要|交|提交|写|做)|(?:了|啦|吧)$", "", subject
         ).strip(TRIM)
