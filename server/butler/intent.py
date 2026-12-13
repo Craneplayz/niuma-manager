@@ -33,6 +33,13 @@ NO = re.compile(
 UNDO = re.compile(
     r"^(?:请|帮我|我要|麻烦)?(?:撤[销回]|回退|取消刚才|恢复上次|还原)(?:刚才|刚刚|最近|上一步|上次|上一|之前|这个|那个|这一|一步|的|那一步|那步|这步|那|操作|修改|改动|设置|一下|次|个|吧|了|更改)*$"
 )
+UNDO_TIME = re.compile(
+    r"(?:撤回|撤销|还原|回退)(?:刚才|刚刚|上次|上一步|刚)(?:的|那|这|一|次|个|步){0,5}"
+    r"(?:改(?:了|动|的)?(?:提醒|截止|作业|任务)?(?:的)?时间|改期|改截止日期|改提醒时刻)(?:的)?(?:操作|改动|修改)?(?:吧)?"
+)
+UNCERTAIN = re.compile(
+    r"也许|可能|要不|考虑|好像|大概|应该|似乎|我猜|不确定|试试看|想不想|是不是|能不能|能否|可不可以|是否|要不要|会不会|到底|[吗嘛么？?]|了没(?:有)?\s*$"
+)
 OFF = r"关掉|关闭|停用|取消|禁用|不要再|不再|不用再|不需要|不要|(?<![识特分区个类级告])别|不用|停止|关了|关上|不想"
 ON = r"开启|打开|启用|开通|设为开|开一下|开起来|开着|恢复|允许|开了"
 PREF = {
@@ -54,6 +61,20 @@ def trim(text):
         "",
         normalize(text),
     ).strip(TRIM)
+
+
+def undo_request(raw):
+    """Keep a named time change separate from the generic undo stack."""
+    text = norm(trim(raw))
+    scoped = UNDO_TIME.fullmatch(text)
+    if not scoped and not UNDO.fullmatch(text):
+        return None
+    if UNCERTAIN.search(raw) or re.match("^(?:请问|可以|你能)", norm(raw)):
+        return dict(op="unclear", message="我还没撤回。请核对要恢复的改动，在那条回执上点“撤回”。")
+    if not scoped:
+        return dict(op="undo")
+    scope = "rule" if "提醒" in text else "tasks" if re.search("截止|作业|任务|改期", text) else "time"
+    return dict(op="undo", timeScope=scope)
 
 
 def clean_scope(text):
@@ -655,6 +676,15 @@ def tasks(turn, text, original):
     if re.fullmatch("(?:现在|这一轮|这轮|本轮)?(?:还有|还剩|剩下)(?:几|多少|多长)(?:分|分钟|时间)", text):
         return dict(op="focus", mode="status")
     if "专注" in text or "番茄钟" in text or "计时" in text:
+        # Only a complete standalone timer request can follow an aside. Never
+        # discard a task name or treat a vague feeling as a command to start.
+        standalone = re.fullmatch(
+            rf"(?:(?:我)?(?:现在|今天|刚才)?(?:有点儿?)?(?:学不进去了?|没状态|走神了?|写不动了?|看不进去了?),)?"
+            rf"(?:现在|先|帮我|开个|开一个|开始|来个|来一轮){{0,4}}(?:专注|番茄钟|计时)({SPAN})(?:吧|好了)?",
+            text,
+        )
+        if standalone:
+            return dict(op="focus", mode="start", scope="", minutes=dates.spans(standalone[1])[0])
         if re.search("结束|停止|关掉|取消|完成本轮|停下|终止", text):
             return dict(op="focus", mode="end")
         if re.search("暂停|先停", text):
@@ -959,7 +989,7 @@ def declines_action(raw):
             r"(?:先别|不要|(?<![识特分区个类级告])别|不想|不希望|不打算|不准|不许|不允许|禁止|不需要|不必|不可以|不用|不是要|不是把|不是让|没(?:有)?说过?要|没(?:有)?让你|没(?:有)?要你|先不|暂不)"
             r"(?:再|去|帮我|给我|自动|直接|先|替我|你|把|将|对|现在)*.{0,24}?"
             r"(?:选第|选中|确认|执行|勾|划掉|完成|删|移除|关掉?|开启|开通|打开|启用|停用|停止|改|设成|设为|取消|移到|"
-            r"清空|推迟|恢复|还原|添加|新增|新建|记一下|记下来|记个事|记着|记下|加日程|加到日历|开始|暂停|结束|继续|重试|安排|切换|设置|保存|处理|同意)"
+            r"清空|推迟|恢复|还原|撤回|撤销|添加|新增|新建|记一下|记下来|记个事|记着|记下|加日程|加到日历|开始|专注|计时|暂停|结束|继续|重试|安排|切换|设置|保存|处理|同意)"
             r"|(?:先不动|我再想想|先不要动|别做任何|没让你|只是举例|举个例子|不要执行|仅供参考|暂时不做|不许|禁止执行|只是问问|我就问问)",
             text,
         )
@@ -1054,12 +1084,7 @@ def needs_confirmation(text, plan):
         return False  # schedule_sync always asks for explicit consent before enabling
     if op == "push" and not plan.get("patch") or op == "focus" and plan.get("mode") == "status":
         return False
-    return bool(
-        re.search(
-            r"也许|可能|要不|考虑|好像|大概|应该|似乎|我猜|不确定|试试看|想不想|是不是|能不能|能否|可不可以|是否|要不要|会不会|到底|[吗嘛么？?]|了没(?:有)?\s*$",
-            re.sub(selection.QUOTED, "", text),
-        )
-    )
+    return bool(UNCERTAIN.search(re.sub(selection.QUOTED, "", text)))
 
 
 # Quoted titles are data. A task called “删除讨论提纲” can itself be queried,
@@ -1125,8 +1150,8 @@ def _parse(turn, original):
         return dict(op="unclear", message="我还不确定是否要操作，暂时没有做改动。")
     if declines_action(text) and not re.match(IMPORT, original, re.S):
         return dict(op="unclear", message="这次没有做改动。")
-    if UNDO.fullmatch(text):
-        return dict(op="undo")
+    if undo := undo_request(turn.text):
+        return undo
     if not text or re.fullmatch(
         "你好呀?|嗨|hello|hi|帮助|功能|你是谁|你能做什么|能做什么|你会什么|在吗|菜单|怎么用|使用指南", text
     ):

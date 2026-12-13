@@ -111,7 +111,7 @@ def adjust(turn, spec, change):
         return dict(op="unclear", message="原来的提醒时间已经到了，请重新设一个提醒。")
     when = spec.get("when", {})
     lesson = when.get("meetingId")
-    if change["name"] and "课前" in change["name"] and not lesson:
+    if change["name"] and "课前" in change["name"] and not (lesson or when.get("beforeStart")):
         return dict(op="unclear", message="上一条没有关联具体的课，没有修改。")
     if lesson:
         start = local(before, when["start"]) + timedelta(days=when["offset"])
@@ -119,6 +119,9 @@ def adjust(turn, spec, change):
     offset = re.fullmatch(rf"(提前)?({dates.SPAN})(?:(?:之|以)?后)?", raw)
     if offset:
         lead = dates.minutes(re.fullmatch(dates.SPAN, offset[2]))
+        if offset[1] and when.get("beforeStart") and 1 <= lead <= 1440:
+            spec["time"], when["offset"] = lessons.early_time(turn, lead)
+            return dict(op="watch", proposedClock=spec)
         if not 1 <= lead <= 1440 or not before or (offset[1] and not lesson):
             return dict(op="unclear", message="请给一个具体时刻。单次课前提醒可以提前 1 分钟到 1 天。")
         if offset[1]:
@@ -141,6 +144,9 @@ def adjust(turn, spec, change):
         if not 0 < (start - target).total_seconds() <= 86400:
             return dict(op="unclear", message="课前提醒要在开课前 1 天以内，这次没有改动。")
         when["offset"] = (start.date() - target.date()).days
+    elif when.get("beforeStart"):
+        if (clock >= when["beforeStart"]) != bool(when["offset"]):
+            return dict(op="unclear", message="这个时刻会跨到另一天。请保留原来的课前日期，或重新设置。")
     elif when and day != before:
         return dict(op="unclear", message="改日期会影响原来的判断条件。请取消后重新说明条件和时间。")
     if before:

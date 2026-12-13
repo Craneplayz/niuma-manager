@@ -54,6 +54,16 @@ try:
             elif request=='xls':
                 from test_timetable import xls
                 emit(xls())
+            elif request=='earlyClass':
+                from test_butler import ROOT
+                table=json.loads((ROOT/'contracts/timetable/examples.json').read_text())['value'][0]
+                date=now.date()+timedelta(days=2)
+                lesson=dict(table["meetings"][0],weekday=date.isoweekday())
+                table.update(firstMonday=(date-timedelta(days=date.weekday())).isoformat(),
+                             lastDate=(date+timedelta(days=14)).isoformat(),meetings=[lesson])
+                with app.connection() as db:
+                    db.execute("INSERT OR REPLACE INTO workspace VALUES(?,?,?,1)",("alice","timetable",store.encode([table])))
+                emit(date.isoformat())
             elif request=='tables':
                 import timetable
                 with app.connection() as db:
@@ -267,6 +277,52 @@ test("Weixin and web can return to different older cards without borrowing the l
   await jump.click();
   await expect(cite).toBeFocused();
   expect((await command("state")).tasks.find(t => t.id === "math")).toEqual(tasks.find(t => t.id === "math"));
+});
+
+test("an early class, a time change and a spoken undo refer to the same receipt on both channels", async ({ page, student }) => {
+  const { command, ui, entry, last, say } = student;
+  const date = await command("earlyClass");
+  await entry.click();
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  await ui.locator(".nm-back").click();
+  const receive = async (chat, expected) => {
+    const result = await command({ chat });
+    expect(result).toContain(expected);
+    const latest = (await command("state")).state.messages.at(-1);
+    expect(latest.channel).toBe("wechat");
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(last).toHaveAttribute("id", "nm-msg-" + latest.id);
+    await expect(last).toContainText(expected);
+    return latest;
+  };
+  const fact = id => page.evaluate(key => window.receipts[key], id);
+  const rules = async () => (await command("state")).state.rules;
+  await say(date + "早八前20分钟提醒我带卡");
+  const lesson = await say(date + "早八是什么课");
+  await expect.poll(() => fact(lesson.id)).toEqual({ clock: "08:00", lesson: "start" });
+  const reminder = await receive("早八前二十分钟叫我带书。", "07:40");
+  expect(reminder.reminderLabel).toContain("带书");
+  const initial = await rules();
+  expect(initial).toHaveLength(2);
+  const moved = await say("把刚才的提醒改到七点十分");
+  await expect.poll(() => fact(moved.id)).toEqual({ clock: "07:10" });
+  const after = await rules();
+  expect(after.some(r => r.label.includes("07:40") && r.label.includes("带卡"))).toBeTruthy();
+  expect(after.some(r => r.label.includes("07:10") && r.label.includes("带书"))).toBeTruthy();
+  const undo = await receive("撤回刚才那次改时间。", "07:40");
+  expect(undo.gesture).toBe("undo");
+  await expect.poll(() => fact(undo.id)).toEqual({ clock: "07:40" });
+  expect(await rules()).toEqual(initial);
+  await say("撤回？");
+  expect(await rules()).toEqual(initial);
+  const started = await say("学不进去，先专注十分钟吧。");
+  await expect.poll(() => fact(started.id)).toEqual({ minutes: 10 });
+  await receive("结束专注", "结束");
+  expect(await rules()).toEqual(initial);
 });
 
 test("quoting an earlier reminder changes only that time and undo reactivates its receipt", async ({ page, student }) => {

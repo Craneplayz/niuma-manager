@@ -98,13 +98,97 @@ def direct_alarm(turn, text):
     return request
 
 
+def alarm_note(text, match):
+    note = re.sub(r"(?:好吗|行吗|可以吗|好不好|谢谢|吧|哦|呀)$", "", match["note"].strip(",")).strip(",")
+    if (
+        len(text) > 200
+        or re.search(
+            r"如果|除非|提醒|每次|每节|的话|只有|不要|不用|别再|别叫|另外|的时候|一旦|当.+时|才叫|仅当|前提|还是|或者|设置|取消|《|所有作业|默认|"
+            r"同时|其他|然后|改到|改成|设为|推迟|改期|删除|叫我|通知我|喊我|告诉我",
+            note,
+        )
+        or re.search(dates.CLOCK + "|" + dates.SPAN, note)
+    ):
+        return None
+    return note
+
+
+def early_time(turn, lead):
+    start = datetime.fromisoformat(turn.now.date().isoformat() + "T" + EARLY).replace(tzinfo=TZ)
+    target = start - timedelta(minutes=lead)
+    return target.strftime("%H:%M"), (start.date() - target.date()).days
+
+
+def recurring_early(turn, text):
+    """A repeating reminder checks the live timetable on each matching day."""
+    match = re.fullmatch(
+        rf"(?:记得|帮我|在|,)*(?:(?:以后|今后)?(?:每次|每逢|每个|每当|每天)有?|以后有?|今后有?|只要有)"
+        rf"{PICKS['early']}(?:的日子|的时候|时)?(?:上课)?(?:都|就|,){{0,3}}(?:提前|前)(?P<lead>{dates.SPAN})(?:都|就|,){{0,3}}"
+        rf"(?:{alarm_series.CALL.pattern}|提醒(?:一下|一声)?)(?P<note>.*)",
+        text,
+    )
+    if not match:
+        return None
+    note = alarm_note(text, match)
+    lead = dates.minutes(re.fullmatch(dates.SPAN, match["lead"]))
+    if note is None or not 1 <= lead <= 1440:
+        return dict(op="unclear", message="请给早八一个明确的提前量，最少 1 分钟，最多 1 天。")
+    clock, offset = early_time(turn, lead)
+    when = dict(kind="class", early=True, beforeStart=EARLY, note=note, offset=offset)
+    spec = dict(event="clock", days=list(range(7)), time=clock, when=when)
+    prefix = "前一天" if offset else "当天"
+    return dict(
+        op="watch",
+        text=text,
+        proposedClock=spec,
+        label=f"每次早八{prefix} {clock} 提醒我" + note,
+        description=f"每次课表里有早八时，在{prefix} {clock} 提醒你" + (note or "上课"),
+    )
+
+
+def early_follow_up(turn, text, previous):
+    """Resolve 早八 only within a complete, visible list. It is never ordinal 8."""
+    match = re.fullmatch(
+        rf"(?:那|就|在|只给|这次|记得|帮我|,)*{PICKS['early']}(?P<offset>(?:上课)?(?:提前|前).+)", text
+    )
+    if not match:
+        return None
+    # Keep a parseable request for the numbered follow-up if several days match.
+    rewritten = "这节课" + match["offset"]
+    lead = LEAD.fullmatch(rewritten)
+    if not lead:
+        return None
+    if not previous or previous["total"] != len(previous["shown"]):
+        return dict(op="unclear", message="要提醒哪天的早八？可以说“明天早八前二十分钟叫我带书”。")
+    early = [row for row in previous["shown"] if row["startTime"] == EARLY]
+    if not early:
+        return dict(op="unclear", message="刚才查到的课里没有早八。请说一下要提醒哪天的早八。")
+    choices = dict(previous, shown=early, total=len(early), pick="early")
+    plan = alarm(turn, rewritten, choices, lead)
+    if plan["op"] == "choose_lesson":
+        plan["candidates"] = choices
+    elif plan["op"] == "watch":
+        # A list can survive an unrelated turn. Recheck the date with the user
+        # unless this is a direct follow-up to the displayed class answer.
+        last = turn.db.execute("SELECT max(id) FROM butler_messages WHERE user_id=?", (turn.uid,)).fetchone()[
+            0
+        ]
+        if previous.get("messageId") != last:
+            plan["tentative"] = True
+    return plan
+
+
 def request(turn, text):
     """A complete question can include 在哪 or 几点开始 without referring to app navigation."""
     from .agenda import RANGE
 
     if specified := direct_alarm(turn, text):
         return specified
+    if repeating := recurring_early(turn, text):
+        return repeating
     previous = turn.displayed("lesson")
+    if early := early_follow_up(turn, text, previous):
+        return early
     if previous or re.search("这[一1]?[节门堂]课|刚才那[节门堂]课", text):
         match = LEAD.fullmatch(text) or WAKE.fullmatch(text)
         if match:
@@ -225,16 +309,8 @@ def alarm(turn, text, previous, match, choice=""):
     shown = previous["shown"]
     if not shown:
         return dict(op="unclear", message="刚才没有查到课。请先告诉我要提醒哪一天的课。")
-    note = re.sub(r"(?:好吗|行吗|可以吗|好不好|谢谢|吧|哦|呀)$", "", match["note"].strip(",")).strip(",")
-    if (
-        len(text) > 200
-        or re.search(
-            r"如果|除非|提醒|每次|每节|的话|只有|不要|不用|别再|别叫|另外|的时候|一旦|当.+时|才叫|仅当|前提|还是|或者|设置|取消|《|所有作业|默认|"
-            r"同时|其他|然后|改到|改成|设为|推迟|改期|删除|叫我|通知我|喊我|告诉我",
-            note,
-        )
-        or re.search(dates.CLOCK + "|" + dates.SPAN, note)
-    ):
+    note = alarm_note(text, match)
+    if note is None:
         return dict(op="unclear", message="请只说这节课要提前多久提醒，其他请求可以分开发。")
     which = choice or match.groupdict().get("which") or ""
     if which.startswith("最后"):

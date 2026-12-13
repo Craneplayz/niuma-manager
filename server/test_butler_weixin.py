@@ -509,6 +509,52 @@ class DirectChatTests(ButlerCase):
         self.assertEqual(self.state()["wechat"]["recentNotices"][0]["status"], "accepted")
         self.assertFalse(self.state("other")["messages"])
 
+    def test_recurring_early_delivery_rechecks_class_time_and_location_on_reconnect(self):
+        self.replace([])
+        table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]
+        lesson = table[0]["meetings"][0]
+        lesson.update(weekday=3)
+        table[0].update(firstMonday="2026-12-07", lastDate="2027-01-10", meetings=[lesson])
+
+        def update(room):
+            lesson["location"] = room
+            self.db.execute(
+                "INSERT INTO workspace VALUES(?,?,?,1) ON CONFLICT(user_id,name) DO UPDATE SET "
+                "value=excluded.value,version=workspace.version+1",
+                (self.uid, "timetable", store.encode(table)),
+            )
+            self.db.commit()
+
+        update("第一教室")
+        with patch("time.time", return_value=NOW.timestamp()), patch.object(store, "datetime") as clock:
+            clock.now.return_value = NOW
+            binding = self.bind()["binding"]
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.receive(binding, self.input(9721, "每次有早八，提前二十分钟给我发微信提醒我拿水杯"))
+            self.assertTrue(self.deliver())
+            self.assertEqual(self.state()["messages"][-1]["reminderTime"], "07:40")
+        for week in range(3):
+            when = (NOW + timedelta(weeks=week, days=1)).replace(hour=7, minute=40)
+            with patch("time.time", return_value=when.timestamp()):
+                for _ in range(2):
+                    with store.connect(self.path) as db:
+                        events.tick(db, self.uid, now=when, force=True)
+                self.assertEqual(len(self.queue()), 1)
+            if week == 0:
+                update("新教室")
+            resume = when + timedelta(minutes=20 if week == 1 else 1)
+            with patch("time.time", return_value=resume.timestamp()):
+                self.deliver()
+                self.assertFalse(self.queue())
+            self.assertEqual(len(self.sends), 2 if week == 2 else 1)
+        message = self.sends[-1]["item_list"][0]["text_item"]["text"]
+        self.assertIn("今天有早八，拿水杯", message)
+        self.assertIn("新教室", message)
+        self.assertNotIn("第一教室", message)
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.assertFalse(self.state("other")["messages"])
+
     def test_web_lesson_to_weixin_lead_checks_room_and_drops_retries_after_class_starts(self):
         self.replace([])
         table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]

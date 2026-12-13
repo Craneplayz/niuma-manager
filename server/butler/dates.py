@@ -141,9 +141,29 @@ def extract(text, now):
     return day, clock, text.strip()
 
 
+def due_text(text):
+    """Remove padding at date/time units only. Keep title spaces and separate digits intact."""
+    text = normalize(text)
+    digit = r"[0-9零〇一二两三四五六七八九十]"
+    text = re.sub(rf"(?<={digit})[ \t]+(?=[年月日号点时時分:])", "", text)
+    text = re.sub(rf"(?<={digit}[年月点时時:])[ \t]+(?={digit}|半|一刻|三刻)", "", text)
+
+    text = re.sub(
+        r"([零〇一二三四五六七八九]{4})年(?=[0-9一二三四五六七八九十])",
+        lambda m: f"{number(m[1]):04}年",
+        text,
+    )
+
+    def month_day(match):
+        return f"{number(match[1])}月{number(match[2])}{match[3]}"
+
+    # Without the day unit '一月二' could be the beginning of a title.
+    return re.sub(rf"({NUMBER})月({NUMBER})([号日])", month_day, text)
+
+
 def due_parts(raw, now):
     """Keep unresolved day parts for a follow-up. Quoted titles are already opaque."""
-    raw = normalize(raw)
+    raw = due_text(raw)
     day, clock, rest = extract(raw, now)
     found = re.search(DAY, raw)
     period = ""

@@ -98,11 +98,8 @@ def condition_result(db, uid, tasks, now, condition):
         ]
         if not meetings:
             return None
-        if (
-            condition.get("meetingId")
-            and not condition["offset"]
-            and now.strftime("%H:%M") >= condition["start"]
-        ):
+        cutoff = condition.get("beforeStart") or (condition.get("meetingId") and condition["start"])
+        if cutoff and not condition["offset"] and now.strftime("%H:%M") >= cutoff:
             return None
         order = {"上午": 0, "下午": 1, "晚上": 2}
         meetings.sort(key=lambda m: (order.get(m.get("period"), 0), m["startTime"], m["title"]))
@@ -918,6 +915,9 @@ def manage(turn, plan):
         if condition:
             criterion = conditions.describe(condition, on=spec.get("date"))
             msg = f"如果{criterion}，我会在 {prefix} {spec['time']} 提醒你。"
+            if condition.get("beforeStart"):
+                day = "前一天" if condition["offset"] else "当天"
+                msg = f"每次有早八，我会在{day} {spec['time']} 提醒你{note}。"
             if condition.get("meetingId"):
                 msg = f"只提醒一次，{prefix} {spec['time']} 提醒你。{criterion}。"
             if (
@@ -932,8 +932,10 @@ def manage(turn, plan):
         subject = note if condition else alarm_series.message(label)
         parts = [f"{prefix} {spec['time']}", subject, criterion]
         reminder_label = " · ".join(part for part in parts if part)
-    if prior:
+    if prior and not spec.get("when", {}).get("beforeStart"):
         msg = f"已把“{prior['label']}”改到{clock_label(spec)} {spec['time']}。"
+    elif prior:
+        msg = f"原来是 {json.loads(prior['spec'])['time']}。现在" + msg
     msg, links = channel_notice(turn, plan, msg)
     if spec.get("when", {}).get("kind") in ("class", "exam"):
         links.append(dict(target="timetable", label="查看课表"))

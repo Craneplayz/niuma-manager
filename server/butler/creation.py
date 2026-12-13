@@ -30,6 +30,7 @@ def create(original, now):
     requested = number(count[1]) if count else None
     if count:
         title = title[count.end() :].strip(TRIM)
+    title = dates.due_text(title)
     return _list(title, now, requested) or _single(title, now)
 
 

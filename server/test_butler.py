@@ -875,6 +875,129 @@ class StatementTests(ButlerCase):
         self.assertEqual(self.turn("结束专注")["kind"], "done")
 
 
+class EverydayFollowUpTests(ButlerCase):
+    def test_spaced_dates_preserve_the_title_and_unspecified_time_across_channels(self):
+        added = self.turn("新建任务《周报》12月22日晚上8点")
+        key = added["items"][0]["id"]
+        original = self.tasks()
+        moved = self.turn("周报改到 12 月 24 日。", channel="wechat")
+        self.assertIn("12月22日 20:00 → 12月24日 20:00", moved["text"])
+        self.assertEqual(
+            self.tasks()[key]["due"], dict(date="2026-12-24", time="20:00", precision="datetime")
+        )
+        self.assertIn("2026-12-22 20:00", self.turn("撤销上次改期")["text"])
+        self.assertEqual(self.tasks(), original)
+        saved = self.turn("新建任务《Lab 2 月 3 日记》 2026 年 12 月 23 日 18 : 05", channel="wechat")
+        key = saved["items"][0]["id"]
+        self.assertEqual(self.tasks()[key]["title"], "Lab 2 月 3 日记")
+        self.turn("《Lab 2 月 3 日记》改到二〇二七年一月六号")
+        self.assertEqual(
+            self.tasks()[key]["due"], dict(date="2027-01-06", time="18:05", precision="datetime")
+        )
+        self.turn("读书笔记改到 十二月二十四日 晚上 8 点 15 分")
+        self.assertEqual(self.tasks()["notes"]["due"]["time"], "20:15")
+        self.assertEqual(self.tasks()["notes"]["due"]["date"], "2026-12-24")
+        before = self.business()
+        for phrase in (
+            "周报改到 12 月 2 4 日",
+            "周报改到 2027 年 2 月 29 日",
+            "周报改到 12 月 23 日 或 12 月 24 日",
+            "周报改到 十三月二日",
+            "周报改到 25 : 20",
+            "周报改到明天 9 点 和 10 点",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.turn(phrase)["kind"], "ask")
+                self.assertEqual(self.business(), before)
+
+    def test_timing_requests_can_follow_an_aside_but_not_a_denial(self):
+        self.turn("默认专注半小时")
+        before = self.business()
+        for phrase in (
+            "我有点学不进去",
+            "学不进去，先别专注十分钟",
+            "我打算先专注十分钟",
+            "我先不专注十分钟",
+            "走神了，专注十分钟？",
+            "学不进去，想知道专注十分钟怎么设置？",
+            "随便一个标题，先专注十分钟",
+            "学不进去，先专注十分钟还是二十分钟",
+        ):
+            with self.subTest(phrase=phrase):
+                self.turn(phrase)
+                self.assertEqual(self.business(), before)
+                self.turn("取消")
+        for phrase, length in (
+            ("学不进去，先专注十分钟吧。", 10),
+            ("我现在有点没状态，帮我先专注十五分钟", 15),
+            ("走神了，开个计时5分钟", 5),
+            ("现在专注七分钟", 7),
+        ):
+            with self.subTest(phrase=phrase):
+                receipt = self.turn(phrase, channel="wechat")
+                self.assertEqual(receipt["gesture"], "timer", receipt)
+                active = store.workspace(self.db, self.uid, "focus", {})[0]
+                self.assertTrue(active["running"])
+                self.assertEqual((active["duration"], active["taskId"]), (length * 60, ""))
+                self.assertEqual(self.state()["preferences"]["focusMinutes"], 30)
+                self.turn("结束专注")
+        self.replace([task("named", "学不进去")])
+        self.turn("《学不进去》，先专注十分钟吧")
+        self.assertEqual(store.workspace(self.db, self.uid, "focus", {})[0]["taskId"], "named")
+
+    def test_undo_question_does_not_change_the_account_or_leave_a_confirmation(self):
+        receipt = self.turn("读书笔记改到 12 月 24 日")
+        before = self.business()
+        for phrase in (
+            "撤回？",
+            "撤回刚才那次改时间？",
+            "能不能撤回",
+            "可以撤回刚才那个操作",
+            "先别撤回刚才那次改时间。",
+            "撤销上次改提醒时间",
+        ):
+            for ref in ({}, dict(replyTo=receipt["id"])):
+                with self.subTest(phrase=phrase, ref=ref):
+                    self.turn(phrase, **ref)
+                    self.turn("确认", channel="wechat")
+                    self.assertEqual(self.business(), before)
+        self.turn("撤回", replyTo=receipt["id"])
+        self.assertEqual(self.tasks()["notes"]["due"]["date"], NOW.date().isoformat())
+
+    def test_named_time_undo_cannot_fall_back_to_an_unrelated_or_mixed_write(self):
+        for phrase in (
+            "新建任务《英语周报》12月20日截止",
+            "明早七点半提醒我带卡",
+            "取消刚才的提醒",
+            "开启每日开场",
+            "把实验报告改到明天下午五点，设为高优先级，提前半小时提醒我",
+            "读书笔记改到明天晚上七点，提前一小时提醒我",
+            "完成实验报告",
+            "把调研计划优先级设成低",
+            "新建任务",
+        ):
+            with self.subTest(phrase=phrase):
+                self.turn(phrase)
+                before = self.business()
+                self.assertEqual(self.turn("撤回刚才那次改时间。", channel="wechat")["kind"], "ask")
+                self.assertEqual(self.business(), before)
+        old = self.turn("读书笔记改到明天下午一点")
+        latest = self.turn("读书笔记改到后天下午两点")
+        before = self.business()
+        self.turn("撤销刚才的改期", replyTo=old["id"])
+        self.assertEqual(self.business(), before)
+        self.turn("撤回刚才那次改时间。")
+        self.assertEqual(self.business(), before)
+        self.turn("撤回", replyTo=latest["id"])
+        self.assertEqual(self.tasks()["notes"]["due"]["time"], "13:00")
+        receipt = self.turn("读书笔记改到后天上午十点")
+        self.db.execute("UPDATE butler_messages SET created=created-601 WHERE id=?", (receipt["id"],))
+        self.db.commit()
+        before = self.business()
+        self.assertEqual(self.turn("撤回刚才那次改时间。")["kind"], "ask")
+        self.assertEqual(self.business(), before)
+
+
 class LearningReviewTests(ButlerCase):
     def segment(self, version, start, end, task_id="alg", name="数算 A", *, uid="student", round_id=None):
         values = (
@@ -2648,6 +2771,155 @@ class ProactiveTests(ButlerCase):
             (self.uid, "timetable", store.encode(tables)),
         )
         self.db.commit()
+
+    def test_recurring_early_alarm_tracks_teaching_days_exclusively_and_can_be_retimed(self):
+        self.quiet_defaults()
+        self.lesson_table(dict(title="线代"), dict(startTime="09:00", weekday=4, title="数算"))
+        self.turn("明天早八是什么课")
+        saved = self.turn("每次早八前二十分钟叫我带书。", channel="wechat")
+        self.assertEqual(saved["reminderTime"], "07:40")
+        self.assertIn("每次有早八", saved["text"])
+        original = self.business()
+        self.turn("把刚才的提醒改到九点")
+        self.assertEqual(self.business(), original)
+        self.turn("以后有早8的时候，提前20分钟提醒我带书")
+        self.assertEqual(self.business(), original)
+        changed = self.turn("改成提前十小时", replyTo=saved["id"])
+        self.assertEqual(changed["reminderTime"], "22:00")
+        self.assertIn("前一天", changed["text"])
+        self.assertEqual(self.turn("撤销上次改提醒时间")["reminderTime"], "07:40")
+        self.assertEqual(self.business(), original)
+        first = (NOW + timedelta(days=1)).replace(hour=7, minute=40)
+        self.assertFalse(self.tick(first - timedelta(seconds=1)))
+        note = self.tick(first)
+        self.assertEqual(len(note), 1)
+        self.assertIn("带书", note[0]["text"])
+        self.assertIn("线代", note[0]["details"][0])
+        self.assertEqual(len(self.tick(first + timedelta(days=1))), 1)
+        self.assertEqual(len(self.tick(first + timedelta(days=7))), 2)
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.assertEqual(self.business()[1:], original[1:])
+
+    def test_early_rule_needs_explicit_repetition_and_obeys_corrections(self):
+        self.quiet_defaults()
+        self.lesson_table(dict())
+        before = self.business()
+        for phrase in (
+            "早八前一刻钟叫我带卡",
+            "我不打算每次早八前二十分钟叫我带书",
+            "每次早八前半小时别叫我",
+            "我没让你每次早八前半小时提醒我",
+            "不要每次早八前半小时提醒我",
+            "每次早八前半小时提醒我，除非我已经到教室了",
+            "每次早八前两天提醒我",
+            "每次早八前零分钟叫我",
+        ):
+            with self.subTest(phrase=phrase):
+                self.turn(phrase)
+                self.turn("确认")
+                self.assertEqual(self.business(), before)
+        self.turn("每次有早八都提前半小时叫我起床？")
+        self.assertEqual(self.business(), before)
+        self.assertEqual(self.turn("确认", channel="wechat")["reminderTime"], "07:30")
+        self.lesson_table(dict(startTime="09:00"))
+        first = (NOW + timedelta(days=1)).replace(hour=7, minute=30)
+        self.assertFalse(self.tick(first))
+        self.lesson_table(dict())
+        self.assertFalse(self.tick(first + timedelta(seconds=30)))
+        self.assertFalse(self.tick(first + timedelta(days=7, minutes=30)))
+        self.assertEqual(len(self.state()["rules"]), 1)
+
+    def test_evening_before_early_sessions_targets_only_the_next_day(self):
+        self.quiet_defaults()
+        self.lesson_table(dict())
+        saved = self.turn("每逢早八提前十小时提醒我查班车")
+        self.assertEqual(saved["reminderTime"], "22:00")
+        self.assertIn("前一天", saved["text"])
+        moment = NOW.replace(hour=22)
+        self.assertFalse(self.tick(moment - timedelta(seconds=1)))
+        first = self.tick(moment)
+        self.assertIn("明天有早八，查班车", first[0]["text"])
+        self.assertIn("12-16　08:00", first[0]["details"][0])
+        self.assertEqual(first[0]["links"][0]["date"], "2026-12-16")
+        self.assertEqual(len(self.tick(moment + timedelta(days=1))), 1)
+
+    def test_early_follow_up_across_channels_is_one_specific_lesson(self):
+        self.quiet_defaults()
+        self.lesson_table(dict(title="线代"), dict(startTime="09:00", title="数算"))
+        self.turn("以后就叫我小雨")
+        prefs = self.state()["preferences"]
+        push = push_schedule.read(self.db, self.uid)
+        self.assertEqual(self.turn("明天早八是什么课")["lessonTime"]["at"], "08:00")
+        saved = self.turn("早八前二十分钟叫我带书。", channel="wechat")
+        self.assertEqual(saved["reminderTime"], "07:40")
+        self.assertIn("带书", saved["reminderLabel"])
+        self.turn("明天有哪些课", channel="wechat")
+        self.assertEqual(self.turn("早8课前一刻钟提醒我拿卡")["reminderTime"], "07:45")
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.assertEqual(self.state()["preferences"], prefs)
+        self.assertEqual(push_schedule.read(self.db, self.uid), push)
+        moment = (NOW + timedelta(days=1)).replace(hour=7, minute=40)
+        self.assertFalse(self.tick(moment - timedelta(seconds=1)))
+        self.assertIn("带书", self.tick(moment)[0]["text"])
+        self.assertIn("拿卡", self.tick(moment + timedelta(minutes=5))[-1]["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(len(self.tick(moment + timedelta(days=7))), 2)
+
+    def test_early_follow_up_uses_only_the_displayed_date_and_matching_choices(self):
+        self.quiet_defaults()
+        self.lesson_table(dict(title="线代"), dict(startTime="09:00", title="数算"))
+        lead = "早八前二十分钟叫我带书。"
+        self.assertIn("哪天", self.turn(lead)["text"])
+        self.turn("明天最后一节课是什么")
+        self.assertIn("没有早八", self.turn(lead)["text"])
+        self.turn("明天早八是什么课")
+        self.assertEqual(self.turn(lead, now=NOW + timedelta(seconds=601))["kind"], "ask")
+        self.turn("明天早八是什么课")
+        self.lesson_table(dict(location="西楼"))
+        self.assertIn("变化", self.turn(lead)["text"])
+        self.turn("明天早八是什么课")
+        self.assertEqual(self.turn("早八前二十分钟叫我带书？")["kind"], "ask")
+        self.turn("取消")
+        self.turn("明天早八是什么课")
+        self.turn("你能做什么")
+        self.assertEqual(self.turn(lead)["kind"], "ask")
+        self.turn("取消")
+        self.turn("明天早八是什么课")
+        self.turn("不要早八前二十分钟叫我带书")
+        self.turn("确认")
+        self.assertFalse(self.state()["rules"])
+        self.lesson_table(dict(title="线代"), dict(startTime="09:00", title="数算"))
+        self.turn("未来14天有哪些课")
+        pick = self.turn(lead)
+        self.assertEqual(len(pick["details"]), 2)
+        self.assertTrue(all("线代" in row and "数算" not in row for row in pick["details"]))
+        saved = self.turn("第二节", channel="wechat")
+        self.assertEqual(saved["reminderTime"], "07:40")
+        self.assertIn("2026-12-23", saved["text"])
+        self.assertEqual(len(self.state()["rules"]), 1)
+
+    def test_time_undo_with_two_simultaneous_reminders_keeps_the_other_rule(self):
+        self.quiet_defaults()
+        self.use_timetable(day=3)
+        self.turn("明天早八前20分钟提醒我带卡")
+        self.turn("明天早八是什么课")
+        self.turn("早八前二十分钟叫我带书。", channel="wechat")
+        before = self.business()
+        moved = self.turn("把刚才的提醒改到七点十分")
+        self.assertEqual(moved["reminderTime"], "07:10")
+        self.assertIn("带书", moved["reminderLabel"])
+        restored = self.turn("撤回刚才那次改时间。", channel="wechat")
+        self.assertEqual(restored["reminderTime"], "07:40")
+        self.assertEqual(restored["gesture"], "undo")
+        self.assertEqual(self.business(), before)
+        self.assertEqual(self.turn("撤销上次改提醒时间")["kind"], "ask")
+        self.assertEqual(self.business(), before)
+        self.turn("每天九点提醒我喝水")
+        before = self.business()
+        changed = self.turn("把刚才的提醒改到十点")
+        self.assertEqual(changed["reminderTime"], "10:00")
+        self.turn("撤销上次改提醒时间", replyTo=changed["id"])
+        self.assertEqual(self.business(), before)
 
     def test_lesson_alarms_do_not_set_or_forget_my_name(self):
         self.quiet_defaults()

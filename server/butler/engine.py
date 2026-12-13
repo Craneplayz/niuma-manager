@@ -100,19 +100,50 @@ def validate(body, kind, error):
         raise error(400, "请输入消息或选择文件。")
 
 
-def undo(turn, message_id=None):
+def time_change(turn, row, scope):
+    """Only the immediately preceding, unmixed change can be '刚才那次改时间'."""
+    if not row or not 0 <= time.time() - row["created"] < 600:
+        return False
+    change = json.loads(row["inverse"])
+    if scope not in ("time", change["kind"]):
+        return False
+    if change["kind"] == "tasks":
+        return (
+            change.keys() == {"kind", "changes"}
+            and bool(change["changes"])
+            and all(item.get("fields") == ["due"] for item in change["changes"])
+            and json.loads(row["payload"]).get("gesture") == "calendar"
+        )
+    if change["kind"] != "rule" or change.keys() != {"kind", "remove", "restore"}:
+        return False
+    prior = json.loads(change["restore"]["spec"])
+    current = turn.db.execute(
+        "SELECT spec FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, change["remove"])
+    ).fetchone()
+    return bool(current and prior["event"] == "clock" and json.loads(current["spec"])["event"] == "clock")
+
+
+def undo(turn, message_id=None, *, time_scope=None):
     turn.begin()
     query = f"SELECT m.* FROM butler_messages m WHERE m.user_id=? AND {CAN_UNDO}"
     args = [turn.uid]
     if message_id is not None:
         query += " AND id=?"
         args.append(message_id)
+    if time_scope:
+        query += " AND m.id=(SELECT max(id) FROM butler_messages WHERE user_id=?)"
+        args.append(turn.uid)
     row = turn.db.execute(query + " ORDER BY id DESC LIMIT 1", args).fetchone()
+    if time_scope and not time_change(turn, row, time_scope):
+        return reply("上一条回执里没有能单独撤回的改时操作。请找到对应回执，核对后再点“撤回”。", "ask")
     if not row:
         return reply("暂时没有可撤回的改动。")
     change = json.loads(row["inverse"])
     if change["kind"] == "tasks":
         answer = actions.undo(turn, change)
+        if time_scope and len(change["changes"]) == 1:
+            due = change["changes"][0]["previous"].get("due")
+            answer["text"] += "截止时间已恢复到 " + actions.stamp(due) + "。" if due else "已恢复为未设日期。"
     elif change["kind"] == "timetable":
         answer = classes.apply(turn, change, undo=True)
     elif change["kind"] == "rule":
@@ -182,7 +213,7 @@ def run(turn, plan, *, confirmed=False):
                 answer["links"][0]["date"] = day
         return answer
     if op == "undo":
-        return undo(turn, turn.body.get("undo"))
+        return undo(turn, turn.body.get("undo"), time_scope=plan.get("timeScope"))
     if op in ("request_title", "request_import"):
         prompt = (
             "任务叫什么，什么时候截止？"
@@ -398,8 +429,10 @@ def respond_to(turn, pending):
     answer = dates.norm(turn.text).strip(intent.TRIM)
     if intent.NO.fullmatch(answer) or intent.declines_action(turn.text):
         return reply("好，这次不改。")
-    if intent.UNDO.fullmatch(answer) and not re.search("[?？]", turn.text):
-        return undo(turn, mid)
+    if request := intent.undo_request(turn.text):
+        if request["op"] == "undo":
+            return undo(turn, mid, time_scope=request.get("timeScope"))
+        return run(turn, request)
     if message["kind"] == "ask":
         if pending and pending.get("messageId") == mid and not re.search("[?？]", turn.text):
             turn.context = previous
@@ -510,7 +543,9 @@ def process(turn):
         return reply("这次没有做改动。")
     if intent.NO.fullmatch(answer):
         return reply("好，这次不改。")
-    if pending and not intent.UNDO.fullmatch(answer):
+    if pending and (request := intent.undo_request(turn.text)):
+        return run(turn, request)
+    if pending:
         follow = follow_up(turn, pending, answer)
         if follow:
             return follow
@@ -630,6 +665,8 @@ def execute(db, uid, body, error, *, channel="web", guard=None, now=None, kind="
         ):
             save_message(db, uid, channel, reply(display(body), "text", replyTo=turn.reply_to), role="user")
         mid = save_message(db, uid, channel, answer, inverse=turn.inverse, send=channel == "wechat")
+        if lesson := turn.displayed("lesson"):
+            lesson.setdefault("messageId", mid)
         if answer["kind"] == "ask" and turn.context.get("pending"):
             turn.context["pending"]["messageId"] = mid
         db.execute(
