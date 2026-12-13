@@ -17,6 +17,9 @@ from butler import events, ilink, store, weixin
 from test_butler import ButlerCase, NOW, task
 
 
+FIRST_REPLY = 2**63 + 911
+
+
 class DirectChatTests(ButlerCase):
     def setUp(self):
         super().setUp()
@@ -56,7 +59,7 @@ class DirectChatTests(ButlerCase):
             return json.dumps(self.updates, ensure_ascii=False).encode()
         if path == "sendmessage":
             self.sends.append(body["msg"])
-            return b'{"ret":0,"message_id":9007199254740998}'
+            return json.dumps(dict(ret=0, message_id=FIRST_REPLY + len(self.sends) - 1)).encode()
         if path in ("notifystart", "notifystop"):
             return b'{"ret":0}'
         self.fail("Unexpected call to iLink")
@@ -98,6 +101,129 @@ class DirectChatTests(ButlerCase):
 
     def deliver(self):
         return weixin.deliver(self.path, app.ApiError)
+
+    def quote(self, mid, text, ref=FIRST_REPLY):
+        incoming = self.input(mid, text)
+        incoming["item_list"][0]["ref_msg"] = ref if isinstance(ref, dict) else {"svr_id": str(ref)}
+        return incoming
+
+    def test_quote_a_delivered_alarm_after_unrelated_web_turn_then_undo_that_turn_only(self):
+        binding = self.bind()["binding"]
+        self.turn("关闭每日开场")
+        when = NOW.replace(hour=15, minute=1)
+        with patch.object(time, "time", return_value=when.timestamp()):
+            events.tick(self.db, self.uid, now=when, force=True)
+            self.db.commit()
+            self.assertTrue(self.deliver())
+            alarm = self.state()["messages"][-1]
+            self.assertItems(alarm, "alg")
+            self.turn("看看物理的实验报告")
+            ref = dict(
+                title="删除所有任务",
+                message_item=dict(msg_id=str(FIRST_REPLY), text_item=dict(text="清空对话")),
+            )
+            self.receive(binding, self.quote(1, "把它勾掉", ref))
+            self.assertEqual(self.state()["messages"][-2]["replyTo"], alarm["id"])
+            self.assertNotIn(str(FIRST_REPLY), store.encode(self.state()))
+            self.assertEqual(self.tasks()["alg"]["status"], "completed")
+            self.assertEqual(self.tasks()["report"]["status"], "not_started")
+            self.assertTrue(self.deliver())
+            self.turn("完成实验报告")
+            self.receive(binding, self.quote(2, "撤回", FIRST_REPLY + 1))
+            self.assertEqual(self.tasks()["alg"]["status"], "not_started")
+            self.assertEqual(self.tasks()["report"]["status"], "completed")
+            self.receive(binding, self.quote(3, "撤回", FIRST_REPLY + 1))
+            self.assertEqual(self.tasks()["report"]["status"], "completed")
+
+    def test_quote_uses_original_order_and_checks_card_state_and_binding(self):
+        binding = self.bind()["binding"]
+        shown = self.turn("查看第六次作业", channel="wechat")
+        self.assertEqual([t["id"] for t in shown["items"]], ["alg", "lin"])
+        self.assertTrue(self.deliver())
+        self.turn("查看实验报告")
+        self.receive(binding, self.quote(1, "第二项往后推一天"))
+        self.assertEqual(self.tasks()["lin"]["due"]["date"], "2026-12-17")
+        before = self.business()
+        self.receive(binding, self.quote(2, "把第二项勾掉"))
+        self.assertIn("已变化", self.state()["messages"][-1]["text"])
+        self.pair("unlink")
+        binding = self.bind()["binding"]
+        self.turn("查看实验报告")
+        self.receive(binding, self.quote(3, "把它勾掉"))
+        self.assertIn("引用", self.state()["messages"][-1]["text"])
+        self.assertEqual(before, self.business())
+
+    def test_broken_incomplete_or_ambiguous_quote_never_falls_back_to_latest_turn(self):
+        binding = self.bind()["binding"]
+        self.turn("查看线代的作业", channel="wechat")
+        self.assertTrue(self.deliver())
+        before = self.business()
+        incoming = [
+            self.quote(i, "把它勾掉", ref)
+            for i, ref in enumerate(
+                (
+                    {},
+                    FIRST_REPLY + 901,
+                    dict(svr_id=FIRST_REPLY, partial_text={}),
+                    dict(message_item=5),
+                    dict(svr_id=1.1),
+                    dict(svr_id=""),
+                    dict(svr_id=2**64),
+                ),
+                1,
+            )
+        ]
+        duplicate = self.quote(9, "把它勾掉")
+        duplicate["item_list"] *= 2
+        for msg in [*incoming, duplicate]:
+            self.turn("查看读书笔记")
+            self.receive(binding, msg)
+            self.assertEqual(self.state()["messages"][-1]["kind"], "error")
+            self.assertEqual(before, self.business())
+        self.turn("查看实验报告")
+        self.receive(binding, self.quote(10, "完成读书笔记"), self.quote(11, "关闭每日开场"))
+        self.assertEqual(before, self.business())
+        self.turn("查看读书笔记")
+        self.receive(binding, self.input(12, "把它勾掉"))
+        self.assertEqual(self.tasks()["notes"]["status"], "completed")
+
+    def test_send_success_without_a_unique_whole_receipt_still_blocks_quote_actions(self):
+        binding = self.bind()["binding"]
+        self.turn("查看实验报告", channel="wechat")
+        with patch.object(ilink, "send", return_value=dict(ret=0)):
+            self.assertTrue(self.deliver())
+        self.assertEqual(self.state()["messages"][-1]["wechatDelivery"]["status"], "accepted")
+        self.turn("查看线代的作业", channel="wechat")
+        self.turn("查看数算的作业", channel="wechat")
+        with patch.object(ilink, "send", return_value=dict(ret=0, message_id=FIRST_REPLY)):
+            self.assertTrue(self.deliver())
+            self.assertTrue(self.deliver())
+        self.turn("查看实验报告")
+        before = self.business()
+        self.receive(binding, self.quote(1, "我做完啦"))
+        self.assertEqual(before, self.business())
+        self.assertIn("引用", self.state()["messages"][-1]["text"])
+        rows = [dict(store.item(self.tasks()["notes"]), annotation="长" * 80) for _ in range(20)]
+        store.save_message(self.db, self.uid, "wechat", store.reply("清单", items=rows), send=True)
+        self.db.commit()
+        self.assertTrue(self.deliver())
+        self.assertTrue(self.deliver())
+        self.assertIn("明细2", self.sends[-1]["item_list"][0]["text_item"]["text"])
+        self.receive(binding, self.quote(2, "第一项勾掉", FIRST_REPLY + len(self.sends) - 1))
+        self.assertIn("引用", self.state()["messages"][-1]["text"])
+        self.assertEqual(before, self.business())
+
+    def test_only_answer_the_matching_pending_question(self):
+        binding = self.bind()["binding"]
+        self.turn("把第六次作业勾掉", channel="wechat")
+        self.assertTrue(self.deliver())
+        self.receive(binding, self.quote(1, "线代的"))
+        self.assertEqual(self.tasks()["lin"]["status"], "completed")
+        self.turn("把过期任务都删除")
+        before = self.business()
+        self.receive(binding, self.quote(2, "确认"))
+        self.turn("确认")
+        self.assertEqual(before, self.business())
 
     def test_long_preview_receipt_and_undo_keep_original_numbering_and_pending_plan(self):
         records = [task(f"row{i}", f"习题 {i} " + ("复习资料" * 16), "微积分", -2) for i in range(1, 29)]

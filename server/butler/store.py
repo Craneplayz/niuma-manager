@@ -101,6 +101,8 @@ def initialize(db):
     # positive platform response can replace it with an acceptance timestamp.
     if not any(r[1] == "wechat_ack" for r in db.execute("PRAGMA table_info(butler_messages)")):
         db.execute("ALTER TABLE butler_messages ADD COLUMN wechat_ack REAL")
+    if not any(r[1] == "wechat_ref" for r in db.execute("PRAGMA table_info(butler_messages)")):
+        db.execute("ALTER TABLE butler_messages ADD COLUMN wechat_ref TEXT")
     if not any(r[1] == "pair_key" for r in db.execute("PRAGMA table_info(butler_accounts)")):
         db.execute("ALTER TABLE butler_accounts ADD COLUMN pair_key TEXT")
     if not any(r[1] == "baseline" for r in db.execute("PRAGMA table_info(butler_jobs)")):
@@ -312,6 +314,7 @@ class Turn:
         self.context = json.loads(row["context"])
         self.prefs = preferences(row)
         self.inverse = None
+        self.reply_to = None
         self.after_commit = []
         self.text = body.get("text", "").strip()
         self.operation = digest([uid, self.generation, channel, body["turnId"]])[:32]

@@ -734,7 +734,8 @@ def run(turn, plan, *, confirmed=False):
         rows = [table[i] for i in plan["ids"]]
         meta = dict(exact=True, restricted=True, broad=True)
     else:
-        rows, meta, error = selection.select(turn, plan)
+        within = plan.get("within")
+        rows, meta, error = selection.select(turn, plan, subset=within, group=within is None)
         if error:
             return reply(error, "ask")
     if op in ("list", "list_all"):
@@ -820,7 +821,26 @@ def run(turn, plan, *, confirmed=False):
     if op in ("focus", "link_focus"):
         return preferences.focus(turn, plan, rows[0])
     if op == "feedback":
-        return preferences.feedback(turn, rows[0], plan["minutes"])
+        task = rows[0]
+        if (
+            task.get("content_type") == "notice"
+            or task.get("recycleBin")
+            or task.get("status") == "cancelled"
+        ):
+            return reply("只能给已完成的作业补记用时，这次没有修改。", "ask")
+        if task.get("status") != "completed":
+            return turn.ask(
+                f"《{task['title']}》还没有标为完成。要同时勾掉它并记录 {plan['minutes']} 分钟吗？",
+                dict(
+                    op="complete",
+                    ids=[task["id"]],
+                    version=turn.snapshot["version"],
+                    feedbackVersion=version(turn.db, turn.uid, "feedback"),
+                    actual=plan["minutes"],
+                ),
+                items=[item(task)],
+            )
+        return preferences.feedback(turn, task, plan["minutes"])
     if op == "booking":
         from . import study
 

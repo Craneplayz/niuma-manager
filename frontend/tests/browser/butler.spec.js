@@ -32,6 +32,7 @@ try:
     with patch.object(ilink,'start',return_value={'qrcode':'local','qrcode_img_content':'https://example.invalid/local'}), \
          patch.object(ilink,'poll',return_value=fake),patch.object(ilink,'send') as send, \
          patch.object(ilink,'updates') as updates:
+        send.side_effect=lambda *args: dict(ret=0,message_id=2**63+send.call_count)
         for index,line in enumerate(sys.stdin,1):
             request=json.loads(line)
             if request=='prepareLogin':
@@ -67,9 +68,12 @@ try:
             else:
                 with app.connection() as db:
                     key=db.execute("SELECT binding FROM butler_wechat WHERE user_id='alice'").fetchone()[0]
+                part=dict(type=1,text_item=dict(text=request['chat']))
+                if 'replyTo' in request:
+                    part['ref_msg']=dict(svr_id=str(2**63+request['replyTo']))
                 updates.return_value={'msgs':[dict(message_id=index,message_type=1,message_state=2,
                     from_user_id='peer',to_user_id='bot',create_time_ms=int(time.time()*1000),
-                    item_list=[dict(type=1,text_item=dict(text=request['chat']))])]}
+                    item_list=[part])]}
                 weixin.receive(app.DB,'alice',key,app.ApiError)
                 while weixin.deliver(app.DB,app.ApiError):
                     pass
@@ -188,6 +192,46 @@ test("the fixed launcher opens on every screen, a task is persisted, moved and u
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await say("帮我修改密码");
   await expect(page.locator("[data-account-form=password]")).toBeVisible();
+});
+
+test("Weixin and web can return to different older cards without borrowing the latest task", async ({ page, student }, info) => {
+  const { command, ui, entry, say, last } = student;
+  await entry.click();
+  await ui.getByRole("button", { name: "管家设置" }).click();
+  await ui.locator('[data-nm="wechat"]').click();
+  await ui.locator('[data-nm="pair"]').click();
+  await expect(ui.locator(".nm-wechat h3")).toHaveText("已连接");
+  await ui.locator(".nm-back").click();
+  await ui.locator(".nm-back").click();
+  expect(await command({ chat: "查看线代的任务" })).toContain("线代");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last).toContainText("线代");
+  const source = await say("查看数算的任务");
+  expect(await command({ chat: "把它勾掉", replyTo: 1 })).toContain("标为完成");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(last).toContainText("标为完成");
+  await expect(ui.locator(".nm-reference").last()).toContainText("线代");
+  const tasks = (await command("state")).tasks;
+  expect(tasks.find(t => t.id === "math").status).toBe("completed");
+  expect(tasks.find(t => t.id === "cs").status).toBe("not_started");
+  const cite = ui.locator('[data-nm-reply="' + source.id + '"]');
+  await cite.click();
+  await expect(ui.locator(".nm-replying")).toContainText("数算");
+  await expect(ui.locator("[data-nm=file]")).toBeDisabled();
+  await ui.getByRole("button", { name: "取消引用" }).click();
+  await expect(ui.locator(".nm-replying")).toBeHidden();
+  await cite.click();
+  await page.screenshot({ path: info.outputPath("quoting.png"), animations: "disabled" });
+  const result = await say("那就往后推一天吧");
+  expect(result.items.map(t => t.id)).toEqual(["cs"]);
+  expect(result.items[0].date).not.toBe(source.items[0].date);
+  await expect(ui.locator(".nm-replying")).toBeHidden();
+  const jump = ui.locator('[data-nm-jump="' + source.id + '"]');
+  await expect(jump).toContainText("数算");
+  await page.screenshot({ path: info.outputPath("quoted.png"), animations: "disabled" });
+  await jump.click();
+  await expect(cite).toBeFocused();
+  expect((await command("state")).tasks.find(t => t.id === "math")).toEqual(tasks.find(t => t.id === "math"));
 });
 
 test("Weixin replies resolve a web clarification, update the list, and deliver a scheduled reminder", async ({ page, student }, info) => {

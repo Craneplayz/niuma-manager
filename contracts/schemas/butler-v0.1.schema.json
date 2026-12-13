@@ -23,9 +23,11 @@
         "turnId":{"$ref":"#/$defs/identity"},"text":{"type":"string","maxLength":4000},
         "files":{"type":"array","minItems":1,"maxItems":10,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":512}},
         "timetable":{"type":"string","minLength":1,"maxLength":699052},
+        "replyTo":{"type":"integer","minimum":1,"maximum":9007199254740991},
         "undo":{"type":"integer","minimum":1,"maximum":9007199254740991}
       },
-      "not":{"anyOf":[{"required":["timetable","files"]},{"required":["timetable","undo"]},{"required":["undo","files"]}]}
+      "not":{"anyOf":[{"required":["timetable","files"]},{"required":["timetable","undo"]},{"required":["undo","files"]},
+        {"required":["replyTo","files"]},{"required":["replyTo","undo"]},{"required":["replyTo","timetable"]}]}
     },
     "pair":{
       "type":"object","additionalProperties":false,"required":["owner","operation"],
@@ -66,6 +68,7 @@
         "id":{"type":"integer","minimum":1},"role":{"enum":["user","assistant"]},
         "channel":{"enum":["web","wechat","system"]},"text":{"type":"string"},
         "kind":{"enum":["text","answer","ask","done","queued","event","guide","error"]},
+        "replyTo":{"type":"integer","minimum":1,"maximum":9007199254740991},
         "createdAt":{"type":"number"},"undo":{"type":"boolean"},"silent":{"type":"boolean"},
         "wechatDelivery":{"oneOf":[
           {"type":"object","additionalProperties":false,"required":["status"],

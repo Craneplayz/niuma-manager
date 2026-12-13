@@ -479,6 +479,10 @@ def specific_reminder(turn, text):
         bare,
     )
     if not bare:
+        if turn.context.get("refs") and re.fullmatch(
+            rf"(?:再|在|请|就|也)*{LEAD_CLAUSE}(?:一下|吧|哦)?", text
+        ):
+            return dict(op="watch_task", scope="它", lead=dates.spans(text)[0])
         return None
     unclear = dict(op="unclear", message="请说清要提醒的任务和提前多久。其他作业的提醒时间没有变。")
     if re.search("每当|以后|每次|每周|每晚|每天|如果|一旦|只要|有新|所有|全部|默认|每一", text):
@@ -741,7 +745,8 @@ def tasks(turn, text, original):
         offset = (
             number(shift[2]) * (1 if shift[3] == "天" else 7) * (-1 if shift[1] in ("提前", "往前挪") else 1)
         )
-        return dict(op="deadline", scope=clean_scope(text.replace(shift[0], "")), shift=offset)
+        scope = clean_scope(text.replace(shift[0], ""))
+        return dict(op="deadline", scope="它" if scope in ("", "那就", "就", "那") else scope, shift=offset)
     remove_date = re.search(
         r"(取消|清空|去掉|移除|删掉|删除)(?:这项任务的|它的|这个任务的)?(?:截止日期|截止时间|截止|ddl|日期)",
         text,
@@ -1299,6 +1304,22 @@ def _parse(turn, original):
     ):
         match = re.search(COUNTER, text)
         return dict(op="unwatch", index=number(match[1]) if match else None)
+    # A record of work belongs to the task being discussed. Only an explicit
+    # creation verb, such as “新建任务”, should turn it into a new title.
+    duration = re.fullmatch(
+        rf"(?:记一下|记录下?|登记|补记|记下来|记下|录入)(?:一下)?(.{{0,100}}?)(?:的)?(?:实际)?(?:用时|耗时|花了|用了)(?:是|为|共)?({SPAN})(?:吧|哦|谢谢)?",
+        text,
+    )
+    if duration:
+        if dates.spans(duration[1]) or re.search(
+            r"不|没|估|预计|或者|还是|大约|到|再加|只用|最多", duration[1]
+        ):
+            return dict(op="unclear", message="要给哪项任务记录多少分钟？请给我一个实际用时。")
+        return dict(
+            op="feedback", scope=clean_scope(duration[1]) or "它", minutes=dates.spans(duration[2])[0]
+        )
+    if re.match(r"^(?:记一下|记下|记下来|录入)(?:实际)?(?:用时|耗时|花了|用了)", text):
+        return dict(op="unclear", message="想给哪项任务记录用时？请告诉我任务名和实际花了多久。")
     add_suffix = re.search(
         r"[,\s]*(?:能不能|可以|能)?(?:帮我|帮忙|请|替我|给我)?(?:记一下|记下来|记上|记下|记着|加个?日程|(?:加到|加入|记到)日历里?|加到清单|加个待办|建个任务)(?:吧|哈|哦|吗|么|谢谢)?$",
         original,

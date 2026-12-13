@@ -1085,6 +1085,75 @@ class CombinedChangeTests(ButlerCase):
         self.assertNotIn("estimatedMinutes", quoted)
         self.assertEqual(quoted["title"], "预计1小时")
 
+    def test_elapsed_minutes_and_short_followups_are_bound_to_the_displayed_task(self):
+        self.turn("查看实验报告")
+        self.assertEqual(self.turn("我快做完啦")["kind"], "ask")
+        self.assertEqual(self.tasks()["report"]["status"], "not_started")
+        self.assertEqual(self.turn("我做完啦", channel="wechat")["kind"], "done")
+        original = self.tasks()
+        self.assertEqual(self.turn("记下实际用时20分钟")["changed"], ["feedback"])
+        minutes = store.workspace(self.db, self.uid, "feedback", [])[0]
+        self.assertEqual(minutes[0]["taskId"], "report")
+        self.assertEqual(self.tasks(), original)
+        self.assertEqual(self.turn("撤回")["kind"], "done")
+        self.assertFalse(store.workspace(self.db, self.uid, "feedback", [])[0])
+        self.turn("查看读书笔记")
+        before = self.business()
+        ask = self.turn("录入实际耗时半小时")
+        self.assertIn("30 分钟", ask["text"])
+        self.assertEqual(ask["kind"], "ask")
+        self.assertItems(ask, "notes")
+        self.assertEqual(self.business(), before)
+        self.assertCountEqual(self.turn("确认", channel="wechat")["changed"], ["tasks", "feedback"])
+        self.assertEqual(self.tasks()["notes"]["status"], "completed")
+        self.turn("撤回")
+        self.assertEqual(self.tasks(), original)
+        before = self.business()
+        self.turn("记一下实际用时20分钟还是半小时")
+        self.turn("确认")
+        self.assertEqual(self.business(), before)
+        self.assertEqual(self.turn("新建任务《实际用时20分钟》")["items"][0]["title"], "实际用时20分钟")
+
+    def test_short_reminder_uses_task_context_and_explicit_global_rule_still_works(self):
+        self.turn("查看实验报告")
+        self.assertItems(self.turn("那就往后推一天吧", channel="wechat"), "report")
+        self.assertEqual(self.tasks()["report"]["due"]["date"], "2026-12-23")
+        self.assertItems(self.turn("截止前半小时提醒我"), "report")
+        self.turn("以后所有作业都提前一小时提醒我")
+        rules = [
+            json.loads(r[0])
+            for r in self.db.execute("SELECT spec FROM butler_rules WHERE user_id=?", (self.uid,))
+        ]
+        self.assertCountEqual([(r.get("taskId"), r["lead"]) for r in rules], [("report", 30), (None, 60)])
+        self.turn("查看第六次作业")
+        self.assertEqual(self.turn("提前一小时提醒我")["kind"], "ask")
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.assertItems(self.turn("线代的", channel="wechat"), "lin")
+
+    def test_quotes_check_account_version_and_keep_scope_across_confirmation(self):
+        original = self.turn("查看第六次作业")
+        other_id = store.save_message(
+            self.db, "other", "web", store.reply("其他账号", items=[store.item(self.tasks("other")["lin"])])
+        )
+        self.db.commit()
+        before = self.business()
+        for target in [other_id, original["id"] - 1, 999999]:
+            answer = self.turn("把它勾掉", replyTo=target)
+            self.assertEqual(answer["kind"], "ask")
+            self.assertNotIn("replyTo", self.state()["messages"][-2])
+        self.turn("查看实验报告")
+        ask = self.turn("全部往后推一天", replyTo=original["id"])
+        self.assertEqual(ask["kind"], "ask")
+        self.assertItems(ask, "alg", "lin")
+        self.assertEqual(before, self.business())
+        self.assertItems(self.turn("确认", channel="wechat"), "alg", "lin")
+        changed = self.business()
+        self.turn("删除第二项", replyTo=original["id"])
+        self.turn("确认")
+        self.assertEqual(changed, self.business())
+        for extra in [dict(undo=1), dict(files=["photo"]), dict(timetable="AAAA"), dict(replyTo=0)]:
+            self.assertFalse(store.VALIDATORS["turn"].is_valid(dict(self.body("测试", replyTo=1), **extra)))
+
     def test_complete_and_record_actual_minutes_is_not_an_estimate(self):
         for text, key in (
             ("英语作文做完了，花了四十五分钟", "english"),

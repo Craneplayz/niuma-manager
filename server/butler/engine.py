@@ -27,6 +27,7 @@ from .store import (
     account_lock,
     digest,
     encode,
+    item,
     prune,
     read_state,
     reply,
@@ -332,9 +333,72 @@ def follow_up(turn, pending, answer):
     return None
 
 
+def interpreted(turn, plan):
+    if intent.needs_confirmation(turn.text, plan):
+        plan = dict(plan, tentative=True, description=plan.get("description") or turn.text)
+    return run(turn, plan)
+
+
+def respond_to(turn, pending):
+    """Resolve only the assistant's saved facts. Never reparse text from a quoted message."""
+    previous = turn.context
+    turn.context = {}
+    mid = turn.body["replyTo"]
+    stored = turn.db.execute(
+        "SELECT payload FROM butler_messages WHERE user_id=? AND id=?", (turn.uid, mid)
+    ).fetchone()
+    message = json.loads(stored[0]) if stored else {}
+    if message.get("role") != "assistant":
+        return reply("我没找到引用的管家消息。请重新查询或说一下任务名。", "ask")
+    turn.reply_to = mid
+    answer = dates.norm(turn.text).strip(intent.TRIM)
+    if intent.NO.fullmatch(answer) or intent.declines_action(turn.text):
+        return reply("好，这次不改。")
+    if intent.UNDO.fullmatch(answer) and not re.search("[?？]", turn.text):
+        return undo(turn, mid)
+    if message["kind"] == "ask":
+        if pending and pending.get("messageId") == mid and not re.search("[?？]", turn.text):
+            turn.context = previous
+            result = follow_up(turn, pending, answer)
+            if result:
+                return result
+            turn.context["pending"] = pending
+            return reply("请回复这条问题的具体选项，或说“取消”。", "ask")
+        return reply("这条提问已不能确认。请重新告诉我要办什么。", "ask")
+    cards = message.get("items", [])
+    if not cards or intent.YES.fullmatch(answer):
+        return reply("请直接告诉我要处理哪项任务、怎么处理。这次没有做改动。", "ask")
+    by_id = {task["id"]: task for task in turn.tasks}
+    rows = []
+    for card in cards:
+        task = by_id.get(card["id"])
+        if not task or any(card.get(k) != v for k, v in item(task).items()):
+            return reply(
+                "引用的任务已变化，请先核对最新清单。这次没有修改。", "ask", suggestions=["查看任务清单"]
+            )
+        rows.append(task)
+    turn.remember(rows)
+    plan = statements.protect(turn, intent.parse(turn))
+    if plan and plan["op"] == "unclear":
+        return run(turn, plan)
+    if (
+        not plan
+        or plan["op"] not in selection.ACTIONS
+        and plan["op"] not in ("list", "list_all")
+        or plan.get("ids")
+        or plan["op"] == "focus"
+        and plan.get("mode") != "start"
+    ):
+        return reply("我只会处理引用里的任务。可以说“把它勾掉”或“第二项往后推一天”。", "ask")
+    if not plan.get("scope") and plan["op"] in selection.ACTIONS:
+        plan = dict(plan, scope="它")
+    return interpreted(turn, dict(plan, within=[t["id"] for t in rows]))
+
+
 def process(turn):
     if not (
-        turn.body.get("files")
+        turn.body.get("replyTo")
+        or turn.body.get("files")
         or turn.body.get("undo")
         or turn.body.get("update")
         or turn.body.get("timetable")
@@ -357,6 +421,8 @@ def process(turn):
         return undo(turn, turn.body["undo"])
     if catalog.PRIVATE.search(turn.text):
         return catalog.guide(turn.text, private=True)
+    if turn.body.get("replyTo"):
+        return respond_to(turn, pending)
     if turn.body.get("timetable"):
         if intent.declines_action(turn.text) or intent.NO.fullmatch(dates.norm(turn.text)):
             return reply("好，课表没有导入。")
@@ -424,9 +490,7 @@ def process(turn):
             if focus_reply:
                 plan = dict(plan, scope="这项任务")
             turn.context.pop("fromEvent", None)
-    if intent.needs_confirmation(turn.text, plan):
-        plan = dict(plan, tentative=True, description=plan.get("description") or turn.text)
-    return run(turn, plan)
+    return interpreted(turn, plan)
 
 
 def display(body):
@@ -498,8 +562,10 @@ def execute(db, uid, body, error, *, channel="web", guard=None, now=None, kind="
             body.get("update", {}).get("clear")
             or answer["text"].endswith("对话和撤回记录已清空，偏好与提醒规则还在。")
         ):
-            save_message(db, uid, channel, reply(display(body), "text"), role="user")
+            save_message(db, uid, channel, reply(display(body), "text", replyTo=turn.reply_to), role="user")
         mid = save_message(db, uid, channel, answer, inverse=turn.inverse, send=channel == "wechat")
+        if answer["kind"] == "ask" and turn.context.get("pending"):
+            turn.context["pending"]["messageId"] = mid
         db.execute(
             "UPDATE butler_accounts SET context=?,revision=?,seen=CASE WHEN ? THEN ? ELSE seen END WHERE user_id=?",
             (encode(turn.context), fresh, channel == "web", mid, uid),

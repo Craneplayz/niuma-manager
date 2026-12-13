@@ -1,6 +1,6 @@
 import { newId } from "./id.js";
 import { updateDOM } from "./dom-update.js";
-import { frame, header, history, memory, settings, wechat, cue, performanceMs } from "./butler-view.js";
+import { frame, header, history, memory, settings, wechat, cue, performanceMs, referenceLabel } from "./butler-view.js";
 import "./butler.css";
 
 const internal = new Set(["chat", "butler", "memory", "wechat"]);
@@ -23,6 +23,8 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
   const picker = el(".nm-picker"), add = el('[data-nm="file"]'), peek = el(".nm-peek"), send = el(".nm-send");
   let user = null, epoch = -1, accountAbort, data, page = "chat", files = [], waiting, retry;
   const undelivered = new Map();
+  const replying = el(".nm-replying");
+  let replyTo;
   let pairing, pairTimer, pollTimer, peekTimer, gestureTimer, updateSeq = 0, seen = 0;
   let draftRevision, typingRevision, lastCue = 0, queuedDeepLink, stale = false;
   const params = new URLSearchParams(location.search);
@@ -61,7 +63,10 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
   function compose() {
     send.disabled = Boolean(waiting || !data || (!files.length && !input.value.trim()));
     add.hidden = !data?.materials;
-    add.disabled = Boolean(waiting);
+    add.disabled = Boolean(waiting || replyTo);
+    replying.hidden = !replyTo;
+    replying.querySelector("span").textContent = replyTo
+      ? "回复　" + referenceLabel(data?.messages.find(m => m.id === replyTo)) : "";
     input.disabled = !data;
     input.style.height = "auto";
     if (!draft.hidden) input.style.height = Math.min(112, input.scrollHeight) + "px";
@@ -196,6 +201,9 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
     epoch = version;
     seen = lastCue = 0;
     data = waiting = retry = pairing = null;
+    replyTo = undefined;
+    replying.hidden = true;
+    replying.querySelector("span").textContent = "";
     undelivered.clear();
     stale = false;
     files = [];
@@ -250,6 +258,7 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
   }
   function attach(incoming) {
     if (!data?.materials) return;
+    if (replyTo) return notice("请先发送或取消引用，再发附件。");
     const next = [...files, ...incoming];
     const sheet = next.find(f => /\.xls$/i.test(f.name));
     if (sheet && (next.length !== 1 || sheet.size > 512 * 1024 || !sheet.size)) {
@@ -282,17 +291,18 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
       return;
     }
     const current = epoch;
-    const pending = repeat || { text, undo, fromInput, turnId: newId(), revision: data.revision, receipts: [], files: selected };
+    const pending = repeat || { text, undo, replyTo: fromInput ? replyTo : undefined, fromInput, turnId: newId(), revision: data.revision, receipts: [], files: selected };
     if (recover) undelivered.delete(recover.turnId);
     const payload = { owner: user, turnId: pending.turnId, revision: pending.revision };
+    if (pending.replyTo) payload.replyTo = pending.replyTo;
     if (update) payload.update = update;
     else Object.assign(payload, { text: text || "", undo });
-    waiting = { text: text || (selected.length ? `发送 ${selected.length} 个附件` : undo ? "撤回这次改动" : ""),
+    waiting = { replyTo: pending.replyTo, text: text || (selected.length ? `发送 ${selected.length} 个附件` : undo ? "撤回这次改动" : ""),
       hint: selected.length ? "正在上传" : "正在处理" };
     updateSeq++;
     notice();
     express({ state: "thinking", action: selected.length ? "read" : "think" });
-    if (fromInput) { input.value = ""; files = []; typingRevision = undefined; retry = null; }
+    if (fromInput) { input.value = ""; files = []; replyTo = typingRevision = undefined; retry = null; }
     if (page === "chat") draw({ bottom: true });
     else body.querySelectorAll("button").forEach(b => b.disabled = true);
     try {
@@ -334,8 +344,9 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
         // A new draft can be typed while the previous request is in flight.
         // Never splice an earlier upload into it, or retry with its newer revision.
         const retryable = !err.status || err.status >= 500;
-        if (fromInput && !input.value && !files.length) {
+        if (fromInput && !input.value && !files.length && !replyTo) {
           input.value = text;
+          replyTo = pending.replyTo;
           files = selected;
           typingRevision = pending.revision;
           retry = retryable ? pending : null;
@@ -430,6 +441,21 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
     else if (nm === "close") close();
     else if (nm === "dismiss") dismiss();
     else if (nm === "file") picker.click();
+    else if (button.dataset.nmJump) {
+      const original = el("#nm-msg-" + Number(button.dataset.nmJump));
+      original?.scrollIntoView({ block: "center" });
+      const target = original?.querySelector("[data-nm-reply]") || original?.querySelector("[data-nm-item]");
+      target?.focus({ preventScroll: true });
+    }
+    else if (button.dataset.nmReply || nm === "cancel-reply") {
+      if (files.length) return notice("请先发送或移除附件，再引用任务。");
+      replyTo = Number(button.dataset.nmReply) || undefined;
+      if (!input.value.trim()) typingRevision = replyTo ? data.revision : undefined;
+      retry = null;
+      notice();
+      compose();
+      input.focus({ preventScroll: true });
+    }
     else if (nm === "probe") {
       const current = epoch;
       button.disabled = true;
@@ -458,9 +484,10 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
       const prior = undelivered.get(button.dataset.turn);
       if (prior?.retryable) void submit({ text: prior.text, recover: prior });
       else if (prior) {
-        if (input.value || files.length) return notice("有一条新草稿，请先发出或移走它。");
+        if (input.value || files.length || replyTo) return notice("有一条新草稿，请先发出或移走它。");
         undelivered.delete(prior.turnId);
         input.value = prior.text;
+        replyTo = prior.replyTo;
         files = prior.files;
         typingRevision = data.revision;
         retry = null;
@@ -488,7 +515,7 @@ export function createButler({ api, esc, flushStore, refresh, navigate, onClose 
     if (e.clipboardData.files.length && data?.materials) { e.preventDefault(); attach(e.clipboardData.files); }
   });
   input.addEventListener("input", () => {
-    if (!input.value.trim() && !files.length) typingRevision = undefined;
+    if (!input.value.trim() && !files.length && !replyTo) typingRevision = undefined;
     else typingRevision ??= data?.revision;
     if (!waiting) express({ state: "listening", action: "listen" }, 6000);
     compose();

@@ -20,6 +20,9 @@ export function frame() {
       <div class="nm-body"></div>
       <div class="nm-status" role="status" hidden></div>
       <div class="nm-draft">
+        <div class="nm-replying" hidden>
+          <span></span><button type="button" class="nm-plain" data-nm="cancel-reply" aria-label="取消引用">${icon("close")}</button>
+        </div>
         <div class="nm-files"></div>
         <form class="nm-form" data-nm-form="chat">
           <button type="button" class="nm-plain" data-nm="file" aria-label="发送截图或文件" title="发送图片、PDF、DOCX 或 XLS 课表">${icon("attach")}</button>
@@ -108,16 +111,33 @@ function deliveryLabel(receipt) {
   return `<button type="button" data-nm="wechat" class="nm-receipt" title="查看连接状态。微信未提供设备送达回执。">${label}${icon("chevron")}</button>`;
 }
 
-function bubble(m, esc, last) {
+export function referenceLabel(source) {
+  if (!source) return "先前的消息";
+  const items = source.items || [];
+  if (!items.length || source.kind === "ask") return source.text.split("\n")[0];
+  const name = [items[0].course, items[0].title].filter(Boolean).join(" · ");
+  return items.length === 1 ? name : `${name} 等 ${items.length} 项`;
+}
+
+function reference(m, lookup, esc) {
+  if (!m.replyTo) return "";
+  const source = lookup.get(m.replyTo);
+  if (!source) return '<small class="nm-reference">回复了较早的消息</small>';
+  return `<button type="button" data-nm-jump="${source.id}" class="nm-reference">回复　${esc(referenceLabel(source))}</button>`;
+}
+
+function bubble(m, esc, last, lookup) {
   const user = m.role === "user";
   const actions = (last ? m.suggestions || [] : []).map(label =>
     `<button type="button" data-nm-say="${esc(label)}" class="nm-option${label === "确认" ? " is-confirm" : ""}">${esc(label)}</button>`);
   const links = (m.links || []).map(l =>
     `<button type="button" data-nm-link="${esc(l.target)}" data-date="${esc(l.date || "")}" data-nm-task="${esc(l.taskId || "")}" data-nm-focus="${esc(l.focus || "")}" data-nm-record="${esc(l.record || "")}" class="nm-link">${esc(l.label)}${icon("chevron")}</button>`);
   if (m.undo) links.push(`<button type="button" data-nm-undo="${m.id}" class="nm-link">${icon("undo")}撤回</button>`);
+  const cite = !user && m.items?.length && m.kind !== "ask";
   const info = m.details?.length ? `<div class="nm-details">${m.details.map(line => `<p>${prose(line, esc)}</p>`).join("")}</div>` : "";
   return `<article id="nm-msg-${m.id}" class="nm-message${user ? " is-me" : ""}" data-kind="${m.kind}">
-    <div class="nm-text">${m.silent ? '<small class="nm-origin">免打扰</small>' : m.channel === "wechat" ? '<small class="nm-origin">微信</small>' : ""}${prose(m.text, esc)}</div>
+    ${reference(m, lookup, esc)}
+    ${cite ? '<div class="nm-quotable">' : ""}<div class="nm-text">${m.silent ? '<small class="nm-origin">免打扰</small>' : m.channel === "wechat" ? '<small class="nm-origin">微信</small>' : ""}${prose(m.text, esc)}</div>${cite ? `<button type="button" data-nm-reply="${m.id}">引用</button></div>` : ""}
     ${taskList(m.items, esc)}${info}
     ${m.kind === "event" ? deliveryLabel(m.wechatDelivery) : ""}
     ${links.length ? `<div class="nm-links">${links.join("")}</div>` : ""}
@@ -135,17 +155,19 @@ export function history(state, esc, waiting, undelivered = []) {
     <button type="button" data-nm="wechat" class="nm-link">${state.wechat.linked ? "查看微信连接" : "在微信里继续聊"}${icon("chevron")}</button>
   </div>`;
   let prev;
+  const lookup = new Map(state.messages.map(m => [m.id, m]));
   const rows = state.messages.map(m => {
     const dt = new Date(m.createdAt * 1000);
     const separate = !prev || m.createdAt - prev > 600;
     prev = m.createdAt;
     return (separate ? `<time datetime="${dt.toISOString()}">${date.format(dt)}　${clock.format(dt)}</time>` : "") +
-      bubble(m, esc, m.id === state.cursor && !waiting);
+      bubble(m, esc, m.id === state.cursor && !waiting, lookup);
   });
   for (const prior of undelivered) {
     const did = esc(prior.turnId);
     const files = prior.files.map(file => esc(file.name)).join("、");
     rows.push(`<article class="nm-message is-me nm-failure">
+      ${reference(prior, lookup, esc)}
       <div class="nm-text">${esc(prior.text || "")}${files ? "<div>" + files + "</div>" : ""}</div>
       <div class="nm-options"><span>${prior.retryable ? "未收到回执" : "未发出"}</span>
         <button type="button" data-nm="recover" data-turn="${did}" class="nm-option" ${waiting ? "disabled" : ""}>${prior.retryable ? "重试上条" : "恢复草稿"}</button>
@@ -153,7 +175,7 @@ export function history(state, esc, waiting, undelivered = []) {
       </div></article>`);
   }
   if (waiting) {
-    if (waiting.text) rows.push(`<article class="nm-message is-me"><div class="nm-text">${esc(waiting.text)}</div></article>`);
+    if (waiting.text) rows.push(`<article class="nm-message is-me">${reference(waiting, lookup, esc)}<div class="nm-text">${esc(waiting.text)}</div></article>`);
     rows.push(`<p class="nm-thinking" role="status">${esc(waiting.hint)}<i></i><i></i><i></i></p>`);
   }
   return rows.join("") || intro;

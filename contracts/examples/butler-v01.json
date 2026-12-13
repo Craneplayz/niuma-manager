@@ -2,7 +2,7 @@
   "open": {"owner":"student-a"},
   "seen": {"owner":"student-a","cursor":2},
   "unchanged": {"owner":"student-a","unchanged":true},
-  "turn": {"owner":"student-a","revision":"r012345678912345","turnId":"sample_turn_0123","text":"下周还有哪些作业？"},
+  "turn": {"owner":"student-a","revision":"r012345678912345","turnId":"sample_turn_0123","text":"第二项往后推一天","replyTo":2},
   "pair": {"owner":"student-a","operation":"start"},
   "pairResult": {"status":"wait","ticket":"example_ticket_01","qr":"data:image/png;base64,iVBORw0KGgo="},
   "change": {"owner":"student-a","revision":"r012345678912345","turnId":"sample_edit_0123","update":{"removeRule":"reminder-1"}},

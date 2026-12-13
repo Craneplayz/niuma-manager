@@ -132,6 +132,19 @@ body:has(.sidebar-collapsed) .nm-launch span { display: none; }
 .nm-failure .nm-options { align-items: center; color: var(--danger); font-size: 13px; }
 .nm-failure .nm-text { max-height: 7em; overflow: auto; }
 .nm-draft { padding: 0 13px 13px; }
+.nm-replying { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 4px 6px; }
+.nm-quotable { width: 100%; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.nm-quotable .nm-text { min-width: 0; }
+#niuma-butler [data-nm-reply] {
+  flex: none; font-size: 13px; color: var(--muted); padding: 6px; min-height: 38px; margin: -7px -4px -7px 0;
+}
+#niuma-butler [data-nm-reply]:is(:hover, :focus) { color: var(--action-text); }
+#niuma-butler .nm-reference, .nm-replying span {
+  border-left: 2px solid var(--line); max-width: 90%; color: var(--muted); font-size: 13px;
+  padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
+}
+#niuma-butler button.nm-reference:hover { color: var(--action-text); border-color: currentColor; }
+.nm-replying span { flex: 1; min-width: 0; }
 .nm-files { max-height: 88px; overflow-y: auto; }
 #niuma-butler .nm-files button { display: inline-flex; gap: 9px; max-width: 100%; padding: 5px 10px; margin-bottom: 6px; }
 .nm-files span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

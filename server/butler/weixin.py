@@ -394,6 +394,34 @@ def render(payload, can_undo=False):
     return "\n".join([parts[0], *suffix])
 
 
+def reference_key(binding, value):
+    # iLink returns uint64 as either a JSON integer or a decimal string.
+    # Never pass it through a float, a browser or SQLite's signed int64.
+    if type(value) not in (int, str):
+        return None
+    raw = str(value).strip()
+    if not (0 < len(raw) <= 20 and raw.isascii() and raw.isdecimal() and 0 < int(raw) < 2**64):
+        return None
+    return digest([binding, str(int(raw))])
+
+
+def resolve_reference(db, uid, binding, ref):
+    """Only a whole, unambiguous message previously sent on this binding can supply context."""
+    if not isinstance(ref, dict) or ref.get("partial_text") is not None:
+        return None
+    nested = ref.get("message_item")
+    if nested is not None and not isinstance(nested, dict):
+        return None
+    nested_id = (nested or {}).get("msg_id")
+    key = reference_key(binding, ref.get("svr_id") or nested_id)
+    if not key or nested_id and reference_key(binding, nested_id) != key:
+        return None
+    matches = db.execute(
+        "SELECT id FROM butler_messages WHERE user_id=? AND wechat_ref=? LIMIT 2", (uid, key)
+    ).fetchall()
+    return matches[0][0] if len(matches) == 1 else None
+
+
 def inbound(db, row, message, error):
     """A QR-bound peer, a complete direct message and a stable platform id are mandatory."""
     uid, binding = row["user_id"], row["binding"]
@@ -431,6 +459,10 @@ def inbound(db, row, message, error):
     if not isinstance(items, list) or len(items) > 30:
         items = []
         issue = "这条消息包含太多内容，请分开发送。"
+    references = [value["ref_msg"] for value in items if isinstance(value, dict) and "ref_msg" in value]
+    if references and (len(items) != 1 or items[0].get("type") not in (1, 3)):
+        items = []
+        issue = "请只引用一条完整的管家消息，用文字告诉我要办什么。附件请单独发送。"
     for value in items:
         if not isinstance(value, dict):
             issue = "这条消息我没读懂，请重新发一次。"
@@ -481,6 +513,12 @@ def inbound(db, row, message, error):
             (time.time(), uid, binding),
         )
         body = dict(owner=uid, turnId=turn_id, text=text, revision=account(db, uid)["revision"])
+        if references and not issue:
+            mid = resolve_reference(db, uid, binding, references[0])
+            if mid is None:
+                issue = "我没能核对这条引用，没有做改动。请重新查询任务，或直接告诉我任务名。"
+            else:
+                body["replyTo"] = mid
         if created:
             # A delayed confirmation cannot approve a newer question on the web.
             latest = db.execute(
@@ -753,7 +791,7 @@ def send_entry(db, uid, binding, mid, error):
             )
             return True
     try:
-        ilink.send(secret, "niuma-" + digest([binding, mid])[:32], text)
+        receipt = ilink.send(secret, "niuma-" + digest([binding, mid])[:32], text)
         result = "connected"
     except ilink.Expired:
         result = "expired"
@@ -774,9 +812,18 @@ def send_entry(db, uid, binding, mid, error):
             return True
         if result == "connected":
             accepted = time.time()
+            payload = json.loads(message["payload"])
+            reference = None
+            # Don't bind a shortened, stale-filtered or paginated list to the original numbering.
+            if (
+                isinstance(receipt, dict)
+                and len(pages(payload)) == 1
+                and text == render(payload, bool(message["inverse"]))
+            ):
+                reference = reference_key(binding, receipt.get("message_id"))
             db.execute(
-                "UPDATE butler_messages SET wechat_ack=? WHERE user_id=? AND id=?",
-                (accepted, uid, mid),
+                "UPDATE butler_messages SET wechat_ack=?,wechat_ref=? WHERE user_id=? AND id=?",
+                (accepted, reference, uid, mid),
             )
             db.execute(
                 "DELETE FROM butler_outbox WHERE user_id=? AND binding=? AND message_id=?",

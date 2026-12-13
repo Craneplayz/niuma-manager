@@ -422,10 +422,7 @@ def select(turn, plan, *, subset=None, group=True):
         text = re.sub(
             r"未完成的?(?:和|或|、|以及)?已完成|已完成的?(?:和|或|、|以及)?未完成", "含已完成", text
         )
-    completed = bool(re.search(r"(?<!未)(?:已完成|已做完|已读|做完了的|完成了的)", text)) or op in (
-        "reopen",
-        "feedback",
-    )
+    completed = bool(re.search(r"(?<!未)(?:已完成|已做完|已读|做完了的|完成了的)", text)) or op == "reopen"
     active_only = not completed and op not in (
         "submission",
         "detail",
@@ -433,6 +430,7 @@ def select(turn, plan, *, subset=None, group=True):
         "trash",
         "edit",
         "deadline",
+        "feedback",
         "list_all",
     )
     if ref or terms:

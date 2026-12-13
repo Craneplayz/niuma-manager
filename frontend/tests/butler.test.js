@@ -34,6 +34,19 @@ test("the same conversation renders ordered Weixin replies, addressable choices 
   assert.match(pending.textContent, /下一步正在处理/);
 });
 
+test("reply references display only the selected card summary, including while sending and retrying", () => {
+  const question = contract("examples/butler-v01.json").turn;
+  const sent = { ...state.messages[0], id: 3, text: question.text, replyTo: question.replyTo };
+  const exchange = { ...state, messages: [...state.messages, sent] };
+  const page = view(history(exchange, esc, { ...sent, hint: "发送" }, [{ ...sent, files: [], turnId: "retry" }]));
+  assert.equal(page.querySelector("[data-nm-reply]").dataset.nmReply, "2");
+  assert.deepEqual(page.querySelectorAll("[data-nm-jump]").map(b => b.dataset.nmJump), ["2", "2", "2"]);
+  assert.match(page.querySelector(".nm-reference").textContent, /交报告 等 2 项/);
+  const expired = view(history({ ...state, messages: [sent] }, esc));
+  assert.equal(expired.querySelector("[data-nm-jump]"), null);
+  assert.match(expired.textContent, /较早的消息/);
+});
+
 test("task titles, rule labels and account preferences render only as text", () => {
   const extra = '"><strong id="unexpected">示例</strong>';
   const data = structuredClone(state);

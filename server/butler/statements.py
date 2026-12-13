@@ -134,6 +134,10 @@ def status(text, clean_scope):
         text,
     ):
         return None
+    if re.fullmatch(
+        r"(?:我)?(?:终于|刚|刚刚|已经|已)*(?:做完|搞定|完成|弄好)(?:啦|了|咯)(?:啊|呀|耶|谢谢)?", text
+    ):
+        return dict(op="complete", scope="它")
     reverse = re.fullmatch(
         r"(?:标记?|把|恢复|设(?:置)?|改)(.+?)(?:为|成|回)(?:未|没(?:有)?)(?:完成|做完|写完)(?:吧)?", text
     )
