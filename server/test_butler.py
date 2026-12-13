@@ -2457,7 +2457,9 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(len(self.state()["rules"]), 4)
         self.assertFalse(self.tick(NOW + timedelta(minutes=59, seconds=59)))
         when = NOW + timedelta(hours=1)
-        self.assertIn("第 1/3 次提醒", self.tick(when)[0]["text"])
+        first = self.tick(when + timedelta(minutes=2))[0]
+        self.assertIn("第 1/3 次提醒", first["text"])
+        self.assertEqual(first["reminderTime"], "12:00")
         self.assertIn("剩余的 2 次", self.turn("撤回", now=when)["text"])
         self.assertEqual(self.state()["rules"], baseline)
         self.assertEqual(len(self.tick(NOW + timedelta(hours=25))), 1)
@@ -2645,9 +2647,54 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(len(one), 1)
         self.assertIn("今天有课", one[0]["text"])
         self.assertIn("带校园卡", one[0]["text"])
+        self.assertEqual(one[0]["reminderTime"], "07:00")
+        self.assertEqual(one[0]["links"][0]["date"], saturday.date().isoformat())
+        self.assertIn("示例楼101", one[0]["details"][0])
+        self.assertNotIn("带校园卡", one[0]["details"][0])
         self.assertEqual(one, self.tick(saturday + timedelta(days=7)))
         self.assertEqual(len(self.state()["rules"]), 1)
         self.assertFalse(self.state("other")["messages"])
+
+    def test_exam_has_its_own_date_and_period_not_the_classroom(self):
+        self.quiet_defaults()
+        self.use_timetable(day=4, exam=dict(date="2026-12-16", period="下午"))
+        self.turn("如果明天下午有考试，今天晚上八点提醒我拿证件")
+        event = self.tick(NOW.replace(hour=20, minute=3))[0]
+        self.assertEqual(event["reminderTime"], "20:00")
+        self.assertEqual(event["links"][0]["date"], "2026-12-16")
+        self.assertIn("下午", event["details"][0])
+        self.assertIn("示例原理", event["details"][0])
+        self.assertNotIn("示例楼101", event["details"][0])
+
+    def test_task_condition_sends_only_matches_and_can_start_focus_on_one(self):
+        self.quiet_defaults()
+        self.replace([t for t in fixtures() if t["id"] != "eighth"])
+        self.turn("如果明天还有任务没开始，今晚九点提醒我准备")
+        self.turn("查看物理的任务")
+        due = NOW.replace(hour=21)
+        event = self.tick(due)[0]
+        self.assertItems(event, "lin")
+        self.assertIn("开始专注", event["suggestions"])
+        self.assertNotIn("details", event)
+        with (
+            patch("time.time", return_value=due.timestamp()),
+            patch("focus_history.now_ms", return_value=int(due.timestamp() * 1000)),
+        ):
+            self.turn("开始专注", channel="wechat", now=due)
+        self.assertEqual(store.workspace(self.db, self.uid, "focus", {})[0]["taskId"], "lin")
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_many_conditional_tasks_are_numbered_in_due_order(self):
+        self.quiet_defaults()
+        self.replace([task(f"p{n}", f"报告 {n}", days=n, priority="high") for n in reversed(range(11))])
+        self.turn("每天晚上9点如果还有至少两份高优先级作业没完成，提醒我收尾")
+        at = NOW.replace(hour=21)
+        event = self.tick(at)[0]
+        self.assertEqual([t["id"] for t in event["items"]], [f"p{i}" for i in range(8)])
+        self.assertIn("11 项", event["details"][0])
+        self.assertNotIn("suggestions", event)
+        self.turn("把第二项勾掉", now=at, channel="wechat")
+        self.assertEqual([t["id"] for t in self.tasks().values() if t["status"] == "completed"], ["p1"])
 
     def test_check_day_and_alarm_day_are_anchored_independently(self):
         self.quiet_defaults()

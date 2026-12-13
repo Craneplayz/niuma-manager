@@ -14,7 +14,7 @@ from PIL import Image
 import app
 import wechat_media
 from butler import events, ilink, store, weixin
-from test_butler import ButlerCase, NOW, ROOT, task
+from test_butler import ButlerCase, NOW, ROOT, fixtures, task
 
 
 FIRST_REPLY = 2**63 + 911
@@ -466,9 +466,111 @@ class DirectChatTests(ButlerCase):
         self.assertEqual(len(self.sends), 2)
         body = self.sends[-1]["item_list"][0]["text_item"]["text"]
         self.assertIn("今天有课，带水", body)
+        self.assertEqual(body.count("带水"), 1)
+        self.assertIn("08:00", body)
+        self.assertIn("示例楼101", body)
+        self.assertIn("2026-12-19", body)
+        self.assertEqual(self.state()["messages"][-1]["reminderTime"], "07:00")
         self.assertIn("今天有课，带水", self.state()["messages"][-1]["text"])
         self.assertEqual(self.state()["wechat"]["recentNotices"][0]["status"], "accepted")
         self.assertFalse(self.state("other")["messages"])
+
+    def test_stale_condition_on_retry_cannot_become_a_deadline(self):
+        with patch("time.time", return_value=NOW.timestamp()):
+            self.bind()
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.turn("如果还有至少两份作业没完成，今晚八点提醒我写作业")
+        due = NOW.replace(hour=20)
+        with patch("time.time", return_value=due.timestamp()):
+            with store.connect(self.path) as db:
+                events.tick(db, self.uid, now=due, force=True)
+            self.assertEqual(len(self.queue()), 1)
+            with patch.object(ilink, "send", side_effect=ilink.Unavailable):
+                self.assertTrue(self.deliver())
+            self.replace(fixtures()[:1])
+        with patch("time.time", return_value=due.timestamp() + 10):
+            self.assertTrue(self.deliver())
+        self.assertFalse(self.queue())
+        self.assertFalse(self.sends)
+        self.assertEqual(self.state()["messages"][-1]["wechatDelivery"]["status"], "unconfirmed")
+
+    def test_delivery_rechecks_priority_even_if_card_fields_are_unchanged(self):
+        with patch("time.time", return_value=NOW.timestamp()):
+            self.bind()
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.turn("如果还有高优先级作业没完成，今晚八点提醒我去写")
+        due = NOW.replace(hour=20)
+        with patch("time.time", return_value=due.timestamp()):
+            with store.connect(self.path) as db:
+                events.tick(db, self.uid, now=due, force=True)
+            self.assertItems(self.state()["messages"][-1], "survey")
+            self.assertEqual(len(self.queue()), 1)
+            self.replace([dict(t, priority="medium") if t["id"] == "survey" else t for t in fixtures()])
+            self.assertTrue(self.deliver())
+            self.assertFalse(self.sends)
+            self.assertFalse(self.queue())
+
+    def test_calendar_check_not_resent_when_room_changes_or_today_has_passed(self):
+        with patch("time.time", return_value=NOW.timestamp()):
+            self.bind()
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.turn("如果明天有课就今晚九点提醒我拿材料")
+            self.turn("如果明天有课就今晚十一点半提醒我带水")
+        table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]
+        lesson = table[0]["meetings"][0]
+        lesson.update(weekday=3)
+        table[0].update(firstMonday="2026-12-07", lastDate="2026-12-27", meetings=[lesson])
+
+        def move_to(location):
+            lesson["location"] = location
+            self.db.execute(
+                "INSERT OR REPLACE INTO workspace VALUES(?,?,?,?)",
+                (self.uid, "timetable", store.encode(table), 2),
+            )
+            self.db.commit()
+
+        move_to("第一教室")
+        due = NOW.replace(hour=21)
+        for stamp in (due, NOW.replace(hour=23, minute=30)):
+            with patch("time.time", return_value=stamp.timestamp()):
+                with store.connect(self.path) as db:
+                    events.tick(db, self.uid, now=stamp, force=True)
+                self.assertEqual(len(self.queue()), 1)
+                if stamp == due:
+                    move_to("第二教室")
+                    self.assertTrue(self.deliver())
+                    self.assertFalse(self.queue())
+        with patch("time.time", return_value=NOW.replace(hour=0).timestamp() + 86401):
+            self.assertFalse(self.deliver())
+            self.assertFalse(self.queue())
+        self.assertFalse(self.sends)
+        prompts = [
+            m for m in self.state()["messages"] if m["channel"] == "system" and m.get("gesture") == "remind"
+        ]
+        self.assertEqual([m["reminderTime"] for m in prompts], ["21:00", "23:30"])
+        self.assertIn("第一教室", prompts[0]["details"][0])
+        self.assertIn("第二教室", prompts[1]["details"][0])
+
+    def test_old_delivery_queue_upgrades_without_dropping_messages(self):
+        with patch("time.time", return_value=NOW.timestamp()):
+            self.bind()
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.turn("一分钟后提醒我拿快递")
+            with store.connect(self.path) as db:
+                events.tick(db, self.uid, now=NOW + timedelta(minutes=1), force=True)
+            before = self.queue()[0]["message_id"]
+            self.db.execute("ALTER TABLE butler_outbox DROP COLUMN condition_json")
+            store.initialize(self.db)
+            store.initialize(self.db)
+            self.db.commit()
+            self.assertEqual(self.queue()[0]["message_id"], before)
+            self.assertIsNone(self.queue()[0]["condition_json"])
+            self.assertTrue(self.deliver())
+            self.assertIn("拿快递", self.sends[-1]["item_list"][0]["text_item"]["text"])
 
     def test_quiet_hours_suppress_proactive_retries_but_allow_direct_answers(self):
         with patch.object(time, "time", return_value=NOW.timestamp()):

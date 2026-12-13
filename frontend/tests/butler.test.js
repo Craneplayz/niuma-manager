@@ -138,6 +138,15 @@ test("every semantic cue is recognized, without parsing titles or treating an er
   assert.ok(performanceMs("好") < performanceMs("很长的提醒，".repeat(8)));
 });
 
+test("a fired alarm shows its own saved time even when the app opens late", () => {
+  const event = { kind: "event", channel: "system", gesture: "remind", text: "23:45 前交作业", reminderTime: "00:02" };
+  assert.deepEqual(cue(event).facts, { clock: "00:02" });
+  for (const change of [{ channel: "wechat" }, { gesture: "announce" }, { kind: "ask" },
+    { kind: "error" }, { reminderTime: "26:10" }, { reminderTime: null }, { reminderTime: undefined }]) {
+    assert.equal(cue({ ...event, ...change }).facts, undefined);
+  }
+});
+
 test("result presentation uses the booked day, verified timer and associated changes only", () => {
   const task = { date: "2026-12-21", title: "《完成》提前 15 分钟，改到 12 月 20 日" };
   const moved = { role: "assistant", kind: "done", gesture: "calendar", items: [task], changed: ["tasks"] };

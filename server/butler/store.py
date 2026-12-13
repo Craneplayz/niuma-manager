@@ -114,6 +114,8 @@ def initialize(db):
         db.execute("ALTER TABLE butler_jobs ADD COLUMN baseline TEXT")
     if not any(r[1] == "purpose" for r in db.execute("PRAGMA table_info(butler_outbox)")):
         db.execute("ALTER TABLE butler_outbox ADD COLUMN purpose TEXT NOT NULL DEFAULT ''")
+    if not any(r[1] == "condition_json" for r in db.execute("PRAGMA table_info(butler_outbox)")):
+        db.execute("ALTER TABLE butler_outbox ADD COLUMN condition_json TEXT")
     columns = {r[1] for r in db.execute("PRAGMA table_info(butler_wechat)")}
     if "probe_id" not in columns:
         db.execute("ALTER TABLE butler_wechat ADD COLUMN probe_id INTEGER")
@@ -197,7 +199,17 @@ def gesture(payload):
 
 
 def save_message(
-    db, uid, channel, payload, *, role="assistant", inverse=None, send=False, expires=None, purpose=""
+    db,
+    uid,
+    channel,
+    payload,
+    *,
+    role="assistant",
+    inverse=None,
+    send=False,
+    expires=None,
+    purpose="",
+    condition=None,
 ):
     created = time.time()
     body = dict(payload, role=role, channel=channel)
@@ -223,9 +235,9 @@ def save_message(
         )
     if send and wechat_enabled(uid):
         queued = db.execute(
-            """INSERT INTO butler_outbox(user_id,binding,message_id,expires,purpose)
-                      SELECT user_id,binding,?,?,? FROM butler_wechat WHERE user_id=? AND status!='expired' """,
-            (mid, expires or created + 3600 * 12, purpose, uid),
+            """INSERT INTO butler_outbox(user_id,binding,message_id,expires,purpose,condition_json)
+                      SELECT user_id,binding,?,?,?,? FROM butler_wechat WHERE user_id=? AND status!='expired' """,
+            (mid, expires or created + 3600 * 12, purpose, encode(condition) if condition else None, uid),
         )
         if queued.rowcount:
             db.execute(

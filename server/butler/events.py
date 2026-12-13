@@ -54,29 +54,48 @@ def open_tasks(tasks):
     ]
 
 
-def eligible(db, uid, tasks, now, condition):
-    if not condition:
-        return True
+def condition_result(db, uid, tasks, now, condition):
+    """Use exactly the rows that passed the check for the notification and its follow-ups."""
     day = now.date() + timedelta(days=condition["offset"] or 0)
     kind = condition["kind"]
     if kind == "tasks":
-        return sum(
-            (condition["offset"] is None or dates.deadline(t).get("date") == day.isoformat())
+        matches = [
+            t
+            for t in open_tasks(tasks)
+            if (condition["offset"] is None or dates.deadline(t).get("date") == day.isoformat())
             and (not condition["unstarted"] or t.get("status") == "not_started")
             and (not condition["overdue"] or dates.overdue(t, now))
             and (not condition.get("priority") or t.get("priority") == condition["priority"])
-            for t in open_tasks(tasks)
-        ) >= condition.get("minimum", 1)
+        ]
+        if len(matches) < condition.get("minimum", 1):
+            return None
+        return dict(
+            rows=selection.sorted_rows(matches)[:8],
+            details=[f"共 {len(matches)} 项，先列截止最早的 8 项。"] if len(matches) > 8 else [],
+            suggestions=["开始专注", "10 分钟后再提醒我"] if len(matches) == 1 else [],
+        )
     if kind == "no_focus":
-        return inactive(db, uid, now, 0)
+        return dict(links=[dict(target="focus", label="查看专注计时")]) if inactive(db, uid, now, 0) else None
     if kind in ("class", "exam"):
         import timetable
 
-        return any(
-            o["kind"] == kind and conditions.in_period(o, condition)
+        meetings = [
+            o
             for o in timetable.occurrences(timetable.read(db, uid)["value"], day, day)
+            if o["kind"] == kind and conditions.in_period(o, condition)
+        ]
+        if not meetings:
+            return None
+        order = {"上午": 0, "下午": 1, "晚上": 2}
+        meetings.sort(key=lambda m: (order.get(m.get("period"), 0), m["startTime"], m["title"]))
+        details = [agenda.line(meeting) for meeting in meetings[:2]]
+        if len(meetings) > 2:
+            details.append(f"另有 {len(meetings) - 2} 项，点开日历可以看全。")
+        return dict(
+            details=details,
+            links=[dict(target="calendar", label="查看当天日历", date=day.isoformat())],
         )
-    return False
+    return None
 
 
 def inactive(db, uid, now, days):
@@ -908,11 +927,14 @@ def tick(db, uid, *, opened=False, now=None, force=False):
         links=None,
         gesture="announce",
         purpose="tips",
+        reminder_time=None,
+        condition=None,
     ):
         payload = reply(
             address + text,
             "event",
             gesture=gesture,
+            reminderTime=reminder_time,
             items=list(map(item, rows[:8])),
             suggestions=list(suggestions),
             details=list(details),
@@ -921,7 +943,14 @@ def tick(db, uid, *, opened=False, now=None, force=False):
         if quiet:
             payload["silent"] = True
         save_message(
-            db, uid, "system", payload, send=prefs["wechat"] and not quiet, expires=expires, purpose=purpose
+            db,
+            uid,
+            "system",
+            payload,
+            send=prefs["wechat"] and not quiet,
+            expires=expires,
+            purpose=purpose,
+            condition=condition,
         )
 
     alerted = set()
@@ -997,11 +1026,14 @@ def tick(db, uid, *, opened=False, now=None, force=False):
         if hits.keys() == past:
             continue
         fresh = hits.keys() - past
-        if fresh and spec.get("when") and not eligible(db, uid, tasks, now, spec["when"]):
-            if "date" in spec:
-                finish_rule(db, uid, rule["id"])
-                continue
-            fresh = set()
+        context = {}
+        if fresh and spec.get("when"):
+            context = condition_result(db, uid, tasks, now, spec["when"])
+            if context is None:
+                if "date" in spec:
+                    finish_rule(db, uid, rule["id"])
+                    continue
+                fresh = set()
         # A clock rule notifies at most once per civil day.
         if spec["event"] == "clock" and fresh and not once("clock:" + rule["id"] + ":" + day):
             fresh = set()
@@ -1046,7 +1078,8 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                     hint = f"你在{spec['createdDay']}留的提醒：“{match[1].strip(' ,，。')}”。"
                 if spec.get("when"):
                     hint = conditions.notification(spec["when"], rule["label"])
-                if match and not spec.get("when"):
+                    details = context.get("details", [])
+                elif match:
                     details = []
                 if spec.get("sequence"):
                     index, total = spec["sequence"]
@@ -1063,6 +1096,10 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                 expires = stamp + min(spec["minutes"] * 60, 3600)
             if event == "clock":
                 expires = stamp + 3600
+                if spec.get("when"):
+                    # The relative day in “今天有课” must still mean the same thing on retry.
+                    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+                    expires = min(expires, midnight.timestamp())
             if follow:
                 targets_now = [] if linked["id"] in reminded else [linked]
                 hint = (
@@ -1085,10 +1122,13 @@ def tick(db, uid, *, opened=False, now=None, force=False):
             if (event != "deadline" and not follow) or targets_now:
                 notify(
                     hint,
-                    targets_now,
+                    context.get("rows", targets_now),
                     details=details,
                     gesture=action,
-                    suggestions=tips,
+                    links=context.get("links"),
+                    suggestions=context.get("suggestions", tips),
+                    reminder_time=spec["time"] if event == "clock" else None,
+                    condition=spec.get("when"),
                     expires=expires,
                     purpose="rule:" + rule["id"],
                 )

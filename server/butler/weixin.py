@@ -18,7 +18,7 @@ import task_operations
 import timetable
 import wechat_media
 
-from . import engine, ilink
+from . import engine, events, ilink
 from .store import (
     TZ,
     account,
@@ -781,11 +781,23 @@ def dispatch(path, error, workers):
             break
 
 
-def delivery_text(db, uid, message):
-    """Drop stale deadline reminders while leaving their historical receipts intact."""
+def delivery_text(db, uid, message, now):
+    """Never deliver an obsolete prompt or silently change the meaning of a numbered reply."""
     payload = json.loads(message["payload"])
     rows = payload.get("items", [])
-    if payload["channel"] == "system" and payload.get("gesture") == "remind" and rows:
+    if message["condition_json"]:
+        # One-shot rules are already consumed. The queue keeps just the predicate,
+        # never a second copy of the message or a reschedulable rule.
+        condition = json.loads(message["condition_json"])
+        tasks = task_operations.workspace(db, uid)["value"] if condition["kind"] == "tasks" else []
+        result = events.condition_result(db, uid, tasks, now, condition)
+        if (
+            result is None
+            or result.get("details", []) != payload.get("details", [])
+            or [item(t) for t in result.get("rows", [])] != rows
+        ):
+            return None
+    elif payload["channel"] == "system" and payload.get("gesture") == "remind" and rows:
         current = {t["id"]: t for t in task_operations.workspace(db, uid)["value"]}
         kept = [prior for prior in rows if prior["id"] in current and item(current[prior["id"]]) == prior]
         if not kept:
@@ -818,7 +830,7 @@ def send_entry(db, uid, binding, mid, error):
         row = active(db, uid, binding)
         now = time.time()
         message = db.execute(
-            """SELECT m.payload,m.inverse,o.attempts,o.purpose FROM butler_outbox o JOIN butler_messages m
+            """SELECT m.payload,m.inverse,o.attempts,o.purpose,o.condition_json FROM butler_outbox o JOIN butler_messages m
                               ON m.id=o.message_id AND m.user_id=o.user_id WHERE o.user_id=?
                               AND o.binding=? AND o.message_id=? AND o.expires>? AND o.retry_at<=?""",
             (uid, binding, mid, now, now),
@@ -833,8 +845,9 @@ def send_entry(db, uid, binding, mid, error):
             return True
         # A proactive retry must respect quiet hours even when it was first
         # queued earlier. Replies to the user's own questions still go through.
-        quiet = message["purpose"] and muted(preferences(account(db, uid)), datetime.fromtimestamp(now, TZ))
-        text = None if quiet else delivery_text(db, uid, message)
+        local_time = datetime.fromtimestamp(now, TZ)
+        quiet = message["purpose"] and muted(preferences(account(db, uid)), local_time)
+        text = None if quiet else delivery_text(db, uid, message, local_time)
         if not text:
             db.execute(
                 "DELETE FROM butler_outbox WHERE user_id=? AND binding=? AND message_id=?",

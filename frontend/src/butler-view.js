@@ -58,6 +58,9 @@ export function cue(message) {
   const action = kind === "error" ? "explain" : Object.hasOwn(gestures, gesture) ? gesture :
     fallback[kind] || (items?.length ? "show" : "speak");
   const cue = { state: gestures[action], action };
+  const hasClock = typeof message.reminderTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(message.reminderTime);
+  if (kind === "event" && message.channel === "system" && action === "remind" && hasClock)
+    cue.facts = { clock: message.reminderTime };
   if (kind !== "done") return cue;
 
   // Only forward the small set of result values needed to present an action.
@@ -75,8 +78,7 @@ export function cue(message) {
     facts.minutes = minutes;
   if (changes.has("rules") && (facts.minutes || (changes.has("tasks") && ["calendar", "write"].includes(action))))
     facts.reminderAdded = true;
-  if ((action === "remind" || facts.reminderAdded) && changes.has("rules") &&
-      typeof message.reminderTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(message.reminderTime))
+  if ((action === "remind" || facts.reminderAdded) && changes.has("rules") && hasClock)
     facts.clock = message.reminderTime;
   if (action === "celebrate" && changes.has("feedback")) facts.minutesRecorded = true;
   if (Object.keys(facts).length) cue.facts = facts;

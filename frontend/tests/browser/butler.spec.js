@@ -361,12 +361,15 @@ test("Weixin replies resolve a web clarification, update the list, and deliver a
   await last.locator("[data-nm-undo]").click();
   await expect(last).toContainText("已撤回");
   expect((await command("state")).tasks.every(t => t.status === "not_started")).toBeTruthy();
-  await say("一小时后提醒我复习听力");
+  const alarm = await say("一小时后提醒我复习听力");
   await ui.locator('[data-nm="close"]').click();
   const sent = await command("tick");
   expect(sent.some(text => text.includes("复习听力"))).toBeTruthy();
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(ui.locator(".nm-peek")).toContainText("复习听力");
+  const fired = (await command("state")).state.messages.find(m => m.channel === "system" && m.text.includes("复习听力"));
+  expect(fired.reminderTime).toBe(alarm.reminderTime);
+  expect(await page.evaluate(id => window.receipts[id], fired.id)).toEqual({ clock: alarm.reminderTime });
   await ui.locator(".nm-peek [data-nm=chat]").click();
   await expect(last).toContainText("复习听力");
   await expect(last.locator(".nm-receipt")).toContainText("微信已接受");
@@ -450,8 +453,18 @@ test("an upload retry keeps the next draft separate and never repeats the file",
   await ui.locator(".nm-send").click();
   await expect(ui.locator(".nm-status")).toContainText("有新消息");
   expect(turns).toHaveLength(2);
+  // The outgoing draft already contains “明天”. Wait for the distinct
+  // assistant response before asserting against the transcript or closing the API.
+  const reply = page.waitForResponse(r => r.url().endsWith("/api/butler/turn"));
   await ui.locator(".nm-send").click();
+  const result = await reply;
+  expect(result.status()).toBe(200);
+  const message = (await result.json()).messages.at(-1);
+  expect(message.role).toBe("assistant");
+  await expect(last).toHaveAttribute("id", "nm-msg-" + message.id);
   await expect(last).toContainText("明天");
+  expect(uploads).toBe(1);
+  expect(turns).toHaveLength(3);
   expect(turns[2].text).toBe("查看明天的作业");
   expect(turns[2]).not.toHaveProperty("files");
   expect((await command("state")).state.messages.filter(m => m.text.includes("附件"))).toHaveLength(1);
