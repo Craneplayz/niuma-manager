@@ -7,7 +7,7 @@ import planning_api
 import task_operations
 import timetable
 
-from . import agenda, dates
+from . import agenda, dates, selection
 from .store import TZ, item, reply, version, workspace
 
 FREE = r"有空(?!座|教室|位)|没课|空[档挡]|空闲|空余|空当|空着|能学多久|可以学多久|(?:有|能有|还剩)(?:多少时间|多长时间|多久)(?:可(?:以)?|拿来|能|用来|来)(?:学习|复习)|空出多[长久]|连续.+(?:时间|小时|分钟)|学习时间|可用时段|学习时段"
@@ -21,6 +21,62 @@ NEW = r"预留|预约|留出|留个|排进|排在|排到|安排在|安排到|安
 ADVICE = "可以说“明天下午三点到四点写《实验报告》”，一次只约一段。"
 
 
+def time_request(turn, text):
+    """Keep a one-off availability window separate from a weekly preference or a deadline."""
+    proposed = turn.context.get("list", {}).get("reservation")
+    if proposed and turn.displayed("gaps"):
+        match = re.fullmatch(
+            rf"(?:那就|就)?(?:选|用|安排在|要|我选|我想选|帮我选)?{INDEX}(?:吧|就好|好了|可以)?", text
+        )
+        if match:
+            return pick(turn, text, match, proposed)
+
+    ask = re.fullmatch(
+        rf"(?:我想|我打算|想|请|帮我)?(?:给|为)(?P<name>[^,]{{1,100}}?)(?:留出?|预留|腾出)(?P<duration>{dates.SPAN})(?:的?时间)?,?"
+        rf"(?:我|帮我看看|帮我查查)?(?P<day>{dates.DAY})(?P<part>{dates.PERIOD})?(?:我)?"
+        r"(?:几[点时]|什么时候|哪段时间|哪个时间段|什么时间)(?:比较|最|还|有)?(?:方便|有空|有空档|空闲|合适|能排下)(?:呢|啊)?",
+        text,
+    )
+    if ask and (minutes := length(ask["duration"])):
+        return dict(op="free", text=ask["day"] + (ask["part"] or ""), scope=ask["name"], minutes=minutes)
+
+    window = rf"我?(?P<day>{dates.DAY})我?(?P<part>{dates.PERIOD})?从?(?P<left>{dates.CLOCK})(?:到|至|~|-)(?P<right>{dates.CLOCK})"
+    request = re.fullmatch(
+        window + r"(?:这段时间)?有空,?"
+        r"(?:在这段时间|这段时间|就)?(?:麻烦|请|帮我|替我|给我)*"
+        r"(?:(?:把|将)(?P<name>[^,]{1,100}?)(?:安排|排|放)(?:进去|进来|在这里|进这段时间|进日历)|(?:安排|排)(?:一下)?(?P<topic>[^,]{1,100}?))(?:吧)?",
+        text,
+    )
+    reserve = bool(request)
+    if not request:
+        request = re.fullmatch(
+            window
+            + r"(?:我)?(?:能不能|可不可以|可以|能)(?:用来|拿来)?(?:写|做|复习|学)(?P<topic>[^,]{1,100}?)(?:吗|呢|么)?",
+            text,
+        )
+    if not request:
+        return None
+    scope = request.groupdict().get("name") or request["topic"]
+    if re.search(
+        r"别|不要|没让|未必|取消|以后|每周|同时|顺便|再把|截止|到期|不想|先不|如果|不用|否|是否", scope
+    ):
+        return dict(op="unclear", message="请只说一项任务和一段想用的时间，日历还没改。")
+    day = request["day"]
+    period = request["part"] or ""
+    first = re.fullmatch(dates.CLOCK, request["left"])
+    infer = (
+        not period
+        and not first[1]
+        and day not in ("今早", "今晚", "明早", "明晚")
+        and not first[3]
+        and 1 <= dates.number(first[2]) <= 6
+    )
+    if infer:
+        period = "下午"
+    interval = day + period + request["left"] + "到" + request["right"]
+    return dict(op="free", text=interval, scope=scope, reserve=reserve, inferred=infer)
+
+
 def request(turn, text):
     """Prefer a question over inferring a new weekly routine from weekday words."""
     if re.search(
@@ -28,8 +84,10 @@ def request(turn, text):
         text,
     ):
         return None
+    if targeted := time_request(turn, text):
+        return targeted
     if (
-        re.search(FREE, text)
+        (re.search(FREE, text) or re.search(r"(?:几点|什么时候|什么时间|哪段时间)(?:比较)?方便", text))
         and (
             re.search("可用|可支配|空余|空着|能腾出", text)
             or not re.search(
@@ -181,7 +239,7 @@ def booking_request(turn, mode, text, index=None):
     )
 
 
-def pick(turn, text, index):
+def pick(turn, text, index, reservation=None):
     choices = turn.displayed("gaps")
     i = dates.number(index[1]) - 1
     if not 0 <= i < len(choices):
@@ -190,7 +248,9 @@ def pick(turn, text, index):
     if revision != version(turn.db, turn.uid) or table != version(turn.db, turn.uid, "timetable"):
         return dict(op="unclear", message="清单或课表有变化，请重新查一次空档。")
     left, right = datetime.fromisoformat(start), datetime.fromisoformat(end)
-    minutes = length(text)
+    if reservation and turn.now.timestamp() > reservation["expires"]:
+        return dict(op="unclear", message="刚才列的空档已经过期，请重新查一次。")
+    minutes = reservation.get("minutes") if reservation else length(text)
     if minutes and timedelta(minutes=minutes) > right - left:
         return dict(op="unclear", message="这段时间不够，请选更长的空档。")
     rest = re.sub(dates.SPAN, "", text.replace(index[0], "")).replace("空档", "")
@@ -199,7 +259,7 @@ def pick(turn, text, index):
     return dict(
         op="booking",
         mode="book",
-        scope=topic(rest) or "它",
+        **(dict(ids=[reservation["task"]]) if reservation else dict(scope=topic(rest) or "它")),
         day=start[:10],
         start=start[11:16],
         minutes=minutes or int((right - left).total_seconds() // 60),
@@ -237,6 +297,26 @@ def busy(turn, excluding=None):
 
 def free(turn, plan):
     text = plan["text"]
+    task = None
+    due = None
+    if plan.get("scope"):
+        rows, meta, error = selection.select(turn, dict(op="booking", scope=plan["scope"]), group=False)
+        if error or len(rows) != 1 or not meta.get("exact"):
+            turn.show_list("gaps", [])
+            return reply(
+                error or "要给哪一项任务留时间？请把课程和完整任务名一起告诉我。",
+                "ask",
+                items=[item(t) for t in rows[:8]],
+            )
+        task = rows[0]
+        if (
+            task.get("recycleBin")
+            or task.get("status") in ("completed", "cancelled")
+            or task.get("content_type") == "notice"
+        ):
+            turn.show_list("gaps", [])
+            return reply("请先选一项还没完成的任务。", "ask")
+        due = dates.moment(task, end=True)
     start, end, name, days = agenda.interval(text, turn.now)
     saved = bool(re.search("按.*学习时间|可用时段|我的学习时段|按.*学习时段", text))
     availability = workspace(turn.db, turn.uid, "availability", planning_api.DEFAULT)[0]
@@ -251,7 +331,7 @@ def free(turn, plan):
         last = "23:59"
     if first >= last or "before" in limits:
         return reply("请告诉我想查的起止时间，例如“明天下午三点到六点有哪些空档”。", "ask")
-    minimum = length(without_clock) or 1
+    minimum = plan.get("minutes") or length(without_clock) or 1
     if saved:
         first = max(first, availability["startTime"])
         last = min(last, availability["endTime"])
@@ -271,6 +351,8 @@ def free(turn, plan):
             continue
         lo = datetime.combine(day, time.fromisoformat(first), TZ)
         hi = datetime.combine(day, time.fromisoformat(last), TZ)
+        if due:
+            hi = min(hi, due)
         cursor = max(clock, lo)
         for left, right, _ in taken + [(hi, hi, "")]:
             if cursor >= hi:
@@ -306,8 +388,45 @@ def free(turn, plan):
             text += "先列前 12 段。"
     else:
         text += f" 没找到{'连续 ' + str(minimum) + ' 分钟的' if minimum > 1 else ''}空档。"
+    suggestions = []
+    if task:
+        title = f"《{task['title']}》"
+        if task.get("course"):
+            title = task["course"] + " · " + title
+        if plan.get("inferred"):
+            note = "我先按下午理解。" + note
+        if due:
+            note += f"只看截止前的空档（{due:%m月%d日 %H:%M} 截止）。"
+        text = title + "，" + text
+        minutes = plan.get("minutes")
+        if shown:
+            turn.context["list"]["reservation"] = dict(
+                task=task["id"], minutes=minutes, expires=turn.now.timestamp() + 600
+            )
+            suggestions = [f"选第{i}段" for i in range(1, min(3, len(shown)) + 1)]
+            if len(shown) == 1 and plan.get("reserve"):
+                a, b = shown[0]
+                count = int((b - a).total_seconds() // 60)
+                return turn.ask(
+                    f"要给{title}预留 {label(a, b)}（{count} 分钟）吗？截止时间不变。",
+                    dict(
+                        op="booking",
+                        mode="book",
+                        ids=[task["id"]],
+                        version=rev,
+                        day=a.date().isoformat(),
+                        start=a.strftime("%H:%M"),
+                        minutes=count,
+                    ),
+                    items=[item(task)],
+                    details=[note],
+                    links=[dict(target="calendar", label="查看日历", date=a.date().isoformat())],
+                )
+            duration = f"前 {minutes} 分钟" if minutes else "整个时段"
+            note += f"回复“选第一段”可先预览{duration}。"
     return reply(
         text + note,
+        suggestions=suggestions,
         details=[
             f"{n}. {label(a, b)}　{int((b - a).total_seconds() / 60)} 分钟"
             for n, (a, b) in enumerate(shown, 1)

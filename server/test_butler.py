@@ -1977,6 +1977,91 @@ class StudyTimeTests(ButlerCase):
             self.assertEqual(before, self.business(), text)
         self.assertEqual(self.turn("明晚七点半写开题报告，帮忙记一下")["kind"], "done")
 
+    def test_find_time_for_a_named_task_then_select_on_the_other_channel(self):
+        self.timetable()
+        self.add_block()
+        old = self.tasks()
+        before = self.business()
+        result = self.turn("我想给实验报告留一小时，我明天下午几点方便？")
+        self.assertIn("12:00–14:00", result["details"][0])
+        self.assertIn("15:00–18:00", result["details"][1])
+        self.assertIn("前 60 分钟", result["text"])
+        self.assertIn("选第2段", result["suggestions"])
+        preview = self.turn("就第二段吧", channel="wechat")
+        self.assertItems(preview, "report")
+        self.assertIn("15:00–16:00", preview["text"])
+        self.assertEqual(self.business(), before)
+        self.turn("确认")
+        self.assertEqual(self.tasks()["report"]["plans"][-1]["startAt"], "2026-12-16T15:00:00+08:00")
+        self.assertEqual(self.tasks()["report"]["plans"][-1]["endAt"], "2026-12-16T16:00:00+08:00")
+        self.turn("撤回", channel="wechat")
+        self.assertEqual(self.tasks(), old)
+
+    def test_named_window_asks_about_daytime_and_never_extends_a_deadline(self):
+        self.timetable()
+        before = self.business()
+        prior = self.tasks()
+        phrase = "我明天从三点到五点有空，把线代第六次作业安排进去"
+        proposed = self.turn(phrase, channel="wechat")
+        self.assertEqual(proposed["kind"], "ask")
+        self.assertItems(proposed, "lin")
+        self.assertIn("先按下午", str(proposed["details"]))
+        self.assertIn("15:00–16:00", proposed["text"])
+        self.assertIn("线代", proposed["text"])
+        self.assertEqual(proposed["links"][0]["date"], "2026-12-16")
+        self.assertEqual(before, self.business())
+        self.turn("取消")
+        self.turn("确认")
+        self.assertEqual(before, self.business())
+        explicit = self.turn("我明天从03:00到05:00有空，把实验报告安排进去")
+        self.assertIn("03:00–05:00", explicit["text"])
+        self.assertNotIn("先按下午", str(explicit))
+        self.turn("取消")
+        self.turn(phrase)
+        self.turn("确认", channel="wechat")
+        saved = self.tasks()
+        self.assertEqual(saved["alg"], prior["alg"])
+        self.assertEqual(saved["lin"]["due"], prior["lin"]["due"])
+        self.assertEqual(saved["lin"]["plans"][0]["endAt"], "2026-12-16T16:00:00+08:00")
+        self.assertEqual(self.tasks("other"), prior)
+
+    def test_appointment_inquiries_denials_and_conflicts_cannot_be_confirmed(self):
+        self.timetable()
+        before = self.business()
+        for phrase, detail in (
+            ("我明天上午八点到九点有空，把实验报告安排进去", "没找到空档"),
+            ("我明天从三点到五点有空，先不要把线代第六次作业安排进去", ""),
+            ("我想给第六次作业留一小时，我明天下午几点方便", "课程和完整任务名"),
+            ("明天下午三点到四点能不能写《实验报告》", "空档"),
+            ("明天下午三点到四点可以写实验报告吗", "空档"),
+            ("我明天从17:00到18:00有空，把线代第六次作业安排进去", "没找到空档"),
+            ("我明天下午几点方便", "空档"),
+        ):
+            self.assertIn(detail, self.turn(phrase)["text"])
+            self.turn("确认", channel="wechat")
+            self.assertEqual(self.business(), before, phrase)
+        self.assertEqual(self.turn("明天下午三点到四点写《实验报告》")["kind"], "done")
+
+    def test_named_gap_choice_checks_elapsed_time_and_calendar_revisions(self):
+        phrase = "想给实验报告留一小时，明天上午几点有空"
+        self.turn(phrase)
+        self.timetable()
+        self.assertIn("课表有变化", self.turn("选第一段")["text"])
+        self.turn(phrase)
+        self.assertIn("过期", self.turn("第一段", now=NOW + timedelta(minutes=11))["text"])
+        self.turn(phrase)
+        self.add_block("lin", 10, 11)
+        self.assertIn("清单或课表有变化", self.turn("用第一段")["text"])
+        self.turn("确认")
+        self.assertFalse(self.tasks()["report"]["plans"])
+
+    def test_named_booking_confirmation_rechecks_new_classes(self):
+        before = self.tasks()
+        self.assertEqual(self.turn("我明天上午八点到十点有空，帮我安排实验报告")["kind"], "ask")
+        self.timetable()
+        self.assertIn("冲突", self.turn("确认", channel="wechat")["text"])
+        self.assertEqual(before, self.tasks())
+
     def test_slot_selection_across_channels_revalidates_task_and_time(self):
         self.timetable()
         self.add_block()
