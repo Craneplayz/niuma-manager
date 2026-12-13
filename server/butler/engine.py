@@ -77,6 +77,7 @@ PREF_OPS = {
 PENDING_INPUT = {
     "class_preview",
     "choose_lesson",
+    "lesson_day",
     "choose",
     "notice_target",
     "duplicate_choice",
@@ -177,6 +178,8 @@ def run(turn, plan, *, confirmed=False):
         return recall.summary(turn, plan)
     if op == "timetable":
         return classes.manage(turn, plan)
+    if op == "lesson_day":
+        return turn.ask(plan["prompt"], plan, suggestions=["明天", "每次早八", "取消"])
     if op == "choose_lesson":
         return lessons.choose(turn, plan)
     if op == "free":
@@ -310,6 +313,12 @@ def follow_up(turn, pending, answer):
         return alarm_edits.revise_lesson(turn, plan, adjust)
     if op == "class_preview":
         return classes.correct(turn, plan, answer, yes)
+    if op == "lesson_day":
+        if yes:
+            turn.context["pending"] = pending
+            return reply(plan["prompt"], "ask", suggestions=["明天", "每次早八", "取消"])
+        selected = lessons.supply_day(turn, plan, answer)
+        return interpreted(turn, selected) if selected else None
     if op == "choose_lesson":
         if yes:
             return lessons.choose(turn, plan)

@@ -90,6 +90,9 @@ def direct_alarm(turn, text):
     if pick:
         rows, label = select(turn, rows, pick, label)
     if not rows:
+        if pick == "early" and alarm_note(text, offset) is not None:
+            prompt = f"课表中没查到{label}，没有设提醒。可以直接回复其他日期，也可以先导入课表。"
+            return dict(op="lesson_day", prompt=prompt, text="早八" + match["offset"])
         return dict(op="unclear", message=f"课表中没查到{label}，没有设提醒。可以先导入课表或换个日期。")
     choices = context(turn, rows, scope, pick)
     request = alarm(turn, match["offset"], choices, offset, "这节" if len(rows) == 1 else "")
@@ -158,11 +161,18 @@ def early_follow_up(turn, text, previous):
     lead = LEAD.fullmatch(rewritten)
     if not lead:
         return None
-    if not previous or previous["total"] != len(previous["shown"]):
-        return dict(op="unclear", message="要提醒哪天的早八？可以说“明天早八前二十分钟叫我带书”。")
-    early = [row for row in previous["shown"] if row["startTime"] == EARLY]
-    if not early:
-        return dict(op="unclear", message="刚才查到的课里没有早八。请说一下要提醒哪天的早八。")
+    early = [row for row in previous["shown"] if row["startTime"] == EARLY] if previous else []
+    if not early or previous["total"] != len(previous["shown"]):
+        if alarm_note(text, lead) is None:
+            return dict(op="unclear", message="请只说这节课要提前多久提醒，其他请求可以分开发。")
+        minutes = dates.minutes(re.fullmatch(dates.SPAN, lead["lead"]))
+        if not 1 <= minutes <= 1440:
+            return dict(op="unclear", message="课前提醒可以提前 1 分钟到 1 天。")
+        missing = previous and not early and previous["total"] == len(previous["shown"])
+        prompt = (
+            "刚才查到的课里没有早八。" if missing else ""
+        ) + "要提醒哪天的早八？可以回复日期或“每次早八”。"
+        return dict(op="lesson_day", prompt=prompt, text="早八" + match["offset"])
     choices = dict(previous, shown=early, total=len(early), pick="early")
     plan = alarm(turn, rewritten, choices, lead)
     if plan["op"] == "choose_lesson":
@@ -356,6 +366,22 @@ def alarm(turn, text, previous, match, choice=""):
         tentative=not which or "?" in dates.normalize(turn.text),
         description=description,
     )
+
+
+def supply_day(turn, plan, answer):
+    """Reuse only the verified lead and note. Read the timetable when the user gives the day."""
+    if re.fullmatch("每次(?:早[8八])?|每个早[8八]|以后每次|每次都要", answer):
+        result = recurring_early(turn, "每次" + plan["text"])
+    elif day := re.fullmatch(
+        rf"(?:不是每次,?)?(?:那|就|只要|只在|选|是|改到|换成|换到){{0,3}}({dates.DAY})(?:的?早[8八])?(?:吧|那次|那节课)?",
+        dates.due_text(answer),
+    ):
+        result = direct_alarm(turn, day[1] + plan["text"])
+    else:
+        return None
+    if result and result["op"] in ("watch", "lesson_day") and plan.get("tentative"):
+        result["tentative"] = True
+    return result
 
 
 def choose(turn, plan):

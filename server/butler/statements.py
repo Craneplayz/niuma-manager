@@ -73,7 +73,7 @@ def protect(turn, plan):
     # A quoted past request or denial is not a new subscription, even when it
     # contains both a complete time and an action. Test the instruction before
     # the call, preserving a note such as “提醒我不要再刷手机”.
-    if op in ("watch", "watch_task", "nudge", "choose_lesson", "unwatch"):
+    if op in ("watch", "watch_task", "nudge", "choose_lesson", "lesson_day", "unwatch"):
         trigger = alarm_series.CALL.split(text, maxsplit=1)[0]
         if RETELLING.search(trigger) or re.search(
             r"不是(?:要|叫|让)|并非|先不|暂时?不|不可以|不应该|不准|(?<!能)不能|不打算|"
