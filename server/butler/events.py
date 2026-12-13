@@ -6,7 +6,7 @@ import re
 
 import push_schedule
 import task_operations
-from . import alarm_series, dates, focus_alerts, nudges, selection, sources
+from . import agenda, alarm_series, dates, focus_alerts, nudges, selection, sources
 from .store import (
     TZ,
     account,
@@ -48,8 +48,9 @@ def open_tasks(tasks):
         t
         for t in tasks
         if not t.get("recycleBin")
+        and not t.get("reviewCandidateId")
         and t.get("content_type") != "notice"
-        and t.get("status") not in ("completed", "cancelled")
+        and t.get("status") not in ("completed", "done", "cancelled")
     ]
 
 
@@ -1123,33 +1124,50 @@ def tick(db, uid, *, opened=False, now=None, force=False):
             and t.get("content_type") != "notice"
             and str(t.get("completedAt", ""))[:10] == day
         ]
-        if finished or today:
-            text = f"今天做完了 {len(finished)} 件事。" + (
-                f"还有 {len(today)} 项今天截止，要调整吗？" if today else "今天到期的都处理好了。"
-            )
+        slots = agenda.calendar_rows(db, uid, pending, now.date(), now.date(), study_only=True)
+        groups = agenda.open_studies(slots)
+        remaining = agenda.day_tasks(today, groups)
+        if finished or remaining:
+            text = f"今天做完了 {len(finished)} 件事。"
+            if today:
+                text += f"还有 {len(today)} 项今天截止。"
+            if len(remaining) > len(today):
+                text += f"另有 {len(remaining) - len(today)} 项今天排过学习时间，任务还没勾完。"
+            elif not today:
+                text += "今天到期的都处理好了。"
+            options = ["今天未完成的任务", "把今天截止且未完成的都改到明天"] if today else ["明天要做什么"]
+            if groups:
+                options.append("明天有哪些空档")
             notify(
                 text,
-                today,
-                ["今天未完成的任务", "把今天未完成的都改到明天"] if today else ["明天要做什么"],
+                remaining,
+                options,
                 purpose="evening",
                 expires=(now + timedelta(days=1)).replace(hour=0, minute=0, second=0).timestamp(),
             )
     elif not evening and prefs["morning"] and clock >= prefs["morningAt"] and once("am:" + day):
-        from .agenda import calendar_rows, line
-
-        schedule = calendar_rows(db, uid, tasks, now.date(), now.date())
+        schedule = [
+            r for r in agenda.calendar_rows(db, uid, tasks, now.date(), now.date()) if not r.get("done")
+        ]
+        groups = agenda.open_studies(schedule)
+        work = agenda.day_tasks(today, groups)
         if today or overdue or schedule:
-            text = f"今天有 {len(today)} 项任务截止" if today else "今天没有新截止"
-            if schedule:
-                text += f"，日历上有 {len(schedule)} 项安排"
+            text = (
+                f"今天有 {len(work)} 项待办，其中 {len(today)} 项截止"
+                if groups
+                else (f"今天有 {len(today)} 项任务截止" if today else "今天没有新截止")
+            )
+            lessons = sum(r["kind"] != "study" for r in schedule)
+            if lessons:
+                text += f"，另有 {lessons} 项课程或考试"
             text += "。"
             if overdue:
-                text += f"还有 {len(overdue)} 项已过期。"
+                text += f"已有 {len(overdue)} 项过期。"
             notify(
                 text,
-                today or overdue,
+                work or overdue,
                 ["今天有什么安排" if schedule else "今天要做什么", "安排学习"],
-                details=[line(r) for r in schedule[:4]],
+                details=[agenda.line(r) for r in schedule[:4]],
                 purpose="morning",
                 expires=min(stamp + 3 * 3600, now.replace(hour=23, minute=59).timestamp()),
             )

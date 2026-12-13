@@ -370,7 +370,8 @@ def pages(payload):
     ):
         items = []
     for i, t in enumerate(items, 1):
-        due = t.get("dateChange") or " ".join(filter(None, [t.get("date"), t.get("time")]))
+        due = " ".join(filter(None, [t.get("date"), t.get("time")]))
+        due = t.get("dateChange") or (f"截止 {due}" if due else "")
         lines.append(
             f"{i}. " + " · ".join(filter(None, [t.get("course"), t.get("title"), due, t.get("annotation")]))
         )

@@ -1474,6 +1474,65 @@ class StudyTimeTests(ButlerCase):
         )
         self.replace(list(rows.values()))
 
+    def test_daily_calendar_unites_planned_and_due_work_but_keeps_deadline_search_separate(self):
+        self.timetable()
+        self.add_block("report", 12, 13)
+        self.add_block("report", 15, 16)
+        self.add_block("lin", 13, 14)
+        self.add_block("done", 14, 15)
+        self.add_block("notice", 14, 15)
+        self.add_block("survey", 14, 15, stepId="done")
+        rows = self.tasks()
+        rows["survey"]["subtasks"] = [dict(id="done", title="起草", status="completed")]
+        self.replace(list(rows.values()))
+        baseline = self.business()
+        for question in (
+            "明天要做什么",
+            "我明天要干什么",
+            "明天的安排",
+            "查看明天的日历",
+            "明天日历上有几件事",
+            "明天的课和任务有哪些",
+        ):
+            with self.subTest(question=question):
+                m = self.turn(question)
+                self.assertIn("3 项待办", m["text"])
+                self.assertIn("1 节课", m["text"])
+                self.assertIn("2 项截止，2 项排了学习时间", m["text"])
+                self.assertEqual([i["id"] for i in m["items"]], ["report", "lin", "eighth"])
+                self.assertEqual(m["items"][0]["annotation"], "学习 12:00–13:00、15:00–16:00")
+                self.assertEqual(m["items"][0]["date"], "2026-12-22")
+                self.assertEqual(m["links"][0]["date"], "2026-12-16")
+        self.assertItems(self.turn("明天要交什么"), "lin", "eighth")
+        self.assertItems(self.turn("明天有哪些截止"), "lin", "eighth")
+        self.assertItems(self.turn("明天有多少项待办"), "report", "lin", "eighth")
+        self.assertItems(self.turn("明天上午有哪些待完成事项"))
+        self.assertItems(self.turn("明天物理有哪些待办"), "report")
+        self.assertItems(self.turn("后天呢", channel="wechat"))
+        self.assertItems(self.turn("明天呢"), "report")
+        self.assertEqual(self.business(), baseline)
+        self.turn("明天的待办")
+        self.assertEqual(self.turn("把第一项勾掉", channel="wechat")["kind"], "done")
+        self.assertEqual(self.tasks()["report"]["status"], "completed")
+        self.assertItems(self.turn("明天的待办"), "lin", "eighth")
+        self.turn("撤回")
+        self.assertItems(self.turn("明天的待办"), "report", "lin", "eighth")
+
+    def test_later_pages_keep_study_times_and_midnight_only_counts_once(self):
+        self.replace([task(str(i), f"活动{i}", days=5) for i in range(10)])
+        for i in range(9):
+            self.add_block(str(i), 8 + i, 9 + i)
+        self.add_block("9", 23, 23, endAt="2026-12-17T00:00:00+08:00")
+        self.assertIn("10 项待办", self.turn("明天的任务")["text"])
+        page = self.turn("下一页", channel="wechat")
+        self.assertEqual([t["id"] for t in page["items"]], ["8", "9"])
+        self.assertEqual(page["items"][1]["annotation"], "学习 23:00–24:00")
+        self.assertEqual(page["links"][0]["date"], "2026-12-16")
+        self.turn("勾掉第二项")
+        self.assertEqual(self.tasks()["9"]["status"], "completed")
+        self.assertItems(self.turn("后天的任务"))
+        self.assertItems(self.turn("明天截止的任务"))
+
     def test_scheduled_work_counts_tasks_and_minutes_separately_across_channels(self):
         self.add_block("lin", 12, 13)
         self.add_block("report", 13, 14)
@@ -2192,6 +2251,28 @@ class ProactiveTests(ButlerCase):
         self.turn("确认")
         self.assertEqual(len(self.state()["rules"]), 1)
         self.assertIn("喝水", self.state()["rules"][0]["label"])
+
+    def test_daily_briefs_show_planned_work_without_offering_to_move_its_deadline(self):
+        self.replace([task("p", "报告", days=5), task("a", "阅读"), task("b", "听力")])
+        rows = self.tasks()
+        for key in ("p", "b"):
+            rows[key]["plans"] = [
+                dict(id=key, startAt="2026-12-15T12:00:00+08:00", endAt="2026-12-15T13:00:00+08:00")
+            ]
+        self.replace(list(rows.values()))
+        first = self.tick(NOW, opened=True)[0]
+        self.assertItems(first, "p", "a", "b")
+        self.assertIn("3 项待办，其中 2 项截止", first["text"])
+        late = self.tick(NOW.replace(hour=22))[-1]
+        self.assertItems(late, "p", "a", "b")
+        self.assertIn("另有 1 项", late["text"])
+        review = self.turn(late["suggestions"][1], now=NOW.replace(hour=22), channel="wechat")
+        self.assertEqual(review["kind"], "ask")
+        self.assertItems(review, "a", "b")
+        self.turn("确认", now=NOW.replace(hour=22))
+        self.assertEqual(self.tasks()["p"], rows["p"])
+        for key in ("a", "b"):
+            self.assertEqual(self.tasks()[key]["due"]["date"], "2026-12-16")
 
     def test_open_twice_intermittent_restart_and_deadline(self):
         first = self.tick(NOW, opened=True)

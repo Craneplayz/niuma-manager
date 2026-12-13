@@ -34,7 +34,7 @@
 | `POST /api/butler/wechat` | `pair` | `pairResult`。仅用于本人网页配对、直聊测试和解绑 |
 
 - `turn` 和 `change` 每个新操作使用新的 `turnId`，保留上次 `revision`。网络中断时用同一标识和内容重试。重复成功请求返回最新状态。相同标识不同内容或过期的对话版本返回 409，刷新后由用户决定是否重新发起。
-- 任务卡片 `items[].annotation` 为可选展示文本。按优先级、预计用时查询时，网页和微信将它与课程、日期放在同一项中。它不参与操作定位。
+- 任务卡片 `items[].annotation` 为可选展示文本。按优先级、预计用时或日历待办查询时，网页和微信将它与课程、截止日期放在同一项中。学习时间写入注释，保留任务的原截止日。它不参与操作定位。
 - `text` 最多 4000 字符。截图和文档先用 `POST /api/materials/assets` 上传，携带 `X-Niuma-Owner`，再用 `files` 提交本账号的文件引用。`timetable` 使用独立 XLS 的 Base64。`undo` 传原回复 ID。三者互斥。
 - 网页按 `cursor` 和 `revision` 更新。`seen` 是网页阅读位置，`unread` 只计返回范围内未读的微信回复与非静默系统消息。`silent` 消息在对话中保留，不触发桌宠主动气泡或微信投递。`createdAt`、微信收发时间为 Unix 秒。`date`、`time` 分别是北京时间日期和本地时刻，可为空。
 - 偏好中的 `quiet` 与 `quietStart`、`quietEnd` 设定每日免打扰。按北京时间判断，可跨午夜，包含开始时刻，不含结束时刻。`snoozeUntil` 是额外的临时免打扰结束时间，使用 Unix 秒，0 表示未开启。旧客户端不提供这些字段时沿用已有值。

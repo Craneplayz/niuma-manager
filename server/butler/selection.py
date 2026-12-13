@@ -278,6 +278,7 @@ def reading_scope(text):
         text,
     )
     text = re.sub("还没动过", "未开始", text)
+    text = re.sub(r"((?:下下|上上|本|这|下|上)个?(?:月|周|星期|礼拜))内", r"\1", text)
     text = re.sub("延期公告|更新公告|取消公告", lambda m: m[0][:2] + "通知", text)
     return text
 
@@ -712,7 +713,10 @@ def describe_list(turn, plan, rows, meta, offset=0):
             details=extra,
         )
     text = f"{label}了 {count} 项{name}。" if meta.get("when") else f"{label}共 {count} 条{name}。"
-    if summary:
+    agenda = meta.get("agenda", {})
+    if agenda:
+        text = agenda["lead"]
+    elif summary:
         text = summary
     if count > len(page):
         text += f"这里是第 {offset // PAGE + 1} 页，共 {(count + PAGE - 1) // PAGE} 页。"
@@ -730,11 +734,11 @@ def describe_list(turn, plan, rows, meta, offset=0):
     cards = []
     for task in page:
         card = item(task)
-        note = task_queries.annotation(task, options)
+        note = agenda.get("notes", {}).get(task["id"]) or task_queries.annotation(task, options)
         if note:
             card["annotation"] = note
         cards.append(card)
-    return reply(text, items=cards, details=details, suggestions=suggestions)
+    return reply(text, items=cards, details=details, suggestions=suggestions, links=agenda.get("links"))
 
 
 def submission(turn, task):

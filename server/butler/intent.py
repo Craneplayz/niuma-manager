@@ -1227,6 +1227,9 @@ def _parse(turn, original):
         combined = changes.request(text, lambda core: tasks(turn, core, core), clean_scope)
         if combined:
             return combined
+        overview = agenda.overview_request(turn, text)
+        if overview:
+            return overview
         periods = agenda.study_inquiry(turn, text)
         if periods:
             return periods
