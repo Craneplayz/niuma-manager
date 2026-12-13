@@ -10,6 +10,7 @@ from . import (
     changes,
     dates,
     delivery,
+    digests,
     focus_alerts,
     learning,
     lessons,
@@ -146,6 +147,16 @@ def mixed_switches(text):
 
 def quiet_plan(turn, text):
     """A time-limited request is never permission to disable all reminders forever."""
+    if re.fullmatch(
+        r"(?:今天|今日|今晚)(?:先|暂时)?(?:不要|别|不用)再?催我(?:了|啦)?(?:,?明天再(?:提醒|催)我?)?", text
+    ):
+        until = (turn.now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return dict(
+            op="prefs",
+            patch=dict(snoozeUntil=int(until.timestamp())),
+            tentative=True,
+            description="今天剩余时间只在对话里保留主动消息，明天零点恢复，不补发错过的提醒，系统通知不变",
+        )
     if not re.search(
         "免打扰|勿扰|打扰|来找我|保持安静|别吵|别再吵|安静模式|(?:别|不要|不用|不想)(?:再|主动|给我)*发消息",
         text,
@@ -1220,6 +1231,8 @@ def _parse(turn, original):
             return dict(op="unclear", message="要取消哪一条提醒？如果是改称呼，可以说“忘掉我的称呼”。")
         if re.fullmatch(r"(?:你|以前|一直|会|现在|一般|平时|都|是)*(?:叫我|称呼我为?)什么[呀啊呢]?", text):
             return dict(op="memory")
+        if briefing := digests.request(turn, text):
+            return briefing
         if short := focus_alerts.short_request(turn, text):
             return short
         lesson = lessons.request(turn, text)

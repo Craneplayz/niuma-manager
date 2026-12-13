@@ -801,6 +801,7 @@ def delivery_text(db, uid, message, now):
         result = events.condition_result(db, uid, tasks, now, condition)
         if (
             result is None
+            or (condition.get("report") and not payload["text"].endswith(result["headline"]))
             or result.get("details", []) != payload.get("details", [])
             or [item(t) for t in result.get("rows", [])] != rows
         ):

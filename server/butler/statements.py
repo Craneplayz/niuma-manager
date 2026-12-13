@@ -74,8 +74,10 @@ def protect(turn, plan):
             text,
         ):
             return dict(op="memory", audit=True)
-        if op == "prefs" and {"morning", "evening", "deadline", "tips", "wechat", "custom"}.intersection(
-            plan["patch"]
+        if (
+            op == "prefs"
+            and not plan.get("dailyDigest")
+            and {"morning", "evening", "deadline", "tips", "wechat", "custom"}.intersection(plan["patch"])
         ):
             if re.search(
                 "周末|工作日|每周|周[一二三四五六日天]|星期|这个月|本周|下周|这周|今天|今晚|明天|明晚|明早|后天|本次|这一次",
@@ -97,7 +99,7 @@ def protect(turn, plan):
         trigger = alarm_series.CALL.split(text, maxsplit=1)[0]
         if RETELLING.search(trigger) or re.search(
             r"不是(?:要|叫|让)|并非|先不|暂时?不|不可以|不应该|不准|(?<!能)不能|不打算|"
-            r"不需要你|没(?:有)?让|没叫|你忘了|我忘了|忘记了|说的是|只是想问|刚才说|例如|比如|举例",
+            r"不需要你|没(?:有)?让|没叫|你忘了|我忘了|忘记了|说的是|(?:昨天|前天|上周|以前)(?:我|你|对你|曾)?(?:说|叫|让|问|提过)|只是想问|刚才说|例如|比如|举例",
             trigger,
         ):
             return dict(

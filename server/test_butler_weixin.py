@@ -612,6 +612,54 @@ class DirectChatTests(ButlerCase):
         self.assertFalse(self.state()["rules"])
         self.assertFalse(self.state("other")["messages"])
 
+    def test_live_reports_recheck_empty_lists_and_locations_before_weixin_retries(self):
+        self.replace([])
+        table = json.loads((ROOT / "contracts/timetable/examples.json").read_text())["value"]
+        lesson = table[0]["meetings"][0]
+        lesson.update(weekday=3, location="旧教室")
+        table[0].update(firstMonday="2026-12-07", lastDate="2027-01-10", meetings=[lesson])
+
+        def update():
+            self.db.execute(
+                "INSERT INTO workspace VALUES(?,?,?,1) ON CONFLICT(user_id,name) DO UPDATE SET "
+                "value=excluded.value,version=workspace.version+1",
+                (self.uid, "timetable", store.encode(table)),
+            )
+            self.db.commit()
+
+        update()
+        with patch("time.time", return_value=NOW.timestamp()):
+            self.bind()
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            for question in ("每晚九点告诉我明天有哪些课", "每晚九点告诉我明天要交什么"):
+                self.turn(question)
+                self.turn("确认")
+        for week in range(2):
+            when = NOW.replace(hour=21) + timedelta(weeks=week)
+            with patch("time.time", return_value=when.timestamp()):
+                with store.connect(self.path) as db:
+                    events.tick(db, self.uid, now=when, force=True)
+                self.assertEqual(len(self.queue()), 2)
+                if not week:
+                    with patch.object(ilink, "send", side_effect=ilink.Unavailable):
+                        self.assertTrue(self.deliver())
+                    lesson["location"] = "新教室"
+                    update()
+                    self.replace([task("new", "临时汇报", days=1)])
+            with patch("time.time", return_value=when.timestamp() + 30):
+                for _ in range(2):
+                    self.assertTrue(self.deliver())
+            self.assertFalse(self.queue())
+            if not week:
+                self.assertFalse(self.sends)
+        self.assertEqual(len(self.sends), 2)
+        body = "".join(m["item_list"][0]["text_item"]["text"] for m in self.sends)
+        self.assertIn("新教室", body)
+        self.assertNotIn("旧教室", body)
+        self.assertIn("没有明天到期的", body)
+        self.assertFalse(self.state("other")["messages"])
+
     def test_stale_condition_on_retry_cannot_become_a_deadline(self):
         with patch("time.time", return_value=NOW.timestamp()):
             self.bind()

@@ -71,6 +71,8 @@ def condition_result(db, uid, tasks, now, condition):
     """Use exactly the rows that passed the check for the notification and its follow-ups."""
     day = now.date() + timedelta(days=condition["offset"] or 0)
     kind = condition["kind"]
+    report = condition.get("report")
+    which = {0: "今天", 1: "明天", 2: "后天"}.get(condition["offset"], "")
     if kind == "tasks":
         matches = [
             t
@@ -80,11 +82,16 @@ def condition_result(db, uid, tasks, now, condition):
             and (not condition["overdue"] or dates.overdue(t, now))
             and (not condition.get("priority") or t.get("priority") == condition["priority"])
         ]
-        if len(matches) < condition.get("minimum", 1):
+        if not report and len(matches) < condition.get("minimum", 1):
             return None
+        details = [f"共 {len(matches)} 项，先列截止最早的 8 项。"] if len(matches) > 8 else []
         return dict(
+            headline=f"{which}有 {len(matches)} 项任务截止，还没完成。"
+            if matches
+            else f"清单里没有{which}到期的未完成任务。",
             rows=selection.sorted_rows(matches)[:8],
-            details=[f"共 {len(matches)} 项，先列截止最早的 8 项。"] if len(matches) > 8 else [],
+            links=[dict(target="calendar", label="查看当天日历", date=day.isoformat())] if report else [],
+            details=details,
             suggestions=["开始专注", "10 分钟后再提醒我"] if len(matches) == 1 else [],
         )
     if kind == "no_focus":
@@ -92,22 +99,35 @@ def condition_result(db, uid, tasks, now, condition):
     if kind in ("class", "exam"):
         import timetable
 
+        tables = timetable.read(db, uid)["value"]
+        if report and not tables:
+            return dict(
+                headline=f"还没导入课表，无法核对{which}的安排。",
+                details=[],
+                links=[dict(target="timetable", label="管理课表")],
+            )
         meetings = [
             o
-            for o in timetable.occurrences(timetable.read(db, uid)["value"], day, day)
+            for o in timetable.occurrences(tables, day, day)
             if o["kind"] == kind and conditions.matches_lesson(o, condition)
         ]
-        if not meetings:
+        if not meetings and not report:
             return None
         cutoff = condition.get("beforeStart") or (condition.get("meetingId") and condition["start"])
         if cutoff and not condition["offset"] and now.strftime("%H:%M") >= cutoff:
             return None
         order = {"上午": 0, "下午": 1, "晚上": 2}
         meetings.sort(key=lambda m: (order.get(m.get("period"), 0), m["startTime"], m["title"]))
-        details = [agenda.line(meeting) for meeting in meetings[:2]]
-        if len(meetings) > 2:
-            details.append(f"另有 {len(meetings) - 2} 项，点开日历可以看全。")
+        limit = 8 if report else 2
+        details = [agenda.line(meeting) for meeting in meetings[:limit]]
+        if len(meetings) > limit:
+            details.append(f"另有 {len(meetings) - limit} 项，点开日历可以看全。")
+        what = "节课" if kind == "class" else "场考试"
+        headline = f"{which}有 {len(meetings)} {what}。"
+        if not meetings:
+            headline = f"已导入的课表里，{which}没有" + ("课。" if kind == "class" else "考试。")
         return dict(
+            headline=headline,
             details=details,
             room=meetings[0].get("location") if condition.get("meetingId") else "",
             links=[dict(target="calendar", label="查看当天日历", date=day.isoformat())],
@@ -222,7 +242,10 @@ def subscription(turn, raw):
             return None
         spec = dict(event="interval", minutes=step, anchor=turn.now.timestamp())
     elif clock:
-        value = dates.parse_clock(clock, "晚" if re.search("今晚|明晚|每晚|每夜", raw) else "")
+        bedtime = raw[: clock.start()].endswith("睡前")
+        if bedtime and not clock[1] and dates.number(clock[2]) == 12:
+            return None
+        value = dates.parse_clock(clock, "晚" if bedtime or re.search("今晚|明晚|每晚|每夜", raw) else "")
         date, _, _ = dates.extract(raw, turn.now)
         spec = dict(event="clock", time=value)
         if condition:
@@ -242,7 +265,8 @@ def subscription(turn, raw):
         elif "周末" in raw:
             spec["days"] = [5, 6]
         elif re.search(
-            "每天|每日|每晚|每早|每个早|每个晚|每上午|每天下午|以后(?:早|晚|上午|下午|[0-9])", raw
+            "每天|每日|每晚|每早|每个早|每个晚|每上午|每天下午|(?:以后|今后)(?:早|晚|上午|下午|睡前|[0-9])",
+            raw,
         ):
             spec["days"] = list(range(7))
         else:
@@ -683,6 +707,8 @@ def proposed_label(spec, original):
     label = clock_label(spec) + " " + spec["time"]
     if spec.get("when"):
         label += " " + conditions.describe(spec["when"], on=spec.get("date"))
+    if spec.get("when", {}).get("report"):
+        return label
     note = alarm_series.message(original)
     if note:
         label += ("才提醒我" if spec.get("when") else " 提醒我") + note
@@ -937,6 +963,8 @@ def manage(turn, plan):
         if condition:
             criterion = conditions.describe(condition, on=spec.get("date"))
             msg = f"如果{criterion}，我会在 {prefix} {spec['time']} 提醒你。"
+            if condition.get("report"):
+                msg = f"{prefix} {spec['time']} 告诉你{criterion}，没有安排也会说一声。"
             if condition.get("beforeStart"):
                 day = "前一天" if condition["offset"] else "当天"
                 msg = f"每次有早八，我会在{day} {spec['time']} 提醒你{note}。"
@@ -1266,6 +1294,8 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                     hint = f"你在{spec['createdDay']}留的提醒：“{note}”。"
                 if spec.get("when"):
                     hint = conditions.notification(spec["when"], rule["label"], room=context.get("room"))
+                    if spec["when"].get("report"):
+                        hint = context["headline"]
                     details = context.get("details", [])
                 elif note:
                     details = []

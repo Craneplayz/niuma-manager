@@ -236,6 +236,8 @@ def describe(condition, *, on=None, live=False):
         target = date.fromisoformat(on) + timedelta(days=offset)
         when = f"{target.month}月{target.day}日"
     kind = condition["kind"]
+    if condition.get("report"):
+        return when + {"class": "课程安排", "exam": "考试安排", "tasks": "截止且未完成的任务"}[kind]
     if condition.get("early"):
         return when + ("有早八" if live else "有早八（08:00 开课）")
     if condition.get("meetingId"):

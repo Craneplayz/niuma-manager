@@ -169,6 +169,13 @@ def store_prefs(turn, patch, *, restoring=False):
             "已恢复原来的设置。" + channel_tip, "done", details=changes, links=links, changed=["preferences"]
         )
     summary = "记好了。" if len(changes) > 1 else "已更新" + changes[0] + "。"
+    if len(changes) > 1 and set(before) <= {"morning", "evening", "morningAt", "eveningAt"}:
+        summaries = [
+            NAMES[k] + (" " + values[k + "At"] if values[k] else "关闭")
+            for k in ("morning", "evening")
+            if k in before or k + "At" in before
+        ]
+        summary = "已更新" + "、".join(summaries) + "。"
     if selected.intersection(before):
         if len(changes) > 1:
             summary = delivery.describe(values)

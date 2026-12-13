@@ -2490,6 +2490,146 @@ class ProactiveTests(ButlerCase):
         self.assertEqual(self.state()["preferences"]["snoozeUntil"], 0)
         self.assertTrue(self.state()["preferences"]["quiet"])
 
+    def test_two_live_briefings_share_one_confirmation_and_one_undo(self):
+        self.quiet_defaults()
+        before = self.business()
+        request = "以后早上 8 点半告诉我今天有什么要交的，晚上十点给我总结完成情况"
+        prompt = self.turn(request)
+        self.assertIn("08:30 每日开场", prompt["text"])
+        self.assertIn("22:00 每日收尾", prompt["text"])
+        self.assertEqual(before, self.business())
+        self.turn("取消", channel="wechat")
+        self.turn("确认")
+        self.assertEqual(before, self.business())
+        self.turn(request, channel="wechat")
+        receipt = self.turn("确认")
+        self.assertIn("每日开场 08:30、每日收尾 22:00", receipt["text"])
+        prefs = self.state()["preferences"]
+        self.assertTrue(prefs["morning"] and prefs["evening"])
+        self.assertEqual((prefs["morningAt"], prefs["eveningAt"]), ("08:30", "22:00"))
+        self.assertEqual(self.state()["rules"], [])
+        self.turn("撤回", channel="wechat")
+        self.assertEqual(before, self.business())
+
+    def test_daily_subject_uses_real_task_data_and_retains_personal_alarms(self):
+        self.quiet_defaults()
+        for ask, description in (
+            ("我需要你每天早上八点跟我说今天要交的", "08:00 每日开场"),
+            ("每天晚上九点帮我看看还有哪些没做", "21:00 每日收尾"),
+            ("以后睡前10点告诉我还有哪些没做的", "22:00 每日收尾"),
+        ):
+            self.assertIn(description, self.turn(ask)["text"])
+            self.turn("确认", channel="wechat")
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(self.turn("每天早上八点提醒我交作业")["kind"], "done")
+        self.assertEqual(self.turn("以后睡前十点提醒我刷牙")["kind"], "done")
+        self.assertEqual(len(self.state()["rules"]), 2)
+        tomorrow = NOW + timedelta(days=1)
+        first = self.tick(tomorrow.replace(hour=8))
+        self.assertEqual(len(first), 2)
+        self.assertTrue(any("交作业" in m["text"] for m in first))
+        morning = next(m for m in first if "截止" in m["text"])
+        self.assertItems(morning, "lin", "eighth")
+        self.assertIn("4 项过期", morning["text"])
+        self.replace([task("fresh", "临时作业", days=1)])
+        self.assertEqual(len(self.tick(tomorrow.replace(hour=21, minute=59))), 2)
+        latest = self.tick(tomorrow.replace(hour=22))[2:]
+        self.assertEqual(len(latest), 2)
+        self.assertTrue(any("刷牙" in m["text"] for m in latest))
+        self.assertItems(next(m for m in latest if "做完" in m["text"]), "fresh")
+
+    def test_today_only_quiet_request_does_not_disable_or_replay_recurring_alerts(self):
+        self.quiet_defaults()
+        self.turn("每天晚上九点提醒我背单词")
+        before = self.state()["preferences"]
+        self.assertIn("明天零点恢复", self.turn("今天先别催我，明天再提醒")["text"])
+        self.assertEqual(before, self.state()["preferences"])
+        self.turn("确认", channel="wechat")
+        midnight = (NOW + timedelta(days=1)).replace(hour=0)
+        self.assertEqual(self.state()["preferences"], dict(before, snoozeUntil=int(midnight.timestamp())))
+        self.assertTrue(self.tick(NOW.replace(hour=21))[0]["silent"])
+        self.assertEqual(len(self.tick(midnight)), 1)
+        self.assertFalse(self.tick(midnight.replace(hour=21))[1].get("silent"))
+
+    def test_live_report_rechecks_classes_and_distinguishes_no_timetable_from_an_empty_day(self):
+        self.quiet_defaults()
+        self.replace([])
+        prompt = self.turn("每晚九点告诉我明天有哪些课")
+        self.assertIn("次日课表", prompt["text"])
+        self.assertFalse(self.state()["rules"])
+        self.turn("确认", channel="wechat")
+        self.turn("每天晚上九点告诉我明天有哪些课")
+        self.turn("确认")
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.lesson_table(dict(title="数算", location="理教一楼"))
+        self.assertFalse(self.tick(NOW.replace(hour=20, minute=59)))
+        self.lesson_table(dict(title="数算", location="理教二楼"))
+        due = NOW.replace(hour=21)
+        report = self.tick(due)[0]
+        self.assertIn("明天有 1 节课", report["text"])
+        self.assertIn("理教二楼", str(report["details"]))
+        self.assertNotIn("理教一楼", str(report))
+        self.assertEqual(report["links"][0]["date"], "2026-12-16")
+        self.assertEqual(len(self.tick(due)), 1)
+        next_day = self.tick(due + timedelta(days=1))
+        self.assertEqual(len(next_day), 2)
+        self.assertIn("明天没有课", next_day[-1]["text"])
+        self.assertEqual(next_day[-1]["links"][0]["date"], "2026-12-17")
+        self.db.execute("DELETE FROM workspace WHERE user_id=? AND name='timetable'", (self.uid,))
+        empty = self.tick(due + timedelta(days=2))[-1]
+        self.assertIn("还没导入课表", empty["text"])
+        self.assertEqual(empty["links"][0]["target"], "timetable")
+        self.assertFalse(self.state("other")["messages"])
+
+    def test_tomorrow_deadline_report_uses_the_live_list_after_retime_and_undo(self):
+        self.quiet_defaults()
+        request = "每天晚上九点微信告诉我明天有哪些任务"
+        self.assertIn("次日截止且未完成", self.turn(request)["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertIn("先在网页提醒", self.turn("确认", channel="wechat")["text"])
+        self.turn("改成晚上十点")
+        self.turn("确认", channel="wechat")
+        self.assertIn("22:00", str(self.state()["rules"]))
+        self.turn("撤回")
+        self.replace(
+            [
+                task("written", "已交", days=1, status="completed"),
+                task("new", "临时展示", days=1),
+                task("later", "演示", days=4),
+            ]
+        )
+        due = NOW.replace(hour=21)
+        event = self.tick(due)[0]
+        self.assertItems(event, "new")
+        self.assertIn("明天有 1 项", event["text"])
+        self.assertEqual(event["links"][0]["date"], "2026-12-16")
+        next_day = self.tick(due + timedelta(days=1))[-1]
+        self.assertItems(next_day)
+        self.assertIn("没有明天到期的", next_day["text"])
+        self.assertEqual(next_day["links"][0]["date"], "2026-12-17")
+
+    def test_once_only_report_and_conditional_alert_have_different_empty_results(self):
+        self.quiet_defaults()
+        self.use_timetable(day=6)
+        before = self.business()
+        for text in (
+            "我昨天对你说每天晚上十点告诉我明天有哪些课吗",
+            "以后睡前十二点告诉我还有哪些没做",
+            "上午九点告诉我明天有哪些课",
+        ):
+            self.turn(text)
+            self.turn("确认", channel="wechat")
+            self.assertEqual(before, self.business(), text)
+        self.turn("今晚九点如果明天有课就提醒我备好书")
+        self.assertIn("只在今天", self.turn("今晚九点告诉我明天有哪些课")["text"])
+        self.turn("确认")
+        self.assertEqual(len(self.state()["rules"]), 2)
+        report = self.tick(NOW.replace(hour=21))
+        self.assertEqual(len(report), 1)
+        self.assertIn("明天没有课", report[0]["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(len(self.tick(NOW.replace(hour=21) + timedelta(days=1))), 1)
+
     def test_daily_brief_observes_selected_time_even_when_opened_early(self):
         self.turn("把开场时间改到上午十点")
         self.assertFalse(self.tick(NOW.replace(hour=9), opened=True))
