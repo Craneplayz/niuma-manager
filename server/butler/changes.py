@@ -34,9 +34,43 @@ SUFFIXES = [
     )
 ]
 JOIN = re.compile(r"[,;。]?(?:顺便|然后|再|并且|同时|并|还要|另外|而且|顺带){0,2}$")
-DATE_ACTION = r"改到|改至|改期|改为|改成|挪[到去]|延到|延至|推迟|延期|往后|往前|提前|移到|定到|推到|调整到|设为|放到|延后|顺延"
+DATE_ACTION = r"改到|改至|改期|改为|改成|挪|后延|延到|延至|推迟|延期|往后|往前|提前|移到|定到|推到|调整到|设为|放到|延后|顺延"
 DONE_ACTION = r"做完|写完|写好|完成|交了|交完|搞定|弄好|勾掉|勾上|打勾|划掉"
 UNCLEAR = "这些要求还没能全部对上，我先不改。可以给同一项任务一起改截止时间、提醒、优先级和预计用时，或在完成时记下实际用时。"
+
+
+# The only negative clause we can detach is one that explicitly leaves
+# reminders alone. The remaining request must stand on its own as a date edit.
+_REMINDER = r"(?:原来|原本|之前|已有|原有|现有|原先)?的?(?:系统|账号)?(?:作业|任务)?提醒(?:的?(?:时间|时刻|设置|规则|提前量))?"
+_KEEP = re.compile(
+    rf"(?:但|但是|不过|并|且)?(?:"
+    rf"{_REMINDER}(?:也|还|都|先|仍然)?(?:保持不变|保持原样|保持原来的|不变|不动|照旧|别动|不要动|不改|别改|不要改|不用改|也?一起顺延|跟着顺延|跟着改|一起挪)"
+    rf"|(?:不用重新设置|不要改|不改|别改|别动|不用改|保留|保持){_REMINDER}(?:不变|原样)?"
+    r"|(?:其他|其余)的?(?:不动|别动|不变|保持原样|都不变)|别动其他的?)(?:了|吧|就行)?"
+)
+
+
+def keep_reminders(text, parse_core, declined):
+    parts = re.split("[,;。]", text)
+    if len(parts) != 2:
+        return None
+    if _KEEP.fullmatch(parts[1]):
+        core = parts[0]
+    elif _KEEP.fullmatch(parts[0]):
+        core = parts[1]
+    else:
+        return None
+    if not re.search(DATE_ACTION, core) or re.match("新建|新增|创建|记个|添加|识别|导入", core):
+        return None
+    if declined(core) or re.search(
+        "不|别|假|如果|已经|之前|当时|提醒|通知|撤销|撤回|取消|完成|有几|改名|标题|删除|安排|学习时段|专注|优先级|预计",
+        core,
+    ):
+        return dict(op="unclear", message="还没改动。请单独告诉我要调整的任务和新截止时间。")
+    plan = parse_core(core)
+    if not plan or plan["op"] != "deadline" or plan.get("clear") or not plan.get("scope"):
+        return dict(op="unclear", message=UNCLEAR)
+    return dict(plan, tentative=True, keepReminders=True)
 
 
 def suffixes(text):
@@ -84,7 +118,8 @@ def request(text, parse_core, clean_scope):
     changed_date = bool(
         re.search(DATE_ACTION, text)
         and (
-            re.search(dates.DAY + "|" + dates.CLOCK, text) or re.search("推迟|延期|往[前后]|顺延|延后", text)
+            re.search(dates.DAY + "|" + dates.CLOCK, text)
+            or re.search("推迟|延期|往[前后]|顺延|延后|后延|挪.{1,5}(?:天|小时|分钟|周)", text)
         )
     )
     mixed = actual or sum([estimate, priority, lead, changed_date]) >= 2

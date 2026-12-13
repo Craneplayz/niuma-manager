@@ -448,6 +448,33 @@ def preview_item(turn, plan, task):
     return result
 
 
+def reminder_preview(turn, plan, rows):
+    """Show how this exact proposal affects leads without moving fixed alarms."""
+    from .events import task_advance
+
+    selected = {task["id"]: task for task in rows}
+    details = []
+    for record in turn.db.execute(
+        "SELECT spec FROM butler_rules WHERE user_id=? AND json_extract(spec,'$.event')='deadline' ORDER BY rowid",
+        (turn.uid,),
+    ):
+        rule = json.loads(record["spec"])
+        task = selected.get(rule.get("taskId"))
+        if not task:
+            continue
+        new = dict(task)
+        new[task_bulk.date_field(task)] = proposed_deadline(turn, plan, task)
+        before = task_advance(rule, task)
+        after = task_advance(rule, new)
+        if not after:
+            raise turn.error(400, "只留日期会让原来的提前提醒失效。请给出新的截止时刻，这次还没改。")
+        old = before.strftime("%m-%d %H:%M") if before else "无对应时刻"
+        stamp = after.strftime("%m-%d %H:%M")
+        warning = "（新提醒时间已过）" if after <= turn.now else ""
+        details.append(f"《{task['title']}》提醒　{old} → {stamp}{warning}")
+    return details
+
+
 def edit_info(turn, task, updates):
     """Apply validated, related fields inside the task transaction."""
     lines = []
@@ -772,8 +799,9 @@ def run(turn, plan, *, confirmed=False):
 
         task = rows[0]
         if not confirmed and (plan.get("tentative") or not meta["exact"]):
+            replace = "已有的单项提前提醒会替换，账号设置不变。" if plan.get("replace") else ""
             return turn.ask(
-                f"只给《{task['title']}》设截止前 {preferences.brief(plan['lead'])}的提醒吗？",
+                f"只给《{task['title']}》设截止前 {preferences.brief(plan['lead'])}的提醒吗？" + replace,
                 dict(plan, ids=[task["id"]], version=turn.snapshot["version"]),
                 items=[item(task)],
             )
@@ -880,7 +908,8 @@ def run(turn, plan, *, confirmed=False):
         ids = [t["id"] for t in rows]
         change = label(plan)
         gap = " " if change[-1].isascii() else ""
-        question = f"要把这 {len(rows)} 项{change}{gap}吗？"
+        target = f"《{rows[0]['title']}》" if len(rows) == 1 and op == "deadline" else f"这 {len(rows)} 项"
+        question = f"要把{target}{change}{gap}吗？"
         if mismatch:
             word, actual = ("提前", "更晚") if plan["direction"] < 0 else ("推迟", "更早")
             question = f"你说要{word}，但新时间比原定时间{actual}。" + question
@@ -888,10 +917,15 @@ def run(turn, plan, *, confirmed=False):
             question = f"《{rows[0]['title']}》要{change}{gap}吗？"
         elif op in ("reopen", "restore") and not plan.get("isNotice"):
             question = f"要{change}这 {len(rows)} 项吗？"
+        reminder_changes = []
+        if plan.get("keepReminders"):
+            reminder_changes = reminder_preview(turn, plan, rows)
+            question += "只改截止时间。按截止时间算的提醒会跟着走，独立定时和账号设置不变。"
         return turn.ask(
             question,
             dict(plan, ids=ids, version=turn.snapshot["version"]),
             items=[preview_item(turn, plan, t) for t in rows],
+            details=reminder_changes,
         )
     return edit(turn, plan, rows)
 

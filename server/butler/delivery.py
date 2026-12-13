@@ -102,6 +102,13 @@ def request(prefs, raw):
         return None
     if re.search("怎么|哪儿|如何|哪里|设置页", text):
         return None
+    if re.search("改成|改为|设成|设为|调成|改到|调到|设置为", text) and re.search(
+        "早报|开场|收尾|晚报|作业提醒|临期提醒", text
+    ):
+        return dict(
+            op="unclear",
+            message="微信沿用网页的提醒时间，不能单独改时。两边都没动。可以说“关闭微信早报”只调整接收内容。",
+        )
     if not re.search(rf"{_ON}|{_OFF}|{_ONLY}", text):
         return None
     if re.search(

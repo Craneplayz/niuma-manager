@@ -731,10 +731,18 @@ def manage(turn, plan):
         "SELECT * FROM butler_rules WHERE user_id=? ORDER BY rowid", (turn.uid,)
     ).fetchall()
     if op == "rules":
+        query = rule_key(plan["query"]) if plan.get("query") else ""
+        if query:
+            rows = [row for row in rows if query in rule_key(row["label"])]
         turn.show_list("rules", [r["id"] for r in rows])
         status = "" if turn.prefs["custom"] else "目前已暂停，可回复“恢复自定义提醒”。"
         return reply(
-            f"现在有 {len(rows)} 条自定义提醒。" + status,
+            (
+                f"与“{plan['query']}”相关的自定义提醒有 {len(rows)} 条。"
+                if query
+                else f"现在有 {len(rows)} 条自定义提醒。"
+            )
+            + status,
             details=[f"{i}. {r['label']}" for i, r in enumerate(rows, 1)],
             links=[dict(target="butler", label="管理提醒")],
             suggestions=SAMPLES[:2] if not rows else ["取消第1条提醒"],
@@ -885,7 +893,14 @@ def manage(turn, plan):
     if spec["event"] == "deadline":
         from .preferences import brief
 
-        msg = f"记下了，截止前 {brief(spec['lead'])}" + (
+        scope = "、".join(spec.get("courseAliases", []))
+        if spec.get("source"):
+            scope += "来自" + spec["source"] + "的"
+        if spec.get("priority"):
+            scope += {"high": "高", "medium": "中", "low": "低"}[spec["priority"]] + "优先级"
+        if spec.get("term"):
+            scope += "含“" + spec["term"] + "”的"
+        msg = f"已设自定义提醒，{scope}任务截止前 {brief(spec['lead'])}" + (
             "还没开始就提醒你。" if spec.get("unstarted") else "提醒你。"
         )
     if spec["event"] == "class":

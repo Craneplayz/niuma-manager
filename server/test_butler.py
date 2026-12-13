@@ -1237,6 +1237,139 @@ class CombinedChangeTests(ButlerCase):
         self.assertEqual(self.business(), before)
         self.assertEqual(self.turn("新建任务《实际用时20分钟》")["items"][0]["title"], "实际用时20分钟")
 
+    def test_keep_reminders_previews_the_new_deadline_and_does_not_change_the_schedule(self):
+        self.turn("提前两小时提醒我交实验报告")
+        self.turn("每天早上八点提醒我带书")
+        before = self.business()
+        tasks = self.tasks()
+        ask = self.turn("帮我把实验报告挪一天，提醒时间保持不变")
+        self.assertEqual(ask["kind"], "ask")
+        self.assertItems(ask, "report")
+        self.assertIn("12月22日 16:00 → 12月23日 16:00", ask["items"][0]["dateChange"])
+        self.assertIn("12-22 14:00 → 12-23 14:00", ask["details"][0])
+        self.assertIn("独立定时和账号设置不变", ask["text"])
+        self.assertEqual(self.business(), before)
+        receipt = self.turn("确认", channel="wechat")
+        self.assertEqual(receipt["changed"], ["tasks"])
+        self.assertEqual(self.tasks()["report"]["due"]["date"], "2026-12-23")
+        self.assertEqual(before[1:], self.business()[1:])
+        self.turn("撤回")
+        self.assertEqual(self.tasks(), tasks)
+        self.assertEqual(before[1:], self.business()[1:])
+        for text in (
+            "把实验报告挪一天",
+            "提醒时间不变，把实验报告改到周五",
+            "把实验报告推迟两天，系统作业提醒保持原样",
+            "把《实验报告》往后挪一天，提醒不要改",
+            "读书笔记的截止日期后延两天，提醒照旧",
+            "实验报告推迟一天，提醒也一起顺延",
+        ):
+            with self.subTest(text):
+                before = self.business()
+                question = self.turn(text, channel="wechat")
+                self.assertEqual(question["kind"], "ask", question)
+                self.assertIn("dateChange", question["items"][0])
+                self.turn("取消")
+                self.assertEqual(before, self.business())
+
+    def test_named_lead_query_replacement_and_cancellation_exclude_other_rules(self):
+        self.turn("每天七点提醒我带书")
+        self.turn("提前半小时提醒我交实验报告")
+        before = self.business()
+        entry = self.turn("实验报告的作业提醒设置")
+        self.assertEqual(len(entry["details"]), 1)
+        self.assertIn("30 分钟", entry["details"][0])
+        question = self.turn("实验报告的提醒时间改成一天")
+        self.assertEqual(question["kind"], "ask")
+        self.assertItems(question, "report")
+        self.assertIn("账号设置不变", question["text"])
+        self.assertEqual(before, self.business())
+        answer = self.turn("确认", channel="wechat")
+        self.assertEqual(answer["changed"], ["rules"])
+        self.assertIn("12-21 16:00", answer["text"])
+        self.assertEqual(len(self.state()["rules"]), 2)
+        self.assertEqual(self.business()[3], before[3])
+        self.turn("撤回")
+        self.assertEqual(before, self.business())
+        for text in ("取消实验报告的作业提醒", "实验报告的作业提醒关闭", "把实验报告的提醒关掉"):
+            with self.subTest(text):
+                ask = self.turn(text)
+                self.assertEqual(ask["kind"], "ask")
+                self.assertIn("截止前 30 分钟", ask["text"])
+                self.assertEqual(before, self.business())
+                self.turn("确认", channel="wechat")
+                self.assertEqual(self.state()["rules"], before[2][:1])
+                self.assertEqual(self.business()[3], before[3])
+                self.turn("撤回")
+                self.assertEqual(before, self.business())
+
+    def test_past_questions_and_negated_clock_edits_do_not_arm_a_change(self):
+        before = self.business()
+        for prefix in ("昨天", "听说你已经", "不是叫你", "不要", "别", "我不希望你", "我不想"):
+            with self.subTest(prefix):
+                self.turn(prefix + "把每日开场调到十点")
+                self.turn("确认", channel="wechat")
+                self.assertEqual(before, self.business())
+        for request in ("我周末的每日开场不要了", "关闭明天的每日收尾", "关闭周二的作业提醒"):
+            self.turn(request)
+            self.assertEqual(before, self.business())
+        self.assertEqual(self.turn("把每日开场调到十点")["kind"], "done")
+        self.assertEqual(self.state()["preferences"]["morningAt"], "10:00")
+        self.turn("撤销")
+        self.assertEqual(before, self.business())
+
+    def test_a_course_filter_creates_one_subscription_without_changing_global_leads(self):
+        before = self.business()
+        receipt = self.turn("所有英语作业的作业提醒提前一天")
+        self.assertEqual(receipt["changed"], ["rules"])
+        self.assertIn("英语任务截止前 1 天", receipt["text"])
+        spec = json.loads(
+            self.db.execute("SELECT spec FROM butler_rules WHERE user_id=?", (self.uid,)).fetchone()[0]
+        )
+        self.assertEqual(spec, dict(event="deadline", courseAliases=["英语"], lead=1440))
+        rows = [task("one", "新作文", "英语"), task("two", "新作文", "文学")]
+        self.assertEqual(
+            [t["id"] for t in events.targets(self.db, self.uid, rows, NOW, spec).values()], ["one"]
+        )
+        self.assertEqual(self.business()[3], before[3])
+        self.turn("撤回")
+        self.assertEqual(self.business(), before)
+
+    def test_scoped_or_negated_offsets_can_never_become_account_defaults(self):
+        before = self.business()
+        for text in (
+            "把我周末的作业提醒关了",
+            "线代作业的提醒时间改到早上八点",
+            "关掉实验报告的作业提醒",
+            "不要把实验报告挪一天，提醒时间不动",
+            "实验报告推迟一天，提前一小时不要提醒",
+            "推迟实验报告一天，别开作业提醒",
+            "微信作业提醒调到提前两小时",
+            "我在微信上收尾调八点",
+            "周末作业提醒改成提前两天",
+            "如果我说把实验报告推迟两天，系统作业提醒保持原样",
+            "作业提醒设成一小时，但只限数算",
+            "打开微信的提醒设置页面",
+        ):
+            with self.subTest(text):
+                self.turn(text)
+                self.assertEqual(before, self.business())
+        self.assertEqual(self.turn("新建任务名字叫“关闭作业提醒”")["items"][0]["title"], "关闭作业提醒")
+        self.assertEqual(before[1:], self.business()[1:])
+        for words, expected in (
+            ("关闭作业提醒", []),
+            ("把账号的作业提醒打开", [60]),
+            ("我的作业改成提前半个小时提醒", [30]),
+            ("提前一天通知我交作业", [1440]),
+            ("把作业提醒改成只提前两小时", [120]),
+            ("作业截止前一小时和15分钟提醒我", [15, 60]),
+            ("帮忙把作业提醒时间改成提前两小时和十分钟", [10, 120]),
+        ):
+            with self.subTest(words):
+                receipt = self.turn(words)
+                self.assertEqual(receipt.get("changed"), ["pushSchedule"], receipt)
+                self.assertCountEqual(push_schedule.read(self.db, self.uid)["timedMinutes"], expected)
+
     def test_short_reminder_uses_task_context_and_explicit_global_rule_still_works(self):
         self.turn("查看实验报告")
         self.assertItems(self.turn("那就往后推一天吧", channel="wechat"), "report")
@@ -3845,6 +3978,19 @@ class ProactiveTests(ButlerCase):
         ]:
             self.assertEqual(self.turn(text)["kind"], "ask", text)
             self.assertFalse(self.state()["rules"])
+
+    def test_preserved_relative_lead_fires_only_for_the_confirmed_new_date(self):
+        self.quiet_defaults()
+        self.turn("提前两小时提醒我交实验报告")
+        self.turn("把实验报告挪一天，提醒时间保持不变", channel="wechat")
+        self.turn("确认")
+        old = NOW.replace(hour=14) + timedelta(days=7)
+        self.assertFalse(self.tick(old))
+        self.assertFalse(self.tick(old + timedelta(hours=23, minutes=59)))
+        current = self.tick(old + timedelta(days=1))
+        self.assertEqual(len(current), 1)
+        self.assertItems(current[0], "report")
+        self.assertEqual(self.tick(old + timedelta(days=1, minutes=1)), current)
 
     def test_matching_subscriptions_and_default_deadline_send_once_per_task(self):
         self.tick(NOW, opened=True)

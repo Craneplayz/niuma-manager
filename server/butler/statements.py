@@ -65,6 +65,26 @@ def protect(turn, plan):
     raw = turn.text
     text = re.sub(selection.QUOTED, "《》", dates.norm(raw)).strip("!。?~,")
     op = plan["op"] if plan else None
+    if op in ("prefs", "schedule", "push", "availability", "completion") and not (
+        op == "prefs" and set(plan["patch"]) == {"notes"}
+    ):
+        if re.search(
+            r"听说|据说|好像已经|昨天|前天|早些时候|上次|曾经|已经|不是(?:叫|让|要)|我没(?:叫|要求)|"
+            r"^(?:我|你|请问|请|帮我|麻烦|,)*(?:之前|刚才|上回|过去|以前|上周|上个月)",
+            text,
+        ):
+            return dict(op="memory", audit=True)
+        if op == "prefs" and {"morning", "evening", "deadline", "tips", "wechat", "custom"}.intersection(
+            plan["patch"]
+        ):
+            if re.search(
+                "周末|工作日|每周|周[一二三四五六日天]|星期|这个月|本周|下周|这周|今天|今晚|明天|明晚|明早|后天|本次|这一次",
+                text,
+            ):
+                return dict(
+                    op="unclear",
+                    message="这是每天生效的设置。你提到的时段更短，我还没改。可以单独设一次提醒或临时免打扰。",
+                )
     if op in ("create", "create_batch") and re.match(
         r"^(?:请|帮我|给我|麻烦|我要|我想)*(?:新建|新增|创建|添加)(?:一?[件条个份项])?(?:任务|待办|事项|作业|日程)",
         text,

@@ -15,6 +15,7 @@ from . import (
     lessons,
     mailbox,
     recall,
+    reminder_scope,
     selection,
     statements,
     study,
@@ -420,7 +421,7 @@ def setting(turn, text):
         if patch or re.search(
             "提醒设置|提醒时间|作业提醒|推送设置|提醒开|提醒关|提醒是|查看提醒|多久提醒", text
         ):
-            return dict(op="push", patch=patch)
+            return reminder_scope.schedule(text, patch)
     if re.match("^(?:请)?(?:记住|我?喜欢|我?习惯|我?通常|我?一般)", text):
         note = re.sub(r"^(?:请)?记住[:,\s]*", "", normalize(turn.text)).strip(TRIM)
         if note:
@@ -517,7 +518,7 @@ def specific_reminder(turn, text):
     bare = re.sub(LEAD_CLAUSE + "|" + SPAN, "", text)
     bare = re.sub(
         r"截止前|到期前|所有|全部|每个|以后|今后|统一|默认|平时|作业|任务|待办|提醒|通知|改为|调为|改到|改成|设为|设置|提前|截止|到期|推送|时间|提交|天前|分前|"
-        r"[我把将给为对的都吧哦哈交和及或、,，再请在就也了\s]",
+        r"[我把将给为对的都吧哦哈交和及或、,，再请在就也了只\s]",
         "",
         bare,
     )
@@ -776,7 +777,7 @@ def tasks(turn, text, original):
         return dict(op="plan", scope=scope, replan=bool(re.search("重新|重排", text)))
     if re.search(r"(?<!未)完成了吗|是否.*完成|做完了[吗没]|做完了吗|有没有完成", text):
         return dict(op="detail", scope=re.sub("是否|有没有|完成了吗|完成|做完了[吗没]", "", text))
-    relative = r"(提前|推迟|延期|延后|往后推|往前挪|往后挪|顺延|推后)"
+    relative = r"(提前|推迟|延期|延后|后延|往后推|往前挪|往后挪|顺延|推后|挪)"
     adjust = re.fullmatch(r"(.+?)(早|晚)(" + SPAN + ")(?:交|截止|结束|到期)", text)
     if adjust:
         delta = dates.spans(adjust[3])[0]
@@ -785,7 +786,7 @@ def tasks(turn, text, original):
         return dict(
             op="deadline", scope=clean_scope(adjust[1]), shiftMinutes=delta if adjust[2] == "晚" else -delta
         )
-    offset = re.search(relative + r"((?:" + NUMBER + r"|半)(?:个半|个)?(?:小时|钟头|分钟))", text)
+    offset = re.search(relative + r"((?:" + NUMBER + r"|半)(?:个半|个)?(?:小时|钟头|分钟|刻钟)|半天)", text)
     if offset:
         minutes = dates.spans(offset[2])[0]
         if not 0 < minutes <= 60 * 24 * 365:
@@ -795,6 +796,7 @@ def tasks(turn, text, original):
             op="deadline",
             scope=clean_scope(text.replace(offset[0], "")) or "它",
             shiftMinutes=direction * minutes,
+            tentative=offset[1] == "挪",
         )
     shift = re.search(relative + "(" + NUMBER + r")(天|周|星期)", text)
     if shift:
@@ -802,7 +804,14 @@ def tasks(turn, text, original):
             number(shift[2]) * (1 if shift[3] == "天" else 7) * (-1 if shift[1] in ("提前", "往前挪") else 1)
         )
         scope = clean_scope(text.replace(shift[0], ""))
-        return dict(op="deadline", scope="它" if scope in ("", "那就", "就", "那") else scope, shift=offset)
+        if not 0 < abs(offset) <= 365:
+            return dict(op="unclear", message="请给出明确的新截止日期，或说明一年内要调整几天。")
+        return dict(
+            op="deadline",
+            scope="它" if scope in ("", "那就", "就", "那") else scope,
+            shift=offset,
+            tentative=shift[1] == "挪",
+        )
     remove_date = re.search(
         r"(取消|清空|去掉|移除|删掉|删除)(?:这项任务的|它的|这个任务的)?(?:截止日期|截止时间|截止|ddl|日期)",
         text,
@@ -990,7 +999,7 @@ def declines_action(raw):
             r"(?:先别|不要|(?<![识特分区个类级告])别|不想|不希望|不打算|不准|不许|不允许|禁止|不需要|不必|不可以|不用|不是要|不是把|不是让|没(?:有)?说过?要|没(?:有)?让你|没(?:有)?要你|先不|暂不)"
             r"(?:再|去|帮我|给我|自动|直接|先|替我|你|把|将|对|现在)*.{0,24}?"
             r"(?:选第|选中|确认|执行|勾|划掉|完成|删|移除|关掉?|开启|开通|打开|启用|停用|停止|改|设成|设为|取消|移到|"
-            r"清空|推迟|恢复|还原|撤回|撤销|添加|新增|新建|记一下|记下来|记个事|记着|记下|加日程|加到日历|开始|专注|计时|暂停|结束|继续|重试|安排|切换|设置|保存|处理|同意)"
+            r"清空|推迟|挪|后延|延后|往后推|顺延|调到|调成|调为|调整|换到|改为|恢复|还原|撤回|撤销|添加|新增|新建|记一下|记下来|记个事|记着|记下|加日程|加到日历|开始|专注|计时|暂停|结束|继续|重试|安排|切换|设置|保存|处理|同意)"
             r"|(?:先不动|我再想想|先不要动|别做任何|没让你|只是举例|举个例子|不要执行|仅供参考|暂时不做|不许|禁止执行|只是问问|我就问问)",
             text,
         )
@@ -1149,6 +1158,10 @@ def _parse(turn, original):
         text,
     ) and not re.search("有哪些|哪些|什么|几[项个件]|哪些|还没完成的|还没开始的|还没做完的", text):
         return dict(op="unclear", message="我还不确定是否要操作，暂时没有做改动。")
+    if not re.match(IMPORT, original, re.S):
+        preservation = changes.keep_reminders(text, lambda core: tasks(turn, core, core), declines_action)
+        if preservation:
+            return preservation
     if declines_action(text) and not re.match(IMPORT, original, re.S):
         return dict(op="unclear", message="这次没有做改动。")
     if undo := undo_request(turn.text):
@@ -1290,6 +1303,11 @@ def _parse(turn, original):
         nudge = nudges.request(turn, text)
         if nudge:
             return nudge
+        if re.fullmatch(r"(?:查看|看看|列出|查下|看一下)(?:我的|我设置的|已有的|全部的?)?提醒", text):
+            return dict(op="rules")
+        single = reminder_scope.named(text, clean_scope)
+        if single:
+            return single
         combined = changes.request(text, lambda core: tasks(turn, core, core), clean_scope)
         if combined:
             return combined
@@ -1465,7 +1483,7 @@ def _parse(turn, original):
         if subject:
             return dict(op="unwatch", query=subject)
         return dict(op="unclear", message="要停掉哪种提醒？可以说“查看提醒规则”或“关闭所有主动消息”。")
-    task_rule = specific_reminder(turn, text)
+    task_rule = None if reminder_scope.account(text) else specific_reminder(turn, text)
     if task_rule:
         return task_rule
     if re.fullmatch(
@@ -1537,6 +1555,12 @@ def _parse(turn, original):
         )
     ):
         return dict(op="detail", scope=re.sub(catalog.OPEN, "", text), navigate=True)
+    if (
+        re.search("作业提醒|任务提醒", text)
+        and reminder_scope.account(text)
+        and re.search(ON + "|" + OFF, text)
+    ):
+        return setting(turn, text)
     if re.search(catalog.OPEN, text) and not re.search(
         "重新打开|打开.*(?:开关|提醒|推送|通知|同步|建议|开场|收尾|询问)|恢复", text
     ):
