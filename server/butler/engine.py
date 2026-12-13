@@ -1,0 +1,497 @@
+"""One conversation, one authenticated user, one idempotent business commit per turn."""
+
+import json
+import re
+import time
+
+import wechat_media
+
+from . import (
+    actions,
+    catalog,
+    classes,
+    dates,
+    events,
+    intent,
+    language,
+    preferences,
+    recall,
+    selection,
+    sources,
+)
+from .store import (
+    Turn,
+    VALIDATORS,
+    account_lock,
+    digest,
+    encode,
+    prune,
+    read_state,
+    reply,
+    save_message,
+    token,
+    version,
+)
+
+TASK_OPS = set(selection.ACTIONS) | {
+    "create",
+    "duplicates",
+    "more",
+    "list",
+    "list_all",
+    "apply_proposal",
+    "apply_notice",
+}
+SOURCE_OPS = {
+    "file",
+    "import",
+    "sync",
+    "stop_sync",
+    "history",
+    "sync_status",
+    "retry",
+    "mail",
+    "mail_status",
+    "mail_ignored",
+    "public",
+    "public_list",
+}
+PREF_OPS = {
+    "prefs",
+    "avatar",
+    "nickname",
+    "availability",
+    "schedule",
+    "mail_profile",
+    "push",
+    "completion",
+    "memory",
+}
+PENDING_INPUT = {
+    "class_preview",
+    "choose",
+    "notice_target",
+    "duplicate_choice",
+    "split_reply",
+    "supply_date",
+    "supply_time",
+    "reminder_time",
+    "request_title",
+    "request_import",
+    "request_avatar",
+}
+
+
+def validate(body, kind, error):
+    if not VALIDATORS[kind].is_valid(body):
+        raise error(400, "管家请求格式有误，请刷新后再试。")
+    if kind == "turn" and not (
+        body["text"].strip() or body.get("files") or body.get("timetable") or body.get("undo")
+    ):
+        raise error(400, "请输入消息或选择文件。")
+
+
+def undo(turn, message_id=None):
+    turn.begin()
+    query = "SELECT * FROM butler_messages WHERE user_id=? AND inverse IS NOT NULL"
+    args = [turn.uid]
+    if message_id is not None:
+        query += " AND id=?"
+        args.append(message_id)
+    row = turn.db.execute(query + " ORDER BY id DESC LIMIT 1", args).fetchone()
+    if not row:
+        return reply("暂时没有可撤回的改动。")
+    change = json.loads(row["inverse"])
+    if change["kind"] == "tasks":
+        answer = actions.undo(turn, change)
+    elif change["kind"] == "timetable":
+        answer = classes.apply(turn, change, undo=True)
+    elif change["kind"] == "rule":
+        answer = events.undo(turn, change)
+    elif change["kind"] == "duplicates":
+        answer = actions.duplicates(turn, change, True)
+    else:
+        answer = preferences.undo(turn, change)
+    turn.inverse = None
+    turn.db.execute("UPDATE butler_messages SET inverse=NULL WHERE user_id=? AND id=?", (turn.uid, row["id"]))
+    return dict(answer, gesture="undo")
+
+
+def clear(turn):
+    turn.begin()
+    turn.context = {}
+    for table in ("butler_messages", "butler_outbox", "butler_jobs"):
+        turn.db.execute(f"DELETE FROM {table} WHERE user_id=?", (turn.uid,))
+    return reply("对话和撤回记录已清空，偏好与提醒规则还在。", "done")
+
+
+def run(turn, plan, *, confirmed=False):
+    op = plan["op"]
+    if op == "unclear":
+        return reply(plan["message"], "ask")
+    if op == "wechat_status":
+        from .weixin import report
+
+        return report(turn)
+    if op == "recall":
+        return recall.summary(turn, plan)
+    if op == "timetable":
+        return classes.manage(turn, plan)
+    if op == "agenda":
+        from . import agenda
+
+        return agenda.summary(turn, plan)
+    if op == "review":
+        from datetime import timedelta
+        import weekly_review
+
+        day = turn.now.date() + timedelta(weeks=plan["week"])
+        review = weekly_review.weekly(turn.db, turn.uid, "?week=" + day.isoformat(), turn.error)
+        totals = review["totals"]
+        return reply(
+            f"{review['weekStart']} 这一周完成了 {totals['completed']} 项，专注了 {totals['focusSeconds'] // 60} 分钟。",
+            details=[f"仍逾期 {totals['stillOverdue']} 项，补记用时 {totals['actualMinutes']:g} 分钟。"]
+            + [
+                f"{bucket['course'] or '未分课程'}　完成 {bucket['completed']} 项，专注 {bucket['focusSeconds'] // 60} 分钟"
+                for bucket in review["courses"][:12]
+            ],
+            links=[dict(target="review", label="查看学习回顾", date=day.isoformat())],
+        )
+    if op == "memory" and plan.get("audit"):
+        summary = preferences.summary(turn)
+        summary["text"] = "我没有完整的操作人记录。这是当前设置。"
+        return summary
+    if op == "material_help":
+        import manual_materials
+
+        if not manual_materials.enabled():
+            return reply("这个环境暂时不收附件。你可以先发“识别”加原文。", "guide")
+        return reply(
+            "可以发 JPG、PNG、PDF 或 DOCX，最多 10 份，每份 20 MB。教务 XLS 课表请单独发，最大 512 KB。",
+            "guide",
+            links=[dict(target="history", label="查看识别结果")],
+        )
+    if op == "help":
+        return catalog.help_message()
+    if op == "guide":
+        answer = catalog.guide(plan["text"])
+        if answer.get("links") and answer["links"][0]["target"] == "calendar":
+            day, _, _ = dates.extract(plan["text"], turn.now)
+            if day:
+                answer["links"][0]["date"] = day
+        return answer
+    if op == "undo":
+        return undo(turn, turn.body.get("undo"))
+    if op in ("request_title", "request_import"):
+        prompt = (
+            "任务叫什么，什么时候截止？"
+            if op == "request_title"
+            else "把要识别的原文贴过来，或发截图和文件。"
+        )
+        return turn.ask(prompt, plan, suggestions=["取消"])
+    if (
+        plan.get("tentative")
+        and not confirmed
+        and op != "mail"
+        and (op not in TASK_OPS or op in ("focus", "link_focus", "feedback", "block", "decompose", "plan"))
+    ):
+        if op == "mail_profile":
+            from mail_profile import get
+
+            plan = dict(plan, expected=digest(get(turn.db, turn.uid)))
+        if op in ("focus", "link_focus", "feedback", "block", "decompose", "plan"):
+            plan = dict(plan, version=turn.snapshot["version"])
+        return turn.ask("我理解的是“" + plan["description"] + "”，这样做吗？", plan)
+    if op == "clear":
+        return clear(turn)
+    if op in ("watch", "unwatch", "rules"):
+        return events.manage(turn, plan)
+    if op in TASK_OPS:
+        return actions.run(turn, plan, confirmed=confirmed)
+    if op in SOURCE_OPS:
+        return sources.run(turn, plan, confirmed=confirmed)
+    if op in PREF_OPS:
+        return preferences.configure(turn, plan, confirmed=confirmed)
+    return reply("我还不确定你想做什么，可以给我任务名、日期或设置项吗？", "ask")
+
+
+def disambiguate(turn, plan, answer):
+    op = plan["op"]
+    if re.search(
+        "查看|查查|查询|看看|多少|什么时候|怎么|如何|是否|打开|进度|几号|资料|详情|告诉我|先看|我想看|列出|为什么|删除|改期|修改|换成|改成|提交|改到|标为|别选|不要|不对|不是要|刚才|[?？吗呢么]|有没有",
+        answer,
+    ) or re.search("[?？]$", turn.text):
+        return None
+    if op == "duplicate_choice":
+        if answer in ("不是重复", "分开", "两件事", "不同", "不是同一件事"):
+            i, action = 0, "different"
+        elif re.fullmatch(r"(?:合并)?(?:保留|留下|选)?第?[一二12][个项条]?", answer):
+            i, action = (1 if re.search("二|2", answer) else 0), "merge"
+        else:
+            return None
+        return run(
+            turn, dict(op="duplicates", keeper=plan["ids"][i], other=plan["ids"][1 - i], action=action)
+        )
+    scope = re.sub(
+        "^(?:要|选择|我说的是|我指的是|就是|选|保留|那就|是|帮我选|我要|就)|(?:那门课的|的那一份|这份|那份|那个|那项|这个|这一项|那一项|吧|的)$",
+        "",
+        answer,
+    )
+    if re.fullmatch(dates.NUMBER, scope):
+        scope = "第" + scope + "项"
+    if not scope:
+        return None
+    chosen, meta, error = selection.select(turn, dict(op="list_all", scope=scope), subset=plan["ids"])
+    if error or not chosen:
+        return None
+    if op == "notice_target" and len(chosen) == 1:
+        return run(turn, dict(op="notice", ids=[plan["notice"]], target=chosen[0]["id"]))
+    if op == "choose":
+        action = plan["action"]
+        if len(chosen) > 1 and (action["op"] in actions.ONE or not meta["broad"]):
+            return actions.choose(turn, action, chosen)
+        return run(turn, dict(action, ids=[t["id"] for t in chosen]))
+    return None
+
+
+def follow_up(turn, pending, answer):
+    plan = pending["plan"]
+    op = plan["op"]
+    yes = intent.YES.fullmatch(answer)
+    if not yes and op not in PENDING_INPUT:
+        return None
+    if pending["expires"] < time.time() or pending["generation"] != turn.generation:
+        return reply("上次的问题已经过期，麻烦重新说一次。", "ask")
+    if "version" in plan and plan["version"] != version(turn.db, turn.uid) and op not in ("prefs", "push"):
+        return reply(
+            "清单已经变化，这次没有修改。请重新选择要处理的内容。", "error", suggestions=["查看任务清单"]
+        )
+    if op == "class_preview":
+        return classes.correct(turn, plan, answer, yes)
+    if op == "request_avatar":
+        return None
+    if op == "reminder_time":
+        proposed = plan["action"]
+        if yes:
+            return run(turn, proposed, confirmed=True)
+        match = re.fullmatch(r"(?:改成|改到|就|选|换成)?" + dates.CLOCK + r"(?:吧|就好)?", answer)
+        if not match:
+            return None
+        text = proposed["text"].rsplit(" ", 1)[0] + " " + dates.parse_clock(match)
+        return run(turn, dict(proposed, text=text), confirmed=True)
+    if op == "supply_time":
+        match = re.fullmatch(r"(?:就|定在|改成|改到|按)?" + dates.CLOCK + r"(?:吧|截止|交)?", answer)
+        if match:
+            return run(turn, dict(plan["action"], time=dates.parse_clock(match)))
+        return None
+    if op == "supply_date":
+        day, clock, rest = dates.extract(answer, turn.now)
+        if day and not rest:
+            original = plan["action"]
+            return run(turn, dict(original, date=day, time=clock or original["time"]))
+        return None
+    if op in ("choose", "duplicate_choice", "notice_target"):
+        return disambiguate(turn, plan, answer)
+    if op == "split_reply":
+        if re.search("查看|查询|打开|删除|改期|新建|撤回|关闭|开启|专注|同步", answer):
+            return None
+        conversation = plan["conversation"] + [dict(role="user", content=turn.text)]
+        return run(turn, dict(op="decompose", ids=plan["ids"], conversation=conversation))
+    if op in ("request_import", "request_title"):
+        if (
+            yes
+            or re.match(
+                "查看|看看|给我看|打开|查询|取消|撤回|删除|新建|同步|设置|开始专注|结束专注|关闭|开启|重试|别|换个|怎么|不想|不要|不用",
+                answer,
+            )
+            or re.search(r"有哪些|什么|[吗么呢？?]$", turn.text)
+        ):
+            return None
+        if not answer:
+            return None
+        if op == "request_import":
+            return run(turn, dict(op="import", text=turn.text))
+        return run(turn, intent.create("新建任务 " + turn.text, turn.now))
+    if yes:
+        return run(turn, plan, confirmed=True)
+    return None
+
+
+def process(turn):
+    if not (
+        turn.body.get("files")
+        or turn.body.get("undo")
+        or turn.body.get("update")
+        or turn.body.get("timetable")
+    ):
+        page = re.fullmatch(r"(?:查看)?(?:完整)?明细(?:第)?([0-9]{1,3})(?:页)?", dates.norm(turn.text))
+        if page:
+            from .weixin import more_details
+
+            return more_details(turn, int(page[1]))
+    turn.context.pop("detailSource", None)
+    pending = turn.context.pop("pending", None)
+    if turn.body.get("update"):
+        update = turn.body["update"]
+        if "preferences" in update:
+            return preferences.store_prefs(turn, update["preferences"])
+        if "removeRule" in update:
+            return events.manage(turn, dict(op="unwatch", id=update["removeRule"]))
+        return clear(turn)
+    if turn.body.get("undo"):
+        return undo(turn, turn.body["undo"])
+    if catalog.PRIVATE.search(turn.text):
+        return catalog.guide(turn.text, private=True)
+    if turn.body.get("timetable"):
+        if intent.declines_action(turn.text) or intent.NO.fullmatch(dates.norm(turn.text)):
+            return reply("好，课表没有导入。")
+        return classes.upload(turn)
+    if turn.body.get("files"):
+        if intent.declines_action(turn.text) or intent.NO.fullmatch(dates.norm(turn.text)):
+            return reply("好，这些附件没有送去识别。")
+        expects_photo = (
+            pending
+            and pending["plan"]["op"] == "request_avatar"
+            and pending["expires"] >= time.time()
+            and pending["generation"] == turn.generation
+        )
+        if (expects_photo and not turn.text) or intent.avatar_command(dates.norm(turn.text)):
+            return run(turn, dict(op="avatar"))
+        if pending and pending["plan"]["op"] == "request_avatar" and not turn.text:
+            return reply("更换头像的请求已过期，请重新发起。这张图片没有送去识别。", "ask")
+        return run(turn, dict(op="file"))
+    answer = dates.norm(turn.text).strip(intent.TRIM)
+    if re.search("[?？]\\s*$", turn.text) and intent.YES.fullmatch(answer):
+        if pending:
+            turn.context["pending"] = pending
+        return reply(
+            "我先不执行。要继续，请回复“确认”或“取消”。" if pending else "当前没有等待确认的操作。", "ask"
+        )
+    if pending and intent.declines_action(turn.text) and not re.match(intent.IMPORT, turn.text, re.S):
+        return reply("这次没有做改动。")
+    if intent.NO.fullmatch(answer):
+        return reply("好，这次不改。")
+    if pending and not intent.UNDO.fullmatch(answer):
+        follow = follow_up(turn, pending, answer)
+        if follow:
+            return follow
+    if intent.YES.fullmatch(answer):
+        if pending and pending["plan"]["op"] in PENDING_INPUT:
+            turn.context["pending"] = pending
+            return reply("还需要你告诉我具体选项或内容，暂时没有修改。", "ask")
+        return reply("当前没有等待确认的操作。")
+    plan = intent.parse(turn)
+    if not plan:
+        plan = language.interpret(turn)
+    if not plan:
+        return reply(
+            "我没听准。可以给我一个任务名，或把想改的设置和新值一起发来。",
+            "ask",
+            suggestions=["查看今天的任务", "你能做什么", "查看提醒规则"],
+        )
+    event = turn.context.get("fromEvent")
+    if event and plan["op"] in selection.ACTIONS:
+        focus_reply = (
+            event["focus"] and plan["op"] == "focus" and plan.get("mode") == "start" and not plan.get("scope")
+        )
+        reference = re.search(
+            "|".join((selection.SINGLE, selection.GROUP, selection.ORDINAL)), plan.get("scope", "")
+        )
+        if focus_reply or reference:
+            age = turn.now.timestamp() - event["at"]
+            if event["version"] != turn.snapshot["version"] or age > 1800:
+                turn.remember([])
+                return reply(
+                    "这条提醒已有变化或过了半小时，先核对一下当前任务吧。",
+                    "ask",
+                    suggestions=["看看近期任务", "今天要做什么"],
+                )
+            if focus_reply:
+                plan = dict(plan, scope="这项任务")
+            turn.context.pop("fromEvent", None)
+    if intent.needs_confirmation(turn.text, plan):
+        plan = dict(plan, tentative=True, description=plan.get("description") or turn.text)
+    return run(turn, plan)
+
+
+def display(body):
+    if body.get("undo"):
+        return "撤回这次改动"
+    if body.get("update"):
+        return "更新管家偏好" if "preferences" in body["update"] else "取消一条提醒"
+    if catalog.PRIVATE.search(body.get("text", "")):
+        return "账号安全操作（内容不记录）"
+    text = body["text"].strip()
+    if body.get("timetable"):
+        return (text + "\n" if text else "") + "已发送一份 XLS 课表"
+    if body.get("files"):
+        text = (text + "\n" if text else "") + f"已发送 {len(body['files'])} 个附件"
+    return text
+
+
+def execute(db, uid, body, error, *, channel="web", guard=None, now=None, kind="turn"):
+    validate(body, kind, error)
+    if body["owner"] != uid:
+        raise error(409, "账号已经切换，请刷新后再试。")
+    with account_lock(uid):
+        if guard:
+            guard(db)
+        key = body["turnId"]
+        fingerprint = digest([channel, {k: v for k, v in body.items() if k != "revision"}])
+        prior = db.execute(
+            "SELECT fingerprint FROM butler_receipts WHERE user_id=? AND turn_id=?", (uid, key)
+        ).fetchone()
+        if prior:
+            if prior[0] != fingerprint:
+                raise error(409, "这条消息的内容发生了变化。请重新发送。")
+            return read_state(db, uid)
+        turn = Turn(db, uid, body, error, channel=channel, guard=guard, now=now)
+        if turn.revision != body["revision"]:
+            raise error(409, "另一端有新对话，请先看最新消息再发送。")
+        db.commit()  # Release the initialization lock before model admission.
+        try:
+            answer = process(turn)
+        except (error, wechat_media.MediaError) as exc:
+            db.rollback()
+            if exc.status in (401, 403):
+                raise
+            turn.after_commit.clear()
+            turn.inverse = None
+            turn.context.pop("pending", None)
+            reason = exc.message if exc.status < 500 else "这次服务暂时没有返回可用结果，稍后可以重试。"
+            answer = reply(reason, "error")
+        except (ValueError, OverflowError):
+            db.rollback()
+            turn.after_commit.clear()
+            turn.inverse = None
+            turn.context.pop("pending", None)
+            answer = reply("日期、时间或数值没有看懂。请核对一下，暂时没有修改。", "ask")
+        turn.begin()
+        if answer.get("kind") == "done" and turn.prefs["tone"] == "温柔":
+            answer["text"] = "好啦，" + answer["text"]
+        if turn.prefs["tone"] == "简短" and answer["kind"] == "answer" and answer.get("items"):
+            answer.pop("suggestions", None)
+        if (
+            turn.prefs["address"]
+            and answer["kind"] in ("answer", "done")
+            and not turn.context.get("detailSource")
+        ):
+            answer["text"] = turn.prefs["address"] + "，" + answer["text"]
+        fresh = token()
+        db.execute("INSERT INTO butler_receipts VALUES(?,?,?,?)", (uid, key, fingerprint, time.time()))
+        if not (
+            body.get("update", {}).get("clear")
+            or answer["text"].endswith("对话和撤回记录已清空，偏好与提醒规则还在。")
+        ):
+            save_message(db, uid, channel, reply(display(body), "text"), role="user")
+        mid = save_message(db, uid, channel, answer, inverse=turn.inverse, send=channel == "wechat")
+        db.execute(
+            "UPDATE butler_accounts SET context=?,revision=?,seen=CASE WHEN ? THEN ? ELSE seen END WHERE user_id=?",
+            (encode(turn.context), fresh, channel == "web", mid, uid),
+        )
+        prune(db, uid)
+        state = read_state(db, uid)
+        db.commit()
+        for dispatch in turn.after_commit:
+            dispatch()
+        return state

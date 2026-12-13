@@ -31,7 +31,8 @@ MODEL_KEYS = {'DDL_PROVIDER', 'DDL_MODEL', 'DDL_ENDPOINT', 'DDL_CODEX_BIN', 'QIN
 COMPOSE_KEYS = {'APP_ORIGIN', 'HTTP_PORT', 'HTTPS_PORT', 'SITE_ADDRESS', 'API_IMAGE', 'WEB_IMAGE', 'COOKIE_SECURE'}
 PUSH_KEYS = {'NIUMA_PUSH_ENABLED', 'NIUMA_VAPID_PRIVATE_KEY', 'NIUMA_VAPID_SUBJECT', 'NIUMA_PUSH_TEST_USERS'}
 FIELDS = {'environment', 'transport', 'origin', 'listen', 'port', 'api_port', 'https_port', 'site_address',
-          'api_image', 'web_image', 'data_volume', 'external_data_volume', 'adopt_existing_data', 'background_recovery', 'scheduled_sync'}
+          'api_image', 'web_image', 'data_volume', 'external_data_volume', 'adopt_existing_data', 'background_recovery', 'scheduled_sync',
+          'butler', 'butler_weixin', 'butler_model'}
 
 
 def defaults(name):
@@ -40,7 +41,8 @@ def defaults(name):
                 listen='127.0.0.1', port=public_port, api_port=public_port + 1,
                 https_port={'development':1443, 'test':1543, 'production':443}[name], site_address='', api_image='', web_image='',
                 data_volume=f'niuma-{name}-data', external_data_volume=name == 'production',
-                adopt_existing_data=False, background_recovery=name == 'production', scheduled_sync=False)
+                adopt_existing_data=False, background_recovery=name == 'production', scheduled_sync=False,
+                butler=name=='development', butler_weixin=False, butler_model=name!='test')
 
 
 def initialize(name, root=PROFILES):
@@ -62,7 +64,9 @@ def initialize(name, root=PROFILES):
 def read_config(name, root=PROFILES):
     folder = (root / name).resolve()
     config = json.loads((folder / 'config.json').read_text(encoding='utf-8'))
-    if isinstance(config,dict): config.setdefault('scheduled_sync',False)
+    if isinstance(config,dict):
+        for key in ('scheduled_sync','butler','butler_weixin','butler_model'):
+            config.setdefault(key,defaults(name)[key])
     if not isinstance(config, dict) or set(config) != FIELDS or config['environment'] != name:
         raise ValueError('Invalid environment configuration or mismatched environment name')
     if config['transport'] not in ('http', 'https'):
@@ -97,7 +101,8 @@ def read_config(name, root=PROFILES):
     config['origin'] = origin.scheme + '://' + authority
     if config['transport'] == 'https':
         config['site_address'] = authority
-    for key in ('external_data_volume', 'adopt_existing_data', 'background_recovery', 'scheduled_sync'):
+    for key in ('external_data_volume', 'adopt_existing_data', 'background_recovery', 'scheduled_sync',
+                'butler', 'butler_weixin', 'butler_model'):
         if type(config[key]) is not bool:
             raise ValueError(f'{key} must be boolean')
     if not isinstance(config['data_volume'], str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}', config['data_volume']):
@@ -210,6 +215,10 @@ def compose_command(name, folder, config, docker='docker'):
                   NIUMA_HTTPS_TARGET_PORT=str(urlsplit(config['origin']).port or 443),
                   NIUMA_BACKGROUND_RECOVERY='1' if config['background_recovery'] else '0',
                   NIUMA_ENABLE_SCHEDULED_SYNC='1' if config.get('scheduled_sync',False) else '0',
+                  NIUMA_ENABLE_BUTLER='1' if config.get('butler',name=='development') else '0',
+                  NIUMA_BUTLER_WEIXIN='1' if config.get('butler_weixin') else '0',
+                  NIUMA_BUTLER_MODEL='1' if config.get('butler_model',name!='test') else '0',
+                  NIUMA_BUTLER_SITE=config['origin'],
                   NIUMA_ADOPT_EXISTING_DATA='1' if config['adopt_existing_data'] else '0',
                   NIUMA_BUILD_REVISION=revision, COOKIE_SECURE='1' if config['transport'] == 'https' else '0')
     env_file = folder / '.env.compose'
@@ -246,6 +255,10 @@ def local_environment(name, folder, config):
                   NIUMA_ALLOWED_ORIGINS=config['origin'], NIUMA_COOKIE_SECURE='0',
                   NIUMA_BACKGROUND_RECOVERY='1' if config['background_recovery'] else '0',
                   NIUMA_ENABLE_SCHEDULED_SYNC='1' if config.get('scheduled_sync',False) else '0',
+                  NIUMA_ENABLE_BUTLER='1' if config.get('butler',name=='development') else '0',
+                  NIUMA_BUTLER_WEIXIN='1' if config.get('butler_weixin') else '0',
+                  NIUMA_BUTLER_MODEL='1' if config.get('butler_model',name!='test') else '0',
+                  NIUMA_BUTLER_SITE=config['origin'],
                   NIUMA_ENABLE_WECHAT='0', NIUMA_ENABLE_MANUAL_MATERIALS='1', VITE_ENABLE_WECHAT='0',
                   NIUMA_BUILD_REVISION=revision, VITE_BUILD_REVISION=revision,
                   NIUMA_SOURCE_DIRTY='unknown' if dirty is None else str(int(dirty)),
@@ -315,7 +328,8 @@ def create_test_account(name, folder, config, *, email=None, display_name=None,
         # This operation does not need mail/model credentials or background jobs.
         for key in MAIL_KEYS | MODEL_KEYS:
             env.pop(key, None)
-        env.update(NIUMA_BACKGROUND_RECOVERY='0', NIUMA_ENABLE_SCHEDULED_SYNC='0')
+        env.update(NIUMA_BACKGROUND_RECOVERY='0', NIUMA_ENABLE_SCHEDULED_SYNC='0', NIUMA_ENABLE_BUTLER='0',
+                   NIUMA_BUTLER_WEIXIN='0', NIUMA_BUTLER_MODEL='0')
         command = [sys.executable, str(ROOT / 'server' / 'dev_accounts.py'), name]
     result = subprocess.run(command, input=payload, text=True, encoding='utf-8',
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env, timeout=30)

@@ -33,6 +33,7 @@ import manual_materials
 import task_decomposition
 import task_operations
 import task_bulk
+import butler
 import completion_minutes
 import focus_history
 import weekly_review
@@ -101,6 +102,7 @@ def initialize_accounts(db):
     email_verification.initialize(db)
     task_operations.initialize(db)
     task_bulk.initialize(db)
+    butler.initialize(db)
 
 def initialize(recover=True):
     runtime_environment.validate_storage(DB)
@@ -310,6 +312,7 @@ class Handler(BaseHTTPRequestHandler):
             if tools and tools.route(self, db, path, body, ApiError, DB, session_cookie): return
             if path=='/api/version' and self.command=='GET':
                 version = runtime_environment.public_version()
+                version['butler']=butler.enabled()
                 if tools: version['accountTools'] = tools.MODULE_URL
                 return self.reply(200,version)
             if path=='/api/usage/guest-visit' and self.command=='POST':
@@ -376,6 +379,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM push_expirations WHERE user_id=?', (row['id'],))
                 db.execute('DELETE FROM push_devices WHERE user_id=?', (row['id'],))
                 db.execute('DELETE FROM sessions WHERE user_id=?', (row['id'],))
+                butler.invalidate_channel(db,row['id'])
                 email_verification.invalidate_account_codes(db, row['id'])
                 return self.reply(200, dict(reset=True))
             if path in ['/api/auth/register','/api/auth/login','/api/admin/auth/login'] and self.command=='POST':
@@ -441,6 +445,7 @@ class Handler(BaseHTTPRequestHandler):
                 user,token=self.user(db)
                 uid=user['id']
             self.usage_uid=uid
+            if butler.route(self,db,uid,token,path,body,ApiError): return
             if path=='/api/auth/verify-email' and self.command=='POST':
                 if user['emailVerified']:
                     raise email_verification.VerificationError(409, 'email_already_verified', '当前邮箱已经验证')
@@ -492,6 +497,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('UPDATE users SET salt=?,hash=? WHERE id=?',(salt,password_hash(new,salt),uid))
                 db.execute('DELETE FROM push_devices WHERE user_id=? AND browser_key!=?',(uid,push_reminders.digest(push_reminders.browser_cookie(self))))
                 db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?',(uid,token))
+                butler.invalidate_channel(db,uid)
                 email_verification.invalidate_account_codes(db, uid)
                 return self.reply(200,{})
             if event_api.route(self,db,uid,path,body,ApiError): return
@@ -772,8 +778,10 @@ if __name__=='__main__':
             initialize()
             scheduler_stop=source_schedule.start_worker(DB,ApiError)
             push_stop=push_reminders.start_worker(DB)
+            butler_stop=butler.start_worker(DB,ApiError)
             print('牛马管理器 API: http://'+host+':'+str(port)+' ['+runtime_environment.environment()+']',flush=True)
             try: server.serve_forever()
             finally:
                 scheduler_stop.set()
                 push_stop.set()
+                butler_stop.set()

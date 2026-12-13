@@ -7,3 +7,4 @@ Pillow>=12.3,<13
 xlrd==2.0.2
 
 pywebpush>=2.0.3,<3
+qrcode==8.2

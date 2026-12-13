@@ -41,8 +41,14 @@ def route(handler, db, uid, path, body, ApiError):
     if handler.command=='GET':
         handler.reply(200, view(db, uid)); return True
     if handler.command!='PUT': raise ApiError(405, '操作不支持')
+    handler.reply(200, save(db, uid, body, ApiError))
+    return True
+
+
+def save(db, uid, body, ApiError):
     contract.check('schedule_update', body)
-    db.execute('BEGIN IMMEDIATE')
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     old = view(db, uid)
     if body['revision']!=old['revision']: raise ApiError(409, '定时设置已变化，请刷新后重新设置')
     key = jobs.credential(db, uid)
@@ -56,7 +62,7 @@ def route(handler, db, uid, path, body, ApiError):
         credential=excluded.credential,revision=excluded.revision,next_run_at=excluded.next_run_at,error=NULL''',
         (uid, int(body['enabled']), body['interval_minutes'], key or '', old['revision']+1,
          time.time()+body['interval_minutes']*60 if body['enabled'] else None, old['last_run_id'], None))
-    handler.reply(200, view(db, uid)); return True
+    return view(db, uid)
 
 
 def tick(path, ApiError, now=None):

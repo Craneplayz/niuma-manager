@@ -1,0 +1,564 @@
+"""Local iLink boundary tests. All network responses and identities are synthetic."""
+
+from datetime import timedelta
+import io
+import json
+import os
+import time
+import threading
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+
+from PIL import Image
+
+import app
+import wechat_media
+from butler import events, ilink, store, weixin
+from test_butler import ButlerCase, NOW, task
+
+
+class DirectChatTests(ButlerCase):
+    def setUp(self):
+        super().setUp()
+        env = patch.dict(os.environ, NIUMA_BUTLER_WEIXIN="1", NIUMA_BUTLER_SITE="https://student.example")
+        env.start()
+        self.addCleanup(env.stop)
+        self.session = "local-test-session"
+        self.peer, self.bot = "fixture-student", "fixture-bot"
+        self.sends = []
+        self.updates = {}
+        self.ticket_state = "confirmed"
+        self.calls = []
+        mock = patch.object(ilink, "fetch", side_effect=self.respond)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def respond(self, request, limit, timeout):
+        url = urlsplit(request.full_url)
+        self.assertEqual(url.scheme, "https")
+        path = url.path.split("/")[-1]
+        self.calls.append(path)
+        if path == "get_bot_qrcode":
+            return b'{"qrcode":"fake-id","qrcode_img_content":"https://example.invalid/synthetic"}'
+        if path == "get_qrcode_status":
+            self.assertEqual(parse_qs(url.query)["qrcode"], ["fake-id"])
+            return json.dumps(
+                dict(
+                    status=self.ticket_state,
+                    ilink_user_id=self.peer,
+                    ilink_bot_id=self.bot,
+                    bot_token="fixture-only",
+                    baseurl=ilink.BASE,
+                )
+            ).encode()
+        body = json.loads(request.data)
+        if path == "getupdates":
+            return json.dumps(self.updates, ensure_ascii=False).encode()
+        if path == "sendmessage":
+            self.sends.append(body["msg"])
+            return b'{"ret":0,"message_id":9007199254740998}'
+        if path in ("notifystart", "notifystop"):
+            return b'{"ret":0}'
+        self.fail("Unexpected call to iLink")
+
+    def pair(self, operation, *, uid=None, session=None, **fields):
+        uid = uid or self.uid
+        body = dict(owner=uid, operation=operation, **fields)
+        result = weixin.pair(self.db, uid, session or self.session, body, lambda db: None, app.ApiError)
+        store.VALIDATORS["pairResult"].validate(result)
+        return result
+
+    def bind(self, uid=None):
+        code = self.pair("start", uid=uid)
+        self.assertTrue(code["qr"].startswith("data:image/png;base64,"))
+        self.assertEqual(self.pair("poll", uid=uid, ticket=code["ticket"])["status"], "confirmed")
+        return self.db.execute("SELECT * FROM butler_wechat WHERE user_id=?", (uid or self.uid,)).fetchone()
+
+    def input(self, mid, text, **override):
+        return dict(
+            dict(
+                message_id=mid,
+                from_user_id=self.peer,
+                to_user_id=self.bot,
+                message_state=2,
+                message_type=1,
+                create_time_ms=int(time.time() * 1000),
+                context_token="fixture-message-context",
+                item_list=[dict(type=1, text_item=dict(text=text))],
+            ),
+            **override,
+        )
+
+    def receive(self, binding, *messages, cursor="next"):
+        self.updates = dict(msgs=list(messages), get_updates_buf=cursor)
+        return weixin.receive(self.path, self.uid, binding, app.ApiError)
+
+    def queue(self):
+        return [dict(r) for r in self.db.execute("SELECT * FROM butler_outbox ORDER BY message_id")]
+
+    def deliver(self):
+        return weixin.deliver(self.path, app.ApiError)
+
+    def test_long_preview_receipt_and_undo_keep_original_numbering_and_pending_plan(self):
+        records = [task(f"row{i}", f"习题 {i} " + ("复习资料" * 16), "微积分", -2) for i in range(1, 29)]
+        self.replace(records)
+        preview = self.turn("把过期未完成的都改到明天", channel="wechat")
+        self.assertEqual(len(preview["items"]), len(records))
+        self.assertIn("明细2", weixin.render(preview))
+        self.assertNotIn("确认", weixin.render(preview))
+        parts = weixin.pages(preview)
+        for i in range(2, len(parts) + 1):
+            page = self.turn(f"明细{i}", channel="wechat")
+            self.assertIn(parts[i - 1], weixin.render(page))
+        self.assertIn("确认", page["suggestions"])
+        self.assertEqual(list(self.tasks().values()), records)
+        changed = self.turn("确认")
+        self.assertEqual(len(changed["items"]), len(records))
+        self.assertEqual(
+            [t["dateChange"] for t in changed["items"]], [t["dateChange"] for t in preview["items"]]
+        )
+        self.assertIn("12月13日 16:00 → 12月16日 16:00", weixin.render(preview))
+        self.assertTrue(all(t["due"]["date"] == "2026-12-16" for t in self.tasks().values()))
+        self.assertIn("明细 2/", self.turn("明细2", channel="wechat")["text"])
+        self.assertEqual(len(self.turn("撤回", channel="wechat")["items"]), len(records))
+        self.assertEqual(list(self.tasks().values()), records)
+
+    def test_pairing_owner_expiry_one_to_one_and_cancellation(self):
+        ticket = self.pair("start")["ticket"]
+        self.assertEqual(self.pair("poll", ticket=ticket, uid="other")["status"], "expired")
+        self.assertEqual(self.pair("poll", ticket=ticket, session="different")["status"], "expired")
+        self.ticket_state = "need_verifycode"
+        self.assertEqual(self.pair("poll", ticket=ticket)["status"], "need_verifycode")
+        self.ticket_state = "confirmed"
+        self.pair("cancel", ticket=ticket)
+        self.assertEqual(self.pair("poll", ticket=ticket)["status"], "expired")
+        row = self.bind()
+        self.assertNotIn(b"fixture-only", row["encrypted"])
+        self.assertFalse((self.path.parent / "butler-weixin.key").stat().st_mode & 0o077)
+        with self.assertRaises(app.ApiError) as caught:
+            self.bind("other")
+        self.assertEqual(caught.exception.status, 409)
+        self.assertFalse(self.state("other")["wechat"]["linked"])
+        self.assertNotIn("fixture-only", store.encode(self.state()))
+        self.assertTrue(self.state()["wechat"]["linked"])
+
+    def test_same_conversation_across_web_direct_chat_and_restart(self):
+        self.turn("以后叫我小鱼")
+        self.turn("把第六次作业勾掉")
+        binding = self.bind()["binding"]
+        inbound = self.input(9007199254740993, "线代的")
+        self.assertTrue(self.receive(binding, inbound))
+        self.assertTrue(self.receive(binding, inbound, cursor="after-restart"))
+        row = weixin.active(self.db, self.uid, binding)
+        self.assertEqual(weixin.load(self.db, row, app.ApiError)["cursor"], "after-restart")
+        self.assertEqual(len(self.queue()), 1)
+        self.assertTrue(self.deliver())
+        self.assertFalse(self.deliver())
+        self.assertEqual(len(self.sends), 1)
+        sent = self.sends[0]
+        self.assertEqual(sent["to_user_id"], self.peer)
+        self.assertEqual(sent["context_token"], "fixture-message-context")
+        self.assertIn("小鱼", sent["item_list"][0]["text_item"]["text"])
+        self.assertIn("撤回", sent["item_list"][0]["text_item"]["text"])
+        self.assertEqual(self.tasks()["lin"]["status"], "completed")
+        self.assertEqual(self.tasks()["alg"]["status"], "not_started")
+        self.assertEqual(self.state()["messages"][-1]["channel"], "wechat")
+        self.assertEqual(self.tasks("other")["lin"]["status"], "not_started")
+        self.turn("撤回")
+        self.assertEqual(self.tasks()["lin"]["status"], "not_started")
+        self.assertFalse(self.queue())
+
+    def test_only_current_direct_peer_and_completed_messages_are_processed(self):
+        binding = self.bind()["binding"]
+        prior = self.business()
+        ignored = [
+            dict(from_user_id="other"),
+            dict(to_user_id="not-this-bot"),
+            dict(message_state=1),
+            dict(group_id="class-group"),
+            dict(message_type=2),
+            dict(delete_time_ms=1),
+            dict(create_time_ms=1),
+            dict(message_id=None),
+        ]
+        self.receive(
+            binding, *(self.input(i + 1, "删除实验报告", **values) for i, values in enumerate(ignored))
+        )
+        self.assertEqual(prior, self.business())
+        self.assertFalse(self.queue())
+        self.receive(
+            binding,
+            self.input(20, "完成读书笔记", item_list=[dict(type=3, voice_item=dict(text="完成读书笔记"))]),
+        )
+        self.assertEqual(self.tasks()["notes"]["status"], "completed")
+        self.pair("unlink")
+        self.assertFalse(self.receive(binding, self.input(21, "删除实验报告")))
+        self.assertFalse(self.queue())
+        self.assertFalse(self.tasks()["report"].get("recycleBin"))
+
+    def test_malformed_and_unsupported_content_does_not_poison_next_message(self):
+        binding = self.bind()["binding"]
+        self.receive(
+            binding,
+            self.input(1, "", item_list=[dict(type=3)]),
+            self.input(2, "", item_list=[None]),
+            self.input(3, "", item_list=[dict(type=5)]),
+            self.input(4, "完成读书笔记"),
+        )
+        self.assertEqual(self.tasks()["notes"]["status"], "completed")
+        self.assertEqual(len(self.queue()), 4)
+
+    def test_connection_lifecycle_delivery_and_non_delivery_are_distinct(self):
+        binding = self.bind()["binding"]
+        self.receive(binding, self.input(1, "查看下一周任务"))
+        with patch.object(ilink, "send", side_effect=TimeoutError) as failed:
+            self.assertTrue(self.deliver())
+        self.assertFalse(self.deliver())
+        self.assertEqual(self.queue()[0]["attempts"], 1)
+        self.db.execute("UPDATE butler_outbox SET retry_at=0")
+        self.db.commit()
+        self.assertTrue(self.deliver())
+        self.assertEqual(failed.call_args.args[1], self.sends[0]["client_id"])
+        self.assertFalse(self.queue())
+        self.receive(binding, self.input(2, "你记住了什么"))
+        with patch.object(ilink, "send", side_effect=ilink.Rejected):
+            self.assertTrue(self.deliver())
+        self.assertEqual(self.state()["wechat"]["status"], "blocked")
+        self.assertFalse(self.deliver())
+        self.receive(binding, self.input(3, "你好"))
+        self.assertTrue(self.deliver())
+        self.assertTrue(self.deliver())
+        self.assertEqual(self.state()["wechat"]["status"], "connected")
+        self.receive(binding, self.input(4, "今天有什么任务"))
+        with patch.object(ilink, "send", side_effect=ilink.Expired):
+            self.assertTrue(self.deliver())
+        self.assertEqual(self.state()["wechat"]["status"], "expired")
+        self.assertFalse(self.receive(binding, self.input(5, "删除实验报告")))
+        self.assertIn("重新扫码", self.state()["messages"][-1]["text"])
+        self.assertFalse(self.tasks()["report"].get("recycleBin"))
+        self.bind()
+        self.assertFalse(self.queue())
+
+    def test_proactive_delivery_when_web_closed_and_opt_out(self):
+        self.bind()
+        self.turn("每晚九点提醒我复习")
+        when = NOW.replace(hour=21)
+        with patch.object(time, "time", return_value=when.timestamp()):
+            events.tick(self.db, self.uid, now=when, force=True)
+            self.db.commit()
+            self.assertTrue(self.deliver())
+            self.assertIn("复习", self.sends[0]["item_list"][0]["text_item"]["text"])
+            self.turn("关闭微信提醒")
+            self.assertFalse(self.queue())
+            events.tick(self.db, self.uid, now=NOW.replace(hour=22), force=True)
+            self.db.commit()
+            self.assertFalse(self.deliver())
+        self.assertIn("今天做完", self.state()["messages"][-1]["text"])
+
+    def test_quiet_hours_suppress_proactive_retries_but_allow_direct_answers(self):
+        with patch.object(time, "time", return_value=NOW.timestamp()):
+            self.bind()
+            self.turn("关闭每日开场")
+            self.turn("关闭每日收尾")
+            self.turn("每天十一点二十分提醒我去开会")
+            self.turn("每天十一点四十分提醒我去吃饭")
+            self.turn("每天上午十一点半到下午一点免打扰")
+        for minute in (20, 40):
+            now = NOW.replace(minute=minute)
+            with patch.object(time, "time", return_value=now.timestamp()):
+                events.tick(self.db, self.uid, now=now, force=True)
+                self.db.commit()
+                self.assertEqual(len(self.queue()), 1)
+        self.assertTrue(self.state()["messages"][-1]["silent"])
+        with patch.object(time, "time", return_value=now.timestamp()):
+            self.assertTrue(self.deliver())
+            self.assertFalse(self.sends)
+            self.turn("查看任务", channel="wechat", now=now)
+            self.assertTrue(self.deliver())
+            self.assertEqual(len(self.sends), 1)
+            self.assertFalse(self.queue())
+
+    def test_inbound_photo_starts_same_material_job(self):
+        binding = self.bind()["binding"]
+        buf = io.BytesIO()
+        Image.new("RGB", (36, 36), (255, 255, 255)).save(buf, format="PNG")
+        with (
+            patch.object(ilink, "download", return_value=("微信图片.png", buf.getvalue())),
+            patch.object(wechat_media, "_start_job") as dispatch,
+        ):
+            self.receive(binding, self.input(21, "", item_list=[dict(type=2, image_item={})]))
+            dispatch.assert_called_once()
+        job = self.db.execute("SELECT * FROM wechat_jobs").fetchone()
+        self.assertEqual(job["user_id"], self.uid)
+        self.assertTrue(json.loads(job["request"])["records"][0]["attachments"][0]["file_ref"])
+        self.assertEqual(self.state()["messages"][-1]["kind"], "queued")
+        self.db.execute("UPDATE wechat_jobs SET status='failed' WHERE id=?", (job["id"],))
+        events.tick(self.db, self.uid, now=NOW, force=True)
+        self.db.commit()
+        self.assertTrue(self.deliver())
+        self.assertTrue(self.deliver())
+        self.assertIn("重试文件失败项", self.sends[-1]["item_list"][0]["text_item"]["text"])
+
+    def test_weixin_links_are_navigational_only(self):
+        rendered = weixin.render(
+            dict(
+                text="这次导入有一项",
+                links=[dict(target="history", label="查看这次导入", focus="text", record="material:0123")],
+            )
+        )
+        self.assertIn("https://student.example/?butler=history&focus=text&record=material%3A0123", rendered)
+        with patch.dict(os.environ, NIUMA_BUTLER_SITE="http://127.0.0.1:1531"):
+            self.assertEqual(weixin.link("tasks", task_id="demo"), "")
+        msg = weixin.render(dict(text="安全设置", links=[dict(target="password", label="修改密码")]))
+        self.assertIn("https://student.example/?butler=password", msg)
+
+    def test_superseded_pairing_cannot_reconnect_after_unlink(self):
+        # Simulate a real unlink arriving during each network wait.
+        with patch.object(
+            ilink,
+            "start",
+            side_effect=lambda: (self.pair("unlink"), dict(qrcode="late", qrcode_img_content="late"))[-1],
+        ):
+            self.assertEqual(self.pair("start")["status"], "expired")
+        first = self.pair("start")
+        second = self.pair("start")
+        self.assertEqual(self.pair("poll", ticket=first["ticket"])["status"], "expired")
+        with patch.object(
+            ilink,
+            "poll",
+            side_effect=lambda *_: (
+                self.pair("unlink"),
+                dict(
+                    status="confirmed",
+                    ilink_user_id=self.peer,
+                    ilink_bot_id=self.bot,
+                    bot_token="fixture",
+                    baseurl=ilink.BASE,
+                ),
+            )[-1],
+        ):
+            self.assertEqual(self.pair("poll", ticket=second["ticket"])["status"], "expired")
+        self.assertFalse(self.state()["wechat"]["linked"])
+
+    def test_unchanged_login_does_not_restore_old_qr_after_account_change(self):
+        qr = self.pair("start")
+        store.invalidate_channel(self.db, self.uid)
+        self.db.commit()
+        self.assertEqual(self.pair("poll", ticket=qr["ticket"])["status"], "expired")
+        self.assertNotIn("get_qrcode_status", self.calls)
+        qr = self.pair("start")
+
+        def during_wait(*_):
+            store.invalidate_channel(self.db, self.uid)
+            self.db.commit()
+            return dict(
+                status="confirmed",
+                ilink_user_id=self.peer,
+                ilink_bot_id=self.bot,
+                bot_token="fixture",
+                baseurl=ilink.BASE,
+            )
+
+        with patch.object(ilink, "poll", side_effect=during_wait):
+            self.assertEqual(self.pair("poll", ticket=qr["ticket"])["status"], "expired")
+        self.assertFalse(self.state()["wechat"]["linked"])
+        qr = self.pair("start")
+        self.turn("下周有哪些截止")
+        self.assertEqual(self.pair("poll", ticket=qr["ticket"])["status"], "confirmed")
+
+    def test_invalid_file_does_not_block_later_turn_or_cursor(self):
+        binding = self.bind()["binding"]
+        malformed = [
+            dict(type=2, image_item="missing"),
+            dict(type=2, image_item=dict(media=8)),
+            dict(type=4, file_item=dict(file_name=[], media={})),
+            dict(type=2, image_item=dict(media=dict(full_url={}))),
+            dict(type=4, file_item=dict(media=dict(encrypt_query_param="x", aes_key="*"))),
+        ]
+        self.receive(
+            binding,
+            *(self.input(i + 1, "", item_list=[v]) for i, v in enumerate(malformed)),
+            self.input(99, "完成读书笔记"),
+            cursor="good",
+        )
+        self.assertEqual(self.tasks()["notes"]["status"], "completed")
+        row = weixin.active(self.db, self.uid, binding)
+        self.assertEqual(weixin.load(self.db, row, app.ApiError)["cursor"], "good")
+        self.assertEqual(len(self.queue()), len(malformed) + 1)
+        self.assertEqual(sum(m["kind"] == "error" for m in self.state()["messages"]), len(malformed))
+
+    def test_idle_72_hours_proactive_attempt_and_transparent_status(self):
+        row = self.bind()
+        state = self.state()["wechat"]
+        self.assertIsNone(state["lastReceived"])
+        self.assertIsNone(state["lastAccepted"])
+        self.assertEqual(state["pending"], 0)
+        self.turn("每晚九点提醒我复习")
+        when = NOW.replace(hour=21) + timedelta(days=3)
+        with patch.object(time, "time", return_value=when.timestamp()):
+            with store.connect(self.path) as reopened:
+                events.tick(reopened, self.uid, now=when, force=True)
+            due = self.state()["wechat"]
+            self.assertGreater(due["pending"], 0)
+            self.assertNotEqual(due["tag"], state["tag"])
+            self.assertTrue(self.deliver())
+            self.assertNotIn("context_token", self.sends[0])
+            self.assertIn("复习", self.sends[0]["item_list"][0]["text_item"]["text"])
+            sent = self.state()["wechat"]
+            self.assertIsNone(sent["lastReceived"])
+            self.assertEqual(sent["lastAccepted"], when.timestamp())
+            self.assertEqual(sent["pending"], due["pending"] - 1)
+            self.assertNotEqual(sent["tag"], due["tag"])
+            self.receive(row["binding"], self.input(42, "你好"))
+            self.assertEqual(self.state()["wechat"]["lastReceived"], when.timestamp())
+            with patch.object(ilink, "send", side_effect=ilink.Rejected):
+                self.assertTrue(self.deliver())
+            self.assertEqual(self.state()["wechat"]["status"], "blocked")
+            self.assertGreater(self.state()["wechat"]["pending"], 0)
+            self.assertIn("微信暂时未接受", self.state()["messages"][-1]["text"])
+        self.pair("unlink")
+        self.assertNotIn("lastReceived", self.state()["wechat"])
+
+    def test_slow_peer_does_not_hold_other_accounts(self):
+        self.bind()
+        first = self.peer
+        self.peer, self.bot = "other-identity", "other-bot"
+        self.bind("other")
+        for uid in (self.uid, "other"):
+            store.save_message(self.db, uid, "system", store.reply("到时间了", "event"), send=True)
+        self.db.commit()
+        pause = threading.Event()
+        others = threading.Event()
+        entered = threading.Event()
+
+        def slow(secret, *_):
+            if secret["peer"] == first:
+                entered.set()
+                pause.wait(5)
+            else:
+                others.set()
+
+        workers = {}
+        with patch.object(ilink, "send", side_effect=slow) as called:
+            try:
+                weixin.dispatch(self.path, app.ApiError, workers)
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(others.wait(2))
+                weixin.dispatch(self.path, app.ApiError, workers)
+            finally:
+                pause.set()
+                for worker in workers.values():
+                    worker.join(5)
+            self.assertEqual(called.call_count, 2)
+        self.assertFalse(self.queue())
+
+    def test_pending_deadline_is_checked_again_before_sending(self):
+        self.bind()
+        self.turn("关闭每日开场")
+        when = NOW.replace(hour=15, minute=1)
+        with patch.object(time, "time", return_value=when.timestamp()):
+            events.tick(self.db, self.uid, now=when, force=True)
+            self.db.commit()
+            self.assertEqual([r["purpose"] for r in self.queue()], ["deadline"])
+            self.turn("勾掉数算第六次作业", now=when)
+            self.assertTrue(self.deliver())
+            self.assertFalse(self.sends)
+            self.assertFalse(self.queue())
+            self.turn("撤回", now=when)
+            self.turn("把数算第六次作业改到今天17点", now=when)
+        later = when + timedelta(hours=1)
+        with patch.object(time, "time", return_value=later.timestamp()):
+            events.tick(self.db, self.uid, now=later, force=True)
+            self.db.commit()
+            self.assertEqual(len(self.queue()), 1)
+            self.turn("关闭临期提醒", now=later)
+            self.assertFalse(self.queue())
+            self.assertFalse(self.deliver())
+
+    def test_rule_cancellation_removes_only_its_unsent_nudges(self):
+        self.bind()
+        self.turn("关闭每日开场")
+        self.turn("每晚八点提醒我背单词")
+        self.turn("每晚八点提醒我整理书包")
+        when = NOW.replace(hour=20)
+        with patch.object(time, "time", return_value=when.timestamp()):
+            events.tick(self.db, self.uid, now=when, force=True)
+            self.db.commit()
+            self.assertEqual(len(self.queue()), 2)
+            self.turn("查看提醒规则", now=when)
+            self.turn("取消第1条提醒", now=when)
+            self.assertEqual(len(self.queue()), 1)
+            self.assertTrue(self.deliver())
+            self.assertIn("整理书包", self.sends[0]["item_list"][0]["text_item"]["text"])
+
+    def test_slow_send_does_not_block_same_account_or_overwrite_relinked_status(self):
+        row = self.bind()
+        self.receive(row["binding"], self.input(111, "下周有哪些任务"))
+        waiting = threading.Event()
+        resume = threading.Event()
+
+        def slow(*_):
+            waiting.set()
+            resume.wait(5)
+            raise ilink.Expired()
+
+        workers = {}
+        with patch.object(ilink, "send", side_effect=slow):
+            try:
+                weixin.dispatch(self.path, app.ApiError, workers)
+                self.assertTrue(waiting.wait(2))
+                started = time.monotonic()
+                self.assertEqual(self.turn("查看任务清单")["kind"], "answer")
+                self.pair("unlink")
+                new = self.bind()
+                self.assertNotEqual(row["binding"], new["binding"])
+                self.assertLess(time.monotonic() - started, 2)
+            finally:
+                resume.set()
+                for worker in workers.values():
+                    worker.join(5)
+        self.assertEqual(self.state()["wechat"]["status"], "connected")
+        self.assertIsNone(self.state()["wechat"]["lastAccepted"])
+        self.assertFalse(self.queue())
+
+    def test_delayed_confirmation_never_accepts_newer_web_question(self):
+        row = self.bind()
+        message = self.input(123, "确认")
+        later = time.time() + 8
+        with patch.object(time, "time", return_value=later):
+            self.assertEqual(self.turn("把过期任务都删掉")["kind"], "ask")
+            before = self.tasks()
+            self.receive(row["binding"], message)
+            self.assertEqual(before, self.tasks())
+            self.assertIn("已经变化", self.state()["messages"][-1]["text"])
+            self.turn("确认")
+            self.assertEqual(before, self.tasks())
+
+    def test_repairing_does_not_replay_already_processed_weixin_message(self):
+        row = self.bind()
+        request = self.input(123, "把英语作文推迟一天")
+        self.receive(row["binding"], request)
+        self.assertEqual(self.tasks()["english"]["due"]["date"], "2026-12-15")
+        self.pair("unlink")
+        new = self.bind()
+        self.receive(new["binding"], request)
+        self.assertEqual(self.tasks()["english"]["due"]["date"], "2026-12-15")
+        self.assertFalse(self.queue())
+
+    def test_direct_xls_is_previewed_locally_and_confirmed_from_web(self):
+        import base64
+        import timetable
+        from test_timetable import xls
+
+        binding = self.bind()["binding"]
+        with patch.object(ilink, "download", return_value=("本学期.XLS", base64.b64decode(xls()))):
+            self.receive(binding, self.input(81, "", item_list=[dict(type=4, file_item={})]))
+        self.assertEqual(self.state()["messages"][-1]["kind"], "ask")
+        self.assertTrue(self.deliver())
+        self.assertIn("示例原理", self.sends[0]["item_list"][0]["text_item"]["text"])
+        self.assertFalse(timetable.read(self.db, self.uid)["value"])
+        self.turn("确认")
+        self.assertEqual(len(timetable.read(self.db, self.uid)["value"]), 1)
+        self.turn("撤回")
+        self.assertFalse(timetable.read(self.db, self.uid)["value"])
+        self.assertFalse(self.db.execute("SELECT 1 FROM wechat_jobs").fetchone())

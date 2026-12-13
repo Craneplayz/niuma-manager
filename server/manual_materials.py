@@ -17,10 +17,12 @@ def initialize(db,recover=False):
             db.execute('UPDATE wechat_jobs SET status=?,result=?,previous_result=NULL WHERE id=?',(status,json.dumps(result),row['id']))
 
 
-def route(handler,db,uid,path,body,data_dir):
+def route(handler,db,uid,path,body,data_dir,*,after_commit=None):
     if not path.startswith('/api/materials/'):return False
     if not enabled() or handler.headers.get('Authorization'):
         raise media.MediaError(403,'forbidden','此入口仅接受已登录用户主动上传的材料')
+    if handler.headers.get('X-Niuma-Owner') not in (None,uid):
+        raise media.MediaError(409,'account_changed','当前账号已变化，请重新选择附件')
     suffix=path[len('/api/materials/'):]
     if suffix=='limits' and handler.command=='GET':
         handler.reply(200,dict(configured=True,limits=dict(asset_bytes=media.MAX_ASSET,account_bytes=200*1024*1024,unreferenced_ttl_seconds=media._asset_ttl())))
@@ -47,5 +49,5 @@ def route(handler,db,uid,path,body,data_dir):
                 if any(saved[key]!=asset.get(key) for key in ('file_name','mime_type','size_bytes','sha256')):
                     raise media.MediaError(400,'asset_metadata_mismatch','附件回执与原件不一致')
     handler.user_materials=True
-    try:return media.route(handler,db,uid,'/api/sources/wechat/'+suffix,body,data_dir)
+    try:return media.route(handler,db,uid,'/api/sources/wechat/'+suffix,body,data_dir,after_commit=after_commit)
     finally:del handler.user_materials

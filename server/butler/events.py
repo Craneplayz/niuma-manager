@@ -1,0 +1,1077 @@
+"""Account-local clocks and event subscriptions. Deliver once, also when the web UI is closed."""
+
+from datetime import datetime, timedelta
+import json
+import re
+
+import push_schedule
+import task_operations
+from . import dates, selection, sources
+from .store import (
+    TZ,
+    account,
+    digest,
+    encode,
+    item,
+    muted,
+    preferences,
+    prune,
+    reminders_allowed,
+    reply,
+    save_message,
+    token,
+    workspace,
+)
+
+CHANGES = {
+    "new": "新增",
+    "completed": "已完成",
+    "changed": "有变更",
+    "overdue": "已逾期",
+    "deadline": "快到期",
+    "removed": "已移除",
+    "progress": "开始了",
+    "notice": "收到通知",
+    "sync_error": "同步失败",
+    "sync_ok": "同步完成",
+    "focus": "专注结束",
+    "import_error": "识别失败",
+    "threshold": "数量达到设定值",
+    "clock": "到时间了",
+    "inactive": "这几天还没有专注记录",
+}
+SAMPLES = ["以后教学网同步失败告诉我", "每晚九点提醒我复习", "以后有新作业就告诉我"]
+
+
+def open_tasks(tasks):
+    return [
+        t
+        for t in tasks
+        if not t.get("recycleBin")
+        and t.get("content_type") != "notice"
+        and t.get("status") not in ("completed", "cancelled")
+    ]
+
+
+def timed_condition(raw):
+    """Split a clock from its condition; never downgrade an unknown condition to a daily alarm."""
+    found = re.search(r"(?:如果|要是|只要|若是?|假如)(.*?)(?:[,，]|就|那么|请|提醒我|通知我|告诉我|$)", raw)
+    if not found:
+        return raw, None
+    clause = found[1]
+    rest = raw[: found.start()] + raw[found.end() :]
+    if not re.search(dates.CLOCK, rest):
+        return raw, {}
+    offset = 1 if "明天" in clause else 0
+    neutral = re.sub("今天|明天|当天|明日|我|还有|仍然|没做完的|一项|有个|有一节|了", "", clause)
+    if re.fullmatch(r"(?:有|要上|上)?课(?:程)?", neutral):
+        return rest, dict(kind="class", offset=offset)
+    if re.fullmatch(r"(?:有|还有|要)?考试", neutral):
+        return rest, dict(kind="exam", offset=offset)
+    if re.fullmatch(
+        r"(?:有)?(?:未完成|没完成|没做完|没写完|没开始|未开始|逾期|过期)?的?(?:任务|作业|待办)(?:没做完|未完成|没写完|没完成|没开始|未开始|逾期|过期)?",
+        neutral,
+    ):
+        return rest, dict(
+            kind="tasks",
+            offset=offset if re.search("今天|明天|当天", clause) else None,
+            overdue=bool(re.search("逾期|过期", clause)),
+            unstarted=bool(re.search("没开始|未开始", clause)),
+        )
+    if re.fullmatch("(?:还)?(?:没|没有|未)专注(?:过)?", neutral):
+        return rest, dict(kind="no_focus", offset=offset)
+    return raw, {}
+
+
+def eligible(db, uid, tasks, now, condition):
+    if not condition:
+        return True
+    day = now.date() + timedelta(days=condition["offset"] or 0)
+    kind = condition["kind"]
+    if kind == "tasks":
+        return any(
+            (condition["offset"] is None or dates.deadline(t).get("date") == day.isoformat())
+            and (not condition["unstarted"] or t.get("status") == "not_started")
+            and (not condition["overdue"] or dates.overdue(t, now))
+            for t in open_tasks(tasks)
+        )
+    if kind == "no_focus":
+        return inactive(db, uid, now, 0)
+    if kind in ("class", "exam"):
+        import timetable
+
+        return any(
+            o["kind"] == kind for o in timetable.occurrences(timetable.read(db, uid)["value"], day, day)
+        )
+    return False
+
+
+def inactive(db, uid, now, days):
+    import focus_history
+
+    start = (now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+    end = int(now.timestamp() * 1000)
+    return not any(focus_history.intervals(db, uid, int(start.timestamp() * 1000), end, end))
+
+
+def reminder_date(raw, now):
+    """An offset like 周五前一天 refers to Thursday, including across a month boundary."""
+    match = re.search("(" + dates.DAY + ")(?:的)?(?:前|提前)(" + dates.NUMBER + ")天", raw)
+    if not match:
+        return raw
+    day = dates.parse_day(match[1], now.date()) - timedelta(days=dates.number(match[2]))
+    return raw[: match.start()] + day.isoformat() + " " + raw[match.end() :]
+
+
+def subscription(turn, raw):
+    spec = {}
+    # A quoted name (even 《微信通知》) is a filter, not the event itself.
+    quoted = re.findall(selection.QUOTED, raw)
+    if len(quoted) > 1:
+        return None
+    if quoted:
+        raw = re.sub(selection.QUOTED, "", raw)
+    raw = raw.replace("每小时", "每1小时").replace("每过", "每隔")
+    raw = re.sub(
+        r"((?:每|每个)(?:周|星期|礼拜))([一二三四五六日天1-7]{2,7})(?=早|上|中|晚|下|夜|凌晨|傍晚|[,、]|提醒|通知)",
+        lambda m: m[1] + "、".join(m[2]),
+        raw,
+    )
+    before_class = re.search(r"(?:上课|开课|课程开始|每节课(?:开始)?)前" + dates.SPAN, raw)
+    if before_class:
+        lead = dates.minutes(before_class)
+        if not 1 <= lead <= 1440:
+            return None
+        front = re.sub(
+            "以后|每次|每天|每当|都|请|我|在|每节课|所有|每堂课|的|那门|,", "", raw[: before_class.start()]
+        )
+        day, clock, front = dates.extract(front, turn.now)
+        if (
+            clock
+            or day
+            and day < turn.now.date().isoformat()
+            or front
+            and (quoted or re.search("如果|只有|天|周|明|具体|课表|仅|下雨|天气", front))
+        ):
+            return None
+        return dict(
+            event="class",
+            lead=lead,
+            term=dates.norm(quoted[0]) if quoted else front,
+            **({"date": day} if day else {}),
+        )
+    streak = re.search(r"连续(" + dates.NUMBER + ")天(?:都)?(?:没|没有|未)(?:进行)?专注", raw)
+    if streak and not re.search(dates.CLOCK, raw):
+        n = dates.number(streak[1])
+        if 1 <= n <= 365:
+            return dict(event="inactive", days=n, since=turn.now.date().isoformat())
+        return None
+    condition = None
+    if re.search(dates.CLOCK, raw):
+        raw = re.sub(
+            r"(?:了)?(?:我|今天|我今天|今天我)?还没专注过?(?=就|,|请|叫我|提醒我)", "如果今天没专注", raw
+        )
+        raw, condition = timed_condition(raw)
+        if condition == {} or (
+            condition is None and re.search("当.+时|失败时|有新作业|有课|天气|下雨|新任务|才提醒", raw)
+        ):
+            return None
+    clock = re.search(dates.CLOCK, raw)
+    weekday = re.search(
+        r"每(?:个)?(?:周|星期|礼拜)([一二三四五六日天1-7](?:(?:、|,|和|及|到|至|-|与)(?:每?周|星期|礼拜)?[一二三四五六日天1-7])*)",
+        raw,
+    )
+    relative = re.search(dates.SPAN + r"(?:以|之)?后", raw)
+    if len(list(re.finditer(dates.CLOCK, raw))) > 1:
+        return None
+    interval = re.search("每隔?" + dates.SPAN, raw)
+    if interval and not clock:
+        step = dates.minutes(interval)
+        if not 1 <= step <= 43200:
+            return None
+        spec = dict(event="interval", minutes=step, anchor=turn.now.timestamp())
+    elif clock:
+        value = dates.parse_clock(clock, "晚" if re.search("今晚|明晚|每晚|每夜", raw) else "")
+        date, _, _ = dates.extract(raw, turn.now)
+        spec = dict(event="clock", time=value)
+        if condition:
+            spec["when"] = condition
+        if weekday:
+            days = [
+                int(d) - 1 if d.isdigit() else "一二三四五六日".index(d)
+                for d in re.findall("[一二三四五六日1-7]", weekday[1].replace("天", "日"))
+            ]
+            if re.search("到|至|-", weekday[1]):
+                if len(days) != 2 or days[0] > days[1]:
+                    return None
+                days = list(range(days[0], days[1] + 1))
+            spec["days"] = sorted(set(days))
+        elif re.search("工作日|上课日", raw):
+            spec["days"] = list(range(5))
+        elif "周末" in raw:
+            spec["days"] = [5, 6]
+        elif re.search(
+            "每天|每日|每晚|每早|每个早|每个晚|每上午|每天下午|以后(?:早|晚|上午|下午|[0-9])", raw
+        ):
+            spec["days"] = list(range(7))
+        else:
+            day = turn.now.date()
+            if not date and value <= turn.now.strftime("%H:%M"):
+                day += timedelta(days=1)
+            spec["date"] = date or day.isoformat()
+            if (spec["date"], value) <= (turn.now.date().isoformat(), turn.now.strftime("%H:%M")):
+                return None
+        if "days" in spec and re.search("从(?:明天|后天|下周|[0-9])", raw) and date:
+            spec["start"] = date
+    elif relative:
+        n = dates.minutes(relative)
+        if n <= 0:
+            return None
+        future = turn.now + timedelta(minutes=n)
+        spec = dict(
+            event="clock",
+            date=future.date().isoformat(),
+            time=future.strftime("%H:%M"),
+            notBefore=future.timestamp(),
+        )
+    elif "同步" in raw and re.search("失败|出错|异常|没成功|中断", raw):
+        spec = dict(event="sync_error")
+    elif "同步" in raw and re.search("完成|成功|结束|完了", raw):
+        spec = dict(event="sync_ok")
+    elif re.search("识别|导入", raw) and re.search("失败|出错|异常|没成功|中断", raw):
+        spec = dict(event="import_error")
+    elif re.search("专注|计时", raw) and re.search("到|结束|完成", raw):
+        spec = dict(event="focus")
+    else:
+        threshold = re.search(
+            r"(超过|达到|有|多于|大于|满|至少|累积|积累)(" + dates.NUMBER + ")[份个件项条]", raw
+        )
+        if threshold:
+            spec = dict(
+                event="threshold",
+                minimum=dates.number(threshold[2]) + int(threshold[1] in ("超过", "多于", "大于")),
+                onlyOverdue=bool(re.search("过期|逾期", raw)),
+            )
+        elif re.search("延期|改期|变动|变化|更新|修改|更改|变了", raw) and "通知" not in re.sub(
+            "通知我", "", raw
+        ):
+            spec = dict(event="changed")
+        elif re.search("过期|逾期|超期", raw):
+            spec = dict(event="overdue")
+        elif re.search("提前|截止|快到期|到期前|将到期|快到时", raw):
+            spec = dict(event="deadline", lead=(dates.spans(raw) or [60])[0])
+        elif re.search("新发通知|有通知|新通知|延期通知|取消通知|更新通知|收到通知|发布通知", raw):
+            spec = dict(event="notice")
+            for word, name in [("延期通知", "postpone"), ("取消通知", "cancel"), ("更新通知", "update")]:
+                if word in raw:
+                    spec["notice"] = name
+        elif re.search("已完成|勾选|完成(?:了|后|时|任务|作业|待办)|做完", raw):
+            spec = dict(event="completed")
+        elif re.search("开始做|变成进行中", raw):
+            spec = dict(event="progress")
+        elif re.search("移除|删除|取消任务", raw):
+            spec = dict(event="removed")
+        elif re.search(
+            "新增|收到新|有新|新发|新作业|新任务|新待办|新建|导入了|新布置|发了作业|布置了?作业|出现.*(?:任务|作业|待办)",
+            raw,
+        ):
+            spec = dict(event="new")
+        if spec:
+            courses = selection.course_aliases(turn.tasks)
+            names, _ = selection.mentioned(raw, [s for values in courses.values() for s in values])
+            if names:
+                spec["courseAliases"] = names
+            related = re.search(r"(?:出现|有|收到)(?:新)?(?:和|与)(.+?)相关的?(?:任务|作业|待办)", raw)
+            if quoted:
+                spec["term"] = dates.norm(quoted[0])
+            elif related and not names:
+                spec["term"] = related[1]
+            elif not names:
+                prefix = re.search(
+                    r"(?:以后|如果|每当|下次|只要|当|一旦|有)(.{1,25}?)(?:有新|有(?:作业|任务|待办)|新发|布置|发了作业|新作业|新增|出现新|有了新)",
+                    raw,
+                )
+                if prefix and prefix[1] not in (
+                    "我",
+                    "有",
+                    "每次",
+                    "我一",
+                    "收到",
+                    "又",
+                    "再",
+                    "老师",
+                    "出现",
+                    "一",
+                    "任务",
+                    "作业",
+                    "教学网",
+                    "邮箱",
+                ):
+                    spec["term"] = prefix[1].strip(" ,的")
+            if not spec.get("courseAliases") and not spec.get("term"):
+                term = re.search(
+                    r"(?:有|出现|收到|布置|发来|发布)新(?:的)?(.{1,20}?)(?:任务|作业|通知|待办)", raw
+                )
+                if term:
+                    spec["term"] = term[1]
+            if spec.get("term"):
+                spec["term"] = (
+                    re.sub("^(?:只要|当|如果|以后|一旦|我|的|出现|有|收到|新)+", "", spec["term"])
+                    if not quoted
+                    else spec["term"]
+                )
+                if not spec["term"]:
+                    spec.pop("term")
+            for key in selection.SOURCE_LABELS:
+                if key in raw and key != "微信":
+                    spec["source"] = key
+                    break
+    if not spec:
+        return None
+    if quoted and not spec.get("term") and spec["event"] not in ("clock", "interval"):
+        return None
+    if spec["event"] in ("overdue", "changed", "deadline", "removed", "completed", "progress"):
+        titles = {
+            dates.norm(t["title"])
+            for t in turn.tasks
+            if len(t["title"]) >= 2 and t["title"] not in ("作业", "任务", "待办", "通知", "课程")
+        }
+        mentioned, _ = selection.mentioned(raw, titles)
+        if len(mentioned) == 1 and "term" not in spec:
+            spec["term"] = mentioned[0]
+        elif len(mentioned) > 1:
+            return None
+    priority = re.search("([高中低])优先级", raw)
+    if priority and spec["event"] not in ("clock", "interval"):
+        spec["priority"] = {"高": "high", "中": "medium", "低": "low"}[priority[1]]
+        if spec.get("term", "").lstrip("的") == priority[0]:
+            spec.pop("term")
+    if "没开始" in raw or "未开始" in raw:
+        spec["unstarted"] = True
+    # An "update" to the weather or a flight delay is outside our task data.
+    # Accept an existing target or explicit task language, never an arbitrary predicate.
+    if spec["event"] in (
+        "new",
+        "changed",
+        "removed",
+        "threshold",
+        "progress",
+        "completed",
+        "deadline",
+        "overdue",
+    ) and not (
+        quoted
+        or spec.get("courseAliases")
+        or spec.get("source")
+        or re.search("任务|作业|待办|ddl|截止|清单|高优先级", raw)
+        or any(len(t["title"]) >= 2 and dates.norm(t["title"]) in raw for t in turn.tasks)
+    ):
+        return None
+    return spec
+
+
+def task_advance(spec, task):
+    due = dates.moment(task, end=True)
+    if not due:
+        return None
+    if not dates.deadline(task).get("time"):
+        if spec["lead"] % 1440:
+            return None
+        hour, minute = map(int, spec["dateTime"].split(":"))
+        due = due.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return due - timedelta(minutes=spec["lead"])
+
+
+def bind_deadline(turn, task, lead):
+    """A single assignment follows its ID through edits, never all similarly named tasks."""
+    from .preferences import brief
+
+    if not reminders_allowed(turn.uid):
+        raise turn.error(400, "当前账号不能设置主动提醒。这次没有改动。")
+    if not 1 <= lead <= 43200 or task not in open_tasks([task]):
+        raise turn.error(400, "请选一个未完成的任务，提前时间在 1 分钟到 30 天之间。这次没有改动。")
+    if not dates.deadline(task).get("date"):
+        raise turn.error(400, "还需要具体截止日期才能提前提醒。这次没有改动。")
+    spec = dict(
+        event="deadline",
+        taskId=task["id"],
+        lead=lead,
+        dateTime=push_schedule.read(turn.db, turn.uid)["dateTime"],
+    )
+    target = task_advance(spec, task)
+    if not target:
+        raise turn.error(400, "任务只有日期。请补上截止时刻，或改为提前整天提醒。这次没有改动。")
+    if target <= turn.now:
+        raise turn.error(400, "提前提醒的时间已经过了。这次没有改动，换一个未来的时间吧。")
+    turn.begin()
+    rows = turn.db.execute("SELECT spec FROM butler_rules WHERE user_id=?", (turn.uid,)).fetchall()
+    for row in rows:
+        existing = json.loads(row["spec"])
+        if existing.get("taskId") == task["id"] and existing.get("lead") == lead:
+            return None, "这项任务已经设过相同的提醒。"
+    if len(rows) >= 30:
+        raise turn.error(400, "已有 30 条提醒，请先清掉不用的规则。这次没有改动。")
+    key = token()
+    label = f"《{task['title']}》截止前 {brief(lead)}"
+    turn.db.execute("INSERT INTO butler_rules VALUES(?,?,?,?,?)", (turn.uid, key, label, encode(spec), "[]"))
+    when = target.strftime("%Y-%m-%d %H:%M")
+    message = f"已设在 {when} 提醒，改期会跟着调。"
+    if not turn.prefs["custom"]:
+        message = f"已保存提醒时间 {when}。自定义提醒已暂停，恢复后才会提醒。"
+    return key, message
+
+
+def targets(db, uid, tasks, now, spec):
+    mode = spec["event"]
+    stamp = now.strftime("%H:%M")
+    day = now.date().isoformat()
+    if mode == "class":
+        import timetable
+
+        matches = {}
+        for meeting in timetable.occurrences(
+            timetable.read(db, uid)["value"], now.date(), now.date() + timedelta(days=1)
+        ):
+            if (
+                meeting["kind"] != "class"
+                or spec.get("date")
+                and meeting["date"] != spec["date"]
+                or spec.get("term")
+                and spec["term"] not in dates.norm(meeting["title"])
+            ):
+                continue
+            start = datetime.fromisoformat(meeting["date"] + "T" + meeting["startTime"]).replace(tzinfo=TZ)
+            if 0 < (start - now).total_seconds() <= spec["lead"] * 60:
+                matches[meeting["id"]] = meeting
+        return matches
+    if mode == "inactive":
+        since = datetime.fromisoformat(spec["since"]).date()
+        inactive_days = spec["days"]
+        return (
+            {"inactive": None}
+            if ((now.date() - since).days >= inactive_days and inactive(db, uid, now, inactive_days))
+            else {}
+        )
+    if mode == "clock":
+        if spec.get("when"):
+            if (
+                spec.get("date", day) != day
+                or spec.get("days")
+                and now.weekday() not in spec["days"]
+                or stamp < spec["time"]
+                or not eligible(db, uid, tasks, now, spec["when"])
+            ):
+                return {}
+        if "date" in spec:
+            when = datetime.fromisoformat(spec["date"] + "T" + spec["time"]).replace(tzinfo=TZ)
+            if now.timestamp() < spec.get("notBefore", 0):
+                return {}
+            return {spec["date"]: None} if when <= now < when + timedelta(hours=24) else {}
+        return (
+            {day: None}
+            if day >= spec.get("start", "") and stamp >= spec["time"] and now.weekday() in spec["days"]
+            else {}
+        )
+    if mode == "interval":
+        elapsed = int((now.timestamp() - spec["anchor"]) // (spec["minutes"] * 60))
+        return {str(elapsed): None} if elapsed > 0 else {}
+    if mode in ("sync_error", "sync_ok"):
+        last = sources.latest_check(db, uid)
+        if last and (
+            last.get("state") in sources.FAILED if mode == "sync_error" else last.get("state") == "succeeded"
+        ):
+            return {last["run_id"]: None}
+        return {}
+    if mode == "import_error":
+        return {key: None for _, key, _, _, state, *_ in sources.recent(db, uid) if state in sources.FAILED}
+    if mode == "focus":
+        timer, _ = workspace(db, uid, "focus", {})
+        end = timer.get("endsAt", 0)
+        return (
+            {str(end): None}
+            if end and (not timer.get("remaining") or timer.get("running") and end <= now.timestamp() * 1000)
+            else {}
+        )
+    hits = {}
+    for task in tasks:
+        if spec.get("taskId") and spec["taskId"] != task["id"]:
+            continue
+        if spec.get("priority") and task.get("priority") != spec["priority"]:
+            continue
+        if spec.get("courseAliases") and not selection.aliases(task.get("course") or "").intersection(
+            spec["courseAliases"]
+        ):
+            continue
+        if spec.get("term") and spec["term"] not in dates.norm((task.get("course") or "") + task["title"]):
+            continue
+        if spec.get("source") and not re.search(
+            selection.SOURCE_LABELS[spec["source"]], dates.norm(task.get("source"))
+        ):
+            continue
+        if spec.get("unstarted") and task.get("status") != "not_started":
+            continue
+        if mode == "removed":
+            if task.get("recycleBin"):
+                hits[task["id"]] = task
+            continue
+        if task.get("recycleBin") or task.get("status") == "cancelled":
+            continue
+        if (mode == "notice") != (task.get("content_type") == "notice"):
+            continue
+        if (
+            mode == "notice"
+            and spec.get("notice")
+            and not any(
+                h.get("noticeType") == spec["notice"]
+                for h in task.get("recognitionHistory") or []
+                if isinstance(h, dict)
+            )
+        ):
+            continue
+        if mode == "completed" and task.get("status") != "completed":
+            continue
+        if mode == "progress" and task.get("status") != "in_progress":
+            continue
+        key = task["id"]
+        if mode in ("overdue", "deadline", "threshold"):
+            if task.get("status") == "completed":
+                continue
+            if mode == "overdue" or spec.get("onlyOverdue"):
+                if not dates.overdue(task, now):
+                    continue
+            elif mode == "deadline":
+                due = dates.moment(task, end=True)
+                if spec.get("taskId"):
+                    when = task_advance(spec, task)
+                    if not when or not when <= now < due:
+                        continue
+                elif not due or not 0 < (due - now).total_seconds() <= spec["lead"] * 60:
+                    continue
+            key += ":" + digest(task.get("due"))
+        if mode == "changed":
+            key += ":" + digest([task.get(k) for k in ("due", "title", "course", "description")])
+        hits[key] = task
+    if mode == "threshold":
+        return {"reached": None} if len(hits) >= spec["minimum"] else {}
+    return hits
+
+
+def rule_key(value):
+    """Match the described time and content independent of Chinese or Arabic numerals."""
+    text = dates.norm(value)
+    if re.search("每晚|每夜", text):
+        text = re.sub("每晚|每夜", "每天晚上", text)
+    text = re.sub(dates.CLOCK, lambda m: dates.parse_clock(m), text)
+    return re.sub(
+        "以后|在|自定义|提醒我|通知我|到时|告诉我|这条|那条|的|跟我说|规则|提醒|订阅|[，,。!《》“”]", "", text
+    )
+
+
+def resume_rules(turn):
+    """Advance paused subscriptions to the current state without replaying missed events."""
+    rows = turn.db.execute("SELECT * FROM butler_rules WHERE user_id=?", (turn.uid,)).fetchall()
+    for rule in rows:
+        spec = json.loads(rule["spec"])
+        now = targets(turn.db, turn.uid, turn.tasks, turn.now, spec)
+        if spec.get("date") and (now or spec["date"] < turn.now.date().isoformat()):
+            turn.db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, rule["id"]))
+        else:
+            turn.db.execute(
+                "UPDATE butler_rules SET checkpoint=? WHERE user_id=? AND id=?",
+                (encode(list(now)), turn.uid, rule["id"]),
+            )
+
+
+def class_sessions(turn, spec):
+    import timetable
+
+    tables = timetable.read(turn.db, turn.uid)["value"]
+    day = datetime.fromisoformat(spec["date"]).date() if spec.get("date") else turn.now.date()
+    until = (
+        day if "date" in spec else max([day] + [datetime.fromisoformat(t["lastDate"]).date() for t in tables])
+    )
+    return sorted(
+        (
+            m
+            for m in timetable.occurrences(tables, day, until)
+            if m["kind"] == "class"
+            and spec.get("term", "") in dates.norm(m["title"])
+            and (m["date"], m["startTime"]) > (turn.now.date().isoformat(), turn.now.strftime("%H:%M"))
+        ),
+        key=lambda m: (m["date"], m["startTime"]),
+    )
+
+
+def manage(turn, plan):
+    op = plan["op"]
+    rows = turn.db.execute(
+        "SELECT * FROM butler_rules WHERE user_id=? ORDER BY rowid", (turn.uid,)
+    ).fetchall()
+    if op == "rules":
+        turn.show_list("rules", [r["id"] for r in rows])
+        status = "" if turn.prefs["custom"] else "目前已暂停，可回复“恢复自定义提醒”。"
+        return reply(
+            f"现在有 {len(rows)} 条自定义提醒。" + status,
+            details=[f"{i}. {r['label']}" for i, r in enumerate(rows, 1)],
+            links=[dict(target="butler", label="管理提醒")],
+            suggestions=SAMPLES[:2] if not rows else ["取消第1条提醒"],
+        )
+    if op == "unwatch":
+        key = plan.get("id")
+        if not key and plan.get("index"):
+            displayed = turn.displayed("rules")
+            if 1 <= plan["index"] <= len(displayed):
+                key = displayed[plan["index"] - 1]
+            elif len(rows) == 1 and plan["index"] == 1 and not displayed:
+                key = rows[0]["id"]
+        if not key and plan.get("query"):
+            query = rule_key(plan["query"])
+            hits = [r for r in rows if query and query in rule_key(r["label"])]
+            if len(hits) == 1:
+                return turn.ask("取消“" + hits[0]["label"] + "”吗？", dict(op="unwatch", id=hits[0]["id"]))
+            if len(hits) > 1:
+                turn.show_list("rules", [r["id"] for r in hits])
+                return reply(
+                    "有几条都符合，要取消哪一条？",
+                    "ask",
+                    details=[f"{i}. {r['label']}" for i, r in enumerate(hits, 1)],
+                    suggestions=[f"取消第{i}条提醒" for i in range(1, min(3, len(hits)) + 1)] + ["取消"],
+                )
+        row = next((r for r in rows if r["id"] == key), None)
+        if not row:
+            return manage(turn, dict(op="rules"))
+        turn.begin()
+        turn.db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, key))
+        turn.db.execute("DELETE FROM butler_outbox WHERE user_id=? AND purpose=?", (turn.uid, "rule:" + key))
+        turn.inverse = dict(kind="rule", restore=dict(row))
+        return reply("已取消“" + row["label"] + "”。", "done", changed=["rules"])
+    if not reminders_allowed(turn.uid):
+        return reply("测试站仅向指定的体验账号发送提醒。当前账号还没有开启。", "guide")
+    plan = dict(plan, text=reminder_date(plan["text"], turn.now))
+    spec = subscription(turn, plan["text"])
+    if spec and spec["event"] == "clock" and plan.get("day"):
+        spec["date"] = plan["day"]
+        if (spec["date"], spec["time"]) <= (turn.now.date().isoformat(), turn.now.strftime("%H:%M")):
+            return reply("这个时刻已过，换个未来的时间吧。", "ask")
+    if not spec and len(plan["text"]) <= 200:
+        raw = plan["text"]
+        if (
+            not re.search(
+                dates.CLOCK
+                + "|每|如果|若|一旦|只要|当|以前|之后|课后|课前|开课|课程开始|失败|有课|下雨|天气|到时|过期|结束|截止",
+                raw,
+            )
+            and len(re.findall(dates.DAY, raw)) == 1
+        ):
+            day, _, _ = dates.extract(raw, turn.now)
+            if day and day >= turn.now.date().isoformat():
+                default = (
+                    "20:00"
+                    if re.search("明晚|今晚|晚上", raw)
+                    else push_schedule.read(turn.db, turn.uid)["dateTime"]
+                )
+                if day == turn.now.date().isoformat() and default <= turn.now.strftime("%H:%M"):
+                    default = (turn.now + timedelta(hours=1)).strftime("%H:%M")
+                if day != turn.now.date().isoformat() or default > turn.now.strftime("%H:%M"):
+                    plan = dict(plan, text=raw + " " + default, label=plan.get("label") or turn.text, day=day)
+                    return turn.ask(
+                        f"在 {day} {default} 提醒你吗？也可以直接告诉我具体几点。",
+                        dict(op="reminder_time", action=plan),
+                        suggestions=["确认", "取消"],
+                    )
+    if not spec or len(plan["text"]) > 200:
+        return reply(
+            "这个条件我还不能可靠判断。可以按时间、任务变化、专注结束或导入结果来提醒。",
+            "ask",
+            suggestions=SAMPLES,
+        )
+    label = plan.get("label") or plan.get("description") or turn.text
+    if plan.get("day"):
+        label = f"{spec['time']}　{label}"
+    if any(encode(spec) == r["spec"] and label == r["label"] for r in rows):
+        return reply("这条提醒已经记下了。", suggestions=["查看提醒规则"])
+    if len(rows) >= 30:
+        return reply(
+            "已经有 30 条提醒了。请先清掉不用的规则。", links=[dict(target="butler", label="管理提醒")]
+        )
+    if spec["event"] == "class":
+        matches = class_sessions(turn, spec)
+        if "date" in spec and not matches:
+            return reply(
+                spec["date"] + " 的课表里没有符合条件的待上课程，没有设提醒。可以先导入课表或换一个日期。",
+                "ask",
+                links=[dict(target="timetable", label="查看课表")],
+            )
+    turn.begin()
+    key = token()
+    initial = targets(turn.db, turn.uid, turn.tasks, turn.now, spec)
+    if spec["event"] in ("class", "deadline"):
+        # Include a class or deadline already inside the requested lead time.
+        initial = {}
+    turn.db.execute(
+        "INSERT INTO butler_rules VALUES(?,?,?,?,?)",
+        (turn.uid, key, label, encode(spec), encode(list(initial))),
+    )
+    turn.inverse = dict(kind="rule", remove=key)
+    msg = "记下了，满足条件就告诉你。"
+    if spec["event"] == "deadline":
+        from .preferences import brief
+
+        msg = f"记下了，截止前 {brief(spec['lead'])}" + (
+            "还没开始就提醒你。" if spec.get("unstarted") else "提醒你。"
+        )
+    if spec["event"] == "class":
+        from .preferences import brief
+
+        title = f"《{spec['term']}》" if spec.get("term") else ""
+        msg = f"已设为每次{title}上课前 {brief(spec['lead'])}提醒你。"
+        if matches:
+            first = matches[0]
+            if "date" in spec:
+                msg = f"只在 {first['date']} {first['startTime']}《{first['title']}》上课前 {brief(spec['lead'])}提醒你。"
+            else:
+                msg += f"下一节是 {first['date']} {first['startTime']}《{first['title']}》。"
+        else:
+            msg += "当前课表里没有匹配的课，等有课后才会提醒。"
+    if spec["event"] == "inactive":
+        msg = f"从今天起，连续 {spec['days']} 天没有专注记录时提醒你。"
+    if spec["event"] == "interval":
+        from .preferences import brief
+
+        msg = f"记下了，每隔 {brief(spec['minutes'])} 提醒你。"
+    if spec["event"] == "clock":
+        prefix = spec.get("date") or (
+            "每天" if len(spec["days"]) == 7 else "周" + "、".join("一二三四五六日"[d] for d in spec["days"])
+        )
+        condition = "，符合条件时" if spec.get("when") else ""
+        msg = f"记下了，{prefix} {spec['time']}{condition or ' '}提醒你。"
+    links = []
+    if not turn.prefs["custom"]:
+        msg = "规则已保存，自定义提醒现在暂停中。回复“恢复自定义提醒”后才会提醒你。"
+        links.append(dict(target="butler", label="管理提醒"))
+    elif "微信" in re.sub(selection.QUOTED, "", plan["text"]):
+        from . import weixin
+
+        state = weixin.status(turn.db, turn.uid)
+        if not turn.prefs["wechat"]:
+            msg += "微信主动提醒已关闭，暂时只在网页提醒。"
+            links.append(dict(target="butler", label="管理微信提醒"))
+        elif state["status"] != "connected":
+            msg += (
+                "这里还没开启微信直聊，先在网页提醒。"
+                if not state["enabled"]
+                else "微信尚未连通，先在网页提醒。"
+            )
+            links.append(dict(target="wechat", label="查看微信直聊"))
+    return reply(msg, "done", details=[label], changed=["rules"], links=links, suggestions=["查看提醒规则"])
+
+
+def undo(turn, inverse):
+    turn.begin()
+    if "remove" in inverse:
+        if not turn.db.execute(
+            "DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, inverse["remove"])
+        ).rowcount:
+            raise turn.error(409, "提醒已取消或已经触发。")
+        turn.db.execute(
+            "DELETE FROM butler_outbox WHERE user_id=? AND purpose=?", (turn.uid, "rule:" + inverse["remove"])
+        )
+    if "restore" in inverse:
+        row = inverse["restore"]
+        if (
+            turn.db.execute("SELECT count(*) FROM butler_rules WHERE user_id=?", (turn.uid,)).fetchone()[0]
+            >= 30
+        ):
+            raise turn.error(409, "已有 30 条提醒，无法恢复。请先清掉不用的规则。")
+        spec = json.loads(row["spec"])
+        if spec.get("taskId") and not any(
+            t["id"] == spec["taskId"] and not dates.overdue(t, turn.now) for t in open_tasks(turn.tasks)
+        ):
+            raise turn.error(409, "原来的任务已经变化，无法恢复这条提醒。")
+        turn.db.execute(
+            "INSERT INTO butler_rules VALUES(?,?,?,?,?)",
+            (turn.uid, row["id"], row["label"], row["spec"], row["checkpoint"]),
+        )
+    return reply("已撤回提醒规则的改动。", "done", changed=["rules"])
+
+
+def tick(db, uid, *, opened=False, now=None, force=False):
+    now = now or datetime.now(TZ)
+    row = account(db, uid)
+    stamp = now.timestamp()
+    refresh = opened and stamp - row["last_open"] >= 60
+    if not force and not refresh and stamp - row["last_tick"] < 20:
+        if db.execute("SELECT 1 FROM butler_jobs WHERE user_id=?", (uid,)).fetchone():
+            sources.collect(db, uid)
+        return
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    row = account(db, uid)
+    prefs = preferences(row)
+    day = now.date().isoformat()
+    clock = now.strftime("%H:%M")
+    db.execute(
+        "UPDATE butler_accounts SET last_tick=?,last_open=? WHERE user_id=?",
+        (stamp, stamp if opened else row["last_open"], uid),
+    )
+    sources.collect(db, uid)
+    if not reminders_allowed(uid):
+        prune(db, uid)
+        return
+    tasks = task_operations.workspace(db, uid)["value"]
+    pending = selection.sorted_rows(open_tasks(tasks))
+    address = (prefs["address"] + "，") if prefs["address"] else ""
+
+    quiet = muted(prefs, now)
+
+    def once(key):
+        return bool(db.execute("INSERT OR IGNORE INTO butler_seen VALUES(?,?,?)", (uid, key, stamp)).rowcount)
+
+    def notify(
+        text,
+        rows=(),
+        suggestions=(),
+        details=(),
+        expires=None,
+        links=None,
+        gesture="announce",
+        purpose="tips",
+    ):
+        payload = reply(
+            address + text,
+            "event",
+            gesture=gesture,
+            items=list(map(item, rows[:8])),
+            suggestions=list(suggestions),
+            details=list(details),
+            links=links,
+        )
+        if quiet:
+            payload["silent"] = True
+        save_message(
+            db, uid, "system", payload, send=prefs["wechat"] and not quiet, expires=expires, purpose=purpose
+        )
+
+    alerted = set()
+    reminded = set()
+    live_tasks = {t["id"]: t for t in tasks}
+    # Use the order visible in the user's rule list, not random primary keys.
+    for rule in db.execute("SELECT * FROM butler_rules WHERE user_id=? ORDER BY rowid", (uid,)).fetchall():
+        spec = json.loads(rule["spec"])
+        if spec.get("taskId"):
+            linked = live_tasks.get(spec["taskId"])
+            if not linked or dates.overdue(linked, now):
+                db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, rule["id"]))
+                db.execute("UPDATE butler_accounts SET revision=? WHERE user_id=?", (token(), uid))
+                db.execute(
+                    "DELETE FROM butler_outbox WHERE user_id=? AND purpose=?", (uid, "rule:" + rule["id"])
+                )
+                continue
+            from .preferences import brief
+
+            label = f"《{linked['title']}》截止前 {brief(spec['lead'])}"
+            if label != rule["label"]:
+                db.execute(
+                    "UPDATE butler_rules SET label=? WHERE user_id=? AND id=?", (label, uid, rule["id"])
+                )
+                db.execute("UPDATE butler_accounts SET revision=? WHERE user_id=?", (token(), uid))
+                rule = dict(rule, label=label)
+        past = set(json.loads(rule["checkpoint"]))
+        hits = targets(db, uid, tasks, now, spec)
+        if "date" in spec and spec["date"] < (now.date() - timedelta(days=1)).isoformat():
+            db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, rule["id"]))
+            continue
+        if not prefs["custom"]:
+            continue
+        if hits.keys() == past:
+            continue
+        fresh = hits.keys() - past
+        # A condition such as “still have homework tonight” may briefly
+        # become false, then true again. Notify at most once per civil day.
+        if spec["event"] == "clock" and fresh and not once("clock:" + rule["id"] + ":" + day):
+            fresh = set()
+        if spec["event"] == "changed":
+            old = {key.rsplit(":", 1)[0] for key in past}
+            fresh = {key for key in fresh if key.rsplit(":", 1)[0] in old}
+        if fresh:
+            targets_now = [obj for key, obj in hits.items() if key in fresh and obj]
+            event = spec["event"]
+            alerted.add(event)
+            if event == "class":
+                from .agenda import line
+
+                upcoming = sorted(targets_now, key=lambda m: (m["date"], m["startTime"]))
+                first = upcoming[0]
+                start = datetime.fromisoformat(first["date"] + "T" + first["startTime"]).replace(tzinfo=TZ)
+                place = ("，在" + first["location"]) if first.get("location") else ""
+                note = re.search(r"(?:提醒我|告诉我|通知我)(?:一下)?(.+)", rule["label"])
+                extra = "记得" + note[1].strip(" ,，。") + "。" if note else ""
+                notify(
+                    f"《{first['title']}》{first['startTime']} 上课{place}。" + extra,
+                    details=[line(r) for r in upcoming[1:]],
+                    gesture="remind",
+                    purpose="rule:" + rule["id"],
+                    expires=start.timestamp(),
+                    links=[dict(target="calendar", label="查看日历", date=first["date"])],
+                )
+                if "date" in spec:
+                    db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, rule["id"]))
+                else:
+                    db.execute(
+                        "UPDATE butler_rules SET checkpoint=? WHERE user_id=? AND id=?",
+                        (encode(list(hits)), uid, rule["id"]),
+                    )
+                continue
+            if event in ("clock", "interval"):
+                # Show the actual reminder in the collapsed bubble and in Weixin previews.
+                match = re.search(r"(?:提醒我|告诉我|喊我|叫我|通知我)(?:一下)?(.+)", rule["label"])
+                hint = "到时间了，" + match[1].strip(" ,，。") + "。" if match else "到时间了。"
+            else:
+                hint = CHANGES[event] + "。"
+            action = (
+                "remind"
+                if event in ("clock", "interval", "deadline", "overdue")
+                else "stretch"
+                if event == "focus"
+                else "announce"
+            )
+            if event in ("sync_error", "import_error"):
+                action = "explain"
+            tips = ["重试失败项"] if event in ("sync_error", "import_error") else []
+            expires = None
+            if event == "interval":
+                # Do not flush hours of missed recurring nudges on reconnect.
+                expires = stamp + min(spec["minutes"] * 60, 3600)
+            if event == "clock":
+                expires = stamp + 3600
+            if event == "deadline":
+                targets_now = [t for t in targets_now if t["id"] not in reminded]
+                reminded.update(t["id"] for t in targets_now)
+                if targets_now:
+                    tips = ["开始专注"]
+                    expires = min(dates.moment(t, end=True).timestamp() for t in targets_now)
+            if event != "deadline" or targets_now:
+                notify(
+                    hint,
+                    targets_now,
+                    details=[rule["label"]],
+                    gesture=action,
+                    suggestions=tips,
+                    expires=expires,
+                    purpose="rule:" + rule["id"],
+                )
+            if "date" in spec:
+                db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, rule["id"]))
+                continue
+        db.execute(
+            "UPDATE butler_rules SET checkpoint=? WHERE user_id=? AND id=?",
+            (encode(list(hits)), uid, rule["id"]),
+        )
+
+    if prefs["deadline"]:
+        schedule = push_schedule.read(db, uid)
+        imminent = []
+        for t in pending:
+            if t.get("status") not in ("not_started", "todo") or any(
+                isinstance(s, dict) and s.get("status") == "completed" for s in t.get("subtasks") or []
+            ):
+                continue
+            for window in push_schedule.windows(dict(t, due=dates.deadline(t)), schedule):
+                if window.start <= stamp < window.end and once("due:" + t["id"] + ":" + window.key):
+                    if t["id"] not in reminded:
+                        imminent.append((t, window.end))
+        if imminent:
+            first = imminent[0][0]
+            name = f"《{first['title']}》" if len(imminent) == 1 else f"有 {len(imminent)} 项任务"
+            notify(
+                f"{name}快截止了，进度还是未开始。",
+                [t for t, end in imminent],
+                ["看看近期任务", "开始专注"],
+                gesture="remind",
+                expires=min(end for t, end in imminent),
+                purpose="deadline",
+            )
+    today = [t for t in pending if dates.deadline(t).get("date") == day]
+    overdue = [t for t in pending if dates.overdue(t, now)]
+    # Never send a morning brief late at night or a stale recap next morning.
+    evening = clock >= prefs["eveningAt"]
+    if evening and prefs["evening"] and once("pm:" + day):
+        finished = [
+            t
+            for t in tasks
+            if t.get("status") == "completed"
+            and not t.get("recycleBin")
+            and t.get("content_type") != "notice"
+            and str(t.get("completedAt", ""))[:10] == day
+        ]
+        if finished or today:
+            text = f"今天做完了 {len(finished)} 件事。" + (
+                f"还有 {len(today)} 项今天截止，要调整吗？" if today else "今天到期的都处理好了。"
+            )
+            notify(
+                text,
+                today,
+                ["今天未完成的任务", "把今天未完成的都改到明天"] if today else ["明天要做什么"],
+                purpose="evening",
+                expires=(now + timedelta(days=1)).replace(hour=0, minute=0, second=0).timestamp(),
+            )
+    elif not evening and prefs["morning"] and clock >= prefs["morningAt"] and once("am:" + day):
+        from .agenda import calendar_rows, line
+
+        schedule = calendar_rows(db, uid, tasks, now.date(), now.date())
+        if today or overdue or schedule:
+            text = f"今天有 {len(today)} 项任务截止" if today else "今天没有新截止"
+            if schedule:
+                text += f"，日历上有 {len(schedule)} 项安排"
+            text += "。"
+            if overdue:
+                text += f"还有 {len(overdue)} 项已过期。"
+            notify(
+                text,
+                today or overdue,
+                ["今天有什么安排" if schedule else "今天要做什么", "安排学习"],
+                details=[line(r) for r in schedule[:4]],
+                purpose="morning",
+                expires=min(stamp + 3 * 3600, now.replace(hour=23, minute=59).timestamp()),
+            )
+    # Let the student act on an explicit reminder or current result first.
+    # A suggestion must not immediately replace that message's reply targets.
+    if (
+        prefs["tips"]
+        and not evening
+        and "07:00" <= clock < "22:30"
+        and not db.execute(
+            """SELECT 1 FROM butler_messages WHERE user_id=? AND created>=? AND
+                            json_extract(payload,'$.channel')='system' LIMIT 1""",
+            (uid, stamp - 1800),
+        ).fetchone()
+    ):
+        last = sources.latest_check(db, uid)
+        schedule = push_schedule.read(db, uid)
+        if (
+            last.get("state") in sources.FAILED
+            and "sync_error" not in alerted
+            and once("failed:" + last["run_id"])
+        ):
+            notify(
+                "上次教学网同步没能全部完成，要再试一次吗？",
+                gesture="explain",
+                suggestions=["重试教学网失败项", "查看导入记录"],
+                links=[sources.HISTORY],
+            )
+        elif len(overdue) >= 3 and once("backlog:" + now.strftime("%G-%V")):
+            notify(
+                f"有 {len(overdue)} 项已经过期。要不要一起整理？",
+                overdue,
+                ["查看过期任务", "把过期未完成的都改到明天"],
+            )
+        elif (
+            pending
+            and not (schedule["timedMinutes"] or schedule["dateDays"])
+            and once("reminders:" + now.strftime("%G-%V"))
+        ):
+            notify(
+                "作业提醒目前关着。可以给有明确时间的作业留出一小时。",
+                suggestions=["作业提前一小时提醒", "查看提醒时间"],
+            )
+    prune(db, uid)
