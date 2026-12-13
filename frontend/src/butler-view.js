@@ -75,6 +75,9 @@ export function cue(message) {
     facts.minutes = minutes;
   if (changes.has("tasks") && changes.has("rules") && ["calendar", "write"].includes(action))
     facts.reminderAdded = true;
+  if ((action === "remind" || facts.reminderAdded) && changes.has("rules") &&
+      typeof message.reminderTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(message.reminderTime))
+    facts.clock = message.reminderTime;
   if (action === "celebrate" && changes.has("feedback")) facts.minutesRecorded = true;
   if (Object.keys(facts).length) cue.facts = facts;
   return cue;

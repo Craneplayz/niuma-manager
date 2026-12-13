@@ -24,6 +24,7 @@ ACTIONS = {
     "restore": "恢复",
     "deadline": "改期",
     "watch_task": "设置提醒",
+    "nudge": "再提醒",
     "edit": "修改",
     "focus": "开始专注",
     "decompose": "拆解",

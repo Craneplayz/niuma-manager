@@ -71,7 +71,7 @@ def protect(turn, plan):
     ):
         return plan
     # A valid trigger has an event or a clock preceding the notification.
-    if op == "watch" and not re.search(r"^(?:请|能否|帮我|麻烦)*(?:告诉我|看看|查查)", text):
+    if op in ("watch", "nudge") and not re.search(r"^(?:请|能否|帮我|麻烦)*(?:告诉我|看看|查查)", text):
         if re.search(
             r"(?:如果|要是|每|一旦|以后|当|之后|前|后|时候|结束|变化|截止|过期|点|:).+(?:提醒|通知|告诉|说一声)",
             text,

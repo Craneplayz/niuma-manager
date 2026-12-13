@@ -80,6 +80,7 @@ PENDING_INPUT = {
     "supply_date",
     "supply_time",
     "reminder_time",
+    "nudge_time",
     "request_title",
     "request_import",
     "request_avatar",
@@ -267,6 +268,15 @@ def follow_up(turn, pending, answer):
     if op == "class_preview":
         return classes.correct(turn, plan, answer, yes)
     if op == "request_avatar":
+        return None
+    if op == "nudge_time":
+        from . import nudges
+
+        if re.fullmatch(rf"(?:{nudges.WHEN}|{dates.SPAN})", answer):
+            action = dict(plan["action"], when=answer)
+            if re.search("[?？]", turn.text):
+                action["tentative"] = True
+            return run(turn, action)
         return None
     if op == "reminder_time":
         proposed = plan["action"]
@@ -546,6 +556,14 @@ def execute(db, uid, body, error, *, channel="web", guard=None, now=None, kind="
             turn.context.pop("pending", None)
             answer = reply("日期、时间或数值没有看懂。请核对一下，暂时没有修改。", "ask")
         turn.begin()
+        if (
+            answer["kind"] == "done"
+            and "rules" in answer.get("changed", [])
+            and len(turn.reminder_times) == 1
+        ):
+            answer["reminderTime"] = next(iter(turn.reminder_times))
+            if "tasks" not in answer["changed"]:
+                answer.setdefault("gesture", "remind")
         if answer.get("kind") == "done" and turn.prefs["tone"] == "温柔":
             answer["text"] = "好啦，" + answer["text"]
         if turn.prefs["tone"] == "简短" and answer["kind"] == "answer" and answer.get("items"):

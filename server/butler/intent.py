@@ -1193,6 +1193,11 @@ def _parse(turn, original):
         text = text.removeprefix("告诉我")
         original = original.removeprefix("告诉我")
     if not explicit_create:
+        from . import nudges
+
+        nudge = nudges.request(turn, text)
+        if nudge:
+            return nudge
         combined = changes.request(text, lambda core: tasks(turn, core, core), clean_scope)
         if combined:
             return combined
@@ -1383,7 +1388,7 @@ def _parse(turn, original):
             text,
         )
         and re.search(
-            "每当|当|如果|一旦|以后|只要|有新|新作业|新任务|出现|失败|过期|截止前|超过|每天|每晚|每周|每隔|每过|每个|时候|时(?:请|就|提醒|通知)|新增|变成|结束|完成后|每次|快截止|上课前|开课前|课程开始前|每节课|(?:分钟|小时|刻钟|钟头|天)(?:之|以)?后|明[早晚天]|今天|今晚|后天|周[一二三四五六日天]|(?:星期|礼拜)[一二三四五六日天]|点|[:：]",
+            "每当|当|如果|一旦|以后|只要|有新|新作业|新任务|出现|失败|过期|截止前|超过|每天|每晚|每周|每隔|每过|每个|时候|时(?:请|就|提醒|通知)|新增|变成|结束|完成后|每次|快截止|上课前|开课前|课程开始前|每节课|过(?:半|[一二三四五六七八九十两0-9]+)个?(?:分钟|小时|刻钟|钟头)|(?:分钟|小时|刻钟|钟头|天)(?:之|以)?后|明[早晚天]|今天|今晚|后天|周[一二三四五六日天]|(?:星期|礼拜)[一二三四五六日天]|点|[:：]",
             text,
         )
         and not re.search(

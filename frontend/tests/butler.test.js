@@ -141,5 +141,14 @@ test("result presentation uses the booked day, verified timer and associated cha
   }
   const done = { ...moved, gesture: "celebrate", changed: ["tasks", "feedback"] };
   assert.deepEqual(cue(done).facts, { minutesRecorded: true });
+  assert.deepEqual(cue(state.messages[0]).facts, { clock: "20:30" });
+  assert.deepEqual(cue({ ...moved, changed: ["tasks", "rules"], reminderTime: "00:00" }).facts,
+    { day: 21, reminderAdded: true, clock: "00:00" });
+  for (const changed of [[], ["tasks"], ["focus"]]) {
+    assert.equal(cue({ ...state.messages[0], changed }).facts, undefined);
+  }
+  for (const reminderTime of ["24:00", "10:60", "15:00:00", 17, null, undefined]) {
+    assert.equal(cue({ ...state.messages[0], reminderTime }).facts, undefined);
+  }
   assert.equal(cue({ ...done, gesture: "undo" }).facts, undefined);
 });

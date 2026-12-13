@@ -758,6 +758,30 @@ class DirectChatTests(ButlerCase):
             self.assertEqual(called.call_count, 2)
         self.assertFalse(self.queue())
 
+    def test_quoted_reminder_snooze_rechecks_the_task_during_weixin_retry(self):
+        self.turn("关闭每日开场")
+        self.turn("关闭临期提醒")
+        self.turn("关闭主动建议")
+        self.bind()
+        source = self.turn("查看实验报告")
+        self.turn("查看读书笔记")
+        added = self.turn("十分钟后再提醒我", replyTo=source["id"])
+        self.assertItems(added, "report")
+        later = NOW + timedelta(minutes=11)
+        with patch("time.time", return_value=later.timestamp()):
+            events.tick(self.db, self.uid, now=later, force=True)
+            self.db.commit()
+            self.assertEqual(len(self.queue()), 1)
+            self.assertItems(self.state()["messages"][-1], "report")
+            with patch.object(ilink, "send", side_effect=ilink.Unavailable):
+                self.assertTrue(self.deliver())
+            self.turn("完成实验报告", now=later)
+        with patch("time.time", return_value=later.timestamp() + 30):
+            self.assertTrue(self.deliver())
+            self.assertFalse(self.queue())
+            self.assertFalse(self.sends)
+            self.assertEqual(self.state()["messages"][-3]["wechatDelivery"]["status"], "unconfirmed")
+
     def test_pending_deadline_is_checked_again_before_sending(self):
         self.bind()
         self.turn("关闭每日开场")

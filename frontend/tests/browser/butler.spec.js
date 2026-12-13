@@ -234,6 +234,30 @@ test("Weixin and web can return to different older cards without borrowing the l
   expect((await command("state")).tasks.find(t => t.id === "math")).toEqual(tasks.find(t => t.id === "math"));
 });
 
+test("a follow-up reminder is attached to one task and reads its own confirmed time", async ({ page, student }) => {
+  const { command, entry, say, last } = student;
+  await entry.click();
+  const original = await command("state");
+  const first = await say("查看线代的任务");
+  const nudge = await say("明天晚上八点半再提醒我");
+  expect(nudge.items.map(t => t.id)).toEqual(first.items.map(t => t.id));
+  expect(nudge.reminderTime).toBe("20:30");
+  expect(await page.evaluate(id => window.receipts[id], nudge.id)).toEqual({ clock: "20:30" });
+  expect((await command("state")).tasks).toEqual(original.tasks);
+  await last.locator("[data-nm-undo]").click();
+  await expect(last).toContainText("已撤回");
+  expect((await command("state")).state.rules).toEqual(original.state.rules);
+  const later = await say("半小时后再提醒我");
+  expect(later.kind).toBe("done");
+  await say("查看数算的任务");
+  await command("tick");
+  const current = await command("state");
+  const alert = current.state.messages.filter(m => m.kind === "event" && m.gesture === "remind").at(-1);
+  expect(alert.items.map(t => t.id)).toEqual(["math"]);
+  expect(current.state.messages.find(m => m.id === later.id).undo).toBeFalsy();
+  expect(current.state.rules).toEqual(original.state.rules);
+});
+
 test("Weixin replies resolve a web clarification, update the list, and deliver a scheduled reminder", async ({ page, student }, info) => {
   const { command, ui, entry, last, say, input } = student;
   await entry.click();
@@ -674,7 +698,7 @@ test("one receipt covers the combined edit, reminder and actual minutes across c
   expect(changed.state.rules).toHaveLength(1);
   const receipt = changed.state.messages.at(-1);
   expect(await page.evaluate(id => window.receipts[id], receipt.id)).toEqual({
-    day: Number(receipt.items[0].date.slice(-2)), reminderAdded: true,
+    day: Number(receipt.items[0].date.slice(-2)), reminderAdded: true, clock: "16:30",
   });
   expect(changed.tasks.find(t => t.id === "math")).toMatchObject({
     priority: "high", estimatedMinutes: 40, due: { time: "17:00" },

@@ -6,7 +6,7 @@ import re
 
 import push_schedule
 import task_operations
-from . import dates, selection, sources
+from . import dates, nudges, selection, sources
 from .store import (
     TZ,
     account,
@@ -414,6 +414,7 @@ def bind_deadline(turn, task, lead):
     key = token()
     label = f"《{task['title']}》截止前 {brief(lead)}"
     turn.db.execute("INSERT INTO butler_rules VALUES(?,?,?,?,?)", (turn.uid, key, label, encode(spec), "[]"))
+    turn.reminder_times.add(target.strftime("%H:%M"))
     when = target.strftime("%Y-%m-%d %H:%M")
     message = f"已设在 {when} 提醒，改期会跟着调。"
     if not turn.prefs["custom"]:
@@ -567,6 +568,17 @@ def rule_key(value):
     )
 
 
+def finish_rule(db, uid, key):
+    """A spent one-shot no longer has an action to undo. Leave any queued delivery intact."""
+    db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, key))
+    db.execute(
+        """UPDATE butler_messages SET inverse=NULL WHERE user_id=? AND inverse IS NOT NULL
+                  AND json_extract(inverse,'$.kind')='rule' AND json_extract(inverse,'$.remove')=?""",
+        (uid, key),
+    )
+    db.execute("UPDATE butler_accounts SET revision=? WHERE user_id=?", (token(), uid))
+
+
 def resume_rules(turn):
     """Advance paused subscriptions to the current state without replaying missed events."""
     rows = turn.db.execute("SELECT * FROM butler_rules WHERE user_id=?", (turn.uid,)).fetchall()
@@ -574,7 +586,7 @@ def resume_rules(turn):
         spec = json.loads(rule["spec"])
         now = targets(turn.db, turn.uid, turn.tasks, turn.now, spec)
         if spec.get("date") and (now or spec["date"] < turn.now.date().isoformat()):
-            turn.db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (turn.uid, rule["id"]))
+            finish_rule(turn.db, turn.uid, rule["id"])
         else:
             turn.db.execute(
                 "UPDATE butler_rules SET checkpoint=? WHERE user_id=? AND id=?",
@@ -648,7 +660,7 @@ def manage(turn, plan):
     if not reminders_allowed(turn.uid):
         return reply("测试站仅向指定的体验账号发送提醒。当前账号还没有开启。", "guide")
     plan = dict(plan, text=reminder_date(plan["text"], turn.now))
-    spec = subscription(turn, plan["text"])
+    spec = subscription(turn, nudges.alarm_prefix(plan["text"]))
     if spec and spec["event"] == "clock" and plan.get("day"):
         spec["date"] = plan["day"]
         if (spec["date"], spec["time"]) <= (turn.now.date().isoformat(), turn.now.strftime("%H:%M")):
@@ -688,6 +700,13 @@ def manage(turn, plan):
     label = plan.get("label") or plan.get("description") or turn.text
     if plan.get("day"):
         label = f"{spec['time']}　{label}"
+    if (
+        spec.get("date")
+        and spec.get("notBefore")
+        and spec["date"] != turn.now.date().isoformat()
+        and re.search(r"(?:提醒我|告诉我|喊我|叫我|通知我).*(?:今天|明天|后天|今晚|明晚|明早|昨天)", label)
+    ):
+        spec["createdDay"] = turn.now.strftime("%m月%d日")
     if any(encode(spec) == r["spec"] and label == r["label"] for r in rows):
         return reply("这条提醒已经记下了。", suggestions=["查看提醒规则"])
     if len(rows) >= 30:
@@ -743,6 +762,7 @@ def manage(turn, plan):
         prefix = spec.get("date") or (
             "每天" if len(spec["days"]) == 7 else "周" + "、".join("一二三四五六日"[d] for d in spec["days"])
         )
+        turn.reminder_times.add(spec["time"])
         condition = "，符合条件时" if spec.get("when") else ""
         msg = f"记下了，{prefix} {spec['time']}{condition or ' '}提醒你。"
     links = []
@@ -784,6 +804,11 @@ def undo(turn, inverse):
         ):
             raise turn.error(409, "已有 30 条提醒，无法恢复。请先清掉不用的规则。")
         spec = json.loads(row["spec"])
+        if spec.get("untilTask") and (
+            turn.now.timestamp() >= spec["notBefore"]
+            or not any(t["id"] == spec["untilTask"] for t in open_tasks(turn.tasks))
+        ):
+            raise turn.error(409, "提醒时间已过或任务已不在待办里，不能恢复这次提醒。")
         if spec.get("taskId") and not any(
             t["id"] == spec["taskId"] and not dates.overdue(t, turn.now) for t in open_tasks(turn.tasks)
         ):
@@ -858,18 +883,24 @@ def tick(db, uid, *, opened=False, now=None, force=False):
     # Use the order visible in the user's rule list, not random primary keys.
     for rule in db.execute("SELECT * FROM butler_rules WHERE user_id=? ORDER BY rowid", (uid,)).fetchall():
         spec = json.loads(rule["spec"])
-        if spec.get("taskId"):
-            linked = live_tasks.get(spec["taskId"])
-            if not linked or dates.overdue(linked, now):
-                db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, rule["id"]))
-                db.execute("UPDATE butler_accounts SET revision=? WHERE user_id=?", (token(), uid))
+        follow = spec.get("untilTask")
+        if spec.get("taskId") or follow:
+            linked = live_tasks.get(follow or spec.get("taskId"))
+            if follow:
+                stale = not linked or not open_tasks([linked]) or stamp >= spec["notBefore"] + 3600
+            else:
+                stale = not linked or dates.overdue(linked, now)
+            if stale:
+                finish_rule(db, uid, rule["id"])
                 db.execute(
                     "DELETE FROM butler_outbox WHERE user_id=? AND purpose=?", (uid, "rule:" + rule["id"])
                 )
                 continue
             from .preferences import brief
 
-            label = f"《{linked['title']}》截止前 {brief(spec['lead'])}"
+            label = (
+                nudges.label(linked, spec) if follow else f"《{linked['title']}》截止前 {brief(spec['lead'])}"
+            )
             if label != rule["label"]:
                 db.execute(
                     "UPDATE butler_rules SET label=? WHERE user_id=? AND id=?", (label, uid, rule["id"])
@@ -879,7 +910,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
         past = set(json.loads(rule["checkpoint"]))
         hits = targets(db, uid, tasks, now, spec)
         if "date" in spec and spec["date"] < (now.date() - timedelta(days=1)).isoformat():
-            db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, rule["id"]))
+            finish_rule(db, uid, rule["id"])
             continue
         if not prefs["custom"]:
             continue
@@ -915,7 +946,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                     links=[dict(target="calendar", label="查看日历", date=first["date"])],
                 )
                 if "date" in spec:
-                    db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, rule["id"]))
+                    finish_rule(db, uid, rule["id"])
                 else:
                     db.execute(
                         "UPDATE butler_rules SET checkpoint=? WHERE user_id=? AND id=?",
@@ -927,6 +958,8 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                 # Show the actual reminder in the collapsed bubble and in Weixin previews.
                 match = re.search(r"(?:提醒我|告诉我|喊我|叫我|通知我)(?:一下)?(.+)", rule["label"])
                 hint = "到时间了，" + match[1].strip(" ,，。") + "。" if match else "到时间了。"
+                if match and spec.get("createdDay"):
+                    hint = f"你在{spec['createdDay']}留的提醒：“{match[1].strip(' ,，。')}”。"
                 if match and not spec.get("when"):
                     details = []
             else:
@@ -947,13 +980,26 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                 expires = stamp + min(spec["minutes"] * 60, 3600)
             if event == "clock":
                 expires = stamp + 3600
+            if follow:
+                targets_now = [] if linked["id"] in reminded else [linked]
+                hint = (
+                    f"该接着做《{linked['title']}》了。"
+                    if linked.get("status") == "in_progress"
+                    else f"记得做《{linked['title']}》。"
+                )
+                details = []
+                tips = ["开始专注", "10 分钟后再提醒我"]
+                expires = spec["notBefore"] + 3600
+                reminded.add(linked["id"])
             if event == "deadline":
                 targets_now = [t for t in targets_now if t["id"] not in reminded]
                 reminded.update(t["id"] for t in targets_now)
                 if targets_now:
                     tips = ["开始专注"]
                     expires = min(dates.moment(t, end=True).timestamp() for t in targets_now)
-            if event != "deadline" or targets_now:
+                    if len(targets_now) == 1 and expires > stamp + 600:
+                        tips.append("10 分钟后再提醒我")
+            if (event != "deadline" and not follow) or targets_now:
                 notify(
                     hint,
                     targets_now,
@@ -964,7 +1010,7 @@ def tick(db, uid, *, opened=False, now=None, force=False):
                     purpose="rule:" + rule["id"],
                 )
             if "date" in spec:
-                db.execute("DELETE FROM butler_rules WHERE user_id=? AND id=?", (uid, rule["id"]))
+                finish_rule(db, uid, rule["id"])
                 continue
         db.execute(
             "UPDATE butler_rules SET checkpoint=? WHERE user_id=? AND id=?",
@@ -989,7 +1035,8 @@ def tick(db, uid, *, opened=False, now=None, force=False):
             notify(
                 f"{name}快截止了，进度还是未开始。",
                 [t for t, end in imminent],
-                ["看看近期任务", "开始专注"],
+                ["看看近期任务", "开始专注"]
+                + (["10 分钟后再提醒我"] if len(imminent) == 1 and imminent[0][1] > stamp + 600 else []),
                 gesture="remind",
                 expires=min(end for t, end in imminent),
                 purpose="deadline",

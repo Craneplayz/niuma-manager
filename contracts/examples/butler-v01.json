@@ -2,14 +2,14 @@
   "open": {"owner":"student-a"},
   "seen": {"owner":"student-a","cursor":2},
   "unchanged": {"owner":"student-a","unchanged":true},
-  "turn": {"owner":"student-a","revision":"r012345678912345","turnId":"sample_turn_0123","text":"第二项往后推一天","replyTo":2},
+  "turn": {"owner":"student-a","revision":"r012345678912345","turnId":"sample_turn_0123","text":"第一项提前一天提醒我","replyTo":2},
   "pair": {"owner":"student-a","operation":"start"},
   "pairResult": {"status":"wait","ticket":"example_ticket_01","qr":"data:image/png;base64,iVBORw0KGgo="},
   "change": {"owner":"student-a","revision":"r012345678912345","turnId":"sample_edit_0123","update":{"removeRule":"reminder-1"}},
   "state": {
     "contract_version":"butler/0.1","owner":"student-a","revision":"r012345678912346","cursor":2,"seen":2,"unread":0,
     "messages":[
-      {"id":1,"role":"user","channel":"wechat","kind":"text","text":"我的待办","createdAt":1800000000},
+      {"id":1,"role":"assistant","channel":"wechat","kind":"done","text":"每天 20:30 提醒你。","createdAt":1800000000,"changed":["rules"],"gesture":"remind","reminderTime":"20:30"},
       {"id":2,"role":"assistant","channel":"wechat","kind":"answer","gesture":"show","text":"你还有 2 件待办。","createdAt":1800000001,
        "wechatDelivery":{"status":"accepted","acceptedAt":1800000002},
        "items":[{"id":"a","title":"交报告","course":"数算","date":"2027-03-01","time":null,"status":"not_started","annotation":"预计 25 分钟"},

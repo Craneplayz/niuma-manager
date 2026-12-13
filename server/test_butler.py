@@ -2003,6 +2003,137 @@ class ProactiveTests(ButlerCase):
         self.assertIn("核对", reply["text"])
         self.assertEqual(self.business(), before)
 
+    def test_ask_to_be_reminded_later_keeps_the_task_not_just_the_clock(self):
+        self.tick(NOW, opened=True)
+        start = NOW.replace(hour=15, minute=1, second=45)
+        alarm = self.tick(start)[-1]
+        self.assertIn("10 分钟后再提醒我", alarm["suggestions"])
+        before = self.tasks()
+        receipt = self.turn("10 分钟后再提醒我", now=start, channel="wechat")
+        self.assertItems(receipt, "alg")
+        self.assertEqual(receipt["changed"], ["rules"])
+        self.assertEqual(receipt["reminderTime"], "15:11")
+        self.assertEqual(before, self.tasks())
+        self.assertNotIn("changed", self.turn("十分钟后再催我", now=start))
+        self.assertEqual(len(self.state()["rules"]), 1)
+        self.turn("查看实验报告", now=start)
+        self.assertEqual(self.tick(start + timedelta(minutes=10, seconds=-1))[-1]["id"], alarm["id"])
+        later = self.tick(start + timedelta(minutes=10))[-1]
+        self.assertNotEqual(later["id"], alarm["id"])
+        self.assertItems(later, "alg")
+        self.assertIn("第六次作业", later["text"])
+        self.assertIn("开始专注", later["suggestions"])
+        self.assertEqual(self.tick(start + timedelta(minutes=12))[-1]["id"], later["id"])
+        self.assertFalse(self.state()["rules"])
+        old = next(m for m in self.state()["messages"] if m["id"] == receipt["id"])
+        self.assertNotIn("undo", old)
+        self.assertItems(self.turn("我做完啦", now=start + timedelta(minutes=12)), "alg")
+
+    def test_snooze_checks_completion_trash_undo_and_missed_window(self):
+        self.quiet_defaults()
+        for action in ("完成实验报告", "删除实验报告", "撤回"):
+            self.replace(fixtures())
+            self.turn("查看实验报告")
+            self.assertItems(self.turn("再过一刻钟提醒我"), "report")
+            self.assertEqual(self.turn(action)["kind"], "done")
+            self.assertFalse(self.tick(NOW + timedelta(minutes=16)))
+            self.assertFalse(self.state()["rules"])
+        self.replace(fixtures())
+        receipt = self.turn("如果《实验报告》还没做完，今晚七点提醒我")
+        self.assertItems(receipt, "report")
+        self.assertFalse(self.tick(NOW.replace(hour=20, minute=1)))
+        self.assertFalse(self.state()["rules"])
+
+    def test_nudge_asks_for_target_or_time_and_uses_the_confirmed_period(self):
+        self.quiet_defaults()
+        self.assertEqual(self.turn("十分钟后再提醒我")["kind"], "ask")
+        self.turn("查看第六次作业")
+        choice = self.turn("半小时后再叫我")
+        self.assertItems(choice, "lin", "alg")
+        self.assertEqual(choice["kind"], "ask")
+        self.assertFalse(self.state()["rules"])
+        self.assertItems(self.turn("线代的", channel="wechat"), "lin")
+        self.turn("撤回")
+        self.turn("查看读书笔记")
+        self.assertIn("过了截止时间", self.turn("下午五点再提醒我")["text"])
+        self.turn("取消")
+        self.turn("查看实验报告")
+        self.assertIn("几点", self.turn("明晚再提醒我")["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertIn("2026-12-16 20:00", self.turn("八点", channel="wechat")["text"])
+        self.assertIn("20:00", self.state()["rules"][0]["label"])
+        self.turn("撤回")
+        self.turn("查看实验报告")
+        self.assertEqual(self.turn("等会儿再提醒我")["kind"], "ask")
+        self.assertIn("11:15", self.turn("一刻钟")["text"])
+
+    def test_spoken_unfinished_task_is_exact_and_does_not_reuse_the_previous_subject(self):
+        self.quiet_defaults()
+        self.turn("查看读书笔记")
+        for text in (
+            "如果实验报告还没做完，今晚九点提醒我",
+            "如果我还没写完实验报告的话，今晚九点再提醒我",
+        ):
+            receipt = self.turn(text)
+            self.assertItems(receipt, "report")
+            self.assertEqual(receipt["reminderTime"], "21:00")
+            self.turn("撤回")
+        self.assertEqual(self.turn("如果科研报告没写完，今晚九点提醒我")["kind"], "ask")
+        self.assertFalse(self.state()["rules"])
+        choice = self.turn("要是第六次作业没做完，下午三点提醒我")
+        self.assertEqual(choice["kind"], "ask")
+        self.assertItems(choice, "alg", "lin")
+        self.assertFalse(self.state()["rules"])
+        receipt = self.turn("数算的", channel="wechat")
+        self.assertItems(receipt, "alg")
+        self.assertEqual(receipt["reminderTime"], "15:00")
+
+    def test_nudge_tentative_clock_preserves_the_proposal_until_confirmed(self):
+        self.quiet_defaults()
+        self.turn("查看实验报告")
+        self.turn("明晚再提醒我")
+        proposed = self.turn("八点？", channel="wechat")
+        self.assertEqual(proposed["kind"], "ask")
+        self.assertIn("2026-12-16 20:00", proposed["text"])
+        self.assertFalse(self.state()["rules"])
+        self.assertEqual(self.turn("确认")["reminderTime"], "20:00")
+        self.turn("撤回")
+        self.turn("查看实验报告")
+        self.assertEqual(self.turn("明天八点再提醒我")["kind"], "ask")
+        self.turn("取消")
+        self.assertFalse(self.state()["rules"])
+
+    def test_confirm_a_delay_at_the_shown_time_or_ask_again_if_it_has_passed(self):
+        self.quiet_defaults()
+        start = NOW.replace(hour=15, minute=55)
+        for delay in (2, 11):
+            self.turn("查看读书笔记", now=start)
+            prompt = self.turn("十分钟后再提醒我", now=start)
+            self.assertIn("16:05", prompt["text"])
+            result = self.turn("确认", channel="wechat", now=start + timedelta(minutes=delay))
+            if delay == 2:
+                self.assertEqual(result["reminderTime"], "16:05")
+                self.turn("撤回", now=start + timedelta(minutes=delay))
+            else:
+                self.assertEqual(result["kind"], "ask")
+                self.assertFalse(self.state()["rules"])
+
+    def test_nudge_rolls_over_midnight_and_preserves_generic_reminder_content(self):
+        self.quiet_defaults()
+        start = NOW.replace(hour=23, minute=56, second=7)
+        self.turn("查看实验报告", now=start)
+        self.assertIn("12-16 00:06", self.turn("过十分钟再提醒我", now=start)["text"])
+        self.assertEqual(self.turn("半小时后提醒我明天下午三点有班会", now=start)["kind"], "done")
+        self.assertEqual(self.turn("明早八点提醒我晚上七点开会", now=start)["kind"], "done")
+        self.assertItems(self.tick(start + timedelta(minutes=10))[-1], "report")
+        ordinary = self.tick(start + timedelta(minutes=30))[-1]
+        self.assertIn("明天下午三点有班会", ordinary["text"])
+        self.assertIn("12月15日", ordinary["text"])
+        self.assertNotIn("items", ordinary)
+        morning = self.tick((start + timedelta(days=1)).replace(hour=8, minute=0))[-1]
+        self.assertIn("晚上七点开会", morning["text"])
+        self.assertFalse(self.state()["rules"])
+
     def test_suppression_and_backlog(self):
         self.turn("关掉所有主动消息")
         self.assertEqual(self.tick(NOW, opened=True), [])

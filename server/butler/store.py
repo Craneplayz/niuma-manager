@@ -315,6 +315,7 @@ class Turn:
         self.prefs = preferences(row)
         self.inverse = None
         self.reply_to = None
+        self.reminder_times = set()
         self.after_commit = []
         self.text = body.get("text", "").strip()
         self.operation = digest([uid, self.generation, channel, body["turnId"]])[:32]

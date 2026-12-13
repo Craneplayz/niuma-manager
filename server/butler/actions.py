@@ -36,6 +36,7 @@ ONE = {
     "focus",
     "link_focus",
     "watch_task",
+    "nudge",
     "detail",
     "submission",
     "feedback",
@@ -762,6 +763,10 @@ def run(turn, plan, *, confirmed=False):
         return details(turn, rows[0])
     if op == "submission":
         return selection.submission(turn, rows[0])
+    if op == "nudge":
+        from . import nudges
+
+        return nudges.save(turn, rows[0], plan, confirmed=confirmed, exact=meta["exact"])
     if op == "watch_task":
         from .events import bind_deadline
 
