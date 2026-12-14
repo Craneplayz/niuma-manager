@@ -7,13 +7,16 @@ import { delimiter, join, resolve } from "node:path";
 const seed = `
 import json, sys, app
 from test_event_publication import PublicationTests
+# HTTP handlers can still be logging when setup returns. Reserve stdout for READY.
+ready_out = sys.stdout
+sys.stdout = sys.stderr
 case = PublicationTests()
 case.setUp()
 try:
     left = dict(case.task, title="语音识别实验报告", course="人工智能", due="2031-09-01")
     right = dict(left, id="b", title="提交语音识别实验报告", due=None)
     case.put([left, right])
-    print("READY " + json.dumps([case.url[:-4], app.runtime_environment.cookie_name()]), flush=True)
+    print("READY " + json.dumps([case.url[:-4], app.runtime_environment.cookie_name()]), file=ready_out, flush=True)
     if sys.stdin.readline().strip() == "verify":
         case.assertEqual(case.state(), dict(value=[left, right], version=4))
         case.assertFalse(case.view("a")["items"])
