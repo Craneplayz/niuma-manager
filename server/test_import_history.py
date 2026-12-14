@@ -153,8 +153,10 @@ class MailHistoryTests(MailCase):
         mail_trial.run(self.path, aid, app.ApiError)
         trial = self.api(url)[1]
         self.assertEqual(trial["run"], 2)
-        body = dict(add_item_ids=[item["item_id"] for item in trial["items"]],
+        body = dict(run=trial["run"], add_item_ids=[item["item_id"] for item in trial["items"]],
                     missed_mail_ids=[item["mail_id"] for item in trial["unextracted"]])
+        self.assertEqual(self.api(url + "/decision", dict(body, run=1))[0], 409)
+        self.assertEqual(self.history(), [])
         status, decision = self.api(url + "/decision", body)
         self.assertEqual(status, 200, decision)
         self.assertEqual(self.api(url + "/decision", body), (200, decision))
