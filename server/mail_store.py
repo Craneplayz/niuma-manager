@@ -24,6 +24,7 @@ class MailError(Exception):
             "imap_disabled": (401, "邮箱未开启 IMAP 客户端访问，请在邮箱设置中开启后重试"),
             "already_bound": (409, "此邮箱已绑定"), "limit_reached": (409, "最多绑定五个邮箱"),
             "rerun_limited": (429, "今天的重跑次数已用完"),
+            "trial_changed": (409, "试跑结果已更新，本次操作未生效。如有待确认的事项，请重新核对。"),
             "decision_conflict": (409, "试跑决定已经提交"), "trial_not_ready": (409, "试跑尚未完成"),
             "imap_unreachable": (502, "暂时无法连接邮箱服务器"), "busy": (503, "邮箱连接已满，请稍后重试"),
         }

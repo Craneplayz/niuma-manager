@@ -85,8 +85,9 @@ const field = (name, value, extra = {}) => ({ name, value, disabled: false, ...e
 
 test("trial preselects unexpired items and leaves expired ones unchecked", () => {
   assert.deepEqual([...defaultSelection(trial)], ["fresh"]);
-  assert.deepEqual(decisionBody({ items: new Set(["b", "a"]), missed: new Set(["m"]) }), { add_item_ids: ["a", "b"], missed_mail_ids: ["m"] });
-  assert.deepEqual(decisionBody({ items: new Set(["a"]), missed: new Set() }, true), { add_item_ids: [], missed_mail_ids: [], skipped: true });
+  const pick = { run: 3, items: new Set(["b", "a"]), missed: new Set(["m"]) };
+  assert.deepEqual(decisionBody(pick), { run: 3, add_item_ids: ["a", "b"], missed_mail_ids: ["m"] });
+  assert.deepEqual(decisionBody(pick, true), { run: 3, add_item_ids: [], missed_mail_ids: [], skipped: true });
   assert.equal(dueLabel({ date: "2026-12-12", time: "23:59" }), "12月12日 23:59 截止");
   assert.equal(dueLabel(null, true), "未注明时间");
   assert.equal(dueLabel(null, true, "2026-12-11T08:30:00Z"), "有效至 12月11日 16:30");
@@ -106,7 +107,7 @@ test("the mail page loads the pending trial and adds the default selection", asy
   assert.match(f.html, /加入任务（1 项）/);
   await f.ui.click(button({ mailAction: "decide", account: "ma_1" }));
   const decision = f.calls.find(call => call.path.endsWith("/trial/decision"));
-  assert.deepEqual(decision.body, { add_item_ids: ["fresh"], missed_mail_ids: [] });
+  assert.deepEqual(decision.body, { run: 1, add_item_ids: ["fresh"], missed_mail_ids: [] });
   assert.equal(f.refreshes, 1);
   assert.deepEqual(f.toasts, ["已加入 1 项"]);
   assert.doesNotMatch(f.ui.render(), /试跑结果/);
@@ -120,7 +121,7 @@ test("skipping the trial sends skipped and marking a missed mail is submitted", 
   assert.match(f.html, /提交标记/);
   await f.ui.click(button({ mailAction: "skip", account: "ma_1" }));
   const decision = f.calls.find(call => call.path.endsWith("/trial/decision"));
-  assert.deepEqual(decision.body, { add_item_ids: [], missed_mail_ids: [], skipped: true });
+  assert.deepEqual(decision.body, { run: 1, add_item_ids: [], missed_mail_ids: [], skipped: true });
 });
 
 test("paused mailboxes explain the pause and offer the matching action", async t => {
@@ -462,7 +463,33 @@ test("another tab's rerun replaces stale choices while a same-run refresh preser
   assert.match(f.html, /data-mail-trial-item="second"[^>]*checked/);
   await f.ui.click(button({ mailAction: "decide", account: "ma_1" }));
   const decision = f.calls.find(call => call.path.endsWith("/trial/decision"));
-  assert.deepEqual(decision.body, { add_item_ids: ["second"], missed_mail_ids: [] });
+  assert.deepEqual(decision.body, { run: 2, add_item_ids: ["second"], missed_mail_ids: [] });
+});
+
+test("a stale decision never retries the write, even if reloading the mailbox fails", async t => {
+  const latest = structuredClone(account);
+  const f = fixture(t, { "/api/mail/accounts": { accounts: [latest], limit: 5 } });
+  await f.ui.load();
+  const previous = globalThis.fetch;
+  let writes = 0, offline = true;
+  t.mock.method(globalThis, "fetch", async (path, options) => {
+    if (path.endsWith("/decision")) {
+      writes++;
+      return { ok: false, status: 409, json: async () => ({ error: { code: "trial_changed", message: "stale" } }) };
+    }
+    if (offline && path.endsWith("/accounts")) throw new Error("offline");
+    return previous(path, options);
+  });
+  await f.ui.click(button({ mailAction: "skip", account: "ma_1" }));
+  assert.match(f.html, /试跑结果已更新/);
+  assert.match(f.html, /data-mail-action="retry"/);
+  assert.doesNotMatch(f.html, /data-mail-action="skip"/);
+  offline = false;
+  latest.trial.decided = true;
+  await f.ui.click(button({ mailAction: "retry" }));
+  assert.doesNotMatch(f.html, /data-mail-action="(?:retry|decide|skip)"/);
+  assert.deepEqual(f.toasts, []);
+  assert.equal(writes, 1);
 });
 
 test("an older background trial cannot replace a rerun that already started", async t => {

@@ -7,6 +7,7 @@
 | code | HTTP | 场景 |
 | --- | --- | --- |
 | `rerun_limited` | 429 | 当天重跑次数已用完（`retryable: false`） |
+| `trial_changed` | 409 | 确认或跳过的试跑轮次已过期。重新读取试跑结果，请用户重新选择，不自动重提（`retryable: false`） |
 | `imap_disabled` | 401 | 能连上服务器，但邮箱未开启 IMAP 或客户端登录（第三轮 R91）。服务器无法与授权码错误区分时，统一返回 `auth_failed` |
 
 ### 重跑错误（R99）
@@ -124,6 +125,12 @@
 按来源分组的导入记录默认隐藏跳过的试跑和无新增、更新或错误的检查。这些记录里的已忽略项可通过 `GET /api/mail/ignored-items` 取得，再用同一 `resolve` 操作加入。见[导入记录来源契约](import-history-v0.1.md)。
 
 其他用户的识别项或不存在的 ID 返回 404。版本过期、该项已经处理或来源记录已清空返回 409。简单请求重复发送时，只有第一个请求生效。
+
+### 提交试跑决定
+
+`POST /api/mail/accounts/{account_id}/trial/decision` 在 0.1 的请求体中增加所见结果的正整数 `run`。确认、标记漏识别和跳过均携带它，例如 `{"run":2,"add_item_ids":[],"missed_mail_ids":[],"skipped":true}`。旧客户端省略 `run` 时按第 1 轮处理，格式不合法返回 400 `invalid_request`。
+
+服务端在写事务里校验邮箱及当前轮次。试跑未就绪返回 409 `trial_not_ready`，已就绪但轮次不同返回 409 `trial_changed`，均不写决定、回执或任务。同轮同一选择重试返回原回执，同轮改变已提交的选择仍返回 409 `decision_conflict`。
 
 ### 绑定、偏好与重跑
 
