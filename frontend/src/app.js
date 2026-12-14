@@ -2097,6 +2097,7 @@ document.addEventListener("keydown", (e) => {
     (e.metaKey || e.ctrlKey) &&
     e.key === "b" &&
     !modalOpen &&
+    !coach.active() &&
     !["INPUT", "TEXTAREA"].includes(e.target.tagName)
   ) {
     e.preventDefault();
@@ -2174,6 +2175,7 @@ window.addEventListener("niuma:account-reset", () => {
   render();
 });
 window.addEventListener("popstate", () => {
+  // Leaving the page also dismisses queued hints. Completed steps can still be replayed.
   cancelTours();
   recentTaskId = "";
   clearBulkSelection(true);

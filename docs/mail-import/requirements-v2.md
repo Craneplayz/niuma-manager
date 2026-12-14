@@ -108,7 +108,7 @@
   - 重跑只重做 L3，不重新连接邮箱；`sensitive` 邮件仍然只计数。
   - 已提交决定的试跑不能重跑（返回 `decision_conflict`）。
   - 重跑期间 `state` 回到 `running`，结果替换上一次；`items[].item_id` 重新生成。
-- **R72** 试跑决定的接口和语义保持 v1 R36、R36a，只是不再参与评测。`selection_changed`、`skipped` 仍记录在统计中。
+- **R72** 试跑决定沿用 v1 R36、R36a 的选择语义，不再参与评测。确认、标记漏识别和跳过均限于所见轮次 `run`，旧页面不得提交另一轮结果。`selection_changed`、`skipped` 仍记录在统计中。
 
 ## 6. 评测改造
 
