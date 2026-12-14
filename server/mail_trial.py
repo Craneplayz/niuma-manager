@@ -383,12 +383,19 @@ def decide(db, acc, body, path, ApiError):
     trial = store.trial(db, acc)
     if trial["state"] != "ready":
         raise store.MailError("trial_not_ready")
+    # A legacy client can only attest to the original preview. In particular,
+    # an empty skip has no item IDs that could distinguish it from a rerun.
+    run = body.get("run", 1)
+    if type(run) is not int or run < 1:
+        raise store.MailError("invalid_request")
     ids = {k: body.get(k) for k in ("add_item_ids", "missed_mail_ids")}
     skipped = body.get("skipped", False)
-    if not {"add_item_ids", "missed_mail_ids"} <= set(body) <= {"add_item_ids", "missed_mail_ids", "skipped"} or any(
+    if set(body) - {"run", "add_item_ids", "missed_mail_ids", "skipped"} or any(
             not isinstance(v, list) or not all(isinstance(i, str) for i in v) for v in ids.values()
     ) or not isinstance(skipped, bool) or skipped and any(ids.values()):
         raise store.MailError("invalid_request")
+    if run != trial["run"]:
+        raise store.MailError("trial_changed")
     added, missed = (set(v) for v in ids.values())
     if trial["decision"]:
         old = json.loads(trial["decision"])
