@@ -191,15 +191,19 @@ test("Escape skips a tour and leaves the page usable", async ({ page }) => {
   expect(state.errors).toEqual([]);
 });
 
-test("connecting the teaching site first helps start the sync, then shows where it lives", async ({ page }) => {
-  const state = await workspace(page, { connected: false });
+async function connectTeaching(page) {
   await page.locator('[data-action="guide-toggle"]').click();
-  await page.locator(".guide-step").first().locator(".guide-card").click();
+  await page.locator('[data-action="guide-teaching"]').click();
   const form = page.locator('form[data-import-form="credentials"]');
   await form.locator('input[name="username"]').fill("2400000000");
   await form.locator('input[name="password"]').fill("synthetic-password");
   await form.getByRole("button", { name: "保存连接" }).click();
   await expect(page.locator("#dialog")).not.toBeVisible();
+}
+
+test("connecting the teaching site first helps start the sync, then shows where it lives", async ({ page }) => {
+  const state = await workspace(page, { connected: false });
+  await connectTeaching(page);
   // Saving the account does not finish the tour: the sync is still off.
   const card = page.locator(".coach-card");
   await expect(card).toContainText("最后一步：开启同步");
@@ -294,6 +298,35 @@ test("keyboard guiding permits the lit entry but not other controls, and restore
   expect(state.errors).toEqual([]);
 });
 
+test("sidebar shortcuts cannot move focus outside an entry tour", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = await workspace(page);
+  await page.locator('[data-action="guide-toggle"]').click();
+  const entry = page.getByRole("button", { name: "连接教学网：入口在哪" });
+  const toggle = page.locator("#sidebar-toggle");
+  await entry.click();
+  const card = page.locator(".coach-card");
+  await expect(card).toBeFocused();
+  await page.keyboard.press("Control+b");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(card).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  const settings = page.locator(".sidebar .account-entry");
+  await expect(settings).toBeFocused();
+  await page.keyboard.press("Meta+b");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(settings).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(card).toContainText("2 / 3");
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await page.keyboard.press("Control+b");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Meta+b");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(state.errors).toEqual([]);
+});
+
 function settingsAt(page, width) {
   return page.locator(width <= 700 ? ".tab-bar [data-nav='settings']" : ".sidebar .account-entry");
 }
@@ -343,12 +376,7 @@ test("first sync can start once across a viewport change", async ({ page }) => {
   page.on("request", req => {
     if (req.method() === "POST" && new URL(req.url()).pathname === "/api/sources/sync-runs") starts++;
   });
-  await page.locator('[data-action="guide-toggle"]').click();
-  await page.locator(".guide-step").first().locator(".guide-card").click();
-  const form = page.locator('form[data-import-form="credentials"]');
-  await form.locator('input[name="username"]').fill("2400000000");
-  await form.locator('input[name="password"]').fill("synthetic-password");
-  await form.getByRole("button", { name: "保存连接" }).click();
+  await connectTeaching(page);
   const card = page.locator(".coach-card");
   await expect(card).toContainText("最后一步：开启同步");
   await page.setViewportSize({ width: 390, height: 900 });
@@ -386,6 +414,22 @@ test("dismissing the checklist cancels a queued automatic entry tour", async ({ 
   await expect(page.locator(".coach")).toHaveCount(0);
   await taskStep(page).getByRole("button", { name: /入口在哪/ }).click();
   await expect(page.locator(".coach-card")).toContainText("以后从这里添加任务");
+});
+
+test("Back before the teaching tour starts cancels the popup but keeps manual replay", async ({ page }) => {
+  await page.clock.install();
+  const state = await workspace(page, { connected: false });
+  // Hold the 600 ms delay until navigation has finished.
+  await page.clock.pauseAt(new Date("2026-10-29T04:00:05Z"));
+  await connectTeaching(page);
+  await expect(page.locator(".teaching-connection")).toContainText("已连接");
+  await page.goBack();
+  await expect(page.locator(".task-page")).toBeVisible();
+  await page.clock.fastForward(1000);
+  await expect(page.locator(".coach")).toHaveCount(0);
+  await page.getByRole("button", { name: "连接教学网：入口在哪" }).click();
+  await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网？");
+  expect(state.errors).toEqual([]);
 });
 
 test("browser Back leaves the tour when its settings target goes away", async ({ page }) => {
