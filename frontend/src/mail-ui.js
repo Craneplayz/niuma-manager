@@ -66,9 +66,9 @@ export function defaultSelection(trial) {
   return new Set((trial?.items || []).filter(item => !item.expired).map(item => item.item_id));
 }
 
-export function decisionBody(pick, skipped = false) {
-  return skipped ? { add_item_ids: [], missed_mail_ids: [], skipped: true }
-    : { add_item_ids: [...pick.items].sort(), missed_mail_ids: [...pick.missed].sort() };
+export function decisionBody({ run, items, missed }, skipped = false) {
+  return skipped ? { run, add_item_ids: [], missed_mail_ids: [], skipped: true }
+    : { run, add_item_ids: [...items].sort(), missed_mail_ids: [...missed].sort() };
 }
 
 // Mail tasks the server added since the user last looked (first visit only sets the mark).
@@ -200,7 +200,7 @@ export function createMailUI(host) {
         // Another tab can complete a rerun between polls, without us seeing "running".
         if (trials.get(id)?.run !== trial.run || trial.state !== "ready") picks.delete(id);
         if (trial.state === "ready" && !picks.has(id))
-          picks.set(id, { items: defaultSelection(trial), missed: new Set() });
+          picks.set(id, { run: trial.run, items: defaultSelection(trial), missed: new Set() });
         trials.set(id, trial);
       }
       for (const id of trials.keys()) {
@@ -516,7 +516,7 @@ export function createMailUI(host) {
         const receipt = await api(path + "/trial/decision", decisionBody(pick, skipped));
         if (!current(epoch, generation)) return true;
         account.trial = { ...account.trial, decided: true };
-        trials.delete(id); picks.delete(id);
+        trials.delete(id); picks.delete(id); notes.delete(id);
         const added = receipt.added_task_ids.length, missed = receipt.decision.missed_mail_ids.length;
         if (missed) notes.set(id, `标记的 ${missed} 封邮件正在重新识别，识别出的事项会带“待核对”标记出现在任务里。`);
         host.toast(skipped ? "已跳过试跑结果，之后的新邮件仍会自动识别" : added ? `已加入 ${added} 项` : "已保存你的选择");
@@ -532,14 +532,17 @@ export function createMailUI(host) {
       }
     } catch (error) {
       if (current(epoch, generation)) {
-        if (error.code === "decision_conflict" || error.code === "trial_not_ready") { trials.delete(id); picks.delete(id); reload = true; }
+        if (["trial_changed", "decision_conflict", "trial_not_ready"].includes(error.code)) {
+          trials.delete(id); picks.delete(id);
+          reload = true;
+        }
         notes.set(id, describe(error));
       }
     } finally {
       if (current(epoch, generation)) {
         busy = "";
         host.render();
-        if (reload) await load(true);
+        if (reload) await load();
         else schedule();
       }
     }
