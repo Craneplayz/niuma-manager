@@ -1,6 +1,37 @@
 import { test, expect } from "@playwright/test";
 import { addTaskButton } from "./shell.js";
 
+test("quick entry waits for the workspace instead of prompting a returning user to log in", async ({ page }) => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/me") return route.fulfill({ json: { user: { id: "student", name: "学生", emailVerified: true } } });
+    if (path === "/api/workspace") {
+      await pending;
+      return route.fulfill({ json: { taskWriteOwner: "student", tasks: { value: [], version: 0 } } });
+    }
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/");
+  try {
+    await expect(page.locator(".loading-state")).toBeVisible();
+    await expect(addTaskButton(page)).toBeDisabled();
+    await page.screenshot({ path: test.info().outputPath("quick-entry-waiting.png"), animations: "disabled" });
+  } finally { release(); }
+  await addTaskButton(page).click();
+  await expect(page.locator("#quick-text")).toBeFocused();
+});
+
+test("a guest can still open login from quick entry once the account check finishes", async ({ page }) => {
+  await page.route("**/api/**", route => route.fulfill(new URL(route.request().url()).pathname === "/api/auth/me"
+    ? { status: 401, json: { error: "请先登录" } } : { json: {} }));
+  await page.goto("/");
+  await expect(page.locator(".welcome")).toBeVisible();
+  await addTaskButton(page).click();
+  await expect(page.locator('[data-account-form="login"]')).toBeVisible();
+});
+
 async function workspace(page) {
   const requests = [];
   const textJobs = new Map();
