@@ -264,6 +264,7 @@ test("sidebar shortcuts cannot move focus outside an entry tour", async ({ page 
   await page.keyboard.press("Meta+b");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(settings).toBeFocused();
+  await page.screenshot({ path: test.info().outputPath("tour-keyboard.png"), animations: "disabled" });
   await page.keyboard.press("Enter");
   await expect(card).toContainText("2 / 3");
   await page.keyboard.press("Escape");
