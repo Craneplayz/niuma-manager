@@ -27,6 +27,7 @@ const mailErrors = {
   imap_unreachable: "暂时连不上邮箱服务器，可能是网络问题。请稍后重试。",
   busy: "邮箱服务繁忙。请稍后重试。",
   rerun_limited: "今天的重跑次数已用完，明天再试。",
+  trial_changed: "试跑结果已更新，本次操作未生效。如有待确认的事项，请重新核对。",
   trial_not_ready: "试跑还没完成。请等试跑结束后再操作。",
   invalid_request: "邮箱信息不完整或格式有误。请检查后重试。",
   unsupported_domain: "暂不支持这个邮箱。请从支持的邮箱中选择。",

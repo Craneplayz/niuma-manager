@@ -291,7 +291,8 @@ class TrialTests(MailCase):
         mid = second["unextracted"][0]["mail_id"]
         with app.connection() as db:
             db.execute("UPDATE mail_trial_messages SET body='已为您的账号创建了新的 API 密钥。' WHERE mail_id=?", (mid,))
-        self.assertEqual(self.api(f"/mail/accounts/{aid}/trial/decision", {"add_item_ids": [], "missed_mail_ids":[mid]})[0], 200)
+        choice = dict(run=second["run"], add_item_ids=[], missed_mail_ids=[mid])
+        self.assertEqual(self.api(f"/mail/accounts/{aid}/trial/decision", choice)[0], 200)
         mail_trial.force_missed(self.path, aid, app.ApiError)
         self.model.assert_not_called()
         with app.connection() as db:
@@ -316,7 +317,7 @@ class TrialTests(MailCase):
         self.assertEqual(second["items"][0]["title"], ready["items"][0]["title"])
         with app.connection() as db:
             db.set_authorizer(deny_original)
-            choice = dict(add_item_ids=[second["items"][0]["item_id"]], missed_mail_ids=[])
+            choice = dict(run=second["run"], add_item_ids=[second["items"][0]["item_id"]], missed_mail_ids=[])
             receipt = mail_trial.decide(db, acc, choice, self.path, app.ApiError)
             self.assertEqual(len(receipt["added_task_ids"]), 1)
 
@@ -364,8 +365,9 @@ class TrialTests(MailCase):
         self.assertEqual(self.tasks(), [])
         old_id = first["items"][0]["item_id"]
         self.assertNotIn(old_id, [i["item_id"] for i in second["items"]])
-        self.assertEqual(self.api(url+"/decision", dict(add_item_ids=[old_id], missed_mail_ids=[]))[0], 400)
-        choice = dict(add_item_ids=[second["items"][0]["item_id"]], missed_mail_ids=[])
+        invalid = dict(run=second["run"], add_item_ids=[old_id], missed_mail_ids=[])
+        self.assertEqual(self.api(url+"/decision", invalid)[0], 400)
+        choice = dict(run=second["run"], add_item_ids=[second["items"][0]["item_id"]], missed_mail_ids=[])
         code, receipt = self.api(url+"/decision", choice)
         self.assertEqual(code, 200, receipt)
         self.assertEqual([t["title"] for t in self.tasks()], [second["items"][0]["title"]])
@@ -374,6 +376,44 @@ class TrialTests(MailCase):
         self.assertEqual(self.api(url)[1]["reruns_left"], 0)
         self.assertEqual(self.api(url+"/rerun", {})[1]["error"]["code"], "decision_conflict")
         self.assertEqual(self.api("/admin/mail-stats",user="admin")[1]["trials"]["reruns"], 1)
+
+    def test_R72_a_stale_skip_or_selection_cannot_consume_a_rerun(self):
+        self.box.put(99, time.time(), "交练习本")
+        self.box.put(98, time.time(), "无事项")
+        aid = self.bind()
+        url = f"/mail/accounts/{aid}/trial"
+        first = self.run_trial(aid)
+        empty = dict(add_item_ids=[], missed_mail_ids=[])
+        for bad in (True, 0, -1, 1.0, "1", None):
+            with self.subTest(run=bad):
+                self.assertEqual(self.api(url+"/decision", dict(empty, run=bad))[0], 400)
+        self.assertEqual(self.api(url+"/rerun", {})[0], 202)
+        second = self.run_trial(aid)
+        # The original mail ID survives a rerun. Item membership alone cannot protect it.
+        mid = first["unextracted"][0]["mail_id"]
+        self.assertEqual(second["unextracted"][0]["mail_id"], mid)
+        self.model.reset_mock()
+        self.launch.reset_mock()
+        stale = dict(empty, run=first["run"])
+        for body in (dict(stale, skipped=True), dict(empty, skipped=True), stale, dict(stale, missed_mail_ids=[mid])):
+            with self.subTest(body=body):
+                status, result = self.api(url+"/decision", body)
+                self.assertEqual(status, 409, result)
+                self.assertEqual(result["error"]["code"], "trial_changed")
+                self.assertFalse(result["error"]["retryable"])
+        self.assertEqual(self.api(url)[1], second)
+        self.assertEqual(self.tasks(), [])
+        with app.connection() as db:
+            self.assertIsNone(db.execute("SELECT receipt FROM mail_trials").fetchone()[0])
+            self.assertEqual(db.execute("SELECT count(*) FROM usage_events WHERE event='mail_trial_decided'").fetchone()[0], 0)
+        choice = dict(run=second["run"], add_item_ids=[second["items"][0]["item_id"]], missed_mail_ids=[])
+        saved = self.api(url+"/decision", choice)
+        self.assertEqual(saved[0], 200)
+        self.assertEqual(self.api(url+"/decision", choice), saved)
+        self.assertEqual(self.api(url+"/decision", dict(choice, run=first["run"]))[1]["error"]["code"], "trial_changed")
+        self.assertEqual(len(self.tasks()), 1)
+        self.model.assert_not_called()
+        self.launch.assert_not_called()
 
     def test_R56_R70_R72_legacy_preview_and_receipt_survive_contract_upgrade(self):
         self.box.put(99, time.time(), "要完成的旧事务")

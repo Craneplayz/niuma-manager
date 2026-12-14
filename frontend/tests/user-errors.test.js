@@ -277,12 +277,12 @@ test("teaching recovery uses stable codes, including receipts from older servers
 
 test("all mailbox errors have specific safe guidance and unknown responses stay private", () => {
   const messages = new Set();
-  for (const code of ["auth_failed", "imap_disabled", "imap_unreachable", "busy", "rerun_limited", "trial_not_ready",
+  for (const code of ["auth_failed", "imap_disabled", "imap_unreachable", "busy", "rerun_limited", "trial_not_ready", "trial_changed",
     "invalid_request", "unsupported_domain", "consent_required", "not_found", "already_bound", "limit_reached", "decision_conflict", "other"]) {
     const message = mailErrorMessage({code, message: "PRIVATE"});
     assert.doesNotMatch(message, /PRIVATE/);
     assert.match(message, /请|再试/);
     messages.add(message);
   }
-  assert.equal(messages.size, 14);
+  assert.equal(messages.size, 15);
 });
