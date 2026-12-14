@@ -24,7 +24,11 @@ test("a later mailbox trial replaces old selections, same-round polling preserve
         items: [{ item_id: "item-" + run, title: "第" + run + "轮作业", mail: { subject: "作业通知" }, expired: false }] } });
     }
     if (path === "/api/mail/accounts/box/trial/decision") {
-      decisions.push(request.postDataJSON());
+      const body = request.postDataJSON();
+      decisions.push(body);
+      if (body.run !== run) return route.fulfill({ status: 409, json: {
+        error: { code: "trial_changed", message: "stale preview", retryable: false },
+      } });
       account.trial.decided = true;
       return route.fulfill({ json: { decision: { missed_mail_ids: [] }, added_task_ids: ["a"] } });
     }
@@ -48,7 +52,16 @@ test("a later mailbox trial replaces old selections, same-round polling preserve
   await page.locator('[data-mail-action="retry"]').click();
   await expect(first).toHaveCount(0);
   await expect(page.locator('[data-mail-trial-item="item-2"]')).toBeChecked();
+  // A second tab finishes another rerun before this one polls. An empty
+  // skip must reload the new selection and wait for the user's decision.
+  run++;
+  await page.locator('[data-mail-action="skip"]').click();
+  await expect(page.locator(".mail-account")).toContainText("试跑结果已更新");
+  await expect(page.locator('[data-mail-trial-item="item-3"]')).toBeChecked();
+  expect(decisions).toEqual([{ run: 2, add_item_ids: [], missed_mail_ids: [], skipped: true }]);
   await page.locator('[data-mail-action="decide"]').click();
   await expect(page.locator(".mail-trial")).toHaveCount(0);
-  expect(decisions).toEqual([{ add_item_ids: ["item-2"], missed_mail_ids: [] }]);
+  await expect(page.locator(".mail-account")).not.toContainText("试跑结果已更新");
+  expect(decisions).toHaveLength(2);
+  expect(decisions[1]).toEqual({ run: 3, add_item_ids: ["item-3"], missed_mail_ids: [] });
 });
