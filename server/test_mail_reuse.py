@@ -253,8 +253,11 @@ class MailReuseTests(MailCase):
         mail_trial.run(self.path, aid, app.ApiError)
         self.assertEqual(self.api(url + "/rerun", {})[0], 202)
         mail_trial.run(self.path, aid, app.ApiError)
+        trial = self.api(url)[1]
+        skip = dict(add_item_ids=[], missed_mail_ids=[], skipped=True)
+        self.assertEqual(self.api(url + "/decision", skip)[0], 409)
         self.assertEqual(self.api(lookup), (200, {"items": []}))
-        self.assertEqual(self.api(url + "/decision", dict(add_item_ids=[], missed_mail_ids=[], skipped=True))[0], 200)
+        self.assertEqual(self.api(url + "/decision", dict(skip, run=trial["run"]))[0], 200)
         self.box.put(100, now, "过期报名")
         self.check(aid, now + 3600)
         self.assertEqual(self.api(f"/mail/accounts/{aid}/remove", {})[0], 200)
