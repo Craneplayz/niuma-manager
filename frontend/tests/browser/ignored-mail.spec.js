@@ -9,6 +9,9 @@ const setup = `
 import json, sys, time
 import app, mail_trial
 from test_mail_import import MailCase
+# HTTP handlers can still be logging when setup returns. Reserve stdout for READY.
+ready_out = sys.stdout
+sys.stdout = sys.stderr
 case = MailCase()
 try:
     case.setUp()
@@ -22,7 +25,7 @@ try:
     case.assertEqual(case.api(f"/mail/accounts/{aid}/remove", {})[0], 200)
     case.assertEqual(case.api("/recognition/batches"), (200, []))
     case.model.reset_mock()
-    print("READY " + json.dumps([case.base[:-4], app.runtime_environment.cookie_name()]), flush=True)
+    print("READY " + json.dumps([case.base[:-4], app.runtime_environment.cookie_name()]), file=ready_out, flush=True)
     if sys.stdin.readline().strip() == "verify":
         case.model.assert_not_called()
         case.assertEqual(len(case.tasks()), 1)
