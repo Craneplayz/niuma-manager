@@ -14,7 +14,7 @@ def preferences(db, uid):
 
 
 def can_record(task):
-    return (task.get('status') == 'completed' and not task.get('recycleBin')
+    return (task_operations.is_completed(task) and not task.get('recycleBin')
             and task.get('content_type') != 'notice')
 
 

@@ -38,6 +38,11 @@ function fixture({ block, undoBlock, rejectUndo, loseResponse = false, offline =
         await undoBlock.promise;
         if (rejectUndo) return { ok: false, status: 409, json: async () => ({ error: "内容已变化" }) };
         tasks[0].status = "not_started"; tasks[0].completedAt = "";
+      } else if (body.operation.intent.action === 'deadline') {
+        const { date, tasks: entries } = body.operation.intent;
+        tasks[0].due = `${date}T${entries[0].expected.dueTime}:00+08:00`;
+      } else if (body.operation.intent.action === 'reopen') {
+        tasks[0].status = 'not_started'; tasks[0].completedAt = '';
       } else {
         tasks[0].status = 'completed'; tasks[0].completedAt = body.operation.intent.completedAt;
       }
@@ -61,6 +66,24 @@ function fixture({ block, undoBlock, rejectUndo, loseResponse = false, offline =
   };
   return { calls, entered: entered.promise, get tasks() { return tasks; } };
 }
+
+for (const action of ['deadline', 'reopen']) test(`legacy values match the bulk preview and final receipt for ${action}`, async t => {
+  const store = await fresh(), block = gate(); t.after(block.release);
+  const f = fixture({ block });
+  f.tasks[0].due = '2031-09-01T16:05:00Z';
+  if (action === 'reopen') Object.assign(f.tasks[0], { status: 'done', completedAt: '2031-09-01' });
+  const state = await store.initSession();
+  const saving = store.bulkStoredTasks(action, [state.tasks[0]], { date: '2031-09-03' });
+  await f.entered;
+  const preview = store.readProjectedStore().tasks[0];
+  block.release();
+  const saved = (await saving).tasks[0];
+  assert.equal(preview.due, action === 'deadline' ? '2031-09-03' : '2031-09-02');
+  assert.equal(preview.dueTime, '00:05');
+  assert.equal(preview.status, 'todo');
+  assert.deepEqual([preview.due, preview.dueTime, preview.status], [saved.due, saved.dueTime, saved.status]);
+  assert.equal(f.calls[0].body.operation.intent.tasks[0].expected.status, action === 'reopen' ? 'done' : 'todo');
+});
 
 for (const taskWriteDelta of [false, true]) test(`a slow bulk acknowledgement preserves a later unrelated staged edit (delta=${taskWriteDelta})`, async t => {
   const store = await fresh(), block = gate(); t.after(block.release);

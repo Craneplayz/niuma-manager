@@ -101,7 +101,7 @@ def weekly(db, uid, path, ApiError):
     for task in snapshot['value']:
         if task.get('content_type') == 'notice' or task.get('recycleBin') or task.get('status') == 'cancelled':
             continue
-        done = task.get('status') == 'completed'
+        done = task_operations.is_completed(task)
         if done:
             day, stamp = _completion(task.get('completedAt'))
             if not day:

@@ -948,9 +948,9 @@ function transformIntent(intent, optimistic = false) {
         if (!selected.has(task.id) || task.recycleBin || task.status === 'cancelled') continue;
         if (intent.action === 'deadline') {
           const key = task.eventAt && !task.due ? 'eventAt' : 'due';
-          const time = task[key]?.time;
-          task[key] = intent.date ? { date: intent.date, precision: time ? 'datetime' : 'date', ...(time ? { time } : {}) } : null;
-        } else if ((intent.action === 'complete') !== (task.status === 'completed')) {
+          const { time } = dueParts(task[key]);
+          task[key] = savedDate({ due: intent.date, dueTime: time }, task[key]);
+        } else if ((intent.action === 'complete') !== (status[task.status] === 'done')) {
           task.status = intent.action === 'complete' ? 'completed' : 'not_started';
           task.completedAt = intent.action === 'complete' ? intent.completedAt : '';
         }

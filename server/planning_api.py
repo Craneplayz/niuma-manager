@@ -68,7 +68,7 @@ def _planning_deadline(due, Error):
 
 
 def _eligible(task, replan, selected):
-    if task.get('recycleBin') or task.get('status') in ('completed', 'cancelled') or task.get('content_type') == 'notice':
+    if task.get('recycleBin') or task_operations.is_completed(task) or task.get('status') == 'cancelled' or task.get('content_type') == 'notice':
         return False
     if selected is not None:
         if task['id'] not in selected:
@@ -99,7 +99,7 @@ def _bookings(tasks, replaceable, now, Error):
                 start, end = plan_interval(plan)
             except (KeyError, ValueError, OverflowError):
                 raise Error(409, '已有学习安排的编号或时间异常，请核对后再规划') from None
-            if task.get('status') == 'completed' and start > now:
+            if task_operations.is_completed(task) and start > now:
                 continue
             movable = task['id'] in replaceable and not plan.get('isLocked') and start > now
             entry = dict(plan, taskId=task['id'], startAt=start.isoformat(), endAt=end.isoformat())
@@ -124,7 +124,8 @@ def _snapshot(db, uid, body, Error):
         task_operations.check_snapshot(db, uid, body, snapshot['version'], Error)
     by_id = {t['id']: t for t in tasks}
     if selected and any(tid not in by_id or by_id[tid].get('recycleBin')
-                        or replan and by_id[tid].get('status') in ('completed', 'cancelled') for tid in selected):
+                        or replan and (task_operations.is_completed(by_id[tid]) or by_id[tid].get('status') == 'cancelled')
+                        for tid in selected):
         raise Error(400, '所选任务不存在或无法规划')
     pending = [t for t in tasks if _eligible(t, replan, selected)]
     if not pending:
@@ -161,7 +162,7 @@ def _snapshot(db, uid, body, Error):
     targets = [t for t in pending if t['id'] not in confirmed]
     entries = (dict(task=task, recordedAt=f.get('recordedAt'), actualMinutes=f.get('actualMinutes'))
                for f in history if isinstance(f, dict) and isinstance(f.get('taskId'), str)
-               and (task := by_id.get(f['taskId'])) and task.get('status') == 'completed'
+               and (task := by_id.get(f['taskId'])) and task_operations.is_completed(task)
                and not task.get('recycleBin') and task.get('content_type') != 'notice')
     payload = dict(schemaVersion='2.0', requestId=secrets.token_hex(16), requestedAt=now.isoformat(),
                    timezone='Asia/Shanghai', tasks=pending, existingPlans=existing + unavailable,

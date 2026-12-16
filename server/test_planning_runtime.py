@@ -133,6 +133,22 @@ class PlanningRuntimeTests(unittest.TestCase):
         self.assertEqual(timed_block['endAt'], day+'T19:25:00+08:00')
         self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [dated, timed])
 
+    def test_legacy_done_is_never_replanned_and_future_bookings_do_not_occupy_time(self):
+        day = self.task['due']['date']
+        old = dict(self.task, id='old', status='done', estimatedMinutes=60)
+        active = dict(self.task, estimatedMinutes=60)
+        self.replace_tasks(old, active)
+        status, preview = self.call(self.client, '/planning/proposals', dict(availability=self.due_day_window()))
+        self.assertEqual((status, preview.get('estimates')), (200, {active['id']: 60}))
+        selected = dict(self.guard(), taskIds=[old['id']], replan=True)
+        self.assertEqual(self.call(self.client, '/planning/proposals', selected)[0], 400)
+        old['plans'] = [dict(id='retired', isLocked=True, startAt=day+'T19:00:00+08:00', endAt=day+'T20:00:00+08:00')]
+        self.assertEqual(self.call(self.client, '/data/tasks', dict(value=[old, active], version=2), 'PUT')[0], 200)
+        status, preview = self.call(self.client, '/planning/proposals', dict(availability=self.due_day_window()))
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview['blocks'][0]['startAt'], day+'T19:00:00+08:00')
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [old, active])
+
     def test_old_lock_without_end_counts_the_same_hour_as_the_calendar(self):
         day = self.task['due']['date']
         lock = dict(id='keep', startAt=day+'T19:00:00+08:00', isLocked=True)

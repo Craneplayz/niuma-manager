@@ -70,6 +70,20 @@ class WeeklyReviewTests(AccountHttpFixture, unittest.TestCase):
         self.assertEqual((other['owner'],other['completed'],other['courses'],other['focusHistoryStart']),
                          ('bob',[],[],None))
 
+    def test_legacy_completion_does_not_become_overdue_and_allows_minutes(self):
+        closed = task('legacy', '2026-12-07', status='done', completedAt='2026-12-08')
+        active = task('active', '2026-12-10')
+        self.save('tasks', [closed, active])
+        report = self.read()
+        status, record = self.call('/completion-minutes?taskId=legacy')
+        self.assertEqual(([t['taskId'] for t in report['completed']], [t['taskId'] for t in report['stillOverdue']], status),
+                         (['legacy'], ['active'], 200))
+        self.assertEqual(report['totals']['lateCompleted'], 1)
+        self.assertEqual(self.call('/completion-minutes', dict(record, actualMinutes=24), method='PUT')[0], 200)
+        self.assertEqual(self.read()['totals']['actualMinutes'], 24)
+        self.assertEqual(self.call('/completion-minutes?taskId=active')[0], 409)
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [closed, active])
+
     def test_instants_local_dates_and_unknown_lateness(self):
         self.save('tasks', [
             task('a','2026-12-07','09:00',completedAt='2026-12-07T01:00:01Z'),

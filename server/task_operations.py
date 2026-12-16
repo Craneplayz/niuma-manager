@@ -34,6 +34,11 @@ def invalidate_pending(db, uid):
     db.execute('INSERT INTO task_write_epochs VALUES(?,1) ON CONFLICT(user_id) DO UPDATE SET generation=generation+1', (uid,))
 
 
+def is_completed(task):
+    # Legacy workspaces sometimes persisted the front-end status.
+    return task.get('status') in ('completed', 'done')
+
+
 def target_snapshot(task):
     return dict(title=task.get('title') or '', description=task.get('description') or '',
                 course=task.get('course') or None, content_type=task.get('content_type') or 'task',
