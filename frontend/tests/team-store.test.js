@@ -898,14 +898,20 @@ test('a queued edit preserves independently completed status and rejects a delet
 });
 
 test('unload warns during a queued mutation and stops warning after its acknowledgement', async () => {
+  // Node 20's base Event has a read-only returnValue. Browsers dispatch a
+  // BeforeUnloadEvent with a writable string, in addition to preventDefault().
+  class BeforeUnloadEvent extends Event {
+    returnValue = '';
+    constructor() { super('beforeunload', { cancelable: true }); }
+  }
   fixture('queue-unload', [task('a')]); await initSession();
   const gate = holdFirstWrite();
   const saving = trashStoredTasks(['a']); await gate.entered;
-  const pending = new Event('beforeunload', { cancelable: true });
+  const pending = new BeforeUnloadEvent();
   window.dispatchEvent(pending);
   assert.equal(pending.defaultPrevented, true);
   gate.release(); await saving;
-  const saved = new Event('beforeunload', { cancelable: true });
+  const saved = new BeforeUnloadEvent();
   window.dispatchEvent(saved);
   assert.equal(saved.defaultPrevented, false);
 });
