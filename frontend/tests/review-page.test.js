@@ -64,6 +64,43 @@ test("a failed initial review stays on the retry view until the reader requests 
   assert.match(review.render(), /完成的任务/);
 });
 
+test("a failed switch does not move a background refresh to a week the user never saw", async () => {
+  const reads = [];
+  const review = reviewController(async path => {
+    const week = path.split("=")[1];
+    reads.push(week);
+    if (reads.length === 2) throw new Error("offline");
+    return week === "2026-11-30" ? { ...example, weekStart: week, weekEnd: example.weekStart } : example;
+  });
+  await review.load();
+  review.click({ dataset: { reviewWeek: "prev" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(review.render(), /12月7日 – 12月13日/);
+  review.invalidate();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ["2026-12-11", "2026-11-30", "2026-12-11"]);
+  assert.match(review.render(), /12月7日 – 12月13日/);
+});
+
+test("explicit retry after a failed switch reads the requested week exactly once", async () => {
+  const reads = [];
+  const review = reviewController(async path => {
+    const week = path.split("=")[1];
+    reads.push(week);
+    if (reads.length === 2) throw new Error("offline");
+    return week === "2026-11-30" ? { ...example, weekStart: week, weekEnd: example.weekStart } : example;
+  });
+  await review.load();
+  await review.load("2026-11-30");
+  assert.match(review.render(), /data-review-week="retry"/);
+  review.click({ dataset: { reviewWeek: "retry" } });
+  review.click({ dataset: { reviewWeek: "retry" } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, ["2026-12-11", "2026-11-30", "2026-11-30"]);
+  assert.match(review.render(), /11月30日 – 12月6日/);
+  assert.doesNotMatch(review.render(), /data-review-week="retry"/);
+});
+
 test("a delayed minutes read cannot redirect a save to the previous task or account", async t => {
   const previous = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = () => {};

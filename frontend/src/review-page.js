@@ -104,14 +104,15 @@ export function reviewMarkup(data, { esc, editing = "", draft = "", saving = fal
 }
 
 export function createWeeklyReview({ api, esc, today, heading, rerender, isVisible, onRecorded }) {
-  let week = "", data = null, error = null, loading = false, token = 0, stale = false;
+  let week = "", retryWeek = "", data = null, error = null, loading = false, token = 0, stale = false;
   let editing = "", draft = "", saving = false, editError = "", record = null, pendingMinutes = null, editToken = 0;
   const currentWeek = () => week || today();
   let revision = 0;
   async function load(next = currentWeek()) {
-    week = next;
+    // Only a successful read changes the displayed week. Background refreshes
+    // and minutes saves must not navigate to a previously failed request.
     const mine = ++token, startedAt = revision;
-    loading = true; error = null;
+    loading = true; error = null; retryWeek = "";
     rerender();
     try {
       const result = await api(`/api/review/weekly?week=${encodeURIComponent(next)}`);
@@ -124,6 +125,7 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     } catch (cause) {
       if (mine !== token) return;
       error = cause;
+      retryWeek = next;
     } finally {
       if (mine === token) {
         loading = false;
@@ -133,7 +135,7 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     }
   }
   function reset() {
-    token++; week = ""; data = null; error = null; loading = false; stale = false; cancelEdit();
+    token++; week = retryWeek = ""; data = null; error = null; loading = false; stale = false; cancelEdit();
   }
   // Tasks changed elsewhere: reload the week the next time it is shown, unless a form is open.
   function invalidate() {
@@ -229,11 +231,11 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
     const day = today();
     const metadata = `<time class="review-date" datetime="${esc(day)}">北京时间 · ${shortDay(day)}</time>`;
     const nav = `<div class="review-week-nav" role="group" aria-label="切换周"><button type="button" class="icon-button" data-review-week="prev" aria-label="上一周"${loading || !data || saving ? " disabled" : ""}>‹</button><span class="review-week-label">${data ? esc(weekLabel(data.weekStart, data.weekEnd)) : "本周"}</span><button type="button" class="icon-button" data-review-week="next" aria-label="下一周"${loading || !data || saving || data.weekEnd > day ? " disabled" : ""}>›</button>${data && data.weekEnd <= day ? `<button type="button" class="btn small" data-review-week="this"${loading || saving ? " disabled" : ""}>回到本周</button>` : ""}</div>`;
-    const body = error && !data
-      ? `${userErrorMarkup(error, "weekly_review")}<button type="button" class="btn" data-review-week="retry">重试</button>`
-      : !data ? '<p class="review-loading">正在统计…</p>'
-      : reviewMarkup(data, { esc, editing, draft, saving, editError, loading });
-    return `<section class="review-page${loading && data ? " is-loading" : ""}">${heading({ title: "周回顾", metadata })}${nav}${error && data ? userErrorMarkup(error, "weekly_review") : ""}${body}</section>`;
+    const failure = error ? `${userErrorMarkup(error, "weekly_review")}${data ? '<p class="review-note">下方仍是上次读取的统计。</p>' : ""}
+      <button type="button" class="btn" data-review-week="retry"${saving ? " disabled" : ""}>重试</button>` : "";
+    const body = data ? reviewMarkup(data, { esc, editing, draft, saving, editError, loading })
+      : loading ? '<p class="review-loading">正在统计…</p>' : "";
+    return `<section class="review-page${loading && data ? " is-loading" : ""}">${heading({ title: "周回顾", metadata })}${nav}${failure}${body}</section>`;
   }
   function click(button) {
     const { reviewWeek, reviewMinutes } = button.dataset;
@@ -249,7 +251,7 @@ export function createWeeklyReview({ api, esc, today, heading, rerender, isVisib
         cancelEdit();
       }
       if (reviewMinutes) void startEdit(reviewMinutes);
-      else if (reviewWeek === "retry") void load(currentWeek());
+      else if (reviewWeek === "retry") void load(retryWeek || currentWeek());
       else if (reviewWeek === "this") void load(today());
       else if (data) void load(shiftWeek(data.weekStart, reviewWeek === "next" ? 1 : -1));
       return true;

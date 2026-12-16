@@ -729,8 +729,14 @@ test("settings, completion, review, scheduling and locking share the same accoun
   await expect(page.locator(".review-table")).toContainText("42.5 分钟");
   await expect(page.locator(".review-date")).toContainText("北京时间");
   await captureFocus(page, info.project.name, "weekly-review");
+  await page.route("**/api/review/weekly**", route => route.fulfill({ status: 503, json: { error: "暂时不可用" } }), { times: 1 });
   await page.locator('[data-review-week="prev"]').click();
+  await expect(page.locator(".review-page")).toContainText("仍是上次读取的统计");
+  await expect(minutes).toHaveText("42.5 分钟");
+  await page.locator('[data-review-week="retry"]').click();
   await expect(page.locator('[data-review-week="this"]')).toBeVisible();
+  await expect(page.locator('[data-review-week="retry"]')).toHaveCount(0);
+  await expect(minutes).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.locator('[data-review-week="this"]').click();
   await expect(minutes).toHaveText("42.5 分钟");

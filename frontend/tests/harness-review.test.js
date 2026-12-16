@@ -325,6 +325,21 @@ test("recording minutes in the weekly review also suppresses a second prompt aft
   assert.equal(Boolean(f.doc.querySelector("#toast-extra")), false);
 });
 
+test("a failed weekly reread after saving minutes retries the read only", async t => {
+  const f = await loadApp(t, { server: reviewServer() });
+  await f.click(enter);
+  await f.click(editB);
+  await f.input(formB + " input", "37.5");
+  f.server.fail(weekly, 503);
+  await f.submit(formB);
+  assert.match(f.get(".review-page").textContent, /仍是上次读取的统计/);
+  assert.equal(f.server.calls(write).length, 1);
+  await f.click('[data-review-week="retry"]');
+  assert.equal(f.get(editB).textContent, "37.5 分钟");
+  assert.equal(f.server.calls(write).length, 1);
+  assert.equal(f.server.calls(weekly).length, 3);
+});
+
 test("a minutes draft survives choosing a different task or week until saved or cancelled", async t => {
   const f = await loadApp(t, { server: reviewServer() });
   await f.click(enter);
