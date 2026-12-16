@@ -402,10 +402,14 @@ test("first sync can start once across a viewport change", async ({ page }) => {
 test("dismissing the checklist cancels a queued automatic entry tour", async ({ page }) => {
   await page.clock.install();
   await workspace(page);
+  // Keep the 600 ms timer from firing while Playwright waits for the drawer to close.
+  await page.clock.pauseAt(new Date("2026-10-29T04:00:05Z"));
   await page.locator('[data-action="guide-toggle"]').click();
   await taskStep(page).locator(".guide-card").click();
   await page.locator(".quick-submit").click();
   await expect(page.locator("#task-drawer")).not.toBeVisible();
+  await page.clock.fastForward(500);
+  await expect(page.locator(".coach")).toHaveCount(0);
   await page.locator('[data-action="guide-close"]').click();
   await expect(page.locator(".guide")).toHaveCount(0);
   await page.clock.fastForward(1000);
