@@ -469,3 +469,41 @@ test("reopening a fully completed checklist still offers the individual tours", 
   await page.keyboard.press("Escape");
   await expect(page.locator(".coach")).toHaveCount(0);
 });
+
+test("early teaching sync skips the start action in the queued tour", async ({ page }) => {
+  await page.clock.install();
+  await workspace(page, { connected: false });
+  await page.clock.pauseAt(new Date("2026-10-29T04:00:05Z"));
+  await connectTeaching(page);
+  await page.locator("#teaching-frequency").selectOption("once");
+  const sync = page.locator('.teaching-controls [data-import-action="sync"]');
+  await sync.click();
+  await expect(sync).toContainText("停止");
+  await page.clock.fastForward(1000);
+  await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
+  await expect(sync).toContainText("停止");
+  await page.screenshot({ path: test.info().outputPath("tour-after-start.png"), animations: "disabled" });
+});
+
+test("automatic tour skips setup while the first run is still being submitted", async ({ page }) => {
+  await page.clock.install();
+  await workspace(page, { connected: false });
+  await page.clock.pauseAt(new Date("2026-10-29T04:00:05Z"));
+  await connectTeaching(page);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/sources/sync-runs", async route => {
+    if (route.request().method() === "POST") await pending;
+    await route.fallback();
+  });
+  const button = page.locator('.teaching-controls [data-import-action="sync"]');
+  try {
+    await page.locator("#teaching-frequency").selectOption("once");
+    await button.click();
+    await expect(button).toBeDisabled();
+    await page.clock.fastForward(1000);
+    await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
+  } finally { release(); }
+  await expect(button).toContainText("停止");
+  await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
+});

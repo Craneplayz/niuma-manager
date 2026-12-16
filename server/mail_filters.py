@@ -4,7 +4,7 @@ import unicodedata
 from email import policy
 from email.parser import BytesHeaderParser
 from email.headerregistry import Address
-from email.errors import HeaderParseError
+from email.errors import HeaderParseError, MessageError
 
 import idna
 from html.parser import HTMLParser
@@ -12,7 +12,8 @@ from html.parser import HTMLParser
 
 CODE_HOSTS = ("github.com", "gitlab.com", "gitee.com", "bitbucket.org")
 SECRET_SUBJECT = re.compile(
-    r"验证码|校验码|动态码|一次性密码|重置密码|密码重置|verification[\s-]+code|one[\s-]+time|(?a:\botp\b)|reset[\s-]+password|password[\s-]+reset", re.I)
+    r"验证码|校验码|动态码|登[录入]码|一次性密码|重置密码|密码重置|one time|\botp\b|reset password|password reset"
+    r"|verification code|\b(?:sign ?in|log ?in|security|authentication|2fa|mfa) (?:pass)?code\b(?! review\b)", re.ASCII)
 SECURITY = re.compile(r"登[录入](?:提醒|通知|警报)|异地登[录入]|[账帐][户号]安全(?:提醒|通知|警报)"
                       r"|\b(?:new|unusual|suspicious|unrecogni[sz]ed) (?:sign in|log ?in)\b"
                       r"|\b(?:sign in|log ?in) (?:alert|notification)\b|\bsecurity alert\b", re.ASCII)
@@ -70,9 +71,16 @@ def headers(raw):
     senders = getattr(msg["From"], "addresses", ())
     sender = senders[0] if senders else None
     address = sender_key(sender.addr_spec) if sender else ""
+    # A broken optional ID (e.g. <>) can raise during lazy parsing on Python 3.11.
+    # Never use the same malformed ID to link unrelated messages.
+    try:
+        identity = msg.get("Message-ID")
+    except (MessageError, ValueError, IndexError):
+        identity = None
     return dict(subject=str(msg.get("Subject", "")), sender_name=sender.display_name if sender else "",
                 sender_address=address, sender_domain=address.rpartition("@")[2].lower() if "@" in address else "",
-                message_id=str(msg.get("Message-ID", "")).strip(), date=str(msg.get("Date", "")),
+                message_id=str(identity).strip() if identity and not identity.defects and identity.strip() != "<>" else "",
+                date=str(msg.get("Date", "")),
                 references=re.findall(r"<[^<>\s]+>", " ".join(str(msg.get(k, "")) for k in ("In-Reply-To", "References"))),
                 auto=str(msg.get("Auto-Submitted", "")).split(";")[0].strip().lower(),
                 bulk=str(msg.get("Precedence", "")).strip().lower(),
@@ -82,7 +90,7 @@ def headers(raw):
 
 def _security_notice(subject, body=""):
     title = unicodedata.normalize("NFKC", subject).casefold().strip()
-    if _SECURITY_SUBJECT.search(title):
+    if SECRET_SUBJECT.search(_SEPARATOR.sub(" ", title)) or _SECURITY_SUBJECT.search(title):
         return True
     # Link adjacent clauses only when the second refers back to the same object.
     text = title + "\n\n" + unicodedata.normalize("NFKC", body).casefold()
@@ -98,7 +106,7 @@ def _security_notice(subject, body=""):
 
 
 def sensitive_mail(mail, body=""):
-    return bool(SECRET_SUBJECT.search(mail["subject"]) or BODY_SECRET.search(body) or _security_notice(mail["subject"], body))
+    return bool(BODY_SECRET.search(body) or _security_notice(mail["subject"], body))
 
 
 def header_filter(mail, types, ignored):

@@ -272,6 +272,19 @@ class TrialTests(MailCase):
                          {("category_ignored", "code_platform"):15, ("no_items", None):9})
         self.assertTrue(all("type" not in m for m in after["unextracted"] if m["reason"] == "no_items"))
 
+    def test_trial_filters_login_codes_before_fetching_bodies_and_keeps_course_mail(self):
+        now = time.time()
+        self.box.put(99, now, "Expires soon.", subject="624813 is your log-in code")
+        self.box.put(98, now, "提交实验报告", subject="Security code review workshop")
+        self.box.messages[97] = now, b"Subject: Code review workshop\r\nMessage-ID: <>\r\n\r\n", "领取讲义"
+        trial = self.run_trial(self.bind())
+        self.assertEqual((trial["summary"]["sensitive"], self.box.body_reads), (1, [98, 97]))
+        self.assertEqual({call.args[0]["records"][0]["text"] for call in self.model.call_args_list},
+                         {"提交实验报告", "领取讲义"})
+        self.assertNotIn("624813", json.dumps(trial))
+        with app.connection() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM mail_trial_messages WHERE uid=99").fetchone())
+
     def test_R96_cached_security_messages_cannot_reenter_model_through_rerun_or_missed(self):
         now = time.time()
         for uid in (96, 97, 98):
