@@ -1706,7 +1706,9 @@ document.addEventListener("click", async (e) => {
       return;
     } else if (button.dataset.action === "task-new") {
       if (!requireAccount()) return;
-      if (ui.page !== "tasks") navigatePage("tasks");
+      // New tasks and quick-entry feedback belong in the active list, not trash.
+      if (ui.scope === "trash") navigatePage("tasks", "all");
+      else if (ui.page !== "tasks") navigatePage("tasks");
       const selected = button.dataset.quickDate || (taskView() === "calendar" && ui.pane === "day" ? ui.selectedDate : "");
       openTask(null, true, selected);
       return;
