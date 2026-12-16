@@ -335,7 +335,9 @@ test("a missing file needs a new upload even when its error is marked retryable"
   }, { kind: "files", id: jobId, requestId });
   await openHistory(page, [], null, {
     batches: [{ request, result, items: [], importKind: "text" }],
-    fileJob: { job_id: jobId, status: "failed", result },
+    // Several diagnostics for one file still describe a single failed record.
+    fileJob: { job_id: jobId, status: "failed", progress: { failed_records: 1 },
+      result: { ...result, errors: [...result.errors, { ...result.errors[0], asset_id: "other" }] } },
   });
   const section = page.locator('[data-history-group="text"]');
   if (!await section.evaluate(el => el.open)) await section.locator("summary").click();
@@ -347,6 +349,8 @@ test("a missing file needs a new upload even when its error is marked retryable"
   await expect(notice.locator('[data-job-action="dismiss"]')).toBeVisible();
   await expect(notice.locator('[data-job-action="retry"]')).toHaveCount(0, { timeout: 1000 });
   await expect(notice).toContainText("重新上传");
+  await expect(notice.locator('[data-job-action="history"]')).toContainText("1 条失败");
+  await expect(notice).not.toContainText("请稍后重试");
   await notice.locator('[data-job-action="dismiss"]').click();
   await expect(notice).toHaveCount(0);
   expect(retries).toEqual([]);

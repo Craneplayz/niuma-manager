@@ -231,7 +231,8 @@ class MailAccountTests(MailCase):
         aid = self.bind()
         account = self.api("/mail/accounts")[1]["accounts"][0]
         self.assertEqual(set(account), {"account_id","address","provider","state","bound_at","last_checked_at","next_check_at",
-                                        "last_error","counts","trial"})
+                                        "last_error","counts","trial","last_import"})
+        self.assertIsNone(account["last_import"])
         self.assertEqual(account["counts"], dict(processed=0, filtered=0, recognized=0, added_tasks=0, added_notices=0, failed=0, held=0))
         self.assertEqual(account["trial"], dict(state="running",decided=False))
         self.assertEqual(account["address"], "Student@pku.edu.cn")
@@ -355,6 +356,8 @@ class MailAccountTests(MailCase):
             for delta, persistent in ((0,False),(23*3600,False),(86400,True)):
                 self.check(aid, now+20000+delta)
                 account=self.api("/mail/accounts")[1]["accounts"][0]
+                self.assertEqual(account["last_import"]["error_code"], "imap_unreachable")
+                self.assertFalse(account["last_import"]["listed"])
                 self.assertEqual((account["state"], account["last_error"]["persistent"]), ("active",persistent))
         self.assertEqual(self.api(f"/mail/accounts/{aid}/remove",{}), (200, {"removed": True, "trashed": 0}))
         self.assertEqual(len(self.tasks()),3)

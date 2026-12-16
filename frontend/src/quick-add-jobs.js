@@ -1,6 +1,7 @@
 // The server commits the resulting tasks even if the page closes. Keep only job
 // identifiers here so this tab can resume displaying progress after a refresh.
 import { api, session } from "./team-store.js";
+import { importErrorMessage } from "./user-errors.js";
 import { canRetryMaterial } from "./quick-import-data.js";
 import { newId } from "./id.js";
 
@@ -79,7 +80,7 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
           }
         } else return { job, receipt, status };
       } catch (error) {
-        if (current(job)) { job.message = error.message || "暂时无法读取加入结果"; changed = true; }
+        if (current(job)) { job.message = importErrorMessage(error); changed = true; }
       }
     }
     for (let i = 0; i < batch.length; i += 4) {
@@ -95,24 +96,26 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
           if (["success","succeeded","no_tasks"].includes(status)) {
             jobs = jobs.filter(j => j !== job);
             toast(count ? "已加入 " + count + " 条" : "未识别出可加入的任务", undefined,
-              openHistory ? { label: "导入记录", run: openHistory } : undefined);
+              openHistory ? { label: "导入记录", linkMessage: true, run: () => openHistory(job.requestId) } : undefined);
           } else {
             job.attempt = receipt.attempt;
             job.failed = true;
             if (job.kind === "files") {
               job.retryBlocked = job.retryBlocked || job.retries >= 3 || !canRetryMaterial(receipt.result);
             }
-            job.message = (count ? "已加入 " + count + " 条，其余内容" : "") +
-              (receipt.error?.message || receipt.result?.errors?.[0]?.message || "识别未完成");
-            if (job.retryBlocked) {
-              job.message += job.retries >= 3
-                ? " 已达到重试次数上限，请检查未完成的文件后重新上传。"
-                : " 请检查未完成的文件后重新上传。";
-            }
+            const errors = receipt.result?.errors || [];
+            const cause = receipt.error || errors[0] || { code: status };
+            const failed = receipt.progress?.failed_records ?? errors.length;
+            let message;
+            if (!job.retryBlocked) message = importErrorMessage(cause);
+            else if (job.retries >= 3) message = "已达到重试次数上限，请检查未完成的文件后重新上传。";
+            else message = "文件无法继续处理，请检查未完成的文件后重新上传。";
+            job.message = (count ? "已加入 " + count + " 条 · " : "") +
+              (failed ? failed + " 条失败，" : "") + message;
           }
         }
       } catch (error) {
-        for (const { job } of finished) if (current(job)) job.message = error.message || "暂时无法读取加入结果";
+        for (const { job } of finished) if (current(job)) job.message = importErrorMessage(error);
       }
       changed = true;
     }
@@ -127,6 +130,7 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
   async function action(button) {
     const job = jobs.find(j => j.id === button.dataset.quickJob);
     if (!job || !job.message) return;
+    if (button.dataset.jobAction === "history") return openHistory?.(job.requestId);
     if (button.dataset.jobAction === "dismiss") jobs = jobs.filter(j => j !== job);
     else {
       if (job.retryBlocked && job.failed) return;
@@ -152,7 +156,7 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
           delete job.failed;
           delete job.retryId;
           job.retryBlocked = true;
-        } else job.message = e.message || "请稍后重试";
+        } else job.message = importErrorMessage(e);
       } finally {
         retrying.delete(job);
       }
@@ -165,7 +169,9 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
     syncAccount();
     return jobs.map(job => {
       const id = escapeHtml(job.id);
-      return '<p class="status-note" role="status" data-quick-status="' + id + '">' + (job.message ? escapeHtml(job.message) +
+      return '<p class="status-note" role="status" data-quick-status="' + id + '">' + (job.message ? (job.failed && openHistory
+        ? '<button class="import-status-link" data-quick-job="' + id + '" data-job-action="history" type="button">' + escapeHtml(job.message) + '</button>'
+        : escapeHtml(job.message)) +
         (job.retryBlocked && job.failed ? "" : ' <button class="btn quiet" data-quick-job="' + id + '" data-job-action="retry">重试</button>') +
         ' <button class="btn quiet" data-quick-job="' + id + '" data-job-action="dismiss">关闭</button>'
         : progressLabel(job)) + '</p>';

@@ -173,17 +173,26 @@ test("typed and pasted personal plans enqueue once each without provisional task
 test("trash quick add shows failed recognition and retry", async ({ page }) => {
   await workspace(page, "/?scope=trash");
   let requestId;
+  const retries = [];
+  await page.route("**/api/recognition/text-jobs/*/retry", route => {
+    retries.push([decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2)), route.request().postDataJSON()]);
+    return route.fulfill({ json: {} });
+  });
   await page.route("**/api/recognition/text-jobs", route => {
     const post = route.request().method() === "POST";
     if (post) requestId = route.request().postDataJSON().request_id;
     return route.fulfill({ json: { contract_version: "text-import-jobs/0.1", jobs: requestId ? [{
-      request_id: requestId, attempt: 1, state: post ? "queued" : "failed", error: { message: "识别超时" },
+      request_id: requestId, attempt: 1, state: post ? "queued" : retries.length ? "success" : "failed",
+      error: post || retries.length ? null : { code: "agent_timeout", message: "识别超时" },
     }] : [] } });
   });
   await page.locator("#quick-text").fill("明天交作业");
   await page.locator(".quick-submit").click();
-  await expect(page.locator("[data-quick-status]")).toContainText("识别超时");
-  await expect(page.locator('[data-job-action="retry"]')).toBeVisible();
+  await expect(page).toHaveURL(/scope=all/);
+  await expect(page.locator("[data-quick-status]")).toContainText("任务识别未完成，请稍后重试或手动添加任务");
+  await page.locator('[data-job-action="retry"]').click();
+  await expect(page.locator("[data-quick-status]")).toHaveCount(0);
+  expect(retries).toEqual([[requestId, { attempt: 1 }]]);
 });
 
 for (const [origin, query, calendar] of [

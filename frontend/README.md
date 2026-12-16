@@ -173,6 +173,8 @@ frontend/
 │   ├── browser/course-identity.spec.js 课程跨视图、刷新、筛选与窄屏显示
 │   ├── task-model.test.js    筛选、截止分组、月周日历和安全渲染
 │   ├── browser/text-import-jobs.spec.js 快捷文本识别的真实前后端刷新与重试验收
+│   ├── browser/import-target.spec.js 导入状态与失败提示跳转到对应记录
+│   ├── import-target-fixtures.js     模拟导入记录与邮箱回执
 │   ├── import-flow.test.js   通知时间、候选确认、教学网和账号隔离
 │   ├── import-auto.test.js   后台导入、幂等恢复、停止与账号隔离
 │   ├── import-evidence.test.js 原文、来源身份与安全渲染
@@ -276,9 +278,11 @@ frontend/
     └── archive/              历史文档与截图，不代表当前功能
 ```
 
-测试环境错误附带受限诊断时，可展开“测试环境诊断详情”查看完整 JSON，窄屏换行并滚动；反馈按钮不上传诊断内容，生产错误仍使用原有简洁提示。
+导入失败时按错误码给出处理建议。所有环境都隐藏原始诊断和代码位置，反馈只附带诊断编号，开发和测试环境可按编号查询。
 
 ## 导入入口
+
+- **查看当次结果**　点教学网同步、邮箱或粘贴识别的结果提示，页面会展开并高亮匹配的记录。记录已归档或失效时会说明原因。[查看合成示例](docs/archive/2026-12-12-import-target.png)
 
 - **补加邮件事项**　进入「导入记录 → 邮箱 → 查看可补加事项」，展开原文依据核对后点「加入」。整次跳过、只含过期事项和已解绑邮箱的旧结果都能在这里查找。已归档的批次不再提供补加。查看合成示例的[手机界面](docs/archive/2026-12-12-mail-recovery-mobile.png)和[桌面界面](docs/archive/2026-12-12-mail-recovery-desktop.png)。
 

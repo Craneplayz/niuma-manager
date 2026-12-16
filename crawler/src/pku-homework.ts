@@ -309,9 +309,18 @@ export async function navigateCoursePage(page: Pick<Page, "goto" | "url" | "loca
   }
 }
 
+export async function checkLoginChallenge(page: Pick<Page, "locator">): Promise<void> {
+  const challenge = await firstVisible(page, ['input[autocomplete="one-time-code"]',
+    'input[name*="captcha" i]', 'input[id*="captcha" i]', 'input[name="otp" i]',
+    'input[placeholder*="验证码"]', 'input[placeholder*="动态码"]']);
+  if (challenge) throw new CollectionFailure("login", "verification_required");
+}
+
 async function login(page: Page, username: string, password: string): Promise<void> {
-  await page.goto(PKU_LOGIN_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+  const response = await page.goto(PKU_LOGIN_URL, { waitUntil: "domcontentloaded", timeout: 45_000 });
+  if (!response || !response.ok()) throw new CollectionFailure("login", "http_error");
   await page.waitForSelector('input[type="password"]', { state: "visible", timeout: 30_000 }).catch(() => undefined);
+  await checkLoginChallenge(page);
   const userField = await firstVisible(page, ['input[name="userName"]', 'input[name="username"]', 'input[id*="user" i]', 'input[placeholder*="User" i]', 'input[type="text"]']);
   const passwordField = await firstVisible(page, ['input[type="password"]']);
   if (!userField || !passwordField) {
@@ -331,11 +340,12 @@ async function login(page: Page, username: string, password: string): Promise<vo
     return destination.hostname === new URL(PKU_ORIGIN).hostname && /\/webapps\/(?:portal|announcement|blackboard)/i.test(destination.pathname);
   }, { timeout: 30_000 }).catch(() => undefined);
   await page.waitForTimeout(1_000);
+  await checkLoginChallenge(page);
   const current = new URL(page.url());
   if (/iaaa\.pku\.edu\.cn$/i.test(current.hostname) || await page.locator('input[type="password"]').count()) throw new Error(`PKU campus-card login did not finish at ${current.hostname}${current.pathname}`);
 }
 
-async function firstVisible(page: Page, selectors: string[]) {
+async function firstVisible(page: Pick<Page, "locator">, selectors: string[]) {
   for (const selector of selectors) {
     const candidates = page.locator(selector);
     for (let index = 0; index < await candidates.count(); index += 1) {

@@ -78,6 +78,8 @@ def initialize(db):
     """)
     db.execute("BEGIN IMMEDIATE")
     mail_profile.migrate(db)
+    if "last_import" not in {r[1] for r in db.execute("PRAGMA table_info(mail_accounts)")}:
+        db.execute("ALTER TABLE mail_accounts ADD COLUMN last_import TEXT")
     message_columns = {r[1] for r in db.execute("PRAGMA table_info(mail_trial_messages)")}
     if "l1" not in message_columns:
         db.execute("ALTER TABLE mail_trial_messages ADD COLUMN l1 TEXT")
@@ -146,8 +148,9 @@ def view(db, acc):
                        (acc["account_id"],)).fetchone()
     counts["added_tasks"] += added[0] or 0
     counts["added_notices"] += added[1] or 0
+    from server import mail_history
     t = trial(db, acc)
-    return dict(account_id=acc["account_id"], address=acc["address"], provider=resolve_address(acc["address"], enabled_only=False)[1].id,
+    return dict(last_import=mail_history.last_import(db, acc), account_id=acc["account_id"], address=acc["address"], provider=resolve_address(acc["address"], enabled_only=False)[1].id,
                 state=acc["state"], bound_at=timestamp(acc["bound_at"]), last_checked_at=timestamp(acc["last_check"]),
                 next_check_at=timestamp(acc["next_check"]) if acc["state"] == "active" else None,
                 last_error=json.loads(acc["last_error"]) if acc["last_error"] else None,

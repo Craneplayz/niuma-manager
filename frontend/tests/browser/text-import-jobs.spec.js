@@ -117,6 +117,13 @@ test('task-page text import survives reload and retries into a single saved task
   await finish(request,job,'success');
   const task = page.locator('.task-row[data-task-id]').filter({hasText:'提交需求报告'});
   await expect(task).toHaveCount(1);
+  await page.locator('#toast-extra').click();
+  const target = page.locator('[data-history-highlight]');
+  await expect(target).toHaveAttribute('data-history-entry', job.request_id);
+  await expect(target).toBeInViewport();
+  await expect(target.locator('[data-import-history-category="added"]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(target).toContainText('提交需求报告');
+  await page.goBack();
   await page.reload();
   await expect(task).toHaveCount(1);
   await expect(page.locator('.task-row.is-pending-review')).toHaveCount(0);

@@ -44,6 +44,8 @@ services:
 
 教学网同步最多4轮执行、额外20轮FIFO排队、每账号最多一轮；超过容量返回503，排队超过180秒终结为可重试失败，已保存任务不删除。
 
+排查识别停顿时，按 run_id 查找 sync.record，再按每条独立的随机 request_id 比较 model_queue（全局模型排队）、context_wait（课程附件共享读取锁）、attachment_read、model_call 和 run（该条总耗时）。一个来源可能调用多次模型，阶段耗时有嵌套，不能直接相加。
+
 同步准入使用独立 `source_jobs.QUEUE_SECONDS=180`，限制未开始工作前的等待，不是采集器300秒执行超时；四轮长采集均占满超过180秒时，新轮次以 `queue_timeout` 结束，用户可重试，不保证所有长任务等待者都获准执行。
 
 排队满为 `queue_full`，等待超时为 `queue_timeout`，均未启动采集且不参与“后续采集成功恢复旧连接故障”的历史规则；用户已停止保持 stopped，不提示重新排队。

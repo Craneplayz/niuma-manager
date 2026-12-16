@@ -46,3 +46,7 @@
 
 - 教学网同步记录仍来自 `/api/sources/sync-runs`，文本导入记录仍来自 `/api/recognition/text-jobs`。前端分别归入"教学网"和"文本与文件"。
 - 归档（`/api/recognition/imports/archive`）和重试的行为不变。归档邮件记录时，按 `importId` 整条归档。
+
+## 从结果定位单次导入
+
+教学网状态使用 `run_id`，若列表中没有这轮检查则按编号读取单次回执。邮箱使用当前绑定的 `last_import.import_id` 和 `account_id`，详见 [邮箱回执](mail-import-v0.2.md)。粘贴识别和文件结果使用 `request_id` 匹配所属批次。跳转时展开来源和邮箱，优先展示本次未完成的条目，目标超出前十条时单独显示。回执已失效或归档时提示无法查看，不跳到其它批次。

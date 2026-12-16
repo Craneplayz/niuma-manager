@@ -112,7 +112,7 @@ def collection_error(exc, ApiError):
         return error(exc.code, exc.message, exc.code in ('queue_timeout','queue_full'))
     # Preserve the public category used by retry/recovery and add an optional
     # bounded cause so production failures remain diagnosable without raw logs.
-    from contracts.collection_failure import parse_failure
+    from contracts.collection_failure import parse_failure, user_code
     try:
         failure = parse_failure(json.dumps(getattr(exc, 'collection_failure', None)))
     except (ValueError, TypeError, RecursionError):
@@ -121,7 +121,8 @@ def collection_error(exc, ApiError):
                    '同步暂时失败，请重新获取来源。', True)
     if failure:
         result['collection_failure'] = failure
-        result['retryable'] = failure['stage'] in ('navigation', 'collection') or failure['code'] == 'timeout'
+        result['user_code'] = user_code(failure)
+        result['retryable'] = failure['stage'] in ('navigation', 'collection') or failure['code'] in ('timeout', 'site_unreachable')
     return result
 
 
@@ -243,7 +244,6 @@ def compact(db, run):
             item['review_items'] = review_items(db, run['user_id'], item['request_id'])
             item['review'] = len(item['review_items'])
     run['records'] = [item for item in run['records'] if useful_record(item)]
-    run['skipped'] = 0
     if not useful_run(run):
         expires = datetime.fromisoformat(run['updated_at']).timestamp() + QUIET_RECEIPT_SECONDS
         db.execute('INSERT OR REPLACE INTO source_sync_quiet_runs VALUES(?,?,?)', (run['user_id'], run['run_id'], expires))
@@ -251,6 +251,7 @@ def compact(db, run):
 
 def remember_check(db, run):
     check = {key: run[key] for key in ('run_id', 'state', 'updated_at', 'trigger')}
+    check['skipped'] = run['skipped']
     check['changed'] = bool(run.get('updated_tasks') or any(item['added'] or item.get('review') for item in run['records']))
     db.execute('''INSERT INTO source_sync_checks VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET snapshot=excluded.snapshot
         WHERE json_extract(source_sync_checks.snapshot,'$.updated_at') <= json_extract(excluded.snapshot,'$.updated_at')''',
@@ -637,13 +638,16 @@ def cancelled(path, uid, run_id, ApiError):
     return False
 
 
-def process_record(path, uid, run_id, request_id, ApiError, observation=None):
-    with operations.scope(path,request_id=(observation or {}).get('request_id'),run_id=run_id,operation='sync.record'):
+def process_record(path, uid, run_id, request_id, ApiError):
+    # Keep one opaque trace per record so concurrent queue and model waits can
+    # be distinguished within a run. Never log the source ID or the document.
+    started = time.monotonic()
+    with operations.scope(path,request_id=secrets.token_hex(16),run_id=run_id,operation='sync.record'):
         item = _process_record(path,uid,run_id,request_id,ApiError)
         if item:
             code=(item.get('error') or {}).get('code') or item['state']
             if code not in operations.CODES:code='upstream_error'
-            operations.emit('run',code=code,result='ok' if item['state']=='succeeded' else 'failed')
+            operations.emit('run',(time.monotonic()-started)*1000,code=code,result='ok' if item['state']=='succeeded' else 'failed')
 
 
 def _process_record(path, uid, run_id, request_id, ApiError):
@@ -842,7 +846,7 @@ def _process_turn(path, uid, run_id, ApiError, first):
                     while not exhausted and len(futures) < CONCURRENCY:
                         item = next(pending, None)
                         if item is None: exhausted=True;break
-                        futures.add(pool.submit(process_record, path, uid, run_id, item['request_id'], ApiError, operations.captured()))
+                        futures.add(pool.submit(process_record, path, uid, run_id, item['request_id'], ApiError))
                         dispatched+=1
                     if futures:
                         done, futures = wait(futures, timeout=.25, return_when=FIRST_COMPLETED)

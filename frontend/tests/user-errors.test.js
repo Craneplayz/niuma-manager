@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { describeUserError, userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "../src/user-errors.js";
+import { describeUserError, importErrorMessage, mailErrorMessage, userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "../src/user-errors.js";
 import { renderErrorReports } from "../src/error-reports-view.js";
 
 const schema = JSON.parse(await readFile(new URL("../../contracts/schemas/error-report-v0.1.schema.json", import.meta.url)));
@@ -9,10 +9,10 @@ const examples = JSON.parse(await readFile(new URL("../../contracts/examples/err
 const recognitionErrors = JSON.parse(await readFile(new URL("../../contracts/recognition-errors.json", import.meta.url)));
 const diagnosticSchema = JSON.parse(await readFile(new URL("../../contracts/schemas/common-v0.3.1.schema.json", import.meta.url))).$defs.recognition_diagnostic;
 
-test('all protocol validation rules remain visible in error details', () => {
+test('technical validation rules stay out of error details', () => {
   for (const rule of diagnosticSchema.properties.rule.enum) {
     const report = describeUserError({failure:{reason:'draft_schema'},diagnostic:{schema_path:'tasks',rule}});
-    assert.ok(report.details.includes(`规则：${rule}。`), rule);
+    assert.doesNotMatch(report.details, /规则|tasks/);
   }
 });
 
@@ -26,28 +26,28 @@ test('every recognition reason has safe consistent messaging and a reportable co
     assert.ok(!JSON.stringify(report).includes('PRIVATE-SENTINEL'));
   }
   const diagnostic = {schema_path:'properties/tasks/items/required', rule:'required'};
-  assert.match(describeUserError({failure:{reason:'draft_schema'}, diagnostic}).details, /校验位置/);
+  assert.doesNotMatch(describeUserError({failure:{reason:'draft_schema'}, diagnostic}).details, /校验位置/);
   assert.ok(!describeUserError({failure:{reason:'draft_schema'}, diagnostic:{...diagnostic,schema_path:'<script>PRIVATE'}}).details.includes('PRIVATE'));
 });
 const receipt = { contract_version: "error-report/0.1", saved: true, report_id: "abc123".repeat(4) };
 
-test('test diagnostics survive friendly error mapping and are escaped without entering feedback payloads', () => {
+test('technical diagnostics stay out of mapped errors and markup', () => {
   const diagnostics = '{"stage":"pdf_transcription","page_start":7,"code":"agent_timeout","test":"<script>"}';
   const report = describeUserError({code:'agent_timeout',message:'Timeout',diagnostics},'teaching_sync');
-  assert.equal(report.diagnostics, diagnostics);
+  assert.equal(report.diagnostics, undefined);
   const markup = userErrorMarkup(report,'teaching_sync');
-  assert.match(markup,/识别诊断详情/);assert.match(markup,/page_start/);
+  assert.doesNotMatch(markup,/识别诊断详情|page_start/);
   assert.ok(!markup.includes('<script>'));
   assert.ok(!userErrorMarkup({code:'agent_timeout'},'teaching_sync').includes('识别诊断详情'));
 });
 
-test('schema failures expose safe missing fields and bind feedback to the exact attempt', async () => {
+test('schema failures hide missing fields and bind feedback to the exact attempt', async () => {
   const diagnostic_id='a1'.repeat(12);
   const f=fixture({code:'invalid_agent_output',failure:{reason:'draft_schema'},diagnostic_id,
     diagnostic:{schema_path:'properties/tasks/items/required',rule:'required',instance_path:'tasks/0',missing_fields:['prerequisites'],expected_type:'array',actual_type:'null'},
     diagnostics:'{"stage":"validation","secret":"PRIVATE-DETAIL"}'});
-  assert.match(f.html,/prerequisites/);
-  assert.match(f.html,/tasks\/0/);
+  assert.doesNotMatch(f.html,/prerequisites|PRIVATE-DETAIL/);
+  assert.doesNotMatch(f.html,/tasks\/0/);
   assert.match(f.html,new RegExp(diagnostic_id));
   const calls=[];
   await submitErrorFeedback(f.button,{send:async payload=>{calls.push(payload);return receipt;}});
@@ -237,4 +237,52 @@ test("email errors use safe messages and service failures retain valid report co
       assert.ok(schema.properties.code.enum.includes(describeUserError(error, "account").kind));
     } else assert.doesNotMatch(html, /data-error-feedback/);
   }
+});
+
+test("all contract actions can be reported and displayed without private content", async () => {
+  for (const action of schema.properties.action.enum) {
+    const f = fixture(new Error("PRIVATE"), action);
+    let sent;
+    await submitErrorFeedback(f.button, { send: async payload => { sent = payload; return receipt; } });
+    assert.equal(sent.action, action);
+    assert.ok(schema.properties.action.enum.includes(sent.action));
+    assert.doesNotMatch(JSON.stringify(sent), /PRIVATE/);
+    if (action !== "general") assert.doesNotMatch(renderErrorReports([sent]), /其他操作/);
+  }
+});
+
+test("teaching recovery uses stable codes, including receipts from older servers", () => {
+  const cases = {
+    teaching_login_failed: /登录没有成功.*管理连接/, teaching_unreachable: /连不上学校网站.*重新获取/,
+    teaching_verification_required: /二次验证.*完成验证/, teaching_timeout: /超时.*重新获取/,
+    teaching_credentials: /保存教学网账号/, crawler_dependency: /反馈.*粘贴/,
+    teaching_page_failed: /教学网页面.*重新获取/, teaching_export_failed: /无法读取.*反馈/,
+    collection_failed: /检查教学网连接/, partial_success: /部分内容.*导入记录/,
+    model_unavailable: /模型服务.*重试/, queue_full: /繁忙.*重试/, queue_timeout: /繁忙.*重试/,
+  };
+  for (const [code, expected] of Object.entries(cases)) {
+    const error = { code: "collection_failed", user_code: code, message: "PRIVATE" };
+    assert.match(importErrorMessage(error), expected, code);
+    assert.ok(schema.properties.code.enum.includes(describeUserError(error).kind));
+  }
+  for (const [code, expected] of [["operation_failed", /登录没有成功/], ["site_unreachable", /连不上学校网站/],
+    ["timeout", /超时/], ["verification_required", /二次验证/], ["http_error", /页面/], ["session_expired", /登录没有成功/]]) {
+    const error = { code: "collection_failed", collection_failure: { stage: "login", code }, message: "PRIVATE",
+      failure: { reason: "collection_failed" }, diagnostics: '{"filename":"PRIVATE","line":2}' };
+    const html = userErrorMarkup(error, "teaching_sync");
+    assert.match(html, expected);
+    assert.doesNotMatch(html, /PRIVATE|诊断详情|filename/);
+  }
+});
+
+test("all mailbox errors have specific safe guidance and unknown responses stay private", () => {
+  const messages = new Set();
+  for (const code of ["auth_failed", "imap_disabled", "imap_unreachable", "busy", "rerun_limited", "trial_not_ready", "trial_changed",
+    "invalid_request", "unsupported_domain", "consent_required", "not_found", "already_bound", "limit_reached", "decision_conflict", "other"]) {
+    const message = mailErrorMessage({code, message: "PRIVATE"});
+    assert.doesNotMatch(message, /PRIVATE/);
+    assert.match(message, /请|再试/);
+    messages.add(message);
+  }
+  assert.equal(messages.size, 15);
 });

@@ -165,3 +165,14 @@ PUT /api/mail/profile
  "types": {…, "talk": false, …}, "notes": "和实验室项目有关的邮件都要提取",
  "consent_version": "mail-2026-12b", "updated_at": "2026-12-09T08:10:00Z"}
 ```
+
+### 本次导入结果
+
+账号可选字段 `last_import` 为 `null` 或最近一次完成的检查、已确认试跑的回执。仅在同一账号和邮箱绑定下有效。新绑定、旧版未记录编号或本次已归档时不提供定位，不按时间猜测。示例为一次定时检查。
+
+```json
+{"import_id":"mc_123","run":"check","imported_at":"2026-12-10T06:00:00Z","listed":true,
+ "added":3,"updated":0,"failed":1,"failure_reason":"model_timeout","error_code":null}
+```
+
+`run` 取 `check` 或 `trial`。`import_id` 对应历史的 `importId`。本次新增、修改和识别失败数分别为 `added`、`updated`、`failed`，不含其他批次。`failure_reason` 是一项识别失败的分类，`error_code` 是邮箱连接错误码，均可为空。`listed=false` 表示没有常驻历史行，点击时仅展开本次检查的回执（无新增或连接失败），不为每小时空检查新增历史。试跑预览和跳过试跑不生成回执。

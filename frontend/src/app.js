@@ -276,7 +276,7 @@ const host = {
 const imports = createImportUI(host),
   account = createAccountUI(host);
 const timetable = createTimetableUI(host, { api, session, accountVersion, readStoredTimetable, acceptStoredTimetable });
-const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, openHistory: () => navigateTo("history:text"),
+const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, openHistory: id => openImportResult("text", id),
   updateProgress(id, label) {
     const note = document.querySelector(`[data-quick-status="${CSS.escape(id)}"]`);
     if (note) note.textContent = label;
@@ -349,7 +349,9 @@ function toast(message, undo, extra) {
   const epoch = accountVersion();
   clearTimeout(toastTimer);
   const el = document.querySelector("#toast");
-  el.innerHTML = `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">撤销</button>' : ""}${extra ? `<button type="button" id="toast-extra">${esc(extra.label)}</button>` : ""}`;
+  el.innerHTML = extra?.linkMessage
+    ? `<button type="button" id="toast-extra" class="import-toast"><span>${esc(message)}</span>${esc(extra.label)}</button>`
+    : `<span>${esc(message)}</span>${undo ? '<button type="button" id="toast-undo">撤销</button>' : ""}${extra ? `<button type="button" id="toast-extra">${esc(extra.label)}</button>` : ""}`;
   el.classList.add("visible");
   if (extra)
     el.querySelector("#toast-extra").onclick = async () => {
@@ -887,7 +889,7 @@ function tasksPage(counts) {
 }
 function teachingAlert() {
   const failure = !demo && session.user && ui.page === "tasks" ? syncHealth.alert() : null;
-  return failure ? `<div class="connection-alert teaching-sync-alert" role="alert"><div class="sync-error-message"><strong>教学网同步出现问题</strong><p>${esc(failure.message)}</p></div><div class="alert-actions"><button type="button" class="btn" data-nav="history">查看详情</button><button type="button" class="btn quiet" data-action="sync-alert-dismiss">忽略</button></div></div>` : "";
+  return failure ? `<div class="connection-alert teaching-sync-alert" role="alert"><div class="sync-error-message"><strong>教学网同步出现问题</strong><p>${esc(failure.message)}</p></div><div class="alert-actions"><button type="button" class="btn" data-history-focus="teaching" data-history-target="${esc(failure.id)}">查看详情</button><button type="button" class="btn quiet" data-action="sync-alert-dismiss">忽略</button></div></div>` : "";
 }
 const MAIL_ALERT_KEY = "niuma.mail-alert-dismissed";
 const mailAlertDismissed = () => { try { return new Set(JSON.parse(localStorage.getItem(MAIL_ALERT_KEY) || "[]")); } catch { return new Set(); } };
@@ -1095,6 +1097,10 @@ function navigatePage(page, scope = ui.scope) {
   syncNavigation();
   render();
   window.scrollTo(0, 0);
+}
+function openImportResult(focus, id) {
+  navigateTo("history");
+  return imports.locateHistory(focus, id);
 }
 function navigateTo(key) {
   if (key === "calendar") {
@@ -1838,6 +1844,10 @@ document.addEventListener("click", async (e) => {
       if (ui.scope === "trash") navigatePage("tasks", "all");
       else if (ui.page !== "tasks") navigatePage("tasks");
       openTask(null, true, selected);
+      return;
+    }
+    if (button.dataset.historyTarget) {
+      await openImportResult(button.dataset.historyFocus, button.dataset.historyTarget);
       return;
     }
     if (button.dataset.nav) {
