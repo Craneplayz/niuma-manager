@@ -176,6 +176,12 @@ function savedDate(task, previous) {
     const old = dueParts(previous);
     // Do not rewrite an untouched instant (including seconds or offset) on a title edit.
     if (old.date === (task.due || "") && old.time === (task.dueTime || "")) return previous;
+    // A date edit must not opt an old string deadline into push delivery.
+    if (typeof previous === "string" && old.date && task.due) {
+      if (!task.dueTime) return task.due;
+      const seconds = old.time === task.dueTime && previous.match(/T\d\d:\d\d(:\d\d(?:\.\d+)?)/)?.[1];
+      return `${task.due}T${task.dueTime}${seconds || ":00"}+08:00`;
+    }
   }
   return task.due ? {
     date: task.due, precision: task.dueTime ? "datetime" : "date",
@@ -878,11 +884,7 @@ function transformIntent(intent, optimistic = false) {
         date.time !== expected.dueTime)
       throw new Error("任务日期已变化，请重新核对");
     delete task.reviewPending;
-    task[field] = next.due ? {
-      date: next.due,
-      precision: next.dueTime ? "datetime" : "date",
-      ...(next.dueTime ? { time: next.dueTime } : {}),
-    } : null;
+    task[field] = savedDate(next, task[field]);
     return tasks;
   };
   const selected = new Set(intent.ids);
