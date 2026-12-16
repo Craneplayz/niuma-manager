@@ -21,7 +21,7 @@ async function workspace(page, { connected = true, devices = [], tasks = [teachi
     else if (path === "/api/version") value = { environment: "test", revision: "guide-synthetic" };
     else if (path === "/api/usage/visit") value = { offerRating: false };
     else if (path === "/api/usage/guest-visit") value = { saved: true };
-    else if (path === "/api/recognition/batches") value = { batches: [] };
+    else if (path === "/api/recognition/batches") value = [];
     else if (path === "/api/recognition/text-jobs" && request.method() === "POST") {
       const body = request.postDataJSON();
       submitted.push(body);
@@ -482,6 +482,7 @@ test("early teaching sync skips the start action in the queued tour", async ({ p
   await page.clock.fastForward(1000);
   await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
   await expect(sync).toContainText("停止");
+  await expect(page.locator('[data-source-sync-action="refresh"]')).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("tour-after-start.png"), animations: "disabled" });
 });
 
@@ -506,4 +507,5 @@ test("automatic tour skips setup while the first run is still being submitted", 
   } finally { release(); }
   await expect(button).toContainText("停止");
   await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
+  await expect(page.locator('[data-source-sync-action="refresh"]')).toHaveCount(0);
 });
