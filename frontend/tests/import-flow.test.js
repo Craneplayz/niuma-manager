@@ -488,7 +488,8 @@ test('file imports appear under text and files',async t=>{
 test('partial file imports direct users to task-page retry without sending a text retry', async t => {
  const f=fixture();f.host.importSource='history';
  const request={contract_version:'0.3.1',request_id:'quick-add:file',records:[{input_id:'file',platform:'wechat'}]};
- const result={status:'partial_success',errors:[{input_id:'file',code:'agent_timeout',retryable:true}]};
+ const result={status:'partial_success',record_results:[{input_id:'file',status:'failed'}],
+   errors:[{input_id:'file',stage:'recognize',code:'agent_timeout',retryable:true}]};
  f.batches.A=[{request,result,items:[],importKind:'text'}];
  await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
  const html=ui.render();

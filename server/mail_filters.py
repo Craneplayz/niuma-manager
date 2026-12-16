@@ -52,6 +52,15 @@ AUTO_REPLY = re.compile(r"自动回复|\bout of office\b|\bautomatic reply\b", r
 CODE_WORD = r"(?:验证码|动态码|校验码|一次性密码|(?a:\botp\b)|(?a:\bcode\b))"
 TOKEN = r"(?<![a-zA-Z0-9])[a-zA-Z0-9]{4,8}(?![a-zA-Z0-9])"
 BODY_SECRET = re.compile(CODE_WORD + r".{0,32}?" + TOKEN + "|" + TOKEN + r".{0,32}?" + CODE_WORD, re.I | re.S)
+# In "submit your code by Friday", even "your" and "Friday" pass the
+# letter-only token test. Ignore just the programming use of the word code.
+# Do not exempt the sentence, another code, or a direct value such as "code: ...".
+_PROGRAMMING_CODE = re.compile(
+    r"\bcode(?=\s+reviews?\b)"
+    r"|\b(?:source|(?:submit|upload|review|write|compile|debug|test|commit|push)\s+(?:your|the|our))"
+    r"\s+code\b(?=\s*(?:$|[.,;!?。；，！？]|\b(?:by|before|after|for|to|in|on|with|and|from)\b))",
+    re.I | re.ASCII)
+_BODY_TOKEN = re.compile(TOKEN)
 QUOTE_START = re.compile(r"^(?:在\s*.+写道[：:]|On\s+.+\bwrote:|-----Original Message-----)", re.I)
 
 
@@ -105,8 +114,26 @@ def _security_notice(subject, body=""):
     return False
 
 
+def _screen_programming_word(match):
+    # Keep plausible identifiers on either side even in a programming phrase.
+    # Use the same 32-character gap and 8-character maximum as BODY_SECRET.
+    end = match.end()
+    start = end - len("code")
+    for token in _BODY_TOKEN.finditer(match.string, max(0, start - 40), end + 40):
+        word = token[0]
+        if token.start() == start or word.isalpha() and (word.islower() or word.istitle()):
+            continue
+        return match[0]
+    return match[0][:-4] + "    "
+
+
 def sensitive_mail(mail, body=""):
-    return bool(BODY_SECRET.search(body) or _security_notice(mail["subject"], body))
+    if _security_notice(mail["subject"], body):
+        return True
+    if not BODY_SECRET.search(body):
+        return False
+    screened = _PROGRAMMING_CODE.sub(_screen_programming_word, body)
+    return bool(BODY_SECRET.search(screened))
 
 
 def header_filter(mail, types, ignored):

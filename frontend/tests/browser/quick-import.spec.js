@@ -194,3 +194,19 @@ test("trash quick add shows failed recognition and retry", async ({ page }) => {
   await expect(page.locator("[data-quick-status]")).toHaveCount(0);
   expect(retries).toEqual([[requestId, { attempt: 1 }]]);
 });
+
+for (const [origin, query, calendar] of [
+  ["trash", "page=tasks&scope=trash", false],
+  ["settings", "page=settings&scope=all", false],
+  ["calendar", "page=tasks&scope=all", true],
+]) {
+  test("only an active calendar supplies a default date when adding from " + origin, async ({ page }) => {
+    const date = "2026-04-22";
+    const { requests } = await workspace(page, "/?" + query + "&view=calendar&pane=day&date=" + date + "&anchor=" + date);
+    await page.locator("#quick-text").fill("整理实验报告");
+    await page.locator(".quick-submit").click();
+    await expect(page.locator("#quick-task-form")).toHaveCount(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].records[0].quick_settings?.default_date).toBe(calendar ? date : undefined);
+  });
+}
