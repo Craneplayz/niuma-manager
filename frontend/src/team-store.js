@@ -213,7 +213,19 @@ function toView(task) {
     status: status[task.status] || "todo",
   };
 }
+function savedDate(task, previous) {
+  if (previous) {
+    const old = dueParts(previous);
+    // Do not rewrite an untouched instant (including seconds or offset) on a title edit.
+    if (old.date === (task.due || "") && old.time === (task.dueTime || "")) return previous;
+  }
+  return task.due ? {
+    date: task.due, precision: task.dueTime ? "datetime" : "date",
+    ...(task.dueTime ? { time: task.dueTime } : {}),
+  } : null;
+}
 function toCanonical(task, previous = {}) {
+  const field = Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due";
   const next = {
     ...previous,
     ...(!previous.id ? {timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone} : {}),
@@ -229,19 +241,7 @@ function toCanonical(task, previous = {}) {
         ? task.completedAt ||
           (previous.status === "completed" ? previous.completedAt || "" : beijingToday())
         : "",
-    [Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due"]: (() => {
-      // An unchanged deadline keeps its stored form, so editing something else never rewrites or drops it.
-      const key = Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due";
-      const before = dueParts(previous[key]);
-      if (previous[key] && before.date === (task.due || "") && before.time === (task.dueTime || "")) return previous[key];
-      return undefined;
-    })() ?? (task.due
-      ? {
-          date: task.due,
-          precision: task.dueTime ? "datetime" : "date",
-          ...(task.dueTime ? { time: task.dueTime } : {}),
-        }
-      : null),
+    [field]: savedDate(task, previous[field]),
     source: previous.source || task.source || "手动添加",
     createdAt: previous.createdAt || new Date().toISOString(),
     // The task API requires these arrays; existing metadata passes through untouched.
@@ -988,9 +988,10 @@ function transformIntent(intent, optimistic = false) {
   if (kind === 'deadline') return tasks => {
     const task = tasks.find((item) => item.id === id && !item.recycleBin && item.status !== "cancelled");
     const field = task && Object.hasOwn(task, 'eventAt') && !task.due ? 'eventAt' : 'due';
+    const date = dueParts(task?.[field]);
     if (!task ||
-        (task[field]?.date || "") !== expected.due ||
-        (task[field]?.time || "") !== expected.dueTime)
+        date.date !== expected.due ||
+        date.time !== expected.dueTime)
       throw new Error("任务日期已变化，请重新核对");
     delete task.reviewPending;
     task[field] = next.due ? {

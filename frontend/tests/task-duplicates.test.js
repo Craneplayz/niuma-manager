@@ -23,6 +23,16 @@ test("possible duplicates offer both merge directions and a different choice", (
   assert.doesNotMatch(html, /<催交>/);
 });
 
+test("the two sides compare old UTC and local clocks in Beijing without inventing a time for a date", () => {
+  for (const due of ["2031-09-01T16:05:00Z", "2031-09-02T00:05:00", "2031-09-02T01:05:00+09:00"]) {
+    const html = duplicatesMarkup({ ...base, items: [{ task_id: "b", title: "实验", relation: "possible_duplicate", due }] },
+      { current: { ...current, due: "2031-09-02" }, esc });
+    assert.match(html, /9月2日 00:05/);
+    assert.equal((html.match(/9月2日/g) || []).length, 2);
+    assert.doesNotMatch(html, /duplicate-deadline|9月2日 00:00/);
+  }
+});
+
 test("changes link without a merge button", () => {
   const html = duplicatesMarkup({ ...base, items: [{ task_id: "n", relation: "change", decision: "same", reason: "change_target",
     title: "延期通知", course: null, due: null, status: null, content_type: "notice" }] }, { current, esc });

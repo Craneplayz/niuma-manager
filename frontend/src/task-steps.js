@@ -236,8 +236,10 @@ export function createStepsController({ api, apply, esc, flush, guard, refresh, 
       try {
         const accepted = await apply({ contract_version: "0.2", taskId: task.id, ...pinned, requestId: proposal.requestId,
           replaceStepIds: (proposal.replacedSteps || []).map(step => step.id) });
-        if (ours()) flow = null;
-        savedNote = null;
+        if (ours()) {
+          flow = null;
+          savedNote = stepError = null;
+        }
         if (!accepted) {
           // An incomplete success receipt is still a committed write. Never resubmit it.
           await refresh().catch(() => { if (mine === visit) savedNote = { taskId: task.id, version: guard().version }; });
@@ -245,8 +247,20 @@ export function createStepsController({ api, apply, esc, flush, guard, refresh, 
         paint();
       } catch (error) {
         if (!ours()) return true;
-        flow = { ...flow, applying: false, proposal: null, error, retryable: false, action: "task_steps" };
-        if (error.status === 409) await refresh().catch(() => {});
+        if (!error.status || error.status >= 500) {
+          // The server may have consumed this proposal. Only read back, never replay it.
+          const read = await refresh().then(() => true, () => false);
+          if (!ours()) return true;
+          flow = null;
+          savedNote = null;
+          stepError = { taskId: task.id, error: {
+            code: read ? "steps_save_reloaded" : "steps_save_unknown",
+            status: error.status, diagnostic_id: error.diagnostic_id,
+          } };
+        } else {
+          flow = { ...flow, applying: false, proposal: null, error, retryable: false, action: "task_steps" };
+          if (error.status === 409) await refresh().catch(() => {});
+        }
         paint();
       }
     } else if (data.stepToggle) {

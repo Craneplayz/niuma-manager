@@ -1,3 +1,5 @@
+import { zonedParts } from "./candidate-data.js";
+
 const DAY_MS = 86_400_000;
 
 export const isNotice = (task) => task.content_type === "notice";
@@ -32,6 +34,21 @@ function readDate(value) {
     date.toISOString().slice(0, 10) === value
     ? date
     : null;
+}
+
+// Older workspaces store ISO strings. An offset denotes an instant, while
+// a clock without an offset already denotes Beijing time.
+export function dueParts(value) {
+  if (typeof value !== "string") return { date: value?.date || "", time: value?.time || "" };
+  const match = /^(\d{4}-\d{2}-\d{2})(?:T([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(value);
+  if (!match || !readDate(match[1])) return { date: "", time: "" };
+  const [, date, hour, minute, zone] = match;
+  if (!hour) return { date, time: "" };
+  if (!zone) return { date, time: `${hour}:${minute}` };
+  const stamp = new Date(value);
+  if (!Number.isFinite(stamp.getTime())) return { date: "", time: "" };
+  const p = zonedParts(stamp);
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
 }
 
 function dueOf(task) {
@@ -223,18 +240,4 @@ export function deadlineSummary(tasks, today = todayKey(), now = new Date()) {
     if (due <= weekEnd) summary.week++;
   }
   return summary;
-}
-
-// Older records keep deadlines as ISO strings; read them without loss instead of treating them as empty.
-const BEIJING_PARTS = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit",
-  day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-export function dueParts(value) {
-  if (!value) return { date: "", time: "" };
-  if (typeof value === "object") return { date: value.date || "", time: value.time || "" };
-  if (typeof value !== "string") return { date: "", time: "" };
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return { date: value, time: "" };
-  const instant = new Date(value);
-  if (!/T\d{2}:\d{2}/.test(value) || Number.isNaN(instant.getTime())) return { date: "", time: "" };
-  const parts = Object.fromEntries(BEIJING_PARTS.formatToParts(instant).map(part => [part.type, part.value]));
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 }

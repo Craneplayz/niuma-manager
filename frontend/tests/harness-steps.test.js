@@ -71,6 +71,70 @@ test("r3 #8 saved steps with a failed refresh need a visible receipt, not anothe
   assert.ok(!f.doc.querySelector(save) || f.get(save).disabled);
 });
 
+test("a lost save response reloads committed steps without applying the proposal twice", async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  f.server.once(apply, ({ workspace }) => {
+    workspace.tasks.version++;
+    workspace.tasks.value[0].subtasks = [{ id: "saved", title: "核对实验数据", status: "pending", estimatedMinutes: 10 }];
+    throw new TypeError("response lost");
+  });
+  await f.click(save);
+  assert.equal(f.store.taskWriteGuard().version, 2);
+  assert.match(f.get("#task-steps").textContent, /核对实验数据/);
+  assert.match(f.get("#task-steps").textContent, /已重新读取/);
+  assert.ok(f.doc.querySelector("#task-steps [data-error-feedback]"));
+  assert.equal(f.server.calls(apply).length, 1);
+  assert.equal(f.server.calls(propose).length, 1);
+  assert.equal(f.doc.querySelector(save), null);
+});
+
+test("a gateway timeout before any commit reads the original task without claiming success", async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  const reads = f.server.calls("GET /api/workspace").length;
+  f.server.fail(apply, 504);
+  await f.click(save);
+  assert.equal(f.server.calls("GET /api/workspace").length, reads + 1);
+  assert.equal(f.store.taskWriteGuard().version, 1);
+  assert.match(f.get("#task-steps").textContent, /已重新读取/);
+  assert.doesNotMatch(f.get("#task-steps").textContent, /已保存|保存成功/);
+  assert.equal(f.server.calls(apply).length, 1);
+});
+
+test("a delayed read after a lost response does not clear another task's open proposal", async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  f.server.fail(apply, "network");
+  const read = f.server.hold("GET /api/workspace");
+  const saving = f.click(save);
+  await read.received;
+  try {
+    await f.click('[data-action="drawer-close"]');
+    await f.click('[data-task-open="task-2"]');
+    await f.click(start);
+  } finally { read.release(); }
+  await saving;
+  assert.equal(f.get("#drawer-heading").textContent, "合成任务 2");
+  assert.ok(f.doc.querySelector(save));
+  assert.doesNotMatch(f.get("#task-steps").textContent, /未收到保存结果/);
+  assert.equal(f.server.calls(apply).length, 1);
+});
+
+test("an inconclusive save and failed read never claim a write succeeded or offer another apply", async t => {
+  const f = await stepsApp(t);
+  await f.click(start);
+  f.server.fail(apply, 502);
+  f.server.fail("GET /api/workspace", 503);
+  await f.click(save);
+  const visible = f.get("#task-steps").textContent;
+  assert.match(visible, /无法确认.*保存.*刷新/);
+  assert.doesNotMatch(visible, /步骤没有更新|步骤已保存|已重新读取/);
+  assert.ok(f.doc.querySelector("#task-steps [data-error-feedback]"));
+  assert.equal(f.doc.querySelector(save), null);
+  assert.equal(f.server.calls(apply).length, 1);
+});
+
 test("r3 #9 a drawer redraw keeps both an answer choice and the typed clarification", async t => {
   const f = await stepsApp(t, "clarification");
   await f.click(start);

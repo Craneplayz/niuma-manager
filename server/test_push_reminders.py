@@ -138,6 +138,13 @@ class PushTests(unittest.TestCase):
         self.assertIsNone(self.transport(now+60))
         self.assertEqual(self.call(self.browser,'push/test',dict(owner=self.uid,deviceId=self.device))[0], 429)
 
+    def test_old_date_display_does_not_opt_string_dates_into_delivery(self):
+        task = dict(id='legacy', status='not_started')
+        for due in ('2031-09-01', '2031-09-01T16:05:00Z'):
+            self.assertEqual(push_schedule.windows(dict(task, due=due), push_schedule.DEFAULT_SCHEDULE), [])
+        self.assertEqual(len(push_schedule.windows(dict(task, due=dict(date='2031-09-01')),
+                                                   push_schedule.DEFAULT_SCHEDULE)), 1)
+
     def test_assignment_window_and_saved_state_at_receive(self):
         local = datetime.now(push_schedule.TZ)
         due = (local + timedelta(minutes=25)).strftime('%Y-%m-%d %H:%M').split()

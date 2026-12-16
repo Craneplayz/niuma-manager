@@ -110,6 +110,24 @@ class TaskBulkTests(unittest.TestCase):
             self.assertEqual(restored['value'], [self.task])
         self.assertTrue(self.send(body)['batches'])
 
+    def test_legacy_dates_keep_the_visible_clock_and_restore_the_exact_source_on_undo(self):
+        original = [dict(self.task, due='2031-09-01'),
+                    dict(self.task, id='utc', due='2031-09-01T16:05:30Z'),
+                    dict(self.task, id='wall', due='2031-09-02T10:45:00')]
+        with app.connection() as db:
+            task_bulk.write(db, 'alice', original, 2)
+        body = self.body('deadline', candidates=False, date='2031-09-03')
+        snapshots = [entry['expected'] for entry in body['operation']['intent']['tasks']]
+        self.assertEqual([(s['due'], s['dueTime']) for s in snapshots],
+                         [('2031-09-01', ''), ('2031-09-02', '00:05'), ('2031-09-02', '10:45')])
+        snapshots[1]['dueTime'] = '16:05'
+        self.assertEqual(self.call('/tasks/bulk', body)[0], 409)
+        self.assertEqual(self.state()[0]['value'], original)
+        snapshots[1]['dueTime'] = '00:05'
+        changed = self.send(body)
+        self.assertEqual([t['due'].get('time') for t in changed['value']], [None, '00:05', '10:45'])
+        self.assertEqual(self.send(self.body('undo', intent=changed['undo']))['value'], original)
+
     def test_event_bulk_trash_restore_and_date_use_the_displayed_start(self):
         start = dict(date='2026-12-16', time='10:10', precision='datetime')
         event = dict(self.task, id='exam', title='上机考试', due=None, eventAt=start)
