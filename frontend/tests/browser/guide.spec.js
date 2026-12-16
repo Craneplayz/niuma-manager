@@ -415,3 +415,17 @@ test("reopening a fully completed checklist still offers the individual tours", 
   await page.keyboard.press("Escape");
   await expect(page.locator(".coach")).toHaveCount(0);
 });
+
+test("early teaching sync skips the start action in the queued tour", async ({ page }) => {
+  await page.clock.install();
+  await workspace(page, { connected: false });
+  await page.clock.pauseAt(new Date("2026-10-29T04:00:05Z"));
+  await connectTeaching(page);
+  await page.locator("#teaching-frequency").selectOption("once");
+  const sync = page.locator('.teaching-controls [data-import-action="sync"]');
+  await sync.click();
+  await expect(sync).toContainText("停止");
+  await page.clock.fastForward(1000);
+  await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
+  await expect(sync).toContainText("停止");
+});
