@@ -43,6 +43,7 @@ test("single recognition uses the shared action without creating a schedule or a
   const html = f.ui.render();
   assert.match(html, /value="once" selected/);
   assert.match(html, /开始识别/);
+  assert.match(html, /data-sync-intent="start"/);
   assert.doesNotMatch(html, /自动同步|data-import-form|设置|type="checkbox"/);
   await f.ui.start();
   assert.equal(f.requests.length, 0); assert.equal(f.starts, 1);
@@ -166,6 +167,7 @@ test("stopping preserves custom interval selection and minutes", async t => {
 
 test("single import exposes an enabled primary stop action; pending stop keeps its position and locks it", async t => {
   const f = fixture(t); await f.ui.load(); f.setBusy(true);
+  assert.match(f.ui.render(), /data-sync-intent="stop"/);
   assert.match(f.ui.render(), /data-import-action="sync" >.*停止导入/);
   f.setStopping(true);
   assert.match(f.ui.render(), /data-import-action="sync" disabled>.*正在停止…/);
@@ -185,6 +187,7 @@ test("the active action combines a spinning arc with its stop icon and stays cli
 
 test("scheduled waiting and polling use a static stop icon, with rotation only during the actual run", async t => {
   const f=fixture(t,{enabled:true,interval_minutes:15});await f.ui.load();
+  assert.match(f.ui.render(), /data-sync-intent="stop"/);
   assert.match(f.ui.render(),/停止同步/);assert.match(f.ui.render(),/teaching-stop-icon/);
   assert.doesNotMatch(f.ui.render(),/teaching-progress-outline/);
   f.setBusy(true);assert.match(f.ui.render(),/teaching-progress-outline/);assert.match(f.ui.render(),/停止同步/);

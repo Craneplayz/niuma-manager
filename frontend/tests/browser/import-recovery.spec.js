@@ -54,6 +54,35 @@ async function openHistory(page, runs, linked = null, { batches = [], tasks = []
   return writes;
 }
 
+test("a partial file entry leads back to a single material retry", async ({ page }, info) => {
+  const requestId = "quick-add:partial-file", jobId = "material-1";
+  const request = { contract_version: "0.3.1", request_id: requestId, records: [{ input_id: "file", platform: "wechat" }] };
+  const result = { status: "partial_success", errors: [{ input_id: "file", code: "agent_timeout", retryable: true }] };
+  const retries = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/retry")) retries.push(new URL(req.url()).pathname);
+  });
+  await page.addInitScript(job => {
+    sessionStorage.setItem("quick-add:synthetic", JSON.stringify([job]));
+  }, { kind: "files", id: jobId, requestId, failed: true, message: "部分文件未完成" });
+  await openHistory(page, [], null, { batches: [{ request, result, items: [], importKind: "text" }] });
+  await page.route("**/api/materials/imports/" + jobId + "/retry", route => {
+    expect(route.request().postDataJSON().retry_id).toBeTruthy();
+    return route.fulfill({ status: 202, json: { job_id: jobId, status: "queued" } });
+  });
+  await page.route("**/api/materials/imports/" + jobId, route => route.fulfill({ json: { job_id: jobId, status: "succeeded" } }));
+  const section = page.locator('[data-history-group="text"]');
+  if (!await section.evaluate(el => el.open)) await section.locator("summary").click();
+  const entry = section.locator("[data-import-history-batch-entry]");
+  await expect(entry.locator("[data-import-history-retry]")).toHaveCount(0);
+  await expect(entry.locator('[data-nav="all"]')).toBeVisible();
+  await page.screenshot({ path: info.outputPath("partial-file-entry.png"), fullPage: true });
+  await entry.locator('[data-nav="all"]').click();
+  await page.locator('[data-quick-job="material-1"][data-job-action="retry"]').click();
+  await expect(page.locator('[data-quick-status="material-1"]')).toHaveCount(0);
+  expect(retries).toEqual(["/api/materials/imports/material-1/retry"]);
+});
+
 test("recovery summaries and individual errors keep distinct colors on desktop and mobile", async ({ page }, info) => {
   const all = failedRun("all:recovered", 8, 8), partial = failedRun("part:recovered", 2, 1), unresolved = failedRun("not:recovered", 1, 0);
   const writes = await openHistory(page, [all, partial, unresolved]);

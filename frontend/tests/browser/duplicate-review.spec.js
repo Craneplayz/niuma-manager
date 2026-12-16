@@ -41,13 +41,19 @@ test("a delayed merge, undo and separation persist without losing the dated task
     }
     expect(origin, errors).toBeTruthy();
     await context.addCookies([{ name, value: "alice", url: baseURL }]);
-    let reads = 0, waiting = false;
+    let reads = 0, waiting = false, mismatched = true;
     const writes = [];
     await page.route("**/api/**", async route => {
       const request = route.request();
       const { pathname, search } = new URL(request.url());
       const url = origin + pathname + search;
       if (pathname === "/api/auth/me" || (pathname === "/api/workspace" && !search)) reads++;
+      if (mismatched && pathname === "/api/tasks/b/duplicates") {
+        mismatched = false;
+        const response = await route.fetch({ url });
+        const data = await response.json();
+        return route.fulfill({ response, json: { ...data, tasks_version: data.tasks_version + 1 } });
+      }
       if (request.method() !== "POST" || !pathname.includes("/duplicates/")) return route.continue({ url });
       writes.push([pathname.split("/").pop(), request.postDataJSON().tasks_version]);
       const response = await route.fetch({ url });
@@ -61,11 +67,18 @@ test("a delayed merge, undo and separation persist without losing the dated task
     await page.goto("/");
     const flags = page.locator(".task-flag.is-duplicate");
     await expect(flags).toHaveCount(2);
-    const before = reads;
+    const initial = reads;
     const drawer = page.locator("#task-drawer");
     await page.locator('[data-task-id="b"] .task-open').click();
     const keepDate = drawer.locator('[data-dup-keep-other="a"]');
+    await expect(drawer.locator("#task-duplicates")).toContainText("内容已更新");
+    await expect(keepDate).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("duplicates-need-refresh.png") });
+    await drawer.locator("[data-dup-retry]").click();
     await expect(keepDate).toHaveClass(/primary/);
+    expect(reads).toBeGreaterThan(initial);
+    expect(writes).toEqual([]);
+    const before = reads;
     await expect(drawer.locator(".duplicate-deadline")).toContainText("不再按这个日期提醒");
     await keepDate.scrollIntoViewIfNeeded();
     expect(await drawer.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
