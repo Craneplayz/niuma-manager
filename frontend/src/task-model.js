@@ -53,20 +53,32 @@ export function shiftDay(date, days) {
     .slice(0, 10);
 }
 
+const idOrder = new Intl.Collator(undefined, { numeric: true });
+
 export function sortTasks(tasks) {
-  return [...(Array.isArray(tasks) ? tasks : [])].sort((a, b) => {
-    const statusOrder = Number(a.status === "done") - Number(b.status === "done");
-    if (statusOrder) return statusOrder;
-    const aDue = dueOf(a),
-      bDue = dueOf(b);
-    if (aDue !== bDue) return !aDue ? 1 : !bDue ? -1 : aDue.localeCompare(bDue);
-    return (
-      (taskDueTime(a) || "99:99").localeCompare(taskDueTime(b) || "99:99") ||
-      String(a.id ?? "").localeCompare(String(b.id ?? ""), undefined, {
-        numeric: true,
-      })
-    );
+  // Parse each deadline once per sort, including mutable tasks edited in the calendar.
+  const rows = (Array.isArray(tasks) ? tasks : []).map(task => ({
+    task, done: task.status === "done", due: dueOf(task), time: taskDueTime(task) || "99:99",
+  }));
+  rows.sort((a, b) => {
+    if (a.done !== b.done) return a.done ? 1 : -1;
+    if (a.due !== b.due) return !a.due ? 1 : !b.due ? -1 : a.due.localeCompare(b.due);
+    return a.time.localeCompare(b.time) || idOrder.compare(String(a.task.id ?? ""), String(b.task.id ?? ""));
   });
+  return rows.map(row => row.task);
+}
+
+export function countTaskScopes(tasks, today = todayKey()) {
+  const nearEnd = shiftDay(today, 7);
+  let done = 0, near = 0;
+  for (const task of tasks) {
+    if (task.status === "done") done++;
+    else {
+      const due = dueOf(task);
+      if (due && due <= nearEnd) near++;
+    }
+  }
+  return { all: tasks.length - done, near, done };
 }
 
 export function filterTasks(
@@ -76,6 +88,7 @@ export function filterTasks(
     query = "",
     course = "",
     source = "",
+    kind = "",
     dateFrom = "",
     dateTo = "",
     today = todayKey(),
@@ -93,23 +106,20 @@ export function filterTasks(
   const result = (Array.isArray(tasks) ? tasks : []).filter((task) => {
     const notice = isNotice(task);
     const done = task.status === "done";
-    const due = dueOf(task);
+    // Notices live in the same list as tasks: unread ones stay with open work,
+    // read ones join the completed items. "notices" remains as a filter scope.
     if (scope === "notices") {
       if (!notice) return false;
     } else if (scope === "calendar") {
       if (!notice && done) return false;
-    } else {
-      if (scope === "done" ? !done : done) return false;
-      if (scope === "all" && notice) {
-        const dateChange = task.eventAt || task.recognitionHistory?.some(entry => ["update", "postpone"].includes(entry.noticeType));
-        if (!due || !dateChange) return false;
-      }
+    } else if (scope === "done" ? !done : done) return false;
+    if (kind === "notice" && !notice || kind === "task" && notice) return false;
+    if (scope === "near" || from || to) {
+      const due = dueOf(task);
+      if (!due || scope === "near" && due > nearEnd || from && due < from || to && due > to) return false;
     }
-    if (scope === "near" && (!due || due > nearEnd)) return false;
     if (course && task.course !== course) return false;
     if (source && (task.source || "手动添加") !== source)
-      return false;
-    if ((from && (!due || due < from)) || (to && (!due || due > to)))
       return false;
     if (words.length) {
       const haystack = [task.title, task.course, task.source || "手动添加"]
@@ -123,11 +133,12 @@ export function filterTasks(
   return sortTasks(result);
 }
 
-export function groupTasks(tasks, today = todayKey(), now = new Date()) {
+export function groupTasks(tasks, today = todayKey(), now = new Date(), sorted = false) {
   const day = readDate(today) ? today : todayKey();
   const tomorrow = shiftDay(day, 1),
     nearEnd = shiftDay(day, 7);
   const groups = [
+    { label: "未读通知", tone: "notices", tasks: [] },
     { label: "已逾期", tone: "overdue", tasks: [] },
     { label: "今天", tone: "today", tasks: [] },
     { label: "明天", tone: "tomorrow", tasks: [] },
@@ -135,19 +146,19 @@ export function groupTasks(tasks, today = todayKey(), now = new Date()) {
     { label: "之后", tone: "future", tasks: [] },
     { label: "无截止日期", tone: "undated", tasks: [] },
   ];
-  for (const task of sortTasks(tasks)) {
+  for (const task of sorted ? tasks : sortTasks(tasks)) {
     const due = dueOf(task);
     const index = !due
-      ? 5
+      ? isNotice(task) && task.status !== "done" ? 0 : 6
       : due < day || isTaskOverdue(task, day, now)
-        ? 0
+        ? 1
         : due === day
-          ? 1
+          ? 2
           : due === tomorrow
-            ? 2
+            ? 3
             : due <= nearEnd
-              ? 3
-              : 4;
+              ? 4
+              : 5;
     groups[index].tasks.push(task);
   }
   return groups.filter((group) => group.tasks.length);
@@ -166,4 +177,31 @@ export function deadlineLabel(task, today = todayKey()) {
         : `${year === day.slice(0, 4) ? "" : `${year} 年 `}${Number(month)} 月 ${Number(date)} 日`;
   const time = taskDueTime(task);
   return `${label}${time ? ` ${time}` : ""}`;
+}
+
+// How pressing an open task's deadline is, for colouring its label:
+// overdue, today, soon (within three days), later, or none (undated / done / notice).
+export function deadlineUrgency(task, today = todayKey(), now = new Date()) {
+  if (isNotice(task) || ["done", "completed", "cancelled"].includes(task.status)) return "none";
+  const due = dueOf(task);
+  if (!due) return "none";
+  if (isTaskOverdue(task, today, now)) return "overdue";
+  if (due === today) return "today";
+  return due <= shiftDay(today, 3) ? "soon" : "later";
+}
+
+// Counts for the page heading: open tasks due today, due in the next seven
+// days (today included) and already overdue. Notices are not deadlines.
+export function deadlineSummary(tasks, today = todayKey(), now = new Date()) {
+  const weekEnd = shiftDay(today, 6);
+  const summary = { overdue: 0, today: 0, week: 0 };
+  for (const task of tasks) {
+    const urgency = deadlineUrgency(task, today, now);
+    if (urgency === "none") continue;
+    if (urgency === "overdue") { summary.overdue++; continue; }
+    const due = dueOf(task);
+    if (due === today) summary.today++;
+    if (due <= weekEnd) summary.week++;
+  }
+  return summary;
 }

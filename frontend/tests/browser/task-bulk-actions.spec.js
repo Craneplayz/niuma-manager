@@ -1,4 +1,5 @@
 import { test as base, expect } from '@playwright/test';
+import { openNav, openTrash } from "./shell.js";
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -117,14 +118,16 @@ const select = (page, id) => page.locator(`input[data-bulk-select="${id}"]`);
 async function open(page, context) {
   await page.clock.setFixedTime(new Date('2026-10-20T04:00:00Z'));
   await context.addCookies([{ name: cookie, value: users[0], domain: '127.0.0.1', path: '/' }]);
-  await page.route('**/api/**', route => route.continue({ url: api + new URL(route.request().url()).pathname }));
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    return route.continue({ url: api + url.pathname + url.search });
+  });
   await page.goto('/');
   await expect(row(page, 'a')).toBeVisible();
   await expect(importedRow(page)).toBeVisible();
 }
 async function navigate(page, name) {
-  if (await page.locator('#sidebar-show').isVisible()) await page.locator('#sidebar-show').click();
-  await page.getByRole('button', { name, exact: true }).click();
+  await openNav(page, { 全部任务: 'all', 通知: 'notices', 已完成: 'done', 临近截止: 'near', 日历: 'calendar' }[name] || name);
 }
 async function choose(page, ...ids) {
   if (!await action(page, 'select-all').count()) await action(page, 'enter').click();
@@ -171,9 +174,10 @@ test('filter fields align and the bulk toggle stays in place', async ({ page, co
   const initialBox = await firstRow.boundingBox();
   await toggle.click();
   expect(await firstRow.boundingBox()).toEqual(initialBox);
+  // 全部任务 mixes tasks and notices, so the date filter is labelled as a plain range.
   const source = page.getByLabel('来源', { exact: true });
-  const from = page.getByLabel('截止日期起始日期');
-  const to = page.getByLabel('截止日期结束日期');
+  const from = page.getByLabel('日期范围起始日期');
+  const to = page.getByLabel('日期范围结束日期');
   const [sourceBox, fromBox, toBox] = await Promise.all([source, from, to].map(field => field.boundingBox()));
   expect(sourceBox.height).toBe(fromBox.height);
   if (info.project.name === 'compact') expect(toBox.y).toBeGreaterThan(fromBox.y);
@@ -243,6 +247,22 @@ test('selection follows current filters and viewing a result preserves its saved
 });
 
 
+test('a commit in another tab refreshes an idle list without replacing its open editor', async ({ page, context }) => {
+  await open(page, context);
+  const other = await context.newPage();
+  await open(other, context);
+  await row(page, 'b').locator('.task-open').click();
+  const drawer = page.locator('#task-drawer');
+  await drawer.getByRole('button', { name: '编辑', exact: true }).click();
+  const draft = drawer.getByLabel('任务名称', { exact: true });
+  await draft.fill('尚未提交的编辑');
+  const confirmed = other.waitForResponse(r => r.url().endsWith('/api/tasks/delta') && r.ok());
+  await row(other, 'a').locator('[data-task-complete]').click();
+  await confirmed;
+  await expect(row(page, 'a')).toHaveCount(0, { timeout: 4000 });
+  await expect(draft).toHaveValue('尚未提交的编辑');
+});
+
 test('newly arriving tasks stay unselected while existing selections survive the refresh', async ({ page, context, request }) => {
   await open(page, context);
   await choose(page, 'a', 'import-' + users[0] + '-new');
@@ -293,10 +313,10 @@ test('mixed batch receipts and undo retain course colors and update calendar act
   await action(page, 'complete').click();
   await expect(importedRow(page)).toHaveCount(0);
   const created = confirmedTask(await snapshot(page));
-  await page.locator('[data-view="calendar"]').click();
+  await openNav(page, "calendar");
   const today = page.locator('[data-calendar-drop-date="2026-10-20"]');
-  await expect(today).toHaveAttribute('data-activity-kind', 'done');
-  await expect(today).toHaveAttribute('data-activity-count', '2');
+  // Completed work leaves the grid and is listed in the day panel instead.
+  await expect(today).not.toHaveAttribute('data-activity-kind');
   await today.locator('.calendar-date-button').click();
   for (const id of ['a', created.id]) {
     await expect(page.locator(`.day-panel-completed [data-task-id="${id}"] .course-badge`)).toHaveAttribute('data-course-tone', tone);
@@ -305,7 +325,7 @@ test('mixed batch receipts and undo retain course colors and update calendar act
   await expect(today).toHaveAttribute('data-activity-kind', 'pending');
   await expect(today).toHaveAttribute('data-activity-count', '1');
   await expect(page.locator('.day-panel-completed .task-row')).toHaveCount(0);
-  await page.locator('[data-view="list"]').click();
+  await openNav(page, "all");
   for (const id of ['a', created.id]) {
     await expect(row(page, id).locator('.course-badge')).toHaveAttribute('data-course-tone', tone);
   }
@@ -384,14 +404,20 @@ test('notifications use explicit read/unread states and completed tasks reopen t
   await navigate(page, '通知');
   await choose(page, 'notice', 'import-' + users[0] + '-notice');
   await action(page, 'complete').click();
-  await expect(importedRow(page, 'notice')).toHaveClass(/is-read/);
+  // Read notices leave the open list and join 已完成, like completed tasks.
+  await expect(importedRow(page, 'notice')).toHaveCount(0);
   const read = await snapshot(page), created = confirmedTask(read, 'notice');
   expect(read.tasks.value.find(task => task.id === 'notice').status).toBe('completed');
   expect(created.status).toBe('completed');
+  await navigate(page, '已完成');
+  await expect(importedRow(page, 'notice')).toHaveClass(/is-read/);
   await choose(page, 'notice', created.id);
   await action(page, 'reopen').click();
   await expect.poll(async () => (await snapshot(page)).tasks.value.filter(task => task.content_type === 'notice').every(task => task.status === 'not_started')).toBe(true);
   await navigate(page, '全部任务');
+  // The 只看通知 filter persists across views; show tasks again.
+  await page.locator('[data-action="filter-toggle"]').click();
+  await page.locator('#kind-filter').selectOption('');
   await choose(page, 'a', 'b');
   await action(page, 'complete').click();
   await expect(row(page, 'a')).toHaveCount(0);
@@ -407,14 +433,14 @@ test('trash supports selecting and restoring an entire deleted group', async ({ 
   await choose(page, 'a', 'b');
   await action(page, 'trash').click();
   await expect(row(page, 'a')).toHaveCount(0);
-  await page.locator('[data-action="open-trash"]').click();
-  const dialog = page.locator('#dialog');
+  await openTrash(page);
+  const dialog = page.locator('.task-page.is-trash');
   await dialog.locator('[data-bulk-action="enter"]').click();
   await dialog.locator('[data-bulk-action="select-all"]').click();
   await expect(dialog.locator('input[data-bulk-trash-select]:checked')).toHaveCount(2);
   await dialog.locator('[data-bulk-action="restore"]').click();
   await expect.poll(async () => (await snapshot(page)).tasks.value.every(task => !task.recycleBin)).toBe(true);
-  await dialog.locator('[data-action="dialog-close"]').click();
+  await navigate(page, '全部任务');
   await expect(row(page, 'a')).toBeVisible();
   await expect(row(page, 'b')).toBeVisible();
 });
@@ -678,8 +704,8 @@ test('plain HTTP mixed dates, deletion, undo, and trash restoration use their pr
   await choose(page, 'a', created.id);
   await action(page, 'trash').click();
   await expect(row(page, 'a')).toHaveCount(0);
-  await page.locator('[data-action="open-trash"]').click();
-  const dialog = page.locator('#dialog');
+  await openTrash(page);
+  const dialog = page.locator('.task-page.is-trash');
   await dialog.locator('[data-bulk-action="enter"]').click();
   await dialog.locator('[data-bulk-action="select-all"]').click();
   await dialog.locator('[data-bulk-action="restore"]').click();

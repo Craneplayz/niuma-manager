@@ -176,8 +176,7 @@ test("a logged-in account cannot enter or submit anonymous password recovery", a
   session.user = user;
   const epoch = accountVersion();
   await f.open(); await f.sendCode(); await f.ui.submit(f.form);
-  assert.match(f.dialogs.at(-1), /已有账号/);
-  assert.doesNotMatch(f.dialogs.at(-1), /data-account-form="reset-password"/);
+  assert.equal(f.dialogs.some(html => /data-account-form="reset-password"/.test(html)), false);
   assert.equal(f.calls.length, 0);
   assert.equal(session.user, user);
   assert.equal(accountVersion(), epoch);

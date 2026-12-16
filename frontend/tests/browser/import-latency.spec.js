@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { openNav } from './shell.js';
 
 for (const source of ['text', 'files']) {
-  test(`legacy ${source} bookmark opens teaching history without restoring manual forms`, async ({ page }) => {
+  test(`legacy ${source} bookmark opens teaching settings and defers independent history until visited`, async ({ page }) => {
     const requests = [];
     await page.route('**/api/**', async route => {
       const path = new URL(route.request().url()).pathname;
@@ -21,7 +22,11 @@ for (const source of ['text', 'files']) {
     await expect(page.locator('.teaching-connection')).toContainText('synthetic-campus');
     await expect(page.locator('#import-text, #material-files')).toHaveCount(0);
     expect(requests.filter(p => p.startsWith('/api/materials/'))).toEqual([]);
-    expect(requests.filter(p => p.endsWith('/text-jobs'))).toHaveLength(1);
     await expect(page).not.toHaveURL(/importSource=/);
+    const historyRequests = () => requests.filter(path => path.endsWith('/text-jobs') || path.endsWith('/batches'));
+    expect(historyRequests()).toEqual([]);
+    await openNav(page, 'history');
+    await expect(page.getByText('还没有导入记录')).toBeVisible();
+    expect(historyRequests().sort()).toEqual(['/api/recognition/batches', '/api/recognition/text-jobs']);
   });
 }

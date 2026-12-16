@@ -131,7 +131,7 @@ class DevAccountTests(unittest.TestCase):
         self.assertEqual(result, {'user': public_user})
         self.assertEqual(call('/auth/me'), (200, {'user': public_user}))
         self.assertEqual(call('/workspace'), (200, {
-            'taskWriteOwner': user['id'], 'taskWriteGeneration': 0, 'taskWriteDelta': True,
+            'taskWriteOwner': user['id'], 'taskWriteGeneration': 0, 'taskWriteDelta': True, 'taskUpdates': True,
         }))
         with app.connection() as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM workspace').fetchone()[0], 0)

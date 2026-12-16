@@ -1,4 +1,5 @@
 import { test as base, expect } from '@playwright/test';
+import { addTaskButton, openNav, openTrash } from "./shell.js";
 
 const origin = 'http://plain.niuma.test';
 // Keep Chromium's configured executable and its normal secure-context rules.
@@ -20,7 +21,7 @@ function deferred() {
   let resolve;
   return { promise: new Promise(done => { resolve = done; }), resolve: () => resolve() };
 }
-async function fixture(page, baseURL, { taskWriteDelta = false } = {}) {
+async function fixture(page, baseURL, { taskWriteDelta = false, failure = null } = {}) {
   let version = 1, dropReply = false, held = null, pendingJob = null, applied = 0;
   const acceptJob = deferred();
   const createdTaskId = 'synthetic-created';
@@ -92,8 +93,8 @@ async function fixture(page, baseURL, { taskWriteDelta = false } = {}) {
       }
       value = { jobs: pendingJob ? [pendingJob] : [] };
     }
-    else if (path === '/api/sources/credentials') value = { configured: false };
-    else if (path === '/api/sources/sync-runs') value = { contract_version: 'source-sync/0.1', runs: [] };
+    else if (path === '/api/sources/credentials') value = { configured: Boolean(failure) };
+    else if (path === '/api/sources/sync-runs') value = { contract_version: 'source-sync/0.1', runs: [], last_check: failure };
     else if (path === '/api/version') value = { environment: 'production', revision: 'synthetic-http' };
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/usage/guest-visit') value = {};
@@ -145,7 +146,7 @@ test('ordinary HTTP supports task CRUD and restoration without local plaintext o
   const f = await fixture(page, baseURL, { taskWriteDelta: true });
   const id = f.createdTaskId;
   try {
-    await page.locator('[data-action="task-new"]').click();
+    await addTaskButton(page).click();
     const drawer = page.locator('#task-drawer');
     await drawer.locator('#quick-text').fill(marker + '-new');
     await drawer.getByRole('button', { name: '加入', exact: true }).click();
@@ -183,8 +184,10 @@ test('ordinary HTTP supports task CRUD and restoration without local plaintext o
     } finally { slowDelete.release(); }
     // Trash belongs to the main page footer; the mobile navigation would cover it.
     await expect(page.locator('#main')).not.toHaveAttribute('inert', '');
-    await page.locator('[data-action="open-trash"]').click();
+    await openTrash(page);
     await page.locator(`[data-restore-task="${id}"]`).click();
+    await expect(page.locator(`[data-restore-task="${id}"]`)).toHaveCount(0);
+    await openNav(page, 'all');
     await expect(row(page, id)).toBeVisible();
     expect(f.tasks.find(task => task.id === id).recycleBin).toBeUndefined();
     expect(f.tasks.find(task => task.id === id).status).toBe('not_started');
@@ -216,3 +219,16 @@ test('ordinary HTTP retries a lost reply with the original operation identity an
     expect(f.tasks[0].status).toBe('completed');
     await noLocalOperationContent(page);
   });
+
+test('online-only save advice coexists with a dismissible teaching failure', async ({ page, baseURL }) => {
+  await fixture(page, baseURL, { failure: { run_id: 'failed-sync', state: 'failed', updated_at: '2026-12-10T10:00:00Z' } });
+  const status = page.locator('#sync-alert');
+  await expect(status).toContainText('在线保存');
+  await expect(status.locator('.teaching-sync-alert')).toBeVisible();
+  await status.getByRole('button', { name: '忽略' }).click();
+  await expect(status.locator('.teaching-sync-alert')).toHaveCount(0);
+  await expect(status).toContainText('在线保存');
+  await page.reload();
+  await expect(row(page, 'existing')).toBeVisible();
+  await expect(status.locator('.teaching-sync-alert')).toHaveCount(0);
+});

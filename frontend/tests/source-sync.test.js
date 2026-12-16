@@ -118,12 +118,12 @@ check('test diagnostics survive unknown-error formatting and are escaped', async
   assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>|Private raw detail/);
 });
 
-check('only useful completed runs remain in collapsed history; empty stops and skips are hidden', async () => {
+check('only useful completed runs remain in history; empty stops and skips are hidden', async () => {
   const stopped = syncRun({id: 'run:empty', state: 'stopped', states: []});
   const f = fixture([stopped, syncRun({skipped:52}), syncRun({id:'run:useful',added:1})]); await f.ui.load();
   assert.equal(f.ui.renderProgress(), '');
   assert.match(f.ui.renderHistory(), /历史导入 · 1/);
-  assert.doesNotMatch(f.ui.renderHistory(), /data-source-sync-history open|已处理 0 \/ 0|<h2>|跳过|已停止导入/);
+  assert.doesNotMatch(f.ui.renderHistory(), /已处理 0 \/ 0|<h2>|跳过|已停止导入/);
 });
 
 check('running status moves into the action while only actual results occupy the compact area', async () => {
@@ -972,4 +972,48 @@ check('an expired descendant receipt does not hide other saved recovery results'
   assert.deepEqual(f.revealed,[`sync-run-${target.run_id}`]);
   assert.deepEqual(f.messages,['部分恢复记录已无法查看，已保存的任务不受影响']);
   assert.equal(f.posts().length,0);
+});
+
+check('queue to recognition progress redraws without reloading workspace and history', async () => {
+  const run = syncRun({state: 'queued', states: ['queued']});
+  const f = fixture([run]);
+  await f.ui.load();
+  const reads = f.refreshes;
+  const recognizing = syncRun({state: 'recognizing', states: ['running']});
+  recognizing.revision = run.revision + 1;
+  f.setRuns([recognizing]);
+  await f.ui.load();
+  assert.match(f.ui.progressLabel(), /正在识别/);
+  assert.equal(f.refreshes, reads);
+});
+
+check('a later sync receipt wins over delayed failure history and repeated polls reuse it', async t => {
+  const original = globalThis.window;
+  globalThis.window = new EventTarget();
+  t.after(() => { globalThis.window = original; });
+  const { createSyncHealth } = await import('../src/sync-health.js');
+  let reads = 0, pending;
+  t.mock.method(globalThis, 'fetch', () => {
+    reads++;
+    pending = deferred();
+    return pending.wait;
+  });
+  const user = { id: 'health-account' };
+  const ui = createSyncHealth({ onChange() {} });
+  const failed = { run_id: 'failed-run', state: 'failed', updated_at: '2026-12-09T12:00:00Z' };
+  const status = { active: false, last_check: failed };
+  ui.observe(user, status);
+  ui.observe(user, status);
+  assert.equal(reads, 1);
+  ui.observe(user, { active: true, last_check: failed });
+  pending.resolve({ ok: true, json: async () => ({ runs: [], last_check: failed }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.alert(), null);
+  ui.observe(user, status);
+  pending.resolve({ ok: true, json: async () => ({ runs: [], last_check: failed }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.alert().id, failed.run_id);
+  ui.observe(user, { active: false, last_check: { ...failed, run_id: 'new', state: 'succeeded' } });
+  assert.equal(ui.alert(), null);
+  assert.equal(reads, 2);
 });

@@ -14,7 +14,7 @@ export async function mountStudyAvailability(panel) {
     fields.disabled = reload.disabled = true;
     status.textContent = "正在读取…";
     try {
-      const workspace = await api("/api/workspace");
+      const workspace = await api("/api/workspace?panel=availability");
       if (!current()) return;
       if (workspace.taskWriteOwner !== owner) throw new Error("账号已切换，请重新打开设置");
       const stored = workspace.availability?.value ?? defaults;

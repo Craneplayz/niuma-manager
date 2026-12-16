@@ -151,13 +151,20 @@ def batches(db,uid):
             sync_requests.update(item['request_id'] for item in json.loads(row['snapshot'])['records'])
         sync_requests.update(row['request_id'] for row in db.execute('''SELECT i.request_id FROM recognition_import_records i
             JOIN source_sync_runs r ON r.user_id=i.user_id AND r.run_id=i.import_id WHERE i.user_id=?''',(uid,)))
+    # Keep candidate order within each batch without a query for every receipt.
+    by_request = {}
+    for candidate in db.execute("""SELECT c.request_id,c.id,c.candidate,c.state,c.version,c.resolution
+            FROM recognition_candidates c JOIN recognition_batches b USING(user_id,request_id)
+            LEFT JOIN recognition_import_records m USING(user_id,request_id)
+            WHERE c.user_id=? AND coalesce(m.archived,0)=0 ORDER BY c.rowid""", (uid,)):
+        by_request.setdefault(candidate['request_id'], []).append(dict(
+            id=candidate['id'], candidate=json.loads(candidate['candidate']), state=candidate['state'],
+            version=candidate['version'], autoApplied=was_auto_applied(candidate['resolution'])))
     for row in db.execute('''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
             m.import_id,m.created_at,m.source AS import_source
         FROM recognition_batches b LEFT JOIN recognition_import_records m USING(user_id,request_id)
         WHERE b.user_id=? AND coalesce(m.archived,0)=0 ORDER BY b.rowid DESC''',(uid,)):
-        items=[dict(id=c['id'],candidate=json.loads(c['candidate']),state=c['state'],version=c['version'],
-                    autoApplied=was_auto_applied(c['resolution']))
-               for c in db.execute('SELECT * FROM recognition_candidates WHERE user_id=? AND request_id=? ORDER BY rowid',(uid,row['request_id']))]
+        items = by_request.pop(row['request_id'], [])
         request, output = json.loads(row['request']), json.loads(row['result'])
         if request.get('contract_version')=='0.4':
             import teaching
@@ -371,6 +378,7 @@ def route(handler,db,uid,path,body,ApiError):
             db.execute('UPDATE recognition_candidates SET state="ignored",version=version+1 WHERE user_id=? AND request_id=? AND state="pending"',(uid,request_id))
         handler.reply(200,batches(db,uid));return True
     if path=='/api/recognition/batches' and handler.command=='GET':
+        if not db.in_transaction: db.execute('BEGIN')
         handler.reply(200,batches(db,uid));return True
     if path in ['/api/recognition/batches','/api/recognition/retry'] and handler.command=='POST' and body.get('contract_version')=='teaching-run/0.1':
         import teaching

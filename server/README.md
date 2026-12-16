@@ -401,6 +401,8 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 
 文本、教学网和手动文件导入的错误分类、诊断编号及验证边界见 [统一错误约定](../contracts/docs/recognition-errors.md)。文本和文件沿用原有总预算，仅允许一次草稿纠错；DeepSeek 文本/文件识别与教学网一致关闭思考模式，无须改配置。开发和测试环境均可查看详情；生产保留安全诊断供维护人员排查，只向用户返回分类和编号。所有环境都不记录原文、模型回答、异常消息和凭据。
 
+任务页和快捷添加可按账号、版本与清空代次读取任务更新，接口见[任务保存与恢复](../contracts/docs/task-writes-v0.1.md#任务页读取更新)。
+
 `GET /api/workspace` 即使没有业务数据，也会返回 `taskWriteOwner`、`taskWriteGeneration` 和 `taskWriteDelta`。支持增量时，普通任务操作用 `PUT /api/tasks/delta` 发送受影响的行，沿用 SQLite 工作区及原版本规则；当前任务写入和旧客户端的候选操作共用浏览器持久队列的幂等回执和当前账号恢复核对，SQLite 首次启动自动增加回执及清空代次表，无需修改部署配置；后端需先于或与前端同版本部署，协议与保留规则见 [任务保存与恢复](../contracts/docs/task-writes-v0.1.md)。
 
 ## 在线模型实验
