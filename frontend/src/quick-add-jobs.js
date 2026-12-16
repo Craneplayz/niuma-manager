@@ -1,18 +1,22 @@
 // The server commits the resulting tasks even if the page closes. Keep only job
 // identifiers here so this tab can resume displaying progress after a refresh.
 import { api, session } from "./team-store.js";
+import { canRetryMaterial } from "./quick-import-data.js";
 import { newId } from "./id.js";
 
 export function createQuickAddJobs({ render, refreshTasks, updateProgress, escapeHtml, toast, openHistory }) {
   let owner, jobs = [], timer, checking = false, generation = 0;
   let delay = 400;
+  // A second pending job can wake the poller before a retry is acknowledged.
+  const retrying = new Set();
+  const needsRead = job => !job.message && !retrying.has(job);
   const progressLabel = job => job.queued ? "已收到，正在排队等待识别…" : "正在识别，完成后将自动加入清单…";
   function persist() {
     try { sessionStorage.setItem("quick-add:" + owner, JSON.stringify(jobs)); } catch {}
   }
   function schedule(wait = delay) {
     clearTimeout(timer);
-    if (!checking && jobs.some(j => !j.message)) timer = setTimeout(check, wait);
+    if (!checking && jobs.some(needsRead)) timer = setTimeout(check, wait);
   }
   function syncAccount() {
     const next = session.user?.id;
@@ -32,6 +36,11 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
     } catch {}
     schedule(0);
   }
+  function canRetryFile(requestId) {
+    syncAccount();
+    return jobs.some(job => job.kind === "files" && job.requestId === requestId &&
+      job.failed && job.message && !job.retryBlocked);
+  }
   function track(job) {
     syncAccount();
     if (!jobs.some(j => j.id === job.id)) jobs.push(job);
@@ -39,7 +48,7 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
     persist(); schedule(0);
   }
   async function check() {
-    const epoch = generation, account = owner, batch = jobs.filter(job => !job.message);
+    const epoch = generation, account = owner, batch = jobs.filter(needsRead);
     const current = job => account === session.user?.id && jobs.includes(job);
     checking = true;
     let textJobs, changed = false, progressChanged = false;
@@ -61,6 +70,7 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
         if (!current(job)) return;
         const status = isFile ? receipt.status : receipt.state;
         if (["running", "queued", "recognizing"].includes(status)) {
+          if (isFile && job.retryBlocked) delete job.retryBlocked;
           const queued = !isFile && status === "queued";
           if (Boolean(job.queued) !== queued) {
             job.queued = queued;
@@ -89,8 +99,16 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
           } else {
             job.attempt = receipt.attempt;
             job.failed = true;
+            if (job.kind === "files") {
+              job.retryBlocked = job.retryBlocked || job.retries >= 3 || !canRetryMaterial(receipt.result);
+            }
             job.message = (count ? "已加入 " + count + " 条，其余内容" : "") +
               (receipt.error?.message || receipt.result?.errors?.[0]?.message || "识别未完成");
+            if (job.retryBlocked) {
+              job.message += job.retries >= 3
+                ? " 已达到重试次数上限，请检查未完成的文件后重新上传。"
+                : " 请检查未完成的文件后重新上传。";
+            }
           }
         }
       } catch (error) {
@@ -111,7 +129,9 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
     if (!job || !job.message) return;
     if (button.dataset.jobAction === "dismiss") jobs = jobs.filter(j => j !== job);
     else {
+      if (job.retryBlocked && job.failed) return;
       const account = owner;
+      retrying.add(job);
       const failed = job.failed;
       delete job.message;
       render();
@@ -121,11 +141,21 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
             job.retryId ||= newId();
             persist();
             await api("/api/materials/imports/" + encodeURIComponent(job.id) + "/retry", { retry_id: job.retryId });
+            job.retries = (job.retries || 0) + 1;
             delete job.retryId;
           } else await api("/api/recognition/text-jobs/" + encodeURIComponent(job.id) + "/retry", { attempt: job.attempt });
         }
         delete job.failed;
-      } catch (e) { job.message = e.message || "请稍后重试"; }
+      } catch (e) {
+        if (job.kind === "files" && e.code === "invalid_job_state") {
+          // Another tab may have finished it. Reconcile by reading, never by resubmitting.
+          delete job.failed;
+          delete job.retryId;
+          job.retryBlocked = true;
+        } else job.message = e.message || "请稍后重试";
+      } finally {
+        retrying.delete(job);
+      }
       if (account !== owner) return;
     }
     delay = 400;
@@ -136,10 +166,10 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
     return jobs.map(job => {
       const id = escapeHtml(job.id);
       return '<p class="status-note" role="status" data-quick-status="' + id + '">' + (job.message ? escapeHtml(job.message) +
-        ' <button class="btn quiet" data-quick-job="' + id + '" data-job-action="retry">重试</button>' +
+        (job.retryBlocked && job.failed ? "" : ' <button class="btn quiet" data-quick-job="' + id + '" data-job-action="retry">重试</button>') +
         ' <button class="btn quiet" data-quick-job="' + id + '" data-job-action="dismiss">关闭</button>'
         : progressLabel(job)) + '</p>';
     }).join("");
   }
-  return { track, markup, action, syncAccount };
+  return { track, markup, action, syncAccount, canRetryFile };
 }

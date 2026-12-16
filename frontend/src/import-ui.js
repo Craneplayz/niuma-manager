@@ -10,6 +10,7 @@ import {
   readStoredCandidates,
 } from "./team-store.js";
 import { renderPageHeading } from "./page-layout.js";
+import { canRetryMaterial } from "./quick-import-data.js";
 import { failureSources } from "./import-evidence.js";
 import { createPublicSourcesUI } from "./public-sources-ui.js";
 import { createIgnoredMail } from "./ignored-mail.js";
@@ -406,7 +407,8 @@ export function createImportUI(host) {
     const detail = problem ? `<div class="sync-problem" role="region" aria-label="${esc(problem.label)}的处理情况"><strong>${esc(problem.label)}</strong>${errorMarkup(batchErrorReport(problem.batch, problem.input_id), "teaching_sync", JSON.stringify(["recognition",problem.batch.request.request_id,problem.input_id]))}${problem.links ? `<p class="status-note">${problem.links}</p>` : ""}</div>` : "";
     const retry = retryBatches(group);
     const quickFile = group.problems.some(({ batch }) => batch.request.contract_version === "0.3.1" &&
-      batch.request.request_id.startsWith("quick-add:") && batch.result.errors?.some(error => error.retryable));
+      batch.request.request_id.startsWith("quick-add:") && canRetryMaterial(batch.result) &&
+      host.canRetryQuickFile?.(batch.request.request_id) !== false);
     const fileHint = quickFile
       ? '<p class="status-note">如果这次文件导入的失败提示还在，可到<button type="button" class="mail-link" data-nav="all">全部任务</button>点「重试」。</p>'
       : "";

@@ -253,6 +253,7 @@ const host = {
   isDemo: () => demo,
   getImportSource: () => ui.importSource,
   isImportVisible: () => ui.page === "import",
+  canRetryQuickFile: id => quickAdds.canRetryFile(id),
   onTeachingStarted() { coach.refresh(); },
   onDeviceReminderChange(enabled) {
     guideReminderRead = null;
