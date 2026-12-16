@@ -70,14 +70,24 @@ function fixture(t, overrides = {}) {
 const button = (data) => ({ dataset: data });
 // A detached form whose FormData, like the browser's, skips disabled controls.
 function fakeForm(t, kind, fields) {
-  const submitButton = { type: "submit", disabled: false, textContent: "保存", dataset: {} };
+  const submitButton = { type: "submit", disabled: false, textContent: kind === "bind" ? "绑定邮箱" : "保存", dataset: {} };
   const error = { textContent: "", hidden: true };
   const form = {
     dataset: { mailForm: kind }, isConnected: true, error, submitButton,
     querySelector: sel => sel === '[type="submit"]' ? submitButton : sel === "[data-mail-error]" ? error : fields.find(item => sel === `[name="${item.name}"]`) || null,
     querySelectorAll: () => [...fields, submitButton],
   };
-  t.mock.property(globalThis, "FormData", class { constructor(target) { this.map = new Map(target.querySelectorAll().filter(item => item.name && !item.disabled && (item.checked ?? true)).map(item => [item.name, item.value])); } get(name) { return this.map.get(name) ?? null; } });
+  // Node 20 has no t.mock.property. Restore even a lazy native accessor after the test.
+  const original = Object.getOwnPropertyDescriptor(globalThis, "FormData");
+  t.after(() => Object.defineProperty(globalThis, "FormData", original));
+  globalThis.FormData = class {
+    constructor(target) {
+      this.map = new Map(target.querySelectorAll()
+        .filter(item => item.name && !item.disabled && (item.checked ?? true))
+        .map(item => [item.name, item.value]));
+    }
+    get(name) { return this.map.get(name) ?? null; }
+  };
   return form;
 }
 const field = (name, value, extra = {}) => ({ name, value, disabled: false, ...extra });
@@ -172,26 +182,20 @@ test("binding sends the typed fields even though the form is locked while it wai
   const f = fixture(t, { "/api/mail/accounts": { accounts: [], limit: 5 } });
   await f.ui.load();
   const fields = [field("address", " s@stu.pku.edu.cn "), field("password", "app-code"), field("consent", "on", { checked: true })];
-  const submitButton = { type: "submit", disabled: false, textContent: "绑定邮箱", dataset: {} };
-  const form = {
-    dataset: { mailForm: "bind" }, isConnected: true,
-    querySelector: sel => sel === '[type="submit"]' ? submitButton : fields.find(item => sel === `[name="${item.name}"]`) || null,
-    querySelectorAll: () => [...fields, submitButton],
-  };
-  // Browser FormData skips disabled controls.
-  t.mock.property(globalThis, "FormData", class { constructor(target) { this.map = new Map(target.querySelectorAll().filter(item => item.name && !item.disabled).map(item => [item.name, item.value])); } get(name) { return this.map.get(name) ?? null; } });
+  const form = fakeForm(t, "bind", fields);
+  const { submitButton } = form;
+  const sent = [];
   t.mock.method(globalThis, "fetch", async (path, options = {}) => {
     if (path === "/api/mail/accounts" && options.method === "POST") {
-      const body = JSON.parse(options.body);
-      assert.equal(body.address, "s@stu.pku.edu.cn");
-      assert.equal(body.password, "app-code");
-      assert.deepEqual(Object.keys(body).sort(), ["address", "consent_version", "password"]);
-      assert.equal(body.consent_version, "mail-2026-12b");
+      sent.push({ body: JSON.parse(options.body), locked: fields.every(item => item.disabled) && submitButton.disabled });
       return { ok: false, status: 401, json: async () => ({ error: "x", code: "auth_failed" }) };
     }
     throw new Error("Unexpected request: " + path);
   });
   await f.ui.submit(form);
+  assert.deepEqual(sent, [{ body: {
+    address: "s@stu.pku.edu.cn", password: "app-code", consent_version: "mail-2026-12b",
+  }, locked: true }]);
   assert.equal(submitButton.textContent, "绑定邮箱");
   assert.equal(submitButton.disabled, false);
 });
