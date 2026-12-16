@@ -190,6 +190,23 @@ class TaskDecompositionApiTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM decomposition_proposals WHERE task_id=?',
                                         ('p',)).fetchone()[0], 1)
 
+    def test_legacy_done_task_blocks_preview_and_step_changes_until_reopened(self):
+        task = dict(V2['before'], status='done', completedAt='2026-10-24',
+                    subtasks=[dict(id='draft', title='准备初稿', status='pending', estimatedMinutes=20)])
+        client, guard = self.account('legacy-done-steps', task)
+        preview = dict(guard, taskId=task['id'], contract_version='0.2', conversation=[])
+        change = dict(guard, taskId=task['id'], stepId='draft', status='completed')
+        with patch.object(app.task_decomposition, 'generate', return_value=V2['no_split']['response']) as generate:
+            result = self.call(client, '/decomposition/proposals', preview)
+            write = self.call(client, '/decomposition/steps/status', change)
+            self.assertEqual((result[0], write[0], generate.call_count), (400, 400, 0))
+        saved = self.call(client, '/workspace', None, 'GET')[1]['tasks']
+        self.assertEqual(saved, dict(version=guard['version'], value=[task]))
+        self.assertEqual(self.save_task(client, dict(task, status='not_started', completedAt=''), guard['version'])[0], 200)
+        code, updated = self.call(client, '/decomposition/steps/status', dict(change, version=guard['version'] + 1))
+        self.assertEqual(code, 200)
+        self.assertEqual(updated['value'][0]['subtasks'][0]['status'], 'completed')
+
     def test_non_actionable_tasks_do_not_reach_the_model(self):
         client = self.client()
         self.register(client, 'ineligible@test.local')

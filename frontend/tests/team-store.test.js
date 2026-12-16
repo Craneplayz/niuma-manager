@@ -72,6 +72,16 @@ function fixture(user, initialTasks, otherRows = {}) {
   return { writes, get tasks() { return tasks; } };
 }
 
+test("legacy done stays complete in the drawer and can be reopened explicitly", async () => {
+  const f = fixture("legacy-done", [task("closed", { status: "done", completedAt: "2026-10-24" })]);
+  const state = await initSession();
+  assert.equal(state.tasks[0].status, "done");
+  assert.equal(f.writes.length, 0);
+  await setStoredTaskStatus("closed", { status: "todo", completedAt: "" }, { status: "done", completedAt: "2026-10-24" });
+  assert.equal(f.tasks[0].status, "not_started");
+  assert.equal(f.tasks[0].completedAt, "");
+});
+
 test("durable task edits send only affected rows to a delta-capable server", async () => {
   const original = [task("active", { source: "教学网", serverMetadata: { retained: true } }), task("other")];
   let sent;
