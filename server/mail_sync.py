@@ -3,6 +3,7 @@ import json
 import threading
 import time
 from datetime import datetime
+from email.errors import MessageError
 from functools import partial
 
 import recognition
@@ -68,7 +69,7 @@ def guard(db, acc):
 
 def discover(db, acc, uid, received, mail, now):
     aid, validity = acc["account_id"], acc["validity"]
-    key = digest(mail["message_id"])
+    key = digest(mail["message_id"]) if mail else None
     with db:
         db.execute("BEGIN IMMEDIATE")
         guard(db, acc)
@@ -86,10 +87,13 @@ def discover(db, acc, uid, received, mail, now):
             return row["mail_id"] if row["state"] in ("pending", "held") else None
         mid = new_id("m")
         db.execute("""INSERT INTO mail_messages(mail_id,user_id,account_id,validity,uid,message_hash,received,created,sender_domain)
-            VALUES(?,?,?,?,?,?,?,?,?)""", (mid, acc["user_id"], aid, validity, uid, key, received, now, mail["sender_domain"]))
-        if runtime_environment.environment() in ("development", "test"):
+            VALUES(?,?,?,?,?,?,?,?,?)""", (mid, acc["user_id"], aid, validity, uid, key, received, now,
+                                          mail["sender_domain"] if mail else ""))
+        if runtime_environment.environment() in ("development", "test") and mail:
+            # Keep the diagnostic outcome without retaining a code from the subject.
+            subject = "" if sensitive_mail(mail) else mail["subject"]
             db.execute("INSERT INTO mail_debug VALUES(?,?,?,?,?)",
-                       (acc["user_id"], aid, mid, mail["subject"], mail["sender_address"]))
+                       (acc["user_id"], aid, mid, subject, mail["sender_address"]))
             db.execute("""DELETE FROM mail_debug WHERE account_id=? AND mail_id NOT IN
                 (SELECT mail_id FROM mail_messages WHERE account_id=? ORDER BY received DESC,uid DESC LIMIT 200)""", (aid, aid))
         return mid
@@ -204,10 +208,16 @@ def scan(path, acc, inbox, clock, ApiError, jobs):
             guard(db, acc)
             try:
                 received, raw = fetched
-                mail = headers(raw)
+                try:
+                    mail = headers(raw)
+                except (MessageError, ValueError, IndexError):
+                    mail = None
+                # Track an unreadable header by UID without admitting its contents.
                 mid = discover(db, acc, uid, received, mail, clock())
                 if not mid:
                     continue
+                if mail is None:
+                    raise InvalidMime()
                 profile = mail_profile.get(db, acc["user_id"], received)
                 reason, category = header_filter(mail, profile["types"], ignores)
                 attachments = 0
