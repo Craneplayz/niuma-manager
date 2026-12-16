@@ -727,7 +727,8 @@ function startTour(key, { auto = false } = {}) {
   const starts = imports.teachingStarts();
   const setup = key === "teaching" && auto && starts === guideSeen.teachingStartsAtQueue &&
     ui.page === "import" && ui.importSource === "teaching" &&
-    document.querySelector(".teaching-controls") ? { started: () => imports.teachingStarts() > starts } : null;
+    document.querySelector('.teaching-controls [data-sync-intent="start"]:enabled')
+    ? { started: () => imports.teachingStarts() > starts } : null;
   coach.start(() => guideTour(key, { mobile: mobileLayout(), setup }));
 }
 function guideMarkup(full) {
