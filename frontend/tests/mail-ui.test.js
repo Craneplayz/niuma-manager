@@ -37,7 +37,7 @@ const account = {
   trial: { state: "ready", decided: false },
 };
 
-function fixture(t, overrides = {}) {
+function fixture(t, overrides = {}, refresh) {
   session.user = { id: "owner" };
   session.changing = false;
   const calls = [];
@@ -58,14 +58,15 @@ function fixture(t, overrides = {}) {
     if (!value) throw new Error("Unexpected request: " + path);
     return { ok: true, status: 200, json: async () => structuredClone(value) };
   });
-  const toasts = [], dialogs = [];
+  const toasts = [], dialogs = [], confirms = [];
+  let answer = false;
   const ui = createMailUI({
     escapeHtml: esc, icon: () => "", isVisible: () => true, isDemo: () => false,
-    render: () => { html = ui.render(); }, refresh: async () => { refreshes++; }, toast: message => toasts.push(message),
-    openDialog: html => dialogs.push(html), closeDialog() {},
+    render: () => { html = ui.render(); }, refresh: async () => { refreshes++; await refresh?.(); }, toast: message => toasts.push(message),
+    openDialog: html => dialogs.push(html), closeDialog() {}, confirm: async options => { confirms.push(options); return answer; },
   });
   t.after(() => { ui.reset(); session.user = null; });
-  return { ui, calls, toasts, dialogs, get html() { return html; }, get refreshes() { return refreshes; } };
+  return { ui, calls, toasts, dialogs, confirms, answer: value => { answer = value; }, get html() { return html; }, get refreshes() { return refreshes; } };
 }
 const button = (data) => ({ dataset: data });
 // A detached form whose FormData, like the browser's, skips disabled controls.
@@ -144,6 +145,8 @@ test("paused mailboxes explain the pause and offer the matching action", async t
   assert.match(f.html, /data-mail-action="resume" data-account="a2"/);
   assert.match(f.html, /最多绑定 2 个邮箱/);
   assert.match(f.html, /data-mail-action="add" disabled/);
+  assert.match(f.html, /data-nav="history:mail:a1">导入记录/);
+  assert.match(f.html, /data-nav="history:mail:a2">导入记录/);
 });
 
 test("flagged mail tasks show a keep chip until they are done, and the drawer names the mail", () => {
@@ -399,6 +402,32 @@ test("without a mailbox the add button stays the main action under the empty sta
   assert.match(f.html, /class="btn primary" data-mail-action="add"/);
 });
 
+test("unbinding asks in the app's own dialog and only removes after confirming", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": {} });
+  await f.ui.load();
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.confirms.length, 1);
+  assert.match(f.confirms[0].title, /解绑/);
+  assert.equal(f.confirms[0].danger, true);
+  assert.ok(!f.calls.some(call => call.path.endsWith("/remove")), "cancel keeps the mailbox");
+  assert.match(f.confirms[0].option, /移入回收站/);
+  f.answer({ checked: false });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  const call = f.calls.find(call => call.path === "/api/mail/accounts/ma_1/remove");
+  assert.deepEqual(call.body, {});
+  assert.match(f.toasts.at(-1), /已解绑/);
+});
+
+test("unbinding can move the mailbox's tasks to the trash", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 3 } });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.deepEqual(f.calls.find(call => call.path === "/api/mail/accounts/ma_1/remove").body, { delete_tasks: true });
+  assert.equal(f.toasts.at(-1), "邮箱已解绑，3 项任务和通知已移入回收站");
+  assert.ok(f.refreshes >= 1, "the task list reloads");
+});
+
 test("a failed trial offers a rerun while today's reruns last", async t => {
   const failed = { ...trial, state: "failed", items: [], unextracted: [], reruns_left: 2 };
   const f = fixture(t, { "/api/mail/accounts/ma_1/trial": failed,
@@ -509,4 +538,22 @@ test("the checklist and mailbox page share an in-flight account summary read", a
   const f = fixture(t);
   await Promise.all([f.ui.ensureAccounts(), f.ui.load()]);
   assert.equal(f.calls.filter(call => call.path === "/api/mail/accounts").length, 1);
+});
+
+test("unlinking a shared source refreshes the task even when no task moved to trash", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 0 } });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.refreshes, 1);
+  assert.equal(f.ui.boundAccounts().length, 0);
+});
+
+test("a failed list refresh after unlinking does not suggest removing the account again", async t => {
+  const f = fixture(t, { "/api/mail/accounts/ma_1/remove": { trashed: 1 } }, () => { throw new Error("offline"); });
+  await f.ui.load();
+  f.answer({ checked: true });
+  await f.ui.click(button({ mailAction: "remove", account: "ma_1" }));
+  assert.equal(f.ui.boundAccounts().length, 0);
+  assert.match(f.toasts.at(-1), /已解绑.*刷新/);
 });
