@@ -99,7 +99,7 @@ def update(db, uid, aid, action, body, path, ApiError):
                        (uid, acc["address"]))
             db.execute("DELETE FROM mail_ignored WHERE account_id=?", (aid,))
             db.execute("DELETE FROM mail_accounts WHERE account_id=?", (aid,))
-            trashed = mail_reuse.trash_from_account(db, acc) if body.get("delete_tasks") else 0
+            trashed = mail_reuse.trash_from_account(db, acc, ApiError) if body.get("delete_tasks") else 0
             db.commit()
             return {"removed": True, "trashed": trashed}
     result = store.view(db, store.account(db, uid, aid))

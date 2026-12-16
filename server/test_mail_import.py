@@ -639,13 +639,16 @@ class MailProcessingTests(MailCase):
         existing=next(t for t in tasks if t["id"]==original["id"])
         self.assertEqual({k:v for k,v in existing.items() if k!="recognitionHistory"},
                          {k:v for k,v in original.items() if k!="recognitionHistory"})
-        self.assertEqual(len(existing["recognitionHistory"]),3)
-        self.assertEqual(len(tasks),3)
+        self.assertEqual(len(existing["recognitionHistory"]),2)
+        self.assertEqual(len(tasks),4)
+        self.assertIn("完全不同的主题", [t["title"] for t in tasks])
         notice=next(t for t in tasks if t["title"]=="本周停课通知")
         self.assertEqual((notice["content_type"],notice["planningExcluded"]),("notice",True))
         self.assertNotIn("reviewPending",notice)
         self.assertEqual(notice["mailOrigin"]["type"], "talk")
-        change=next(t for t in tasks if t.get("relatedTaskId")==original["id"])
+        # Two independent tasks now share the thread. A bare change cannot choose one.
+        change=next(t for t in tasks if t["title"]=="实验延期")
+        self.assertNotIn("relatedTaskId", change)
         self.assertNotIn("reviewPending", change)
         self.assertEqual(change["content_type"], "notice")
         with app.connection() as db:

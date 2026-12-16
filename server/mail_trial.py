@@ -14,9 +14,11 @@ import source_sync
 import usage
 from server import mail_history
 from contracts import mail_import as spec
+from server import event_store
 from mail_filters import header_filter, headers, model_text, sensitive_mail
 from mail_imap import MessageVanished
-from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, publication_source, request_for, result_outcome, thread_keys
+from mail_tasks import (BEIJING, CHANGES, PublishPlan, due_at, event_at, item_timing, legacy_type, mark_rebuilt_mail, preview_matcher,
+                        publication_source, request_for, result_outcome, thread_keys)
 from source_jobs import connection
 
 
@@ -80,7 +82,8 @@ def remaining(db, trial, now):
 def rerun(db, acc, body, path, ApiError):
     if body:
         raise store.MailError("invalid_request")
-    db.execute("BEGIN IMMEDIATE")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     acc = store.account(db, acc["user_id"], acc["account_id"])
     trial = store.trial(db, acc)
     if trial["decision"]:
@@ -124,25 +127,34 @@ def request(row, profile, run, missed=False):
     return req
 
 
-def preview_items(db, acc, row, req, result, now):
-    mail = json.loads(row["header"])
+def preview_items(db, acc, row, req, result, now, source):
     extra, thread = [], set()
+    keys = set(source["threads"])
     for other in db.execute("SELECT header,items FROM mail_trial_messages WHERE trial_id=? AND items!='[]'",
                             (row["trial_id"],)):
+        linked = keys & thread_keys(json.loads(other["header"]))
         for item in json.loads(other["items"]):
-            extra.append(dict(item, id=item["item_id"]))
-            if thread_keys(mail) & thread_keys(json.loads(other["header"])):
+            extra.append(dict(item, id=item["item_id"], source="邮箱",
+                              eventAt=event_at(item.get("due"), item.get("valid_until"))))
+            if linked:
                 thread.add(item["item_id"])
     stored = {json.loads(r[1])["candidate_id"]: r[0] for r in db.execute(
         "SELECT id,candidate FROM recognition_candidates WHERE user_id=? AND request_id=?",
         (acc["user_id"], req["request_id"]))}
     items, matched = [], set()
+    match = None
     for candidate in result["tasks"]:
         draft, _ = recognition.candidate_draft(candidate, req["records"][0], "邮箱")
         change = candidate["notice_type"] in CHANGES
         draft["content_type"] = candidate["content_type"]
         if not change:
-            target = match(db, acc["user_id"], draft, thread_keys(mail), extra=extra, thread=thread, exclude=matched)
+            entry = dict(requestId=req["request_id"], storageId=stored[candidate["candidate_id"]])
+            preview = dict(draft, eventAt=event_at(draft.get("due"), candidate.get("valid_until")))
+            fact = event_store.recognized(db, acc["user_id"], preview, candidate, entry, None)
+            mark_rebuilt_mail(fact, source["origin"], keys)
+            if match is None:
+                match = preview_matcher(db, acc["user_id"], keys, extra=extra, thread=thread, account_id=acc["account_id"])
+            target = match(fact, matched)
             if target:
                 matched.add(target)
                 continue
@@ -199,7 +211,7 @@ def recognize(path, acc, row, ApiError, missed=False, previous=None):
                 plan.record_trial_counts()
                 db.execute("UPDATE mail_trial_messages SET missed='done' WHERE mail_id=?", (mid,))
                 return
-            items = preview_items(db, acc, row, req, result, time.time())
+            items = preview_items(db, acc, row, req, result, time.time(), source)
             reason, kind = result_outcome(result, 0)
             if items and all(i["expired"] for i in items):
                 reason = "expired"
@@ -365,7 +377,8 @@ def run(path, aid, ApiError):
 
 
 def decide(db, acc, body, path, ApiError):
-    db.execute("BEGIN IMMEDIATE")
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
     acc = store.account(db, acc["user_id"], acc["account_id"])
     trial = store.trial(db, acc)
     if trial["state"] != "ready":

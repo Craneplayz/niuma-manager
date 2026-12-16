@@ -32,6 +32,8 @@ async function openApp(page, { anonymous = false, onRequest } = {}) {
     else if (path === "/api/sources/credentials") value = { configured: false };
     else if (path === "/api/error-reports") value = { contract_version: "error-report/0.1", saved: true, report_id: "abc123".repeat(4) };
     else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
+    else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });

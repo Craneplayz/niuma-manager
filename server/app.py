@@ -42,7 +42,7 @@ import email_verification
 import ipaddress
 from server import model_queue
 from server import operations
-from server import recognition_diagnostics
+from server import recognition_diagnostics, event_store, event_api
 
 
 class ThreadingHTTPServer(_ThreadingHTTPServer):
@@ -174,11 +174,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self,format,*args):
         pass  # Structured request logs never include raw URLs or query data.
 
-    def reply(self, status, value, cookie=None):
+    def reply(self, status, value, cookie=None, *, encoded=False):
         self.ops_status=status
         if status<400 and not usage.successful(status,value,getattr(self,'usage_request_id',None)):
             self.ops_code='upstream_error'
-        data=b'' if status==204 else json.dumps(value,ensure_ascii=False).encode()
+        if status==204:
+            data=b''
+        elif encoded:
+            data=value  # Workspace GETs already produce a JSON document in SQLite.
+        else:
+            data=json.dumps(value,ensure_ascii=False).encode()
         if getattr(self,'usage_uid',None) and not getattr(self,'usage_recorded',False):
             event=usage.operation(self.path.split('?')[0]) if self.command=='POST' else None
             if event:
@@ -459,19 +464,15 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('DELETE FROM sessions WHERE user_id=? AND token!=?',(uid,token))
                 email_verification.invalidate_account_codes(db, uid)
                 return self.reply(200,{})
+            if event_api.route(self,db,uid,path,body,ApiError): return
             if path=='/api/tasks/reconcile' and self.command=='POST':
                 return task_operations.reconcile(self,db,uid,body,ApiError)
             if path=='/api/tasks/delta' and self.command=='PUT':
-                current, updated, previous = task_operations.prepare_delta(db,uid,body,ApiError)
-                operation = body['operation']
-                if updated is None:
-                    return self.reply(200,dict(current,replayed=True,operationId=operation['id']))
-                version = current['version'] + 1
-                submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
-                task_operations.write_tasks(db,uid,updated,version)
-                task_operations.record(db,uid,operation,version,ApiError)
-                usage.workspace_changes(db,uid,previous,body['changes'])
-                return self.reply(200,dict(version=version,operationId=operation['id']))
+                with task_operations.delta_write(db,uid,body,ApiError) as (result, previous):
+                    if previous is not None:
+                        submission_runtime.manual_task_write(db,uid,body['changes'],previous=previous)
+                        event_store.manual_write(db,uid,previous,body['changes'],ApiError)
+                return self.reply(200,result)
             if path=='/api/tasks/bulk' and self.command=='POST':
                 result=task_bulk.apply(db,uid,body,ApiError,
                                        include_history=self.headers.get('Prefer') != 'return=minimal')
@@ -479,14 +480,13 @@ class Handler(BaseHTTPRequestHandler):
             if path=='/api/workspace/task-updates' and self.command=='GET':
                 query = parse_qs(urlsplit(self.path).query)
                 db.execute('BEGIN')  # Read version, generation and sync receipt from one snapshot.
-                generation, version, tasks = task_operations.conditional_tasks(db, uid, query)
+                generation, version, tasks = task_operations.conditional_task_json(db, uid, query)
                 active = db.execute("""SELECT 1 FROM source_sync_runs WHERE user_id=?
                     AND state IN ('queued','crawling','recognizing') LIMIT 1""", (uid,)).fetchone()
                 last = db.execute('SELECT snapshot FROM source_sync_checks WHERE user_id=?', (uid,)).fetchone()
                 result = dict(owner=uid, generation=generation, version=version,
                               active=bool(active), last_check=json.loads(last['snapshot']) if last else None)
-                if tasks is not None: result['tasks'] = tasks
-                return self.reply(200, result)
+                return self.reply(200, task_operations.update_json(db, result, tasks), encoded=True)
             if path=='/api/workspace' and self.command=='GET':
                 query = parse_qs(urlsplit(self.path).query)
                 panel = query.get('panel', [None])[0]
@@ -499,17 +499,11 @@ class Handler(BaseHTTPRequestHandler):
                     snapshot = {r['name']: dict(value=json.loads(r['value']), version=r['version']) for r in rows}
                     snapshot['taskWriteOwner'] = uid
                     if panel == 'focus':
-                        _, version, tasks = task_operations.conditional_tasks(db, uid, query)
+                        _, version, tasks = task_operations.conditional_task_json(db, uid, query)
                         if tasks is None: snapshot['tasksUnchanged'] = True
-                        else: snapshot['tasks'] = dict(version=version, value=tasks)
+                        else: snapshot['tasks'] = dict(version=version, value=json.loads(tasks))
                     return self.reply(200, snapshot)
-                rows=db.execute('SELECT name,value,version FROM workspace WHERE user_id=?',(uid,)).fetchall()
-                snapshot={r['name']:dict(value=json.loads(r['value']),version=r['version']) for r in rows}
-                snapshot['taskWriteGeneration']=task_operations.generation(db,uid)
-                snapshot['taskWriteOwner']=uid
-                snapshot['taskWriteDelta']=True
-                snapshot['taskUpdates']=True
-                return self.reply(200,snapshot)
+                return self.reply(200, task_operations.workspace_json(db, uid), encoded=True)
             if path=='/api/data/tasks' and self.command=='DELETE':
                 ids=body.get('ids')
                 if not isinstance(ids,list) or not ids or len(ids)>500 or any(not isinstance(item,str) or not item or len(item)>100 for item in ids) or len(ids)!=len(set(ids)): raise ApiError(400,'删除任务范围不正确')
@@ -520,21 +514,15 @@ class Handler(BaseHTTPRequestHandler):
                 tasks=json.loads(row['value']) if row else []
                 existing={task['id'] for task in tasks}
                 if any(item not in existing for item in ids): raise ApiError(404,'要删除的任务不存在')
-                selected=set(ids)
+                selected=set(ids);previous=tasks
                 usage.workspace_changes(db,uid,[task for task in tasks if task['id'] in selected],[])
                 tasks=[task for task in tasks if task['id'] not in selected]
+                deleted = event_store.manual_write(db,uid,previous,tasks,ApiError)
                 for task in tasks:
                     if task.get('dependsOn') in selected: task['dependsOn']=''
                 next_version=version+1
-                db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),next_version))
-                feedback_row=db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="feedback"',(uid,)).fetchone()
-                feedback_version=None;feedback=None
-                if feedback_row:
-                    feedback=json.loads(feedback_row['value']);filtered=[item for item in feedback if item.get('taskId') not in selected]
-                    feedback_version=feedback_row['version']
-                    if len(filtered)!=len(feedback):
-                        feedback=filtered;feedback_version+=1
-                        db.execute('UPDATE workspace SET value=?,version=? WHERE user_id=? AND name="feedback"',(json.dumps(feedback),feedback_version,uid))
+                task_operations.write_tasks(db,uid,tasks,next_version)
+                feedback, feedback_version = task_operations.remove_feedback(db, uid, deleted)
                 return self.reply(200,dict(deletedIds=ids,version=next_version,feedback=feedback,feedbackVersion=feedback_version))
             if path.startswith('/api/data/') and self.command=='PUT':
                 name=path.rsplit('/',1)[1]
@@ -636,6 +624,9 @@ class Handler(BaseHTTPRequestHandler):
                     old=db.execute('SELECT value FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
                     self.usage_tasks=json.loads(old['value']) if old else []
                     submission_runtime.manual_task_write(db,uid,value,previous=self.usage_tasks)
+                    deleted = event_store.manual_write(db,uid,self.usage_tasks,value,ApiError)
+                    if deleted:
+                        task_operations.remove_feedback(db, uid, deleted)
                     task_operations.write_tasks(db,uid,value,version+1)
                 else:
                     db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,name,json.dumps(value),version+1))

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "same-event/0.1 HTTP",
+  "oneOf": [
+    {"$ref": "#/$defs/list"}, {"$ref": "#/$defs/summary"}, {"$ref": "#/$defs/request"},
+    {"$ref": "#/$defs/receipt"}, {"$ref": "#/$defs/error"}
+  ],
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 512},
+    "version": {"type": "integer", "minimum": 0},
+    "op": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{1,128}$"},
+    "decisionId": {"type": "string", "pattern": "^[a-f0-9]{32}$"},
+    "request": {
+      "type": "object", "additionalProperties": false,
+      "required": ["owner","generation","tasks_version","operation_id"],
+      "properties": {
+        "owner": {"$ref": "#/$defs/id"}, "generation": {"$ref": "#/$defs/version"},
+        "tasks_version": {"$ref": "#/$defs/version"}, "operation_id": {"$ref": "#/$defs/op"},
+        "other_id": {"$ref": "#/$defs/id"}, "decision_id": {"$ref": "#/$defs/decisionId"}
+      },
+      "oneOf": [{"required": ["other_id"]}, {"required": ["decision_id"]}]
+    },
+    "item": {
+      "type": "object", "additionalProperties": false,
+      "required": ["task_id","decision","reason","relation","title","course","due","status","content_type"],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/id"}, "decision": {"enum": ["same","review"]},
+        "reason": {"type": "string"}, "relation": {"enum": ["possible_duplicate","change"]},
+        "suggestion": {
+          "description": "只读建议。缺省时仅显示规则结果，不能据此合并或隐藏条目。",
+          "type": "object", "additionalProperties": false, "required": ["decision", "reason"],
+          "properties": {
+            "decision": {"enum": ["same", "review", "different"]},
+            "reason": {"type": "string", "minLength": 1, "maxLength": 160}
+          }
+        },
+        "title": {"type": "string"}, "course": {"type": ["string","null"]},
+        "due": {"type": ["object","string","null"], "description": "保留工作区原值，兼容旧版日期字符串。"},
+        "status": {"type": ["string","null"]},
+        "content_type": {"enum": ["task","notice"]}
+      }
+    },
+    "source": {
+      "type": "object", "additionalProperties": false, "required": ["source","title","course","due"],
+      "properties": {
+        "source": {"type": "string"}, "title": {"type": "string"}, "course": {"type": ["string","null"]},
+        "due": {"type": ["object","string","null"]}, "storage_id": {"type": "string"}, "url": {"type": "string"}
+      }
+    },
+    "decision": {
+      "type": "object", "additionalProperties": false, "required": ["decision_id","action","other_id","other_title"],
+      "properties": {
+        "decision_id": {"$ref": "#/$defs/decisionId"}, "action": {"enum": ["merge","auto","different"]},
+        "other_id": {"$ref": "#/$defs/id"},
+        "other_title": {"type": ["string","null"], "description": "合并快照或另一任务当前标题，历史数据缺失时为 null。"},
+        "other_source": {"type": ["string","null"]}
+      }
+    },
+    "summary": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version","owner","generation","tasks_version","items"],
+      "properties": {
+        "contract_version": {"const": "same-event/0.1"}, "owner": {"$ref": "#/$defs/id"},
+        "generation": {"$ref": "#/$defs/version"}, "tasks_version": {"$ref": "#/$defs/version"},
+        "items": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["task_id","possible_duplicate","change"],
+          "properties": {
+            "task_id": {"$ref": "#/$defs/id"}, "possible_duplicate": {"$ref": "#/$defs/version"},
+            "change": {"$ref": "#/$defs/version"}
+          }
+        }}
+      }
+    },
+    "list": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version","owner","generation","task_id","tasks_version","items","sources","decisions"],
+      "properties": {
+        "contract_version": {"const": "same-event/0.1"}, "owner": {"$ref": "#/$defs/id"},
+        "generation": {"$ref": "#/$defs/version"}, "task_id": {"$ref": "#/$defs/id"},
+        "tasks_version": {"$ref": "#/$defs/version"},
+        "items": {"type": "array","items":{"$ref":"#/$defs/item"}},
+        "sources": {"type": "array","items":{"$ref":"#/$defs/source"}},
+        "decisions": {"type": "array","items":{"$ref":"#/$defs/decision"}}
+      }
+    },
+    "receipt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["contract_version","owner","generation","task_id","operation_id","decision_id","replayed","tasks"],
+      "properties": {
+        "contract_version": {"const": "same-event/0.1"}, "owner": {"$ref": "#/$defs/id"},
+        "generation": {"$ref": "#/$defs/version"}, "task_id": {"$ref": "#/$defs/id"},
+        "operation_id": {"$ref": "#/$defs/op"}, "decision_id": {"$ref": "#/$defs/decisionId"},
+        "replayed": {"type": "boolean"},
+        "tasks": {"type":"object","additionalProperties":false,"required":["version","value"],
+                  "properties":{"version":{"$ref":"#/$defs/version"},"value":{"type":"array","items":{"type":"object"}}}}
+      }
+    },
+    "error": {
+      "type": "object", "required": ["error"], "properties": {"error":{"type":"string"}}
+    }
+  }
+}

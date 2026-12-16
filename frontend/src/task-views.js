@@ -34,9 +34,11 @@ export function renderTaskRow(
     now = new Date(),
     dateDraggable = false,
     bulk = null,
+    flags = null,
   } = {},
 ) {
   const title = escapeHtml(task.title);
+  const flag = flags?.get(task.id);
   const notice = isNotice(task);
   const done = task.status === "done";
   const overdue = notice
@@ -63,15 +65,15 @@ export function renderTaskRow(
   // Mail imports the AI was unsure about; one tap keeps the item and clears the mark.
   const review = task.reviewPending && !done && !bulk?.active
     ? `<button type="button" class="review-chip" data-task-keep="${escapeHtml(task.id)}" title="AI 不太确定这条是否有用。确认有用就点一下去掉标记，没用可以直接删除。" aria-label="保留${title}，去掉待核对标记">待核对</button>` : "";
-  return `<article class="task-row${notice ? " is-notice" : ""}${compact ? " is-compact" : ""}${done ? notice ? " is-read" : " is-completed" : ""}${overdue ? " is-overdue" : ""}${bulk?.selected.has(task.id) ? ' is-bulk-selected' : ''}${review ? " has-review" : ""}" data-task-id="${escapeHtml(task.id)}">${marker}<button type="button" class="task-open" data-task-open="${escapeHtml(task.id)}"${drag}><span class="task-title">${notice ? '<span class="notice-label">通知</span>' : ""}${title}</span><span class="task-meta">${renderCourseBadge(task.course)}${meta.map((value) => `<span>${escapeHtml(value)}</span>`).join("")}</span></button>${review}${due ? `<span class="task-deadline" data-urgency="${urgency}">${escapeHtml(due)}</span>` : ""}</article>`;
+  return `<article class="task-row${notice ? " is-notice" : ""}${compact ? " is-compact" : ""}${done ? notice ? " is-read" : " is-completed" : ""}${overdue ? " is-overdue" : ""}${bulk?.selected.has(task.id) ? ' is-bulk-selected' : ''}${review ? " has-review" : ""}" data-task-id="${escapeHtml(task.id)}">${marker}<button type="button" class="task-open" data-task-open="${escapeHtml(task.id)}"${drag}><span class="task-title">${notice ? '<span class="notice-label">通知</span>' : ""}${title}</span><span class="task-meta">${renderCourseBadge(task.course)}${meta.map((value) => `<span>${escapeHtml(value)}</span>`).join("")}${flag?.possible_duplicate ? '<span class="task-flag is-duplicate">可能重复</span>' : flag?.change ? '<span class="task-flag is-change">有相关变更</span>' : ""}</span></button>${review}${due ? `<span class="task-deadline" data-urgency="${urgency}">${escapeHtml(due)}</span>` : ""}</article>`;
 }
 
 export function renderTaskList(
   tasks,
-  { escapeHtml = escape, icon = noIcon, today = todayKey(), now = new Date(), emptyLabel = "没有符合条件的任务", bulk = null, noticesOpen = false, sorted = false } = {},
+  { escapeHtml = escape, icon = noIcon, today = todayKey(), now = new Date(), emptyLabel = "没有符合条件的任务", bulk = null, noticesOpen = false, sorted = false, flags = null } = {},
 ) {
   if (!tasks.length) return `<p class="task-empty">${escapeHtml(emptyLabel)}</p>`;
-  const options = { escapeHtml, icon, today, now, bulk };
+  const options = { escapeHtml, icon, today, now, bulk, flags };
   if (tasks.every(isNotice) || tasks.every((task) => task.status === "done"))
     return `<div class="task-list is-flat">${(sorted ? tasks : sortTasks(tasks))
       .map((task) => renderTaskRow(task, options))

@@ -211,7 +211,7 @@ def route(handler, db, user_id, path, body, ApiError):
         response = _preview(db, user_id, body, version, ApiError)
     else:
         expected = body if version == '0.2' else None
-        with task_operations.task_write(handler, db, user_id, ApiError, expected=expected) as response:
+        with task_operations.task_write(db, user_id, ApiError, expected=expected) as (response, _):
             if kind == 'stepStatusRequest':
                 task = task_steps.actionable(response['value'], body['taskId'], ApiError)
                 task_steps.set_status(task, body['stepId'], body['status'], ApiError)

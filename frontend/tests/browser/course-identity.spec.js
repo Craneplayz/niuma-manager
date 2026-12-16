@@ -39,6 +39,8 @@ async function workspace(page) {
     else if (path === "/api/materials/imports") value = { jobs: [] };
     else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
     else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
+    else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else { unknown.push(path); return route.fulfill({ status: 404, json: { error: "Unknown synthetic API" } }); }
     await route.fulfill({ json: value });
   });

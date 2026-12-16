@@ -5,7 +5,7 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;
 const incidents = new Map();
 let errorIdentities = new WeakMap();
 const normalized = new WeakSet();
-const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "task_steps", "task_decompose", "account", "feedback", "general"]);
+const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "task_duplicates", "task_steps", "task_decompose", "account", "feedback", "general"]);
 
 const teachingErrors = {
   teaching_login_failed: ["teaching_connection", "教学网登录没有成功。", "请先在学校网站确认能登录，再回来点「管理连接」重新保存。"],
@@ -156,6 +156,7 @@ export function describeUserError(error, action = "general") {
     tasks_delete: "暂时无法删除任务，请稍后重试。",
     tasks_restore: "暂时无法恢复任务，请稍后重试。",
     task_evidence: "暂时无法显示通知原文，请稍后重试。",
+    task_duplicates: "暂时无法处理重复项，请稍后重试。",
     task_steps: "步骤没有更新，请稍后重试。",
     task_decompose: "暂时无法生成拆解建议，请稍后重试；任务本身没有变化。",
     account: "账号操作未完成，请稍后重试。",

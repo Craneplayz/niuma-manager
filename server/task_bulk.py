@@ -5,6 +5,7 @@ import json
 
 from jsonschema import ValidationError
 from contracts import task_bulk as contract
+from server import same_event
 import recognition
 import submission_runtime
 import task_operations
@@ -26,10 +27,10 @@ def date_field(task):
 
 
 def snapshot(task):
-    due = task.get(date_field(task)) or {}
+    day, clock = same_event.when(task.get(date_field(task)))
     return dict(title=task['title'], notes=task.get('description') or '', course=task.get('course') or '',
-                content_type=task.get('content_type') or 'task', due=due.get('date') or '',
-                dueTime=due.get('time') or '', status=STATUS.get((task.get('recycleBin') or {}).get('status', task.get('status')), 'todo'),
+                content_type=task.get('content_type') or 'task', due=day,
+                dueTime=clock, status=STATUS.get((task.get('recycleBin') or {}).get('status', task.get('status')), 'todo'),
                 completedAt=task.get('completedAt') or '')
 
 
@@ -68,10 +69,24 @@ def due(day, clock):
     return dict(date=day, precision='datetime', time=clock) if day and clock else dict(date=day, precision='date') if day else None
 
 
+def moved_due(previous, day, expected):
+    # Keep legacy strings out of push delivery, including when a selection
+    # contains tasks already due on the destination date.
+    if not day or not isinstance(previous, str) or not expected['due']:
+        return due(day, expected['dueTime'])
+    if day == expected['due']:
+        return previous
+    if not expected['dueTime']:
+        return day
+    # snapshot() has already parsed and checked this exact value.
+    stamp = datetime.fromisoformat(previous.replace('Z', '+00:00'))
+    if stamp.tzinfo:
+        stamp = stamp.astimezone(same_event.BEIJING)
+    return f'{day}T{stamp.time().isoformat()}+08:00'
+
+
 def write(db, uid, tasks, version):
-    db.execute('''INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name)
-                  DO UPDATE SET value=excluded.value,version=excluded.version''',
-               (uid, 'tasks', json.dumps(tasks), version))
+    task_operations.write_tasks(db, uid, tasks, version)
 
 
 def selected_candidate(db, uid, entry, ApiError):
@@ -116,7 +131,8 @@ def apply_tasks(tasks, entries, intent, ApiError):
             changes = dict(status='completed' if action == 'complete' else 'not_started',
                            completedAt=intent['completedAt'] if action == 'complete' else '')
         elif action == 'deadline':
-            changes = {date_field(task): due(intent['date'], entry['expected']['dueTime'])}
+            key = date_field(task)
+            changes = {key: moved_due(task.get(key), intent['date'], entry['expected'])}
         elif action == 'trash':
             changes = trash_fields(task, intent['deletedAt'])
         elif action == 'restore':
