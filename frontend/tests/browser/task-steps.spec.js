@@ -40,7 +40,7 @@ test('步骤立即更新，保存失败时恢复依赖，连续保存用最新�
   await expect(page.locator('.steps-summary')).toContainText('2/3');
 });
 
-async function openProposal(page) {
+async function openProposal(page, { loseReceipt = false } = {}) {
   const task = { id: 'essay', title: '课程报告', status: 'not_started', due: null, plans: [], subtasks: [] };
   const reads = { account: 0, workspace: 0, apply: 0 };
   let version = 1;
@@ -58,6 +58,7 @@ async function openProposal(page) {
       reads.apply++;
       task.subtasks = ['写摘要', '检查引用'].map((title, i) => ({ id: String(i), title, status: 'pending', estimatedMinutes: 10 * (i + 1) }));
       json = { value: [task], version: ++version };
+      if (loseReceipt) return route.abort('failed');
     }
     await route.fulfill({ json });
   });
@@ -90,6 +91,17 @@ test('applying an AI plan uses the task receipt without reloading the workspace'
   await page.locator('[data-steps-apply]').click();
   await expect(page.locator('.steps-summary')).toContainText('0/2');
   expect(reads).toEqual({ ...before, apply: 1 });
+});
+
+test('a lost response after saving reloads the steps without replaying the write', async ({ page }) => {
+  const { reads } = await openProposal(page, { loseReceipt: true });
+  const before = reads.workspace;
+  await page.locator('[data-steps-apply]').click();
+  await expect(page.locator('.steps-summary')).toContainText('0/2', { timeout: 3000 });
+  await expect(page.locator('#task-steps')).toContainText('已重新读取');
+  await expect(page.locator('[data-steps-apply]')).toHaveCount(0);
+  expect(reads.apply).toBe(1);
+  expect(reads.workspace).toBe(before + 1);
 });
 
 test('demo tasks do not offer a live AI request', async ({ page }) => {
