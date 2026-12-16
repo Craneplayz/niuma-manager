@@ -33,6 +33,26 @@ for (const [source, id, summary, group, result] of [
   });
 }
 
+test("a mail receipt counts only new items while history still links both sources", async ({ page }) => {
+  const routes = importTargetRoutes();
+  const batch = routes["/api/recognition/batches"].find(entry => entry.importId === "mc_chosen");
+  batch.items.push({ id: "merged", state: "applied", version: 1, candidate: { title: "归还借书" } });
+  const value = batch.items.map(item => ({
+    id: "task-" + item.id, title: item.candidate.title, status: "not_started",
+    recognitionHistory: [{ storageId: item.id, requestId: batch.request.request_id, action: "create" }],
+  }));
+  routes["/api/workspace"] = { taskWriteOwner: "synthetic", tasks: { value, version: 2 } };
+  await open(page, "mail", routes);
+  const receipt = page.locator('[data-history-target="mc_chosen"]');
+  await expect(receipt).toContainText("新增 1 项");
+  await receipt.click();
+  const row = page.locator("[data-history-highlight]");
+  await expect(row).toContainText("新增与合并 2 项");
+  await expect(row.locator(".sync-result-title")).toHaveText(["交实验报告", "归还借书"]);
+  await expect(row.locator(".sync-item-status")).toHaveText(["未完成", "未完成"]);
+  await page.screenshot({ path: test.info().outputPath("mail-mixed-history.png"), fullPage: true });
+});
+
 test("task alert opens the failed teaching run without showing internal details", async ({ page }) => {
   const { syncRun } = await import("../sync-fixtures.js");
   const run = syncRun({ id: "teach:login", state: "failed", states: [] });

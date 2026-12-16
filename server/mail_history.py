@@ -49,11 +49,17 @@ def last_import(db, acc):
     receipt.update(listed=bool(run), added=0, updated=0, failed=0, failure_reason=None)
     if not run:
         return receipt
-    totals = db.execute("""SELECT
-        count(CASE WHEN json_extract(c.resolution,'$.action')='create' THEN 1 END),
-        count(CASE WHEN json_extract(c.resolution,'$.action') IN ('update','postpone','cancel') THEN 1 END)
+    # Merges also resolve as 'create'. Count actual publications once per mail,
+    # even when one message has several candidates or a second recognition pass.
+    totals = db.execute("""WITH per_mail AS (
+        SELECT m.user_id, substr(json_extract(c.candidate,'$.input_id'),length('mail:')+1) AS mail_id,
+            count(CASE WHEN json_extract(c.resolution,'$.action') IN ('update','postpone','cancel') THEN 1 END) AS updated
         FROM mail_import_members m JOIN recognition_candidates c USING(user_id,request_id)
-        WHERE m.user_id=? AND m.import_id=? AND c.state='applied'""", key).fetchone()
+        WHERE m.user_id=? AND m.import_id=? AND c.state='applied'
+        GROUP BY m.user_id,mail_id)
+        SELECT coalesce(sum(coalesce(s.tasks+s.notices, t.tasks+t.notices)),0), coalesce(sum(updated),0)
+        FROM per_mail LEFT JOIN mail_messages s USING(user_id,mail_id)
+        LEFT JOIN mail_trial_messages t USING(user_id,mail_id)""", key).fetchone()
     failed, first = db.execute("""SELECT count(*),min(json_extract(error,'$.failure.reason'))
         FROM mail_import_members WHERE user_id=? AND import_id=? AND error IS NOT NULL""", key).fetchone()
     receipt.update(added=totals[0], updated=totals[1], failed=failed, failure_reason=first)

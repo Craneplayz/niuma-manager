@@ -149,6 +149,36 @@ class MailHistoryTests(MailCase):
         self.assertEqual(latest[0]["importedAt"], mail_store.timestamp(started + 7200))
         self.assertEqual(self.history("b"), [])
 
+    def test_mixed_check_counts_new_items_only(self):
+        aid, now = self.bind(), time.time()
+        self.box.put(100, now, "提交研究报告")
+        self.check(aid, now)
+        self.box.put(101, now, "提交研究报告", **{"In-Reply-To": "<m100@example.test>"})
+        self.box.put(102, now, "办理校园卡")
+        self.check(aid, now + 3600)
+        self.assertEqual(len(self.tasks()), 2)
+        status = self.latest()
+        self.assertEqual((status["added"], status["updated"]), (1, 0))
+
+    def test_one_message_can_publish_multiple_items_without_multiplying_its_count(self):
+        aid, now = self.bind(), time.time()
+        self.box.put(100, now, "领取证件。开放日通知")
+
+        def recognize(request, error, **options):
+            result = model_result(request, error, **options)
+            first, = result["tasks"]
+            first.update(type="personal", content_type="task")
+            notice = dict(first, title="开放日通知", candidate_id=first["candidate_id"] + "b",
+                          type="talk", content_type="notice")
+            result["tasks"].append(notice)
+            result["record_results"][0]["task_ids"].append(notice["candidate_id"])
+            return result
+
+        self.model.side_effect = recognize
+        self.check(aid, now)
+        self.assertCountEqual([t["content_type"] for t in self.tasks()], ["task", "notice"])
+        self.assertEqual(self.latest()["added"], 2)
+
     def test_confirmed_rerun_and_late_missed_batches_share_one_archivable_trial(self):
         now = time.time()
         self.box.put(99, now, "填写课题申请")
@@ -178,6 +208,7 @@ class MailHistoryTests(MailCase):
         self.assertTrue(all(b["importedAt"] == decision["decision"]["decided_at"] for b in first))
         self.assertTrue(all(b["importMail"]["run"] == "trial" for b in first))
         self.assertEqual(self.latest()["import_id"], first[0]["importId"])
+        self.assertEqual(self.latest()["added"], len(decision["added_task_ids"]))
         archive = "/recognition/imports/archive"
         member = first[0]["request"]["request_id"]
         self.assertEqual(self.api(archive, dict(request_ids=[member]), user="b")[0], 404)
@@ -258,6 +289,7 @@ class MailHistoryTests(MailCase):
         self.assertEqual(status, 200, receipt)
         before = self.history()
         self.assertCountEqual([b["result"]["status"] for b in before], ["success", "failed"])
+        self.assertEqual((self.latest()["added"], self.latest()["failed"]), (1, 1))
         self.assertNotIn("private provider response", json.dumps(before))
         group, = {b["importId"] for b in before}
 
@@ -270,6 +302,7 @@ class MailHistoryTests(MailCase):
         mail_trial.force_missed(self.path, aid, app.ApiError)
         after = self.history()
         self.assertEqual([b["result"]["status"] for b in after], ["success", "success"])
+        self.assertEqual((self.latest()["added"], self.latest()["failed"]), (2, 0))
         self.assertEqual({(b["importId"], b["importedAt"]) for b in after}, {(group, receipt["decision"]["decided_at"])})
         notice = next(t for t in self.tasks() if t["title"] == "展厅开放通知")
         self.assertIsNone(notice["due"])

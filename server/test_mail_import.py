@@ -446,6 +446,20 @@ class MailProcessingTests(MailCase):
         self.assertEqual({c.args[0]["records"][0]["text"] for c in self.model.call_args_list},
                          {body for _, body, blocked in rows if not blocked})
 
+    def test_login_code_in_subject_never_reaches_recognition(self):
+        aid, now = self.bind(), time.time()
+        self.box.put(100, now, "Expires in five minutes.", subject="Your sign-in code is 123456")
+        for uid, title in enumerate(("登录码 314159", "ＬＯＧＩＮ　ＣＯＤＥ：456789", "Sign‑in code: QV37NZ",
+                                     "388001 is your security code", "Your 2FA code", "Authentication code"), 101):
+            self.box.put(uid, now, "Valid for five minutes.", subject=title)
+        self.check(aid, now)
+        self.model.assert_not_called()
+        self.assertEqual(self.box.body_reads, [])
+        with app.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM mail_messages WHERE reason='sensitive'").fetchone()[0], 7)
+            self.assertEqual(db.execute("SELECT count(*) FROM recognition_batches").fetchone()[0], 0)
+            self.assertEqual([r[0] for r in db.execute("SELECT subject FROM mail_debug")], [""] * 7)
+
     def test_R96_distinguishes_an_account_event_from_a_teaching_topic(self):
         cases = [
             ("API 密钥原理", "报名期已经过期。请把讲义交给助教。", False),
@@ -759,6 +773,24 @@ class MailProcessingTests(MailCase):
         self.assertLessEqual(second - (first + 1), 75 * 60)
         self.assertEqual(len(self.tasks()), 2)
         self.assertEqual(self.api(f"/mail/accounts/{aid}/check", {})[0], 404)
+
+    def test_broken_headers_do_not_block_later_mail(self):
+        aid, now = self.bind(), time.time()
+        self.box.messages[100] = now, b"Subject: Report\r\nMessage-ID: <>\r\n\r\n", "提交报告"
+        self.box.messages[101] = now, b"bad", "不可读取"
+        self.box.put(102, now, "办理校园卡")
+        def parse(raw):
+            if raw == b"bad":
+                raise IndexError()
+            return mail_filters.headers(raw)
+        with patch.object(mail_sync, "headers", side_effect=parse):
+            for cycle in range(3):
+                self.check(aid, now + cycle * 3600)
+        self.assertCountEqual([task["title"] for task in self.tasks()], ["提交报告", "办理校园卡"])
+        self.assertEqual(self.box.body_reads, [100, 102])
+        with app.connection() as db:
+            self.assertIsNone(db.execute("SELECT message_hash FROM mail_messages WHERE uid=100").fetchone()[0])
+            self.assertEqual(tuple(db.execute("SELECT state,attempts FROM mail_messages WHERE uid=101").fetchone()), ("failed", 3))
 
     def test_R18_R20_malformed_mime_does_not_delay_other_mail(self):
         aid = self.bind()
