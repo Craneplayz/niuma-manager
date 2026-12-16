@@ -17,6 +17,9 @@ import {
   saveStoredTask,
   setStoredTaskStatus,
   flushStore,
+  taskWriteGuard,
+  saveStoredStep,
+  applyStoredSteps,
   retrySave,
   trashStoredTasks,
   restoreStoredTasks,
@@ -59,6 +62,7 @@ import { createCoach } from "./coach.js";
 import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
+import { createStepsController } from "./task-steps.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
@@ -1144,6 +1148,7 @@ function anchorQuickEntry() {
 function openTask(id, editing = false, selectedDate = "", recovered = null, example = "") {
   hideSidebarTooltip();
   if (!requireAccount()) return;
+  taskSteps.reset();
   drawerVisit++;
   lastFocus = document.activeElement;
   drawerId = id;
@@ -1208,6 +1213,29 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
     if (example && !recovered) input.select();
   }
 }
+const taskSteps = createStepsController({
+  notify: (message) => toast(message),
+  apply: async body => {
+    if (!await applyStoredSteps(body)) return false;
+    state = readProjectedStore();
+    render();
+    return true;
+  },
+  saveStep: async (...args) => {
+    await saveStoredStep(...args);
+    state = readProjectedStore();
+  },
+  api,
+  esc,
+  flush: flushStore,
+  guard: taskWriteGuard,
+  refresh: async () => {
+    state = await refreshStore();
+    render();
+    if (drawer.open && !drawerEditing && editableTask(drawerId)) updateDrawer();
+  },
+  currentTask: () => editableTask(drawerId),
+});
 function updateDrawer() {
   syncCourseIdentity();
   const task = editableTask(drawerId) || {
@@ -1229,6 +1257,9 @@ function updateDrawer() {
     deadlineLabel,
   }).replace('id="task-evidence"', `id="task-evidence"${reuse ? ' data-preserve-content' : ''}`), { reset: !reuse });
   renderedDrawer = identity;
+  const steps = drawer.querySelector("#task-steps");
+  if (steps && !demo) taskSteps.mount(steps);
+  else if (steps) steps.hidden = true;
   const actionError = drawer.querySelector("#task-action-error");
   if (actionError) actionError.innerHTML = drawerError ? userErrorMarkup(drawerError.error, drawerError.action) : "";
   if (!reuse && !drawerEditing && task.id && !task.originalText && !task.quickRecognition?.text) {
@@ -1243,6 +1274,7 @@ function updateDrawer() {
     });
 }
 function closeDrawer() {
+  taskSteps.reset();
   if (readQuickDraft?.isImporting()) return;
   drawerVisit++;
   drawer.close();
@@ -1637,6 +1669,7 @@ const actions = {
   },
   "drawer-edit": () => {
     if (!canChangeTask(drawerId)) return;
+    taskSteps.reset();
     drawerEditing = true;
     updateDrawer();
     drawer.querySelector('[name="title"]').focus();
@@ -1856,6 +1889,10 @@ document.addEventListener("click", async (e) => {
     }
     if (button.dataset.action && actions[button.dataset.action]) {
       await actions[button.dataset.action]();
+      return;
+    }
+    if (Object.keys(button.dataset).some(key => key.startsWith("steps"))) {
+      await taskSteps.handle(button);
       return;
     }
     if (button.dataset.taskEvidence) {
@@ -2141,11 +2178,15 @@ for (const modal of [dialog, drawer]) {
     if (dismiss) modal === drawer ? closeDrawer() : closeDialog();
   });
 }
+drawer.addEventListener("change", e => {
+  if (e.target.matches?.("[data-step-toggle]")) void taskSteps.handle(e.target);
+});
 drawer.addEventListener("cancel", (e) => {
   e.preventDefault();
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  taskSteps.forget();
   cancelTours();
   guideSeen = { owner: "", status: {} };
   clearTimeout(launcherTick);

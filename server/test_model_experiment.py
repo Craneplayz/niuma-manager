@@ -113,6 +113,10 @@ class ModelExperimentTests(TestCase):
                     due=dict(date=(app.datetime.now(app.TZ)+app.timedelta(days=2)).date().isoformat(),precision='date'))
         self.assertEqual(self.call('/data/tasks',{'value':[task],'version':0},'PUT')[0],200)
         draft = {k:EXAMPLES['clarification']['response'][k] for k in ('status','assessment','questions','plan')}
+        compact = dict(status=draft['status'], summary=draft['assessment']['summary'],
+                       confidence=draft['assessment']['confidence'], facts=[1], assumptions=[],
+                       questions=[dict(prompt=q['prompt'], why=q['why'], options=q['answer_options'])
+                                  for q in draft['questions']])
         def response(content):
             return io.BytesIO(json.dumps({'usage':{'total_tokens':10},'choices':[
                 {'finish_reason':'stop','message':{'content':json.dumps(content)}}]}).encode())
@@ -121,7 +125,7 @@ class ModelExperimentTests(TestCase):
                 patch.object(chat_client,'build_opener') as transport:
             transport.return_value.open.side_effect=[
                 response({'estimates':{'project':30}}), response({'estimates':{'project':30}}),
-                response({'estimates':{'project':30}}), response(draft)]
+                response({'estimates':{'project':30}}), response(compact)]
             with patch.object(app,'validate_proposal',side_effect=ValueError):
                 self.assertEqual(self.call('/planning/proposals',{})[0],502)
             with patch.object(app.timetable,'read',side_effect=[{'version':0,'value':[]},{'version':0,'value':[]},{'version':1,'value':[]}]):

@@ -87,7 +87,8 @@
                   },
                   "source": {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "pattern": "^(task|source:.+|conversation:(0|[1-9][0-9]*))$"
                   }
                 },
                 "required": [
@@ -200,8 +201,10 @@
                       "depends_on": {
                         "type": "array",
                         "items": {
-                          "type": "string"
-                        }
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "uniqueItems": true
                       },
                       "scheduled_start": {
                         "type": [
@@ -222,8 +225,10 @@
                         "minItems": 1,
                         "items": {
                           "type": "string",
-                          "minLength": 1
-                        }
+                          "minLength": 1,
+                          "pattern": "^(task|source:.+|conversation:(0|[1-9][0-9]*)|assumption)$"
+                        },
+                        "uniqueItems": true
                       },
                       "assumption": {
                         "type": "boolean"

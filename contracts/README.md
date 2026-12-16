@@ -94,7 +94,7 @@ contracts/
 ├── docs/submission-operations-v0.1.md  # 登录用户操作、回执和持久幂等接入约定
 ├── docs/teaching-review-v0.4-draft.md  # #108/#109 阶段 A 的字段及接入边界
 ├── task-planning/                   # 业务排程及重新规划的请求、回应和确认语义
-├── task-decomposition/              # AI 拆解公开 v0.1 请求、回应 Schema 及合成样例
+├── task-decomposition/              # AI 拆解 v0.1 兼容及 v0.2 重拆与步骤操作 Schema 和样例
 ├── requirements-dev.txt              # 离线契约校验依赖，不加入应用运行依赖
 ├── reprocessing.py                   # #112 独立操作根、状态转换与永久行动关联参考
 ├── schemas/reprocessing-v0.1.schema.json # 定向重识别自包含业务信封
@@ -150,7 +150,7 @@ contracts/
 - #112 [定向重识别业务契约](docs/reprocessing-v0.1.md) 提供选择旧记录、运行/停止、持久进度和用户决定关联的共享校验；供 server/UI 显式实现，不表示路由已开放，也不改变 v0.2 模型信封。
 
 - 业务排程与重新规划以 [规划接口约定](task-planning/README.md) 和 [请求 / 提案样例](task-planning/api-examples.json) 为准；确认后仅替换选中任务尚未开始的安排。
-- AI 拆解接口以 [拆解契约](task-decomposition/README.md)、[Schema](task-decomposition/schema-v0.1.json) 和 [样例](task-decomposition/examples-v0.1.json) 为准；内部模型草稿由后端包装成带任务编号的公开回应，确认须再核对任务编号。
+- AI 拆解接口以 [拆解契约](task-decomposition/README.md)、[Schema](task-decomposition/schema-v0.2.json) 和 [样例](task-decomposition/examples-v0.2.json) 为准；内部模型草稿由后端包装成带任务编号的公开回应，确认须再核对任务编号。
 - 教学网 #108/#109 的 [v0.4 批次契约](docs/teaching-v0.4.md) 复用已审查的 [覆盖/学期政策组件](docs/teaching-review-v0.4-draft.md)；新结果显式标记 model-v1，由模型分类，消费端仅校验格式/证据/身份和一致性；旧结果可读，不改变以下 v0.2 或微信 v0.3.1 规则。
 
 - #110 [已提交状态决策契约](docs/submission-policy-v0.1.md) 区分来源事实和永久行动对应，提供纯校验与参考决策；后端显式接入后才生效，不凭模型或 imported hints 自动完成。

@@ -245,6 +245,15 @@ class TaskBulkTests(unittest.TestCase):
         self.assertEqual(workspace['version'], 1)
         self.assertEqual([item['state'] for item in candidates], ['applied', 'applied'])
 
+    def test_legacy_done_agrees_with_the_ui_and_can_be_reopened(self):
+        old = dict(self.task, status='done', completedAt='2026-10-20')
+        with app.connection() as db:
+            task_bulk.write(db, 'alice', [old], 2)
+        self.assertEqual(task_bulk.snapshot(old)['status'], 'done')
+        self.assertEqual(self.send(self.body('complete', candidates=False))['value'], [old])
+        self.assertEqual(self.send(self.body('reopen', candidates=False))['value'],
+                         [dict(old, status='not_started', completedAt='')])
+
     def test_restore_and_reopen_keep_ordinary_metadata(self):
         self.send(self.body('trash', candidates=False))
         restored = self.send(self.body('restore', candidates=False))
