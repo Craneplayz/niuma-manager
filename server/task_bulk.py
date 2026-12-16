@@ -5,6 +5,7 @@ import json
 
 from jsonschema import ValidationError
 from contracts import task_bulk as contract
+from server import same_event
 import recognition
 import submission_runtime
 import task_operations
@@ -26,10 +27,10 @@ def date_field(task):
 
 
 def snapshot(task):
-    due = task.get(date_field(task)) or {}
+    day, clock = same_event.when(task.get(date_field(task)))
     return dict(title=task['title'], notes=task.get('description') or '', course=task.get('course') or '',
-                content_type=task.get('content_type') or 'task', due=due.get('date') or '',
-                dueTime=due.get('time') or '', status=STATUS.get((task.get('recycleBin') or {}).get('status', task.get('status')), 'todo'),
+                content_type=task.get('content_type') or 'task', due=day,
+                dueTime=clock, status=STATUS.get((task.get('recycleBin') or {}).get('status', task.get('status')), 'todo'),
                 completedAt=task.get('completedAt') or '')
 
 

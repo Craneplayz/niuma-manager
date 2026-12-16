@@ -99,6 +99,10 @@ test("a delayed merge, undo and separation persist without losing the dated task
     await page.locator('[data-task-id="a"] .task-open').click();
     await drawer.locator("[data-dup-undo]").click();
     await expect(flags).toHaveCount(2);
+    // The dated side now comes from the workspace, not the other item's API projection.
+    await expect(drawer.locator(".duplicate-compare > div").first()).toContainText("9月1日", { timeout: 2000 });
+    await expect(drawer.locator(".duplicate-deadline")).toContainText("建议保留当前任务的日期");
+    await expect(drawer.locator('[data-dup-merge="b"]')).toHaveClass(/primary/);
     expect(reads).toBe(before);
     await drawer.locator('[data-dup-different="b"]').click();
     await expect(drawer.locator(".duplicate-decisions")).toContainText("不是同一件事");

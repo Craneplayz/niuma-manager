@@ -1,5 +1,5 @@
 // Maps the task UI to the account workspace API.
-import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit } from "./task-model.js";
+import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit, dueParts } from "./task-model.js";
 import { appendOperation, readOperations, removeOperations, archiveQuickDrafts, readQuickDrafts, removeQuickDraft, clearJournal } from './task-journal.js';
 export const session = {
   user: null,
@@ -153,6 +153,7 @@ const canonicalStatus = {
   todo: "not_started",
 };
 function toView(task) {
+  const due = dueParts(task.due || task.eventAt);
   const pendingReview = pendingChanges.find(change => change.durable && !change.acknowledged && change.operation.intent.kind === 'review' &&
     change.operation.intent.action === 'create' && change.operation.intent.newTaskId === task.id);
   return {
@@ -162,14 +163,26 @@ function toView(task) {
     source: task.source === "微信" && task.recognitionHistory?.some(
       entry => entry.action === "create" && entry.requestId?.startsWith("material:"),
     ) ? "图片与文件" : task.source,
-    due: (task.due || task.eventAt)?.date || "",
-    dueTime: (task.due || task.eventAt)?.time || "",
+    due: due.date,
+    dueTime: due.time,
     course: task.course || "",
     notes: task.description || "",
     status: status[task.status] || "todo",
   };
 }
+function savedDate(task, previous) {
+  if (previous) {
+    const old = dueParts(previous);
+    // Do not rewrite an untouched instant (including seconds or offset) on a title edit.
+    if (old.date === (task.due || "") && old.time === (task.dueTime || "")) return previous;
+  }
+  return task.due ? {
+    date: task.due, precision: task.dueTime ? "datetime" : "date",
+    ...(task.dueTime ? { time: task.dueTime } : {}),
+  } : null;
+}
 function toCanonical(task, previous = {}) {
+  const field = Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due";
   return {
     ...previous,
     id: task.id,
@@ -184,13 +197,7 @@ function toCanonical(task, previous = {}) {
         ? task.completedAt ||
           (previous.status === "completed" ? previous.completedAt || "" : dayKey())
         : "",
-    [Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due"]: task.due
-      ? {
-          date: task.due,
-          precision: task.dueTime ? "datetime" : "date",
-          ...(task.dueTime ? { time: task.dueTime } : {}),
-        }
-      : null,
+    [field]: savedDate(task, previous[field]),
     source: previous.source || task.source || "手动添加",
     createdAt: previous.createdAt || new Date().toISOString(),
     // The task API requires these arrays; existing metadata passes through untouched.
@@ -864,9 +871,10 @@ function transformIntent(intent, optimistic = false) {
   if (kind === 'deadline') return tasks => {
     const task = tasks.find((item) => item.id === id && !item.recycleBin && item.status !== "cancelled");
     const field = task && Object.hasOwn(task, 'eventAt') && !task.due ? 'eventAt' : 'due';
+    const date = dueParts(task?.[field]);
     if (!task ||
-        (task[field]?.date || "") !== expected.due ||
-        (task[field]?.time || "") !== expected.dueTime)
+        date.date !== expected.due ||
+        date.time !== expected.dueTime)
       throw new Error("任务日期已变化，请重新核对");
     delete task.reviewPending;
     task[field] = next.due ? {

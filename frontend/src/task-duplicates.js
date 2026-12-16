@@ -1,6 +1,7 @@
 // Same-event review inside the task drawer: possible duplicates, linked
 // changes, the sources folded into this task and reversible decisions.
 import { userErrorMarkup } from "./user-errors.js";
+import { dueParts } from "./task-model.js";
 
 const SOURCE_LABELS = {
   teaching_web: "教学网",
@@ -22,18 +23,12 @@ const REASONS = [
 const reasonText = code => REASONS.find(([codes]) => codes.includes(code))?.[1] || "请核对来源";
 export const sourceLabel = source => SOURCE_LABELS[source] || source || "未知来源";
 
-function dueText(due) {
-  if (!due) return "未注明时间";
-  if (typeof due === "string") {
-    const day = due.match(/^\d{4}-(\d{2})-(\d{2})$/);
-    if (day) return `${Number(day[1])}月${Number(day[2])}日`;
-    const date = new Date(due);
-    return Number.isNaN(date.getTime()) ? due
-      : date.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  }
+function dueText(value) {
+  const due = dueParts(value);
+  if (!due.date) return "未注明时间";
   const [, month, day] = String(due.date || "").split("-").map(Number);
   if (!month) return "未注明时间";
-  return `${month}月${day}日${due.precision === "datetime" && due.time ? ` ${due.time}` : ""}`;
+  return `${month}月${day}日${value?.precision !== "date" && due.time ? ` ${due.time}` : ""}`;
 }
 function statusText(item) {
   const done = item.status === "done" || item.status === "completed";
@@ -85,9 +80,10 @@ export function duplicatesMarkup(data, { current, esc, tasks = [] }) {
   const parts = [];
   for (const item of possible) {
     const id = esc(item.task_id);
+    const otherDate = dueParts(item.due).date;
     const singleDate = current.content_type !== "notice" && item.content_type !== "notice" &&
-      Boolean(current.due) !== Boolean(item.due);
-    const preferOther = singleDate && Boolean(item.due);
+      Boolean(current.due) !== Boolean(otherDate);
+    const preferOther = singleDate && Boolean(otherDate);
     const warning = singleDate ? `<p class="duplicate-deadline">建议保留${preferOther ? "另一条" : "当前任务"}的日期。保留无日期的任务后，将不再按这个日期提醒。</p>` : "";
     parts.push(`<article class="duplicate-card" data-duplicate="${id}">
       <p class="duplicate-lead">请核对这两条任务 <span class="duplicate-reason">${esc(reasonText(item.reason))}</span></p>${suggestionMarkup(item.suggestion, esc)}
