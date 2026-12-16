@@ -84,6 +84,17 @@ class WeeklyReviewTests(AccountHttpFixture, unittest.TestCase):
         self.assertEqual(self.call('/completion-minutes?taskId=active')[0], 409)
         self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [closed, active])
 
+    def test_wall_deadline_uses_beijing_without_guessing_a_completion_time(self):
+        old = dict(task('old'), due='2026-12-09T15:10:30')
+        closed = dict(task('closed', completedAt='2026-12-09T07:10:31Z'), due=old['due'])
+        unknown = dict(task('unknown', completedAt='2026-12-09T15:10:31'), due=old['due'])
+        self.save('tasks', [old, closed, unknown])
+        report = self.read()
+        self.assertEqual([(t['taskId'], t['due']) for t in report['stillOverdue']], [('old', '2026-12-09T15:10:30+08:00')])
+        self.assertEqual([(t['taskId'], t['late']) for t in report['completed']], [('closed', True)])
+        self.assertEqual(report['undatedCompleted'], 1)
+        self.assertEqual(self.call('/workspace')[1]['tasks']['value'], [old, closed, unknown])
+
     def test_instants_local_dates_and_unknown_lateness(self):
         self.save('tasks', [
             task('a','2026-12-07','09:00',completedAt='2026-12-07T01:00:01Z'),

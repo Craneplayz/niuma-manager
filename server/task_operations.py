@@ -39,6 +39,13 @@ def is_completed(task):
     return task.get('status') in ('completed', 'done')
 
 
+def stored_deadline(value):
+    """Older task deadlines without an offset use the calendar's Beijing wall clock."""
+    if re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?', value):
+        return value + '+08:00'
+    return value
+
+
 def target_snapshot(task):
     return dict(title=task.get('title') or '', description=task.get('description') or '',
                 course=task.get('course') or None, content_type=task.get('content_type') or 'task',

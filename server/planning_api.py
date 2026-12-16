@@ -60,7 +60,7 @@ def _planning_deadline(due, Error):
     try:
         if len(due) == 10 and date.fromisoformat(due).isoformat() == due:
             return dict(date=due, precision='date')
-        stamp = _time(due)
+        stamp = _time(task_operations.stored_deadline(due))
         return dict(date=stamp.date().isoformat(), precision='datetime',
                     time=stamp.time().isoformat(timespec='auto' if stamp.second or stamp.microsecond else 'minutes'))
     except (ValueError, OverflowError):

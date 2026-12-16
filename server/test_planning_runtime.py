@@ -149,6 +149,18 @@ class PlanningRuntimeTests(unittest.TestCase):
         self.assertEqual(preview['blocks'][0]['startAt'], day+'T19:00:00+08:00')
         self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [old, active])
 
+    def test_wall_deadline_does_not_block_other_tasks_or_rewrite_originals(self):
+        day = self.task['due']['date']
+        wall = dict(self.task, id='wall', due=day+'T19:25:00', estimatedMinutes=25)
+        other = dict(self.task, id='other', due=day, estimatedMinutes=15)
+        self.replace_tasks(wall, other)
+        status, preview = self.call(self.client, '/planning/proposals', dict(availability=self.due_day_window()))
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview['shortfalls'], [])
+        self.assertEqual({b['taskId'] for b in preview['blocks']}, {'wall', 'other'})
+        self.assertEqual(next(b for b in preview['blocks'] if b['taskId'] == 'wall')['endAt'], day+'T19:25:00+08:00')
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [wall, other])
+
     def test_old_lock_without_end_counts_the_same_hour_as_the_calendar(self):
         day = self.task['due']['date']
         lock = dict(id='keep', startAt=day+'T19:00:00+08:00', isLocked=True)
