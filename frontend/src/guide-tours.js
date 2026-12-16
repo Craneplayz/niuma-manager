@@ -19,6 +19,9 @@ export function guideTour(key, { mobile = false, setup = null } = {}) {
   // help start it on the page the user is on, then show where it lives.
   if (key === "teaching" && setup) return [
     { target: () => ".teaching-controls", kind: "click", until: setup.started, title: "最后一步：开启同步",
+      // The schedule can be saved even when the initial run fails. Leave the
+      // error visible instead of inviting the user to disable their schedule.
+      cancelWhen: controls => controls?.querySelector('[data-sync-intent="stop"]:enabled'),
       body: "先选同步频率：「单次」只读取这一次；选「每天」等频率会在后台定时同步，需要勾选下面的同意。选好后点旁边的按钮开启。",
       hint: "开启后自动进入下一步" },
     { target: () => ".teaching-source", kind: "next", title: "同步已开启",
