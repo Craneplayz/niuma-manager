@@ -26,8 +26,10 @@ export function writeGuide(userId, value) {
   try { localStorage.setItem(storageKey(userId), JSON.stringify(value)); } catch {}
 }
 
+// A finished step keeps a way back to its tour.
 function card(step, done, icon) {
-  return `<li class="guide-step${done ? " is-done" : ""}"><button type="button" class="guide-card" ${done && step.doneAction || step.action}><span class="guide-icon" aria-hidden="true">${icon(done ? "check" : step.icon)}</span><span class="guide-copy"><strong>${step.title}</strong><span>${done ? "已完成" : step.copy}</span></span><span class="guide-cta">${done ? step.doneCta : step.cta}</span></button></li>`;
+  const where = done ? `<button type="button" class="guide-where" data-action="guide-tour" data-tour="${step.key}" aria-label="${step.title}：入口在哪">入口在哪？</button>` : "";
+  return `<li class="guide-step${done ? " is-done" : ""}"><button type="button" class="guide-card" ${done && step.doneAction || step.action}><span class="guide-icon" aria-hidden="true">${icon(done ? "check" : step.icon)}</span><span class="guide-copy"><strong>${step.title}</strong><span>${done ? "已完成" : step.copy}</span></span><span class="guide-cta">${done ? step.doneCta : step.cta}</span></button>${where}</li>`;
 }
 
 // status: { teaching, task, reminder } booleans (null while unknown, treated as not done).

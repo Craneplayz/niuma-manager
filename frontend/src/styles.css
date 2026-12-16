@@ -2313,6 +2313,8 @@ dialog p {
 @media (max-width: 900px) {
   .guide-steps { grid-template-columns: minmax(0, 1fr); }
   .guide-card { grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-rows: auto; align-items: center; min-height: 0; gap: 12px; padding: 14px; }
+  .guide-step.is-done .guide-card { padding-bottom: 34px; }
+  .guide-where { bottom: 8px; }
 }
 @media (max-width: 700px) {
   .focus-launcher {
@@ -2334,6 +2336,50 @@ dialog p {
 .drawer-delete { margin-inline-end: auto; color: var(--muted); }
 .drawer-delete .icon { width: 16px; height: 16px; }
 .drawer-delete:hover { color: #b3402f; }
+
+/* Coach marks (coach.js): dim the page, light one entry, explain it in a card. */
+.coach { position: fixed; inset: 0; z-index: 200; pointer-events: none; }
+.coach-spot {
+  position: fixed; border-radius: 14px; pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(36, 22, 15, .58), 0 0 0 2px #fff, 0 0 0 6px rgba(242, 161, 138, .55);
+  transition: left 220ms ease, top 220ms ease, width 220ms ease, height 220ms ease;
+}
+.coach[data-kind="click"] .coach-spot::after {
+  content: ""; position: absolute; inset: -6px; border-radius: 18px; border: 2px solid var(--action);
+  animation: coach-ring 1.6s ease-out infinite;
+}
+.coach-block { position: fixed; pointer-events: auto; }
+.coach-card {
+  position: fixed; width: min(320px, calc(100vw - 24px)); padding: 16px 18px 16px; pointer-events: auto;
+  border-radius: var(--radius-panel); background: #fff; color: var(--ink);
+  box-shadow: 0 18px 48px rgba(36, 22, 15, .28); outline: none;
+}
+.coach-card.is-entering { animation: coach-in 240ms cubic-bezier(.2, .9, .3, 1.2); }
+.coach-card.is-leaving { opacity: .4; transition: opacity 120ms ease; }
+.coach-card.is-nudged { animation: coach-nudge 360ms ease; }
+.coach-mascot { position: absolute; left: 16px; top: -44px; width: 82px; height: auto; pointer-events: none; }
+.coach-card header { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-height: 20px; }
+.coach-count { margin-right: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.coach-skip { border: 0; background: none; padding: 2px 4px; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.coach-skip:hover { color: var(--ink); }
+.coach-card h2 { margin: 4px 0 6px; font-size: 16px; }
+.coach-card p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.coach-actions { display: flex; justify-content: flex-end; margin-top: 14px; }
+.coach-actions .coach-hint { margin-right: auto; color: var(--action-text); font-weight: 600; }
+@keyframes coach-in { from { opacity: 0; transform: translateY(8px) scale(.97); } }
+@keyframes coach-ring { from { opacity: .9; transform: scale(1); } to { opacity: 0; transform: scale(1.12); } }
+@keyframes coach-nudge { 0%, 100% { transform: none; } 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
+@media (prefers-reduced-motion: reduce) {
+  .coach-spot { transition: none; }
+  .coach-card.is-entering, .coach-card.is-nudged, .coach[data-kind="click"] .coach-spot::after { animation: none; }
+}
+
+.guide-step { position: relative; }
+.guide-where {
+  position: absolute; right: 14px; bottom: 14px; padding: 2px 4px; border: 0; background: none;
+  color: var(--action-text); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.guide-where:hover { text-decoration: underline; }
 
 /* Task details: a floating card on the same warm surfaces as the task list. */
 #task-drawer:not(.is-quick-entry) { background: var(--surface); box-shadow: var(--shadow-raised); }

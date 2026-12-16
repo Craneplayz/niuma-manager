@@ -55,6 +55,8 @@ import { renderPageHeading } from "./page-layout.js";
 import { renderSettingsPage } from "./settings-page.js";
 import { readGuide, writeGuide, renderGuide, guideComplete, manualTask, GUIDE_TASK_EXAMPLE } from "./guide.js";
 import { readDeviceReminder } from "./system-push.js";
+import { createCoach } from "./coach.js";
+import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
 import { updateDOM, isComposing } from "./dom-update.js";
@@ -249,6 +251,7 @@ const host = {
   isDemo: () => demo,
   getImportSource: () => ui.importSource,
   isImportVisible: () => ui.page === "import",
+  onTeachingStarted() { coach.refresh(); },
   onDeviceReminderChange(enabled) {
     guideReminderRead = null;
     if (guideReminder === enabled) return;
@@ -464,6 +467,7 @@ dialog.addEventListener("close", () => {
     trashBulkMode = false;
     trashBulkSelection.clear();
     account.closed?.();
+    if (pendingTours.length) scheduleTour();
   }
 });
 async function refresh() {
@@ -668,12 +672,71 @@ function guideStatus(saved) {
   const tried = saved.taskTried || state.tasks.some(manualTask) || state.trash.some(manualTask);
   return { teaching: imports.teachingConnected(), task: tried, reminder: guideReminder };
 }
+// When a guide step turns done during this visit, walk the user to where that
+// feature lives so they can find it again. Each tour runs once per account;
+// the finished step keeps an "入口在哪？" link to replay it.
+const coach = createCoach({ escapeHtml: esc, mascot: mascotPeek, onEnd: scheduleTour });
+let guideSeen = { owner: "", status: {} }, pendingTours = [], tourTimer = 0;
+function watchGuideProgress() {
+  if (demo || loading || !session.user) return;
+  const owner = session.user.id;
+  if (guideSeen.owner !== owner) { guideSeen = { owner, status: {} }; pendingTours = []; }
+  // The task step is queued by the quick entry itself: task lists arrive and
+  // change for many reasons, so a status change there says nothing.
+  const status = guideStatus(readGuide(owner));
+  for (const key of ["teaching", "reminder"]) {
+    if (status[key] === null || status[key] === undefined) continue;
+    if (guideSeen.status[key] === false && status[key] === true) queueTour(key);
+    guideSeen.status[key] = status[key];
+  }
+  if (pendingTours.length) scheduleTour();
+}
+function queueTour(key) {
+  if (!session.user) return;
+  const saved = readGuide(session.user.id);
+  if (saved.dismissed || saved.toured?.[key] || pendingTours.includes(key)) return;
+  // A sync may start before the delayed automatic tour draws its first step.
+  if (key === "teaching") guideSeen.teachingStartsAtQueue = imports.teachingStarts();
+  pendingTours.push(key);
+}
+function cancelTours() {
+  clearTimeout(tourTimer);
+  pendingTours = [];
+  coach.end();
+}
+drawer.addEventListener("close", scheduleTour);
+function scheduleTour() {
+  if (!pendingTours.length) return;
+  clearTimeout(tourTimer);
+  // Let a closing dialog or a page change settle before dimming the screen.
+  tourTimer = setTimeout(() => {
+    if (!pendingTours.length || coach.active() || dialog.open || drawer.open || !session.user) return;
+    if (guideSeen.owner !== session.user.id) return cancelTours();
+    const saved = readGuide(session.user.id);
+    if (saved.dismissed) return cancelTours();
+    pendingTours = pendingTours.filter(key => !saved.toured?.[key]);
+    if (pendingTours.length) startTour(pendingTours.shift(), { auto: true });
+  }, 600);
+}
+function startTour(key, { auto = false } = {}) {
+  if (!session.user || !GUIDE_TOURS.includes(key)) return;
+  const saved = readGuide(session.user.id);
+  writeGuide(session.user.id, { ...saved, toured: { ...saved.toured, [key]: true } });
+  hideSidebarTooltip();
+  // Saving the account is not the end: the sync still has to be switched on.
+  const starts = imports.teachingStarts();
+  const setup = key === "teaching" && auto && starts === guideSeen.teachingStartsAtQueue &&
+    ui.page === "import" && ui.importSource === "teaching" &&
+    document.querySelector('.teaching-controls [data-sync-intent="start"]:enabled')
+    ? { started: () => imports.teachingStarts() > starts } : null;
+  coach.start(() => guideTour(key, { mobile: mobileLayout(), setup }));
+}
 function guideMarkup(full) {
   if (demo || !session.user || ui.scope !== "all") return "";
   const saved = readGuide(session.user.id);
   if (saved.dismissed) return "";
   const status = guideStatus(saved);
-  const mode = guideComplete(status) ? "finished" : full ? "full" : "compact";
+  const mode = guideComplete(status) && !ui.guideOpen ? "finished" : full ? "full" : "compact";
   return renderGuide({ status, mode, expanded: ui.guideOpen, mobile: mobileLayout(), mascot: mascotPeek, escapeHtml: esc, icon });
 }
 function onboardingPanel() {
@@ -907,6 +970,7 @@ function render() {
   if (environment && !ui.sidebarCollapsed)
     document.querySelector(".account-entry").title = environment.detail;
   pruneErrorFeedback();
+  watchGuideProgress();
 }
 // Placeholder rows shaped like the task list, so the page does not jump when tasks arrive.
 function loadingSkeleton() {
@@ -1014,7 +1078,12 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
       },
       added(job) {
         quickAdds.track(job);
-        if (session.user) writeGuide(session.user.id, { ...readGuide(session.user.id), taskTried: true });
+        if (session.user && !demo) {
+          // Only the add that completes the step earns the tour.
+          const before = guideStatus(readGuide(session.user.id)).task;
+          writeGuide(session.user.id, { ...readGuide(session.user.id), taskTried: true });
+          if (!before) queueTour("task");
+        }
         if (recovered) {
           const epoch = accountVersion();
           dismissRecoveredDraft(recovered.id).then(() => {
@@ -1504,6 +1573,7 @@ const actions = {
   },
   "guide-close": () => {
     if (!session.user) return;
+    cancelTours();
     writeGuide(session.user.id, { ...readGuide(session.user.id), dismissed: true });
     render();
   },
@@ -1630,6 +1700,9 @@ document.addEventListener("click", async (e) => {
     }
     if (button.dataset.bulkAction) {
       await handleBulkAction(button);
+      return;
+    } else if (button.dataset.action === "guide-tour") {
+      startTour(button.dataset.tour);
       return;
     } else if (button.dataset.action === "task-new") {
       if (!requireAccount()) return;
@@ -1895,6 +1968,7 @@ document.addEventListener("keydown", (e) => {
     (e.metaKey || e.ctrlKey) &&
     e.key === "b" &&
     !modalOpen &&
+    !coach.active() &&
     !["INPUT", "TEXTAREA"].includes(e.target.tagName)
   ) {
     e.preventDefault();
@@ -1933,6 +2007,8 @@ drawer.addEventListener("cancel", (e) => {
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  cancelTours();
+  guideSeen = { owner: "", status: {} };
   clearTimeout(launcherTick);
   trackedRound = promptedRound = 0;
   clearBulkSelection(true);
@@ -1970,6 +2046,8 @@ window.addEventListener("niuma:account-reset", () => {
   render();
 });
 window.addEventListener("popstate", () => {
+  // Leaving the page also dismisses queued hints. Completed steps can still be replayed.
+  cancelTours();
   recentTaskId = "";
   clearBulkSelection(true);
   Object.assign(ui, readNavigation(new URLSearchParams(location.search), { today: todayKey(), preferences }));
@@ -2016,6 +2094,7 @@ window.addEventListener('niuma:bulk-saved', event => {
 });
 matchMedia("(max-width: 700px)").addEventListener("change", () => {
   hideSidebarTooltip();
+  coach.retarget();
 });
 document.addEventListener("visibilitychange", () => {
   syncToday();
