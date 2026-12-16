@@ -515,3 +515,48 @@ test("automatic tour skips setup while the first run is still being submitted", 
   await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
   await expect(page.locator('[data-source-sync-action="refresh"]')).toHaveCount(0);
 });
+
+test("a saved schedule with a failed first run never guides the user to stop it", async ({ page }) => {
+  const state = await workspace(page, { connected: false });
+  await connectTeaching(page);
+  const card = page.locator(".coach-card");
+  await expect(card).toContainText("最后一步：开启同步");
+  const settings = [];
+  let starts = 0;
+  await page.route("**/api/sources/sync-schedule", route => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    const body = route.request().postDataJSON();
+    settings.push(body.enabled);
+    return route.fulfill({ json: { ...body, available: true, revision: 1 } });
+  });
+  await page.route("**/api/sources/sync-runs", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    starts++;
+    return route.fulfill({ status: 503, json: { error: "暂时无法开始本次识别" } });
+  });
+  await page.locator("#teaching-frequency").selectOption("1440");
+  await page.locator("#teaching-consent").check();
+  await page.locator('[data-sync-intent="start"]').click();
+  await expect(page.locator('[data-sync-intent="stop"]')).toBeEnabled();
+  await expect(card).toHaveCount(0);
+  await expect(page.locator('[data-source-sync-action="refresh"]')).toBeVisible();
+  expect(settings).toEqual([true]);
+  expect(starts).toBe(1);
+  expect(state.errors).toEqual([]);
+  expect(state.unknown).toEqual([]);
+});
+
+test("a rejected one-off run keeps the start step available for retry", async ({ page }) => {
+  await workspace(page, { connected: false });
+  await connectTeaching(page);
+  const card = page.locator(".coach-card");
+  await expect(card).toContainText("最后一步：开启同步");
+  await page.route("**/api/sources/sync-runs", route =>
+    route.fulfill({ status: 503, json: { error: "暂时无法开始本次识别" } }), { times: 1 });
+  const start = page.locator('[data-sync-intent="start"]');
+  await start.click();
+  await expect(page.locator('[data-source-sync-action="refresh"]')).toBeVisible();
+  await expect(card).toContainText("最后一步：开启同步");
+  await start.click();
+  await expect(card).toContainText("同步已开启");
+});

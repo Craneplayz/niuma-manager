@@ -117,17 +117,21 @@ class MailCase(unittest.TestCase):
                 db.execute("INSERT INTO users(id,email,name,salt,hash) VALUES(?,?,?,?,?)",
                            (user, user+"@example.test", user, "", ""))
                 db.execute("INSERT INTO sessions VALUES(?,?,?)", (hashlib.sha256(user.encode()).hexdigest(), user, time.time()+600))
-        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-        thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=.01), daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        self.base = f"http://127.0.0.1:{server.server_port}/api"
         self.box = Inbox()
         self.verify = self.enable(patch.object(mail_connection, "verify", return_value=self.box.watermark()))
         self.enable(patch.object(mail_sync, "session", self.box.open))
         self.launch = self.enable(patch.object(mail_sync, "launch"))
         self.model = self.enable(patch.object(recognition, "recognize", side_effect=model_result))
+
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        # The handler still writes HTTP metrics after the client sees the reply.
+        # Let server_close join request threads before restoring DB and deleting it.
+        server.daemon_threads = False
+        thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=.01), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_port}/api"
 
     def enable(self, mocked):
         self.addCleanup(mocked.stop)
@@ -445,6 +449,23 @@ class MailProcessingTests(MailCase):
         self.assertEqual(self.model.call_count, 2)
         self.assertEqual({c.args[0]["records"][0]["text"] for c in self.model.call_args_list},
                          {body for _, body, blocked in rows if not blocked})
+
+    def test_R20_programming_instructions_are_not_letter_only_login_codes(self):
+        aid, now = self.bind(), time.time()
+        work = ["Please submit your code by Friday.", "Upload the source code before class.",
+                "Please finish the code review today.", "课程通知：本周五完成 code review。"]
+        private = ["Code: tiger", "Your code is aBcDe", "Report due soon. OTP: 457301",
+                   "Submit your code by Friday. Sign-in code: cedar",
+                   "Source code review. 验证码：426823", "Please submit your code: maple",
+                   "For code review, your code is ROSE", "Upload your code by Friday. Code: 384201",
+                   "Code review: 791245", "ABCDEF - submit your code.", "Review your code. 45qAz2"]
+        for uid, body in enumerate(work + private, 100):
+            self.box.put(uid, now, body, subject="Laboratory")
+        self.check(aid, now)
+        self.assertEqual(sorted(c.args[0]["records"][0]["text"] for c in self.model.call_args_list), sorted(work))
+        with app.connection() as db:
+            reasons = [r[0] for r in db.execute("SELECT reason FROM mail_messages ORDER BY uid")]
+        self.assertEqual(reasons, ["has_items"] * len(work) + ["sensitive"] * len(private))
 
     def test_login_code_in_subject_never_reaches_recognition(self):
         aid, now = self.bind(), time.time()

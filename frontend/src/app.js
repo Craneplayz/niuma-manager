@@ -259,6 +259,7 @@ const host = {
   isDemo: () => demo,
   getImportSource: () => ui.importSource,
   isImportVisible: () => ui.page === "import",
+  canRetryQuickFile: id => quickAdds.canRetryFile(id),
   onTeachingStarted() { coach.refresh(); },
   onDeviceReminderChange(enabled) {
     guideReminderRead = null;
@@ -1895,10 +1896,12 @@ document.addEventListener("click", async (e) => {
       return;
     } else if (button.dataset.action === "task-new") {
       if (!requireAccount()) return;
+      // Returning to tasks can restore a calendar date that was hidden at the time of the click.
+      const onDay = ui.page === "tasks" && taskView() === "calendar" && ui.pane === "day";
+      const selected = button.dataset.quickDate || (onDay ? ui.selectedDate : "");
       // New tasks and quick-entry feedback belong in the active list, not trash.
       if (ui.scope === "trash") navigatePage("tasks", "all");
       else if (ui.page !== "tasks") navigatePage("tasks");
-      const selected = button.dataset.quickDate || (taskView() === "calendar" && ui.pane === "day" ? ui.selectedDate : "");
       openTask(null, true, selected);
       return;
     }

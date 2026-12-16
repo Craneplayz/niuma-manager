@@ -61,6 +61,10 @@ export function describeUserError(error, action = "general") {
     normalized.add(value);
     return value;
   };
+  if (action === "task_steps" && code === "steps_save_reloaded")
+    return report("service_connection", "未收到保存结果，已重新读取任务。请核对当前步骤。");
+  if (action === "task_steps" && code === "steps_save_unknown")
+    return report("service_connection", "暂时无法确认步骤是否保存。请刷新页面核对后再操作。");
   if (Object.hasOwn(teachingErrors, code)) return report(...teachingErrors[code]);
   if (code === "teaching_credentials") return report("teaching_credentials", "请填写并保存教学网账号和密码后获取通知。");
   if (code === "crawler_dependency") return report("crawler_dependency", "暂时无法从教学网获取通知，请反馈此问题。可在任务页的「＋」粘贴通知内容。");

@@ -272,6 +272,19 @@ class TrialTests(MailCase):
                          {("category_ignored", "code_platform"):15, ("no_items", None):9})
         self.assertTrue(all("type" not in m for m in after["unextracted"] if m["reason"] == "no_items"))
 
+    def test_R20_trial_keeps_programming_mail_and_filters_another_code_in_the_same_body(self):
+        now = time.time()
+        self.box.put(99, now, "Review your code before class.")
+        self.box.put(98, now, "Review your code before class. Code: LEMON")
+        self.box.put(97, now, "Upload your code by noon.", subject="Your verification code")
+        trial = self.run_trial(self.bind())
+        self.assertEqual(trial["summary"]["sensitive"], 2)
+        self.assertEqual(self.box.body_reads, [99, 98])
+        self.model.assert_called_once()
+        self.assertEqual(self.model.call_args.args[0]["records"][0]["text"], "Review your code before class.")
+        with app.connection() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT uid FROM mail_trial_messages")], [99])
+
     def test_trial_filters_login_codes_before_fetching_bodies_and_keeps_course_mail(self):
         now = time.time()
         self.box.put(99, now, "Expires soon.", subject="624813 is your log-in code")
