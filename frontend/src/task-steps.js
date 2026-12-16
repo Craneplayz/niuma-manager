@@ -11,7 +11,8 @@ const minutesText = minutes => {
 const isDone = step => step.status === "completed";
 
 export function canDecompose(task) {
-  return Boolean(task?.id) && task.content_type !== "notice" && task.status !== "done" && !task.recycleBin;
+  return Boolean(task?.id) && task.content_type !== "notice" && !task.recycleBin &&
+    !["done", "completed", "cancelled"].includes(task.status);
 }
 
 // Damaged or older data must never break the drawer: drop entries without an id and repair dependency lists.

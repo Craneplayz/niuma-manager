@@ -32,6 +32,19 @@ async function redraw(f) {
   assert.equal(f.store.taskWriteGuard().version, tasks.version);
 }
 
+test("an older done task stays read-only in the drawer until reopened", async t => {
+  const ws = makeWorkspace({ tasks: 1, steps: 1 });
+  const task = ws.tasks.value[0];
+  task.status = "done";
+  task.completedAt = "2026-10-24";
+  const f = await loadApp(t, { server: createServer(ws) });
+  await f.click('[data-nav="done"]');
+  await f.click('[data-task-open="' + task.id + '"]');
+  assert.equal(f.doc.querySelector(start), null);
+  assert.equal(f.get("[data-step-toggle]").disabled, true);
+  assert.equal(f.server.calls(propose).length, 0);
+});
+
 test("answering a contract clarification passes the choice and typed explanation to the next proposal", async t => {
   const f = await stepsApp(t, "clarification");
   await f.click(start);

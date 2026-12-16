@@ -143,6 +143,7 @@ export function readCancelledTasks() {
   return clone(tasks.filter(task => task.status === "cancelled" && !task.recycleBin));
 }
 const status = {
+  done: "done", // Some older workspaces stored the view status directly.
   completed: "done",
   in_progress: "doing",
   not_started: "todo",
@@ -195,7 +196,7 @@ function toCanonical(task, previous = {}) {
     completedAt:
       task.status === "done"
         ? task.completedAt ||
-          (previous.status === "completed" ? previous.completedAt || "" : dayKey())
+          (status[previous.status] === "done" ? previous.completedAt || "" : dayKey())
         : "",
     [field]: savedDate(task, previous[field]),
     source: previous.source || task.source || "手动添加",
@@ -899,7 +900,7 @@ function transformIntent(intent, optimistic = false) {
       ? {
           ...task,
           recycleBin: { deletedAt, status: task.status },
-          status: task.status === "completed" ? "completed" : "cancelled",
+          status: status[task.status] === "done" ? "completed" : "cancelled",
         }
       : task,
     );

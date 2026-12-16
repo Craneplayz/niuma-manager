@@ -8,7 +8,13 @@ const examples = JSON.parse(readFileSync(new URL("../../contracts/task-decomposi
 
 test("only open tasks offer decomposition", () => {
   assert.equal(canDecompose({ id: "a", status: "todo" }), true);
-  assert.equal(canDecompose({ id: "a", status: "done" }), false);
+  for (const status of ["done", "completed", "cancelled"]) {
+    const task = { id: "a", status, subtasks: [{ id: "s", title: "准备初稿", status: "pending", estimatedMinutes: 20 }] };
+    assert.equal(canDecompose(task), false);
+    const html = stepsMarkup(task, esc);
+    assert.doesNotMatch(html, /data-steps-start/);
+    assert.match(html, /data-step-toggle="s"[^>]*disabled/);
+  }
   assert.equal(canDecompose({ id: "a", status: "todo", content_type: "notice" }), false);
   assert.match(stepsMarkup({ id: "a", status: "todo", subtasks: [] }, esc), /data-steps-start/);
   assert.equal(stepsMarkup({ id: "a", status: "done", subtasks: [] }, esc), "");

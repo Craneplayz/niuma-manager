@@ -12,7 +12,7 @@ import task_operations
 import usage
 
 
-STATUS = {'not_started': 'todo', 'in_progress': 'doing', 'completed': 'done'}
+STATUS = {'not_started': 'todo', 'in_progress': 'doing', 'completed': 'done', 'done': 'done'}
 
 
 def initialize(db):
@@ -62,7 +62,7 @@ def active(task):
 def trash_fields(task, deleted_at):
     status = task.get('status', 'not_started')
     return dict(recycleBin=dict(deletedAt=deleted_at, status=status),
-                status='completed' if status == 'completed' else 'cancelled')
+                status='completed' if STATUS.get(status) == 'done' else 'cancelled')
 
 
 def due(day, clock):
@@ -107,9 +107,9 @@ def apply_tasks(tasks, entries, intent, ApiError):
                 conflict(ApiError)
         elif not active(task):
             conflict(ApiError)
-        if action == 'complete' and task['status'] == 'completed':
+        if action == 'complete' and STATUS.get(task['status']) == 'done':
             continue
-        if action == 'reopen' and task['status'] != 'completed':
+        if action == 'reopen' and STATUS.get(task['status']) != 'done':
             continue
         if action in ('complete', 'reopen'):
             changes = dict(status='completed' if action == 'complete' else 'not_started',
