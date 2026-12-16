@@ -384,6 +384,12 @@ export function createImportUI(host) {
       return { ...group, added, review, updated, problems };
     }).filter(group => group.job || group.kind === "mail" || group.added.length || group.review.length || group.updated.length || group.problems.length);
   }
+  function retryBatches(group) {
+    // Mail and text jobs own their retries. Material retries require a separate job ID.
+    if (group.job || group.kind === "mail") return [];
+    return group.batches.filter(batch => batch.request.contract_version !== "0.3.1" &&
+      ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch));
+  }
   function independentBatchMarkup(group) {
     const collections = { added: group.added, review: group.review, updated: group.updated, error: group.problems };
     const labels = { added: "新增", review: "历史记录", updated: "修改", error: "错误" };
@@ -398,13 +404,17 @@ export function createImportUI(host) {
     }).join("");
     const problem = category === "error" ? items[historyProblems.get(group.id)] : null;
     const detail = problem ? `<div class="sync-problem" role="region" aria-label="${esc(problem.label)}的处理情况"><strong>${esc(problem.label)}</strong>${errorMarkup(batchErrorReport(problem.batch, problem.input_id), "teaching_sync", JSON.stringify(["recognition",problem.batch.request.request_id,problem.input_id]))}${problem.links ? `<p class="status-note">${problem.links}</p>` : ""}</div>` : "";
-    // The mailbox worker retries its own failures; the generic retry would be refused (409).
-    const retry = group.job || group.kind === "mail" ? [] : group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch));
+    const retry = retryBatches(group);
+    const quickFile = group.problems.some(({ batch }) => batch.request.contract_version === "0.3.1" &&
+      batch.request.request_id.startsWith("quick-add:") && batch.result.errors?.some(error => error.retryable));
+    const fileHint = quickFile
+      ? '<p class="status-note">如果这次文件导入的失败提示还在，可到<button type="button" class="mail-link" data-nav="all">全部任务</button>点「重试」。</p>'
+      : "";
     const results = group.added.length || group.review.length || group.updated.length;
     const statusLabel = group.job ? jobLabels[group.job.state] : group.batches.every(batch => batch.result?.status === 'no_tasks') ? '未识别出任务' : null;
     const archive = !group.job || !["queued", "recognizing"].includes(group.job.state)
       ? `<button class="btn quiet" type="button" data-import-history-archive="${esc(group.id)}" ${historyBusy() ? "disabled" : ""}>归档本次导入</button>` : "";
-    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${archive || retry.length ? `<div class="candidate-actions">${archive}${retry.length ? `<button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${historyBusy() ? "disabled" : ""}>处理未完成</button>` : ""}</div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
+    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${archive || retry.length ? `<div class="candidate-actions">${archive}${retry.length ? `<button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${historyBusy() ? "disabled" : ""}>处理未完成</button>` : ""}</div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div>${fileHint}</article>`;
   }
   function renderTeaching() {
     if (session.user && !session.changing && !demo() && !credentialsLoaded && !credentialsLoading && !credentialsError)
@@ -620,9 +630,8 @@ export function createImportUI(host) {
       const group = independentHistory().find(item => item.id === (d.importHistoryBatch || d.importHistoryRetry));
       if (!group) return true;
       if (d.importHistoryRetry) {
-        if (group.kind === "mail") return true;
         const stamp = current();
-        for (const batch of group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch))) {
+        for (const batch of retryBatches(group)) {
           if (!valid(stamp)) break;
           await retryBatch(batch);
         }

@@ -485,6 +485,34 @@ test('file imports appear under text and files',async t=>{
  assert.match(html,/data-import-history-batch-entry="material:1"/);
 });
 
+test('partial file imports direct users to task-page retry without sending a text retry', async t => {
+ const f=fixture();f.host.importSource='history';
+ const request={contract_version:'0.3.1',request_id:'quick-add:file',records:[{input_id:'file',platform:'wechat'}]};
+ const result={status:'partial_success',errors:[{input_id:'file',code:'agent_timeout',retryable:true}]};
+ f.batches.A=[{request,result,items:[],importKind:'text'}];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ const html=ui.render();
+ assert.match(html,/data-import-history-batch-entry="quick-add:file"/);
+ assert.doesNotMatch(html,/data-import-history-retry/);
+ assert.match(html,/data-nav="all">全部任务/);
+ await ui.click({dataset:{importHistoryRetry:request.request_id}});
+ assert.ok(!f.calls.some(call=>call.path==='/api/recognition/retry'));
+});
+
+test('non-quick and permanent material failures keep error details without a misleading retry link', async t => {
+ const f=fixture(); f.host.importSource='history';
+ f.batches.A=['material:old','quick-add:permanent'].map((id,index)=>({
+  request:{contract_version:'0.3.1',request_id:id,records:[{input_id:'file',platform:'wechat'}]},
+  result:{status:'failed',errors:[{input_id:'file',code:index?'file_ref_unavailable':'agent_timeout',retryable:!index}]},
+  items:[],importKind:'text',
+ }));
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.load();
+ const html=ui.render();
+ assert.equal((html.match(/data-import-history-category="error"/g)||[]).length,2);
+ assert.equal((html.match(/data-import-history-archive=/g)||[]).length,2);
+ assert.doesNotMatch(html,/data-import-history-retry|data-nav="all">全部任务/);
+});
+
 test('history lists a bound mailbox and a connected teaching account before they have records', async t => {
  const f=fixture({intercept(path,body,method){
   if(path==='/api/mail/accounts'&&method==='GET')return {accounts:[{account_id:'ma_9',address:'me@qq.com',state:'active',trial:{state:'ready',decided:false},counts:{}}],limit:5};
