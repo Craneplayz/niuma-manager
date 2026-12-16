@@ -72,6 +72,16 @@ function fixture(user, initialTasks, otherRows = {}) {
   return { writes, get tasks() { return tasks; } };
 }
 
+test("legacy done stays complete in the drawer and can be reopened explicitly", async () => {
+  const f = fixture("legacy-done", [task("closed", { status: "done", completedAt: "2026-10-24" })]);
+  const state = await initSession();
+  assert.equal(state.tasks[0].status, "done");
+  assert.equal(f.writes.length, 0);
+  await setStoredTaskStatus("closed", { status: "todo", completedAt: "" }, { status: "done", completedAt: "2026-10-24" });
+  assert.equal(f.tasks[0].status, "not_started");
+  assert.equal(f.tasks[0].completedAt, "");
+});
+
 test("durable task edits send only affected rows to a delta-capable server", async () => {
   const original = [task("active", { source: "教学网", serverMetadata: { retained: true } }), task("other")];
   let sent;
@@ -728,8 +738,14 @@ test("legacy deadlines survive a title edit, and a calendar move compares the vi
   const moved = { due: "2031-09-03", dueTime: "00:05" };
   await assert.rejects(setStoredTaskDeadline("utc", moved, { due: "2031-09-01", dueTime: "16:05" }), /任务日期已变化/);
   await setStoredTaskDeadline("utc", moved, { due: utc.due, dueTime: utc.dueTime });
-  assert.deepEqual(f.tasks[1].due, { date: moved.due, time: moved.dueTime, precision: "datetime" });
-  assert.deepEqual(f.tasks[0].due, original[0].due);
+  assert.equal(f.tasks[1].due, "2031-09-03T00:05:30+08:00");
+  assert.equal(f.tasks[0].due, original[0].due);
+  await saveStoredTask({ ...state.tasks[0], due: "2031-10-12" }, taskEditSnapshot(state.tasks[0]));
+  assert.equal(f.tasks[0].due, "2031-10-12");
+  await setStoredTaskDeadline("utc", { due: moved.due, dueTime: "08:30" }, moved);
+  assert.equal(f.tasks[1].due, "2031-09-03T08:30:00+08:00");
+  await setStoredTaskDeadline("wall", { due: "2031-09-02", dueTime: "10:45" }, { due: "2031-09-02", dueTime: "10:45" });
+  assert.equal(f.tasks[2].due, original[2].due);
 });
 
 test("calendar assignment and undo save only the date while preserving task metadata", async () => {

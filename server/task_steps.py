@@ -13,7 +13,7 @@ def actionable(tasks, task_id, ApiError):
         raise ApiError(404, '任务不存在')
     if task.get('content_type') == 'notice':
         raise ApiError(400, '通知无需拆解，请选择任务')
-    if task.get('status') in ('completed', 'cancelled'):
+    if task.get('status') in ('completed', 'done', 'cancelled'):
         raise ApiError(400, '请先重新打开任务再操作步骤')
     return task
 

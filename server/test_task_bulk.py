@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, build_opener
 
 import app
+import push_schedule
 import task_bulk
 import task_operations
 from contracts import task_bulk as contract
@@ -125,7 +126,13 @@ class TaskBulkTests(unittest.TestCase):
         self.assertEqual(self.state()[0]['value'], original)
         snapshots[1]['dueTime'] = '00:05'
         changed = self.send(body)
-        self.assertEqual([t['due'].get('time') for t in changed['value']], [None, '00:05', '10:45'])
+        self.assertEqual([t['due'] for t in changed['value']],
+                         ['2031-09-03', '2031-09-03T00:05:30+08:00', '2031-09-03T10:45:00+08:00'])
+        for moved in changed['value']:
+            self.assertEqual(push_schedule.windows(moved, push_schedule.DEFAULT_SCHEDULE), [])
+        self.assertEqual(self.send(self.body('undo', intent=changed['undo']))['value'], original)
+        changed = self.send(self.body('deadline', candidates=False, date='2031-09-02'))
+        self.assertEqual(changed['value'][1:], original[1:])
         self.assertEqual(self.send(self.body('undo', intent=changed['undo']))['value'], original)
 
     def test_event_bulk_trash_restore_and_date_use_the_displayed_start(self):
@@ -262,6 +269,15 @@ class TaskBulkTests(unittest.TestCase):
         self.assertEqual(workspace['value'], tasks)
         self.assertEqual(workspace['version'], 1)
         self.assertEqual([item['state'] for item in candidates], ['applied', 'applied'])
+
+    def test_legacy_done_agrees_with_the_ui_and_can_be_reopened(self):
+        old = dict(self.task, status='done', completedAt='2026-10-20')
+        with app.connection() as db:
+            task_bulk.write(db, 'alice', [old], 2)
+        self.assertEqual(task_bulk.snapshot(old)['status'], 'done')
+        self.assertEqual(self.send(self.body('complete', candidates=False))['value'], [old])
+        self.assertEqual(self.send(self.body('reopen', candidates=False))['value'],
+                         [dict(old, status='not_started', completedAt='')])
 
     def test_restore_and_reopen_keep_ordinary_metadata(self):
         self.send(self.body('trash', candidates=False))
