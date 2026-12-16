@@ -21,7 +21,7 @@ async function workspace(page, { connected = true, devices = [], tasks = [teachi
     else if (path === "/api/version") value = { environment: "test", revision: "guide-synthetic" };
     else if (path === "/api/usage/visit") value = { offerRating: false };
     else if (path === "/api/usage/guest-visit") value = { saved: true };
-    else if (path === "/api/recognition/batches") value = { batches: [] };
+    else if (path === "/api/recognition/batches") value = [];
     else if (path === "/api/recognition/text-jobs" && request.method() === "POST") {
       const body = request.postDataJSON();
       submitted.push(body);
@@ -404,10 +404,14 @@ test("first sync can start once across a viewport change", async ({ page }) => {
 test("dismissing the checklist cancels a queued automatic entry tour", async ({ page }) => {
   await page.clock.install();
   await workspace(page);
+  // Keep the 600 ms timer from firing while Playwright waits for the drawer to close.
+  await page.clock.pauseAt(new Date("2026-10-29T04:00:05Z"));
   await page.locator('[data-action="guide-toggle"]').click();
   await taskStep(page).locator(".guide-card").click();
   await page.locator(".quick-submit").click();
   await expect(page.locator("#task-drawer")).not.toBeVisible();
+  await page.clock.fastForward(500);
+  await expect(page.locator(".coach")).toHaveCount(0);
   await page.locator('[data-action="guide-close"]').click();
   await expect(page.locator(".guide")).toHaveCount(0);
   await page.clock.fastForward(1000);
@@ -484,6 +488,7 @@ test("early teaching sync skips the start action in the queued tour", async ({ p
   await page.clock.fastForward(1000);
   await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
   await expect(sync).toContainText("停止");
+  await expect(page.locator('[data-source-sync-action="refresh"]')).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("tour-after-start.png"), animations: "disabled" });
 });
 
@@ -508,4 +513,5 @@ test("automatic tour skips setup while the first run is still being submitted", 
   } finally { release(); }
   await expect(button).toContainText("停止");
   await expect(page.locator(".coach-card")).toContainText("以后去哪儿找教学网");
+  await expect(page.locator('[data-source-sync-action="refresh"]')).toHaveCount(0);
 });
