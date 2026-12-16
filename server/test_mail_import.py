@@ -117,17 +117,21 @@ class MailCase(unittest.TestCase):
                 db.execute("INSERT INTO users(id,email,name,salt,hash) VALUES(?,?,?,?,?)",
                            (user, user+"@example.test", user, "", ""))
                 db.execute("INSERT INTO sessions VALUES(?,?,?)", (hashlib.sha256(user.encode()).hexdigest(), user, time.time()+600))
-        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
-        thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=.01), daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        self.base = f"http://127.0.0.1:{server.server_port}/api"
         self.box = Inbox()
         self.verify = self.enable(patch.object(mail_connection, "verify", return_value=self.box.watermark()))
         self.enable(patch.object(mail_sync, "session", self.box.open))
         self.launch = self.enable(patch.object(mail_sync, "launch"))
         self.model = self.enable(patch.object(recognition, "recognize", side_effect=model_result))
+
+        server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        # The handler still writes HTTP metrics after the client sees the reply.
+        # Let server_close join request threads before restoring DB and deleting it.
+        server.daemon_threads = False
+        thread = threading.Thread(target=server.serve_forever, kwargs=dict(poll_interval=.01), daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.base = f"http://127.0.0.1:{server.server_port}/api"
 
     def enable(self, mocked):
         self.addCleanup(mocked.stop)
