@@ -453,12 +453,17 @@ class MailProcessingTests(MailCase):
     def test_R20_programming_instructions_are_not_letter_only_login_codes(self):
         aid, now = self.bind(), time.time()
         work = ["Please submit your code by Friday.", "Upload the source code before class.",
-                "Please finish the code review today.", "课程通知：本周五完成 code review。"]
+                "Please finish the code review today.", "课程通知：本周五完成 code review。",
+                "Please submit code by Friday.", "Your code submission is due tomorrow.",
+                "Upload your code at noon.", "Submit the code via the course website.",
+                "Submit your code together with a short report."]
         private = ["Code: tiger", "Your code is aBcDe", "Report due soon. OTP: 457301",
                    "Submit your code by Friday. Sign-in code: cedar",
                    "Source code review. 验证码：426823", "Please submit your code: maple",
                    "For code review, your code is ROSE", "Upload your code by Friday. Code: 384201",
-                   "Code review: 791245", "ABCDEF - submit your code.", "Review your code. 45qAz2"]
+                   "Code review: 791245", "ABCDEF - submit your code.", "Review your code. 45qAz2",
+                   "Please submit code: maple", "Submit code is tiger", "Please enter the code by Friday.",
+                   "Your code submission is due. OTP: cedar", "Upload code by noon. Code: BIRD"]
         for uid, body in enumerate(work + private, 100):
             self.box.put(uid, now, body, subject="Laboratory")
         self.check(aid, now)
