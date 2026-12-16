@@ -364,7 +364,8 @@ def merge(db, uid, tasks, keeper, other, *, automatic=False):
 
 def loses_deadline(existing, incoming, reason):
     """The trial and the actual write must both preserve the only reminder."""
-    return (reason == 'named_event' and incoming.get('content_type', 'task') == 'task'
+    return (reason in ('named_event', 'attachment_action', 'native_action')
+            and incoming.get('content_type', 'task') == 'task'
             and bool(incoming.get('due')) and not existing.get('due'))
 
 

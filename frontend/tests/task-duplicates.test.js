@@ -87,6 +87,53 @@ test("a drawer redraw reuses the same list, but a step write refreshes the decis
   assert.equal(calls[2].body.tasks_version, 4);
 });
 
+test("mismatched duplicate details cannot be displayed or confirmed before a workspace refresh", async () => {
+  for (const mismatch of [{ owner: "u2" }, { generation: 1 }, { tasks_version: 4 }]) {
+    const container = { isConnected: true, querySelectorAll: () => [] };
+    const guard = { owner: "u1", generation: 0, version: 3 };
+    const data = { ...base, ...mismatch, items: [{ task_id: "b", title: "另一份报告", relation: "possible_duplicate" }] };
+    const writes = [], reads = [];
+    const review = createDuplicateReview({
+      api: async () => data, commit: async (_, body) => writes.push(body), flush: async () => {},
+      refresh: async id => reads.push(id), esc, currentTask: () => current, tasks: () => [current],
+    });
+    await review.load("a", container, guard);
+    assert.doesNotMatch(container.innerHTML, /另一份报告|data-dup-merge/);
+    await review.handle({ dataset: { dupKeepOther: "b" } }, container);
+    assert.deepEqual(writes, []);
+    await review.handle({ dataset: { dupRetry: "" } }, container);
+    assert.deepEqual(reads, ["a"]);
+  }
+});
+
+test("a failed workspace refresh can be retried and only the refreshed version is sent", async () => {
+  const retryButton = { dataset: { dupRetry: "" }, disabled: false };
+  const container = { isConnected: true, querySelectorAll: () => [retryButton] };
+  const guard = { owner: "u1", generation: 0, version: 3 };
+  const writes = [];
+  let reads = 0;
+  const review = createDuplicateReview({
+    api: async () => ({ ...base, tasks_version: 4, items: [{ task_id: "b", title: "报告", relation: "possible_duplicate" }] }),
+    commit: async (_, body) => { writes.push(body); return true; },
+    refresh: async (id, accepted) => {
+      if (accepted) return;
+      if (++reads === 1) throw new Error("offline");
+      await review.load(id, container, { ...guard, version: 4 });
+    },
+    esc, flush: async () => {}, currentTask: () => current, tasks: () => [current],
+  });
+  await review.load("a", container, guard);
+  await Promise.all([review.handle(retryButton, container), review.handle(retryButton, container)]);
+  assert.equal(reads, 1);
+  assert.match(container.innerHTML, /data-dup-retry/);
+  assert.equal(retryButton.disabled, false);
+  await review.handle(retryButton, container);
+  assert.match(container.innerHTML, /data-dup-merge/);
+  assert.deepEqual(writes, []);
+  await review.handle({ dataset: { dupMerge: "b" } }, container);
+  assert.deepEqual(writes.map(body => body.tasks_version), [4]);
+});
+
 test("switching tasks while pending saves flush cannot submit a decision for the next task", async () => {
   const writes = [];
   const container = { isConnected: true, hidden: true, innerHTML: "", querySelectorAll: () => [] };

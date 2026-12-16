@@ -141,6 +141,8 @@ export function createDuplicateReview({ api, commit = api, esc, flush, refresh, 
   let unsent = null; // { taskId, path, body, nextId }
   let notice = null; // { taskId, error } shown until the next decision on that task
   const path = (id, action = "") => `/api/tasks/${encodeURIComponent(id)}/duplicates${action ? `/${action}` : ""}`;
+  const matchesWorkspace = (data, guard) => data.owner === guard.owner &&
+    data.generation === guard.generation && data.tasks_version === guard.version;
 
   function paint(container, error) {
     if (!container?.isConnected) return;
@@ -156,8 +158,7 @@ export function createDuplicateReview({ api, commit = api, esc, flush, refresh, 
   async function load(taskId, container, guard) {
     // The drawer can redraw without changing evidence. A step or plan write
     // still advances the version needed for the next duplicate decision.
-    if (guard && loaded?.task_id === taskId && loaded.owner === guard.owner &&
-        loaded.generation === guard.generation && loaded.tasks_version === guard.version) {
+    if (guard && loaded?.task_id === taskId && matchesWorkspace(loaded, guard)) {
       paint(container);
       return;
     }
@@ -171,6 +172,12 @@ export function createDuplicateReview({ api, commit = api, esc, flush, refresh, 
     reading = pending;
     pending.promise = api(path(taskId), undefined, "GET").then(data => {
       if (mine !== visit || data.task_id !== taskId) return;
+      // The current side of the comparison comes from the drawer's workspace.
+      if (guard && !matchesWorkspace(data, guard)) {
+        unsent = notice = null;
+        paint(container, { status: 409 });
+        return;
+      }
       loaded = data;
       paint(container);
     }, error => {
@@ -219,8 +226,20 @@ export function createDuplicateReview({ api, commit = api, esc, flush, refresh, 
     if (!task?.id || !container) return false;
     const data = button.dataset;
     if ("dupRetry" in data) {
-      if (unsent && unsent.taskId === task.id && !busy) await send(container, unsent, task.id);
-      else await load(task.id, container);
+      if (busy) return true;
+      if (unsent && unsent.taskId === task.id) await send(container, unsent, task.id);
+      else {
+        // Refresh both sides together. The drawer reloads details with the new guard.
+        const mine = visit;
+        busy = true;
+        let failure;
+        try { await refresh(task.id, false, () => mine === visit); }
+        catch (error) { failure = error; }
+        if (mine === visit) {
+          busy = false;
+          if (failure) paint(container, failure);
+        }
+      }
     }
     else if (data.dupOpen) openTask(data.dupOpen);
     else if (data.dupMerge) await decide(container, task.id, "merge", "other_id", data.dupMerge);

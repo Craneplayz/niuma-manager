@@ -219,6 +219,20 @@ class PublicationTests(unittest.TestCase):
         self.offer('other', platform='email', title='Fw: Lab No. 9 提交说明', course='运动机能学')
         self.assertEqual(len(self.state()['value']), 2)
 
+    def test_new_deadline_stays_visible_even_with_strong_source_identity(self):
+        due = dict(date='2027-10-05', precision='datetime', time='09:00')
+        for key in ('attachment_sha256', 'native_id'):
+            with self.subTest(key=key), app.connection() as db:
+                tasks = []
+                original = dict(self.task, id=key, title='提交实验报告', source='教学网')
+                dated = dict(original, id=key+'-dated', due=due)
+                for task in (original, dated):
+                    fact = dict(event_store.projection(task), **{key: 'a'*64})
+                    event_store.publish(db, 'alice', tasks, task, fact)
+                self.assertEqual(tasks, [original, dated])
+                self.assertIsNone(original['due'])
+                self.assertEqual(len(event_store.Registry(db, 'alice', tasks).summary()), 2)
+
     def test_named_event_keeps_the_only_scheduled_deadline_and_the_users_original(self):
         original = dict(self.task, title='报名校园诗歌创作大赛', due=None, course=None)
         self.put([original])
@@ -628,7 +642,7 @@ class MaterialJoinTests(unittest.TestCase):
     upload = fixtures.ManualMaterialTests.upload
     send = fixtures.ManualMaterialTests.send
 
-    def test_forwarded_file_preserves_byte_evidence_even_on_cache_miss(self):
+    def import_same_file_twice(self, *, first_undated=False):
         import wechat_media
         _, receipt = self.upload(b'\x89PNG\r\n\x1a\nsynthetic', 'lab.png')
         for i in range(2):
@@ -641,11 +655,33 @@ class MaterialJoinTests(unittest.TestCase):
                 'file_name','mime_type','size_bytes','sha256','file_ref')})
             result = json.loads((CONTRACTS/'text-to-app/text-attachments-v031-output.json').read_text())
             result['request_id'] = request['request_id']
+            if first_undated:
+                task = result['tasks'][0]
+                if i == 0:
+                    task['deadline'].update(value=None, precision='unknown', kind='unknown',
+                                            status='not_provided', raw=None, basis='未识别出日期')
+                    task['evidence'][0]['supports'].remove('deadline')
+                else:
+                    task['deadline']['value'] = '2027-10-05T09:00:00+08:00'
             with patch.object(wechat_media, 'recognize_v03', return_value=result) as model:
                 code, accepted = self.call('/materials/imports', request)
                 self.assertEqual(code, 202, accepted)
                 wechat_media.wait_for_jobs(app.DB)
                 self.assertEqual(model.call_count, 1)
+        return receipt
+
+    def test_dated_copy_of_undated_file_retains_one_reminder(self):
+        import push_schedule
+        self.import_same_file_twice(first_undated=True)
+        original, dated = self.call('/workspace')[1]['tasks']['value']
+        self.assertIsNone(original['due'])
+        self.assertEqual(dated['due'], dict(date='2027-10-05', time='09:00', precision='datetime'))
+        self.assertEqual([len(push_schedule.windows(t, push_schedule.DEFAULT_SCHEDULE)) for t in (original, dated)], [0, 1])
+        items = self.call('/tasks/'+original['id']+'/duplicates')[1]['items']
+        self.assertEqual([(i['task_id'], i['relation']) for i in items], [(dated['id'], 'possible_duplicate')])
+
+    def test_forwarded_file_preserves_byte_evidence_even_on_cache_miss(self):
+        receipt = self.import_same_file_twice()
         task, = self.call('/workspace')[1]['tasks']['value']
         self.assertEqual(len(task['recognitionHistory']), 2)
         self.assertEqual([s['source'] for s in self.call('/tasks/'+task['id']+'/duplicates')[1]['sources']],
