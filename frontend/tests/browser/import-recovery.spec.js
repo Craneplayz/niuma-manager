@@ -56,8 +56,13 @@ async function openHistory(page, runs, linked = null, { batches = [], tasks = []
 
 test("a partial file entry leads back to a single material retry", async ({ page }, info) => {
   const requestId = "quick-add:partial-file", jobId = "material-1";
-  const request = { contract_version: "0.3.1", request_id: requestId, records: [{ input_id: "file", platform: "wechat" }] };
+  const request = { contract_version: "0.3.1", request_id: requestId, records: [
+    { input_id: "note", platform: "wechat" }, { input_id: "file", platform: "wechat" },
+  ] };
   const result = { status: "partial_success", errors: [{ input_id: "file", code: "agent_timeout", retryable: true }] };
+  const item = { id: "applied-note", state: "applied", version: 1, candidate: { input_id: "note", title: "整理实验报告" } };
+  const task = { id: "lab", title: item.candidate.title, status: "not_started",
+    recognitionHistory: [{ storageId: item.id, requestId, action: "create" }] };
   const retries = [];
   page.on("request", req => {
     if (req.method() === "POST" && req.url().endsWith("/retry")) retries.push(new URL(req.url()).pathname);
@@ -65,7 +70,7 @@ test("a partial file entry leads back to a single material retry", async ({ page
   await page.addInitScript(job => {
     sessionStorage.setItem("quick-add:synthetic", JSON.stringify([job]));
   }, { kind: "files", id: jobId, requestId, failed: true, message: "部分文件未完成" });
-  await openHistory(page, [], null, { batches: [{ request, result, items: [], importKind: "text" }] });
+  await openHistory(page, [], null, { batches: [{ request, result, items: [item], importKind: "text" }], tasks: [task] });
   await page.route("**/api/materials/imports/" + jobId + "/retry", route => {
     expect(route.request().postDataJSON().retry_id).toBeTruthy();
     return route.fulfill({ status: 202, json: { job_id: jobId, status: "queued" } });
@@ -74,12 +79,16 @@ test("a partial file entry leads back to a single material retry", async ({ page
   const section = page.locator('[data-history-group="text"]');
   if (!await section.evaluate(el => el.open)) await section.locator("summary").click();
   const entry = section.locator("[data-import-history-batch-entry]");
+  await expect(entry).toContainText("部分完成");
+  await expect(entry).toContainText("新增 1 项");
+  await expect(entry).toContainText("错误 1 条");
   await expect(entry.locator("[data-import-history-retry]")).toHaveCount(0);
   await expect(entry.locator('[data-nav="all"]')).toBeVisible();
   await page.screenshot({ path: info.outputPath("partial-file-entry.png"), fullPage: true });
   await entry.locator('[data-nav="all"]').click();
   await page.locator('[data-quick-job="material-1"][data-job-action="retry"]').click();
   await expect(page.locator('[data-quick-status="material-1"]')).toHaveCount(0);
+  await expect(page.locator('[data-task-id="lab"] .task-open')).toHaveCount(1);
   expect(retries).toEqual(["/api/materials/imports/material-1/retry"]);
 });
 
