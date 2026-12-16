@@ -13,6 +13,8 @@ from unittest.mock import Mock, patch
 from ddl_text.adapters import AgentError
 from ddl_text.codex_client import ROOT, CodexClient, live_options, load_env, stop_process
 from ddl_text.config import Settings
+from ddl_text.contracts import normalize_record
+from ddl_text.evidence_spans import catalog
 from ddl_text.extraction import ExtractionAdapter
 from ddl_text.pipeline import process_request
 
@@ -99,6 +101,15 @@ class LocalCodexIntegrationTests(unittest.TestCase):
     def test_real_cli_against_loopback_responses_server(self):
         requests = []
         fixture = json.loads((ROOT / "ddl_text/tests/fixtures/text-stage-c-drafts.json").read_text(encoding="utf-8"))[0]
+        record = fixture["record"]
+        record["text"] += " SYNTHETIC-NOTICE"
+        spans = catalog(normalize_record(record))
+        for task in fixture["response"]["tasks"]:
+            task["relevance"] = dict(state="current", reason="合成样例行动", evidence=[])
+            for ref in task["evidence"] + task["times"]:
+                source, quote = ref.pop("input_id"), ref.pop("quote")
+                ref["span_id"] = next(key for key, span in spans.items()
+                                      if span["input_id"] == source and quote in span["quote"])
         draft_json = json.dumps(fixture["response"], ensure_ascii=False)
         response = {"id": "resp_synthetic", "object": "response", "created_at": 1,
                     "status": "completed", "model": "deepseek-flash", "output": [
@@ -133,8 +144,6 @@ class LocalCodexIntegrationTests(unittest.TestCase):
         try:
             settings = Settings(mode="real", model="deepseek-flash",
                                 endpoint="http://127.0.0.1:%s" % server.server_port, timeout_seconds=30)
-            record = fixture["record"]
-            record["text"] += " SYNTHETIC-NOTICE"
             result = process_request({"contract_version": "0.1", "request_id": "local-test", "records": [record]},
                                      ExtractionAdapter(CodexClient(os.environ["DDL_TEST_CODEX"], "synthetic-not-a-key")), settings)
             self.assertEqual(result["status"], "success", result["errors"])
@@ -142,9 +151,12 @@ class LocalCodexIntegrationTests(unittest.TestCase):
             self.assertIsNone(result["tasks"][1]["deadline"]["value"])
             self.assertEqual(len(requests), 1)
             request = requests[0]
-            self.assertIn("text-task-extraction", request["instructions"])
-            self.assertNotIn("SYNTHETIC-NOTICE", request["instructions"])
-            self.assertIn("SYNTHETIC-NOTICE", json.dumps(request["input"]))
+            # Responses transports may carry rules at the top level or in trusted input messages.
+            rules = [request.get("instructions", ""), *(m["content"] for m in request["input"]
+                     if m.get("role") in ("system", "developer"))]
+            self.assertIn("text-task-extraction", json.dumps(rules))
+            self.assertNotIn("SYNTHETIC-NOTICE", json.dumps(rules))
+            self.assertIn("SYNTHETIC-NOTICE", json.dumps([m for m in request["input"] if m.get("role") == "user"]))
             tool_names = [tool.get("name", tool.get("type")) for tool in request.get("tools", [])]
             self.assertEqual(tool_names, [], "Unexpected tools: %s" % tool_names)
             self.assertEqual(request["model"], "deepseek-flash")

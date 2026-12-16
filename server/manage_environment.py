@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from runtime_environment import ENVIRONMENTS, ROOT, source_identity
 from release_images import record_acceptance, verified_images
 from mail_delivery import MAIL_KEYS, configured as mail_configured
+from mail_providers import PROVIDERS_ENV
 import mail_budget
 from dev_accounts import AccountError, ERRORS as ACCOUNT_ERRORS, validate_identity, validate_password
 
@@ -140,7 +141,7 @@ def read_model_config(path):
 
 
 def read_mail_config(path):
-    return read_private_config(path, MAIL_KEYS, 'Mail')
+    return read_private_config(path, MAIL_KEYS | {PROVIDERS_ENV}, 'Mail')
 
 
 def read_private_config(path, allowed, label):

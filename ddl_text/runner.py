@@ -90,7 +90,8 @@ def run_attempt(adapter, record, settings, attempt):
         # Do not coerce a malformed adapter output (e.g. a dict) into a list.
         if not isinstance(response["tasks"], list) or not isinstance(response.get("warnings", []), list):
             raise AgentError("invalid_agent_output", True)
-        return CandidateTasks(response["tasks"], response.get("warnings", []))
+        tasks = CandidateTasks(response["tasks"], response.get("warnings", []))
+        return tasks
     except AgentError:
         raise
     except (EOFError, BrokenPipeError) as error:

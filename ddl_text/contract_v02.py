@@ -114,7 +114,8 @@ def validate_candidate(c,r):
         require(d['timezone'] is not None)
         dt=instant(d['value']);require(dt.astimezone(ZoneInfo(d['timezone'])).utcoffset()==dt.utcoffset())
     uncertain=d['status'] in ['unknown','conflict','inferred'] or r['text_quality'] in ['partial','summary'] or c['course_basis']=='inferred' or c['notice_type']=='uncertain'
-    if uncertain: require(c['needs_review'])
+    from contracts.mail_import import is_import
+    if uncertain and not is_import(r): require(c['needs_review'])
     sources={x['input_id']:x for x in [r]+r['context']}
     if d['raw'] is not None:
         raw_strings=[x['text'] for x in sources.values()]
