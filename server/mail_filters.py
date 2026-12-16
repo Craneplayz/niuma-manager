@@ -55,10 +55,13 @@ BODY_SECRET = re.compile(CODE_WORD + r".{0,32}?" + TOKEN + "|" + TOKEN + r".{0,3
 # In "submit your code by Friday", even "your" and "Friday" pass the
 # letter-only token test. Ignore just the programming use of the word code.
 # Do not exempt the sentence, another code, or a direct value such as "code: ...".
+_CODE_FOLLOWUP = r"(?:by|before|after|at|via|for|to|in|on|with|and|from|together\s+with)\b"
 _PROGRAMMING_CODE = re.compile(
-    r"\bcode(?=\s+reviews?\b)"
+    r"\bcode(?=\s+(?:reviews?|submissions?)\b)"
+    # Bare "submit code" needs a following phrase, never a value or just punctuation.
+    rf"|\b(?:submit|upload)\s+code(?=\s+{_CODE_FOLLOWUP})"
     r"|\b(?:source|(?:submit|upload|review|write|compile|debug|test|commit|push)\s+(?:your|the|our))"
-    r"\s+code\b(?=\s*(?:$|[.,;!?。；，！？]|\b(?:by|before|after|for|to|in|on|with|and|from)\b))",
+    rf"\s+code\b(?=\s*(?:$|[.,;!?。；，！？]|\b{_CODE_FOLLOWUP}))",
     re.I | re.ASCII)
 _BODY_TOKEN = re.compile(TOKEN)
 QUOTE_START = re.compile(r"^(?:在\s*.+写道[：:]|On\s+.+\bwrote:|-----Original Message-----)", re.I)
