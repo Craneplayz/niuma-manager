@@ -5,7 +5,7 @@
 // card. Re-resolve the target after the app renders or the layout changes.
 //
 // step: { target: () => selector, kind: "click" | "next" | "done",
-//         title, body, hint?, until? }
+//         title, body, hint?, until?, cancelWhen? }
 // A click step with `until` lets the user work freely inside the lit area
 // (pick an option, tick a box) and moves on only once until() turns true.
 
@@ -103,13 +103,19 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
     card.style.left = `${left}px`; card.style.top = `${top}px`;
   }
 
+  function settleClickStep() {
+    if (permitted?.until?.()) { advance(); return true; }
+    if (permitted?.cancelWhen?.(targetOf(permitted))) { end(false); return true; }
+    return false;
+  }
+
   // Coalesce renders and movement. An idle tour needs no animation-frame loop.
   function refresh() {
     if (!root || frame) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
       if (!root || waiting) return;
-      if (permitted?.until?.()) return advance();
+      if (settleClickStep()) return;
       place();
     });
   }
@@ -150,6 +156,12 @@ export function createCoach({ escapeHtml: esc, mascot = "", onEnd = () => {} }) 
       return;
     }
     if (permitted && targetOf(permitted)?.contains(event.target)) {
+      // The app can change an action before the next animation frame.
+      if (settleClickStep()) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (permitted.until) return;
       permitted = null;
       const visit = root;
