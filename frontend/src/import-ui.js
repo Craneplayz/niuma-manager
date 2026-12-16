@@ -387,11 +387,14 @@ export function createImportUI(host) {
   }
   function independentBatchMarkup(group) {
     const collections = { added: group.added, review: group.review, updated: group.updated, error: group.problems };
-    const labels = { added: "新增", review: "历史记录", updated: "修改", error: "错误" };
+    // History links all applied sources, including ones folded into an existing task.
+    const addedLabel = group.kind === "mail" && mail.findReceipt(group.mail?.accountId, group.id)?.added !== group.added.length
+      ? "新增与合并" : "新增";
+    const labels = { added: addedLabel, review: "历史记录", updated: "修改", error: "错误" };
     const selected = historyCategories.get(group.id), category = collections[selected]?.length ? selected : null;
     const token = encodeURIComponent(group.id), region = `import-batch-${token}`;
-    const summary = importCategorySummaries(collections).map(({ key, label, count, unit, tone, description }) =>
-      `<button id="${esc(region)}-${key}" class="sync-category sync-category-${tone}" type="button" data-import-history-category="${key}" data-import-history-batch="${esc(group.id)}" aria-expanded="${category === key}" aria-controls="${esc(region)}" title="${esc(description)}" aria-description="${esc(description)}">${label} ${count} ${unit}</button>`).join("");
+    const summary = importCategorySummaries(collections).map(({ key, count, unit, tone, description }) =>
+      `<button id="${esc(region)}-${key}" class="sync-category sync-category-${tone}" type="button" data-import-history-category="${key}" data-import-history-batch="${esc(group.id)}" aria-expanded="${category === key}" aria-controls="${esc(region)}" title="${esc(description)}" aria-description="${esc(description)}">${labels[key]} ${count} ${unit}</button>`).join("");
     const items = collections[category] || [];
     const names = items.map((item, index) => {
       const status = addableStatus(group, importResultStatus(item, category, { ...host, getCandidate: itemById }));
