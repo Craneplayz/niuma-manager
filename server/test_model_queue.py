@@ -99,11 +99,9 @@ class ModelQueueTests(unittest.TestCase):
         root = Path(__file__).resolve().parent.parent
         env = dict(os.environ)
         env.pop('PYTHONPATH', None)
-        script = '''import sys
-from server import text_contract
-sys.modules['text_contract'] = text_contract
-from server import recognition, planning, task_decomposition, model_queue
+        script = '''from server import recognition, planning, planning_api, task_decomposition, task_operations, model_queue
 assert recognition._ACTIVE is planning._ACTIVE is task_decomposition._ACTIVE is model_queue.ACTIVE
+assert recognition.task_operations is planning_api.task_operations is task_decomposition.task_operations is task_operations
 '''
         result = subprocess.run([sys.executable, '-c', script], cwd=root, env=env,
             capture_output=True, text=True, encoding='utf-8', timeout=20)

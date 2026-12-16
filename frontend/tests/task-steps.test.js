@@ -65,6 +65,25 @@ test("replanning lists every step that will be replaced", () => {
   assert.match(html, /替换并保存/);
 });
 
+test("edit form offers a task-level estimate only without steps", async () => {
+  const { renderTaskDrawer } = await import("../src/task-drawer.js");
+  const base = { id: "a", title: "x", status: "todo", estimatedMinutes: 45 };
+  const render = task => renderTaskDrawer({ task, editing: true, escapeHtml: esc, icon: () => "", deadlineLabel: () => "" });
+  assert.match(render(base), /name="estimatedMinutesInput"[^>]*value="45"/);
+  assert.doesNotMatch(render({ ...base, subtasks: [{ id: "s" }] }), /estimatedMinutesInput/);
+  assert.doesNotMatch(render({ ...base, content_type: "notice" }), /estimatedMinutesInput/);
+});
+
+test("the edit snapshot covers the estimate and still accepts older drafts", async () => {
+  const { taskEditSnapshot, assertCurrentTaskEdit } = await import("../src/task-model.js");
+  const before = { title: "x", estimatedMinutes: 30 };
+  const snap = taskEditSnapshot(before);
+  assert.throws(() => assertCurrentTaskEdit({ ...before, estimatedMinutes: 90 }, snap), /任务内容已变化/);
+  assert.doesNotThrow(() => assertCurrentTaskEdit(before, snap));
+  const legacy = JSON.stringify(["x", "", "", "", "", "task"]);
+  assert.doesNotThrow(() => assertCurrentTaskEdit({ ...before, estimatedMinutes: 90 }, legacy));
+});
+
 test("damaged step data renders instead of crashing", async () => {
   const { stepsMarkup } = await import("../src/task-steps.js");
   const esc = value => String(value).replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);

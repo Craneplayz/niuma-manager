@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { openTool } from "./shell.js";
+import { openNav, openTool } from "./shell.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -207,6 +207,9 @@ test("starts, pauses, resumes and reconciles completion and feedback from anothe
   await passToAPI(otherTab);
   await otherTab.goto("/");
   await expect(otherTab.locator(".account-name")).toContainText("owner");
+  // The name shows before the workspace read ends, and a tap during loading is ignored.
+  await expect(otherTab.locator(".loading-state")).toHaveCount(0);
+  await otherTab.waitForLoadState("networkidle");
   await otherTab.locator('[data-task-complete="' + task.id + '"]').click();
   // The paused browser clock also applies to the new tab. A mailbox or
   // teaching status refresh may interrupt the strike-through animation.
@@ -682,4 +685,90 @@ test("keeps the timer and its controls steady while ticking and saving pause or 
     await expect(status).toHaveText(phase);
     expect(await measure(), "confirmed " + button).toEqual(baseline);
   }
+});
+
+test("settings, completion, review, scheduling and locking share the same account", async ({ page }, info) => {
+  await passToAPI(page);
+  await page.goto("/");
+  await startAccount(page, "owner");
+  const initial = (await request(page, "workspace")).value;
+  const future = new Date(Date.now() + (4 * 24 + 8) * 3600000).toISOString().slice(0, 10);
+  const tasks = [
+    { ...task, course: "线性代数" },
+    { ...task, id: "essay", course: "计算机系统导论", title: "整理缓存实验结果并提交报告",
+      due: { date: future, precision: "date" }, estimatedMinutes: 80 },
+  ];
+  expect((await request(page, "data/tasks", "PUT", { value: tasks, version: initial.tasks?.version ?? 0 })).status).toBe(200);
+  expect((await request(page, "data/availability", "PUT", { owner: initial.taskWriteOwner,
+    value: { startTime: "19:00", endTime: "22:00", weekdays: [0, 1, 2, 3, 4, 5, 6] },
+    version: initial.availability?.version ?? 0 })).status).toBe(200);
+  await page.reload();
+  await openNav(page, "settings");
+  const toggle = page.locator('[data-action="completion-ask-toggle"]');
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await openNav(page, "all");
+  await page.locator('[data-task-complete="focus-task"]').click();
+  await expect(page.locator("[data-completion-form]")).toHaveCount(0);
+  await page.locator("#toast-extra").click();
+  await page.locator("[data-completion-form] input").fill("35");
+  await page.locator("[data-completion-form] button[type=submit]").click();
+  await expect(page.locator("[data-completion-form]")).toHaveCount(0);
+  await openNav(page, "settings");
+  await page.locator('.settings-page [data-nav="review"]').click();
+  const minutes = page.locator('[data-review-minutes="focus-task"]');
+  await expect(minutes).toHaveText("35 分钟");
+  await minutes.click();
+  const form = page.locator("[data-review-minutes-form]");
+  await form.locator("input").fill("42.5");
+  await form.locator("[type=submit]").click();
+  await expect(minutes).toHaveText("42.5 分钟");
+  await expect(page.locator(".review-table")).toContainText("42.5 分钟");
+  await expect(page.locator(".review-date")).toContainText("北京时间");
+  await captureFocus(page, info.project.name, "weekly-review");
+  await page.route("**/api/review/weekly**", route => route.fulfill({ status: 503, json: { error: "暂时不可用" } }), { times: 1 });
+  await page.locator('[data-review-week="prev"]').click();
+  await expect(page.locator(".review-page")).toContainText("仍是上次读取的统计");
+  await expect(minutes).toHaveText("42.5 分钟");
+  await page.locator('[data-review-week="retry"]').click();
+  await expect(page.locator('[data-review-week="this"]')).toBeVisible();
+  await expect(page.locator('[data-review-week="retry"]')).toHaveCount(0);
+  await expect(minutes).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.locator('[data-review-week="this"]').click();
+  await expect(minutes).toHaveText("42.5 分钟");
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await openNav(page, "calendar");
+  await expect(page.getByRole("button", { name: "安排学习", exact: true }).locator("span")).toBeVisible();
+  await page.locator('[data-action="planner-open"]').click();
+  await page.locator("[data-planner-generate]").click();
+  await expect(page.locator(".planner-days")).toContainText(tasks[1].title);
+  await expect(page.locator(".planner-summary")).toContainText("1 小时 20 分钟");
+  await captureFocus(page, info.project.name, "study-preview");
+  await page.locator("[data-planner-apply]").click();
+  await expect(page.locator(".planner-dialog")).not.toBeVisible();
+  const stored = (await request(page, "workspace")).value;
+  expect(stored.feedback.value).toMatchObject([{taskId: task.id, actualMinutes: 42.5}]);
+  const [block] = stored.tasks.value.find(item => item.id === "essay").plans;
+  await page.getByRole("button", { name: "查看安排", exact: true }).click();
+  await expect(page.locator("#calendar-jump")).toHaveValue(block.startAt.slice(0, 10));
+  await expect(page.locator('.study-row[data-task-open="essay"]')).toBeInViewport();
+  const lock = page.locator('[data-study-lock="essay"]');
+  await expect(lock).toHaveAttribute("aria-pressed", "false");
+  await lock.click();
+  await expect(lock).toHaveAttribute("aria-pressed", "true");
+  await page.reload();
+  await expect(lock).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await captureFocus(page, info.project.name, "study-lock");
+  await openNav(page, "settings");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await openNav(page, "all");
+  await page.locator('[data-task-complete="essay"]').click();
+  await expect(page.locator("#toast-undo")).toBeVisible();
+  await expect(page.locator("#toast-extra")).toHaveCount(0);
 });

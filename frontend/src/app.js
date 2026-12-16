@@ -9,6 +9,7 @@ import {
   readCancelledTasks,
   initSession,
   reconnectStore,
+  revalidateSession,
   dismissRecoveredDraft,
   reloadStore,
   refreshStore,
@@ -21,6 +22,8 @@ import {
   saveStoredStep,
   applyStoredSteps,
   saveDuplicateDecision,
+  applyStudyPlan,
+  setStudyLock,
   retrySave,
   trashStoredTasks,
   restoreStoredTasks,
@@ -37,6 +40,7 @@ import { avatarContent } from "./account-avatar.js";
 import { newId } from "./id.js";
 import {
   todayKey,
+  beijingToday,
   shiftDay,
   filterTasks,
   countTaskScopes,
@@ -49,7 +53,7 @@ import { renderTaskList, renderTaskRow, renderDayPanel } from "./task-views.js";
 import { isBulkSelectable, selectedBulkTasks, recoveredBulkTasks, renderBulkToolbar, renderBulkCheckbox, renderBulkDeadlineForm } from './task-bulk-ui.js';
 import { renderCalendar, renderCalendarActivityLegend } from "./calendar.js";
 import { createTimetableUI } from "./timetable.js";
-import { nextCalendarActivityChange } from "./calendar-activity.js";
+import { buildCalendarActivity, nextCalendarActivityChange } from "./calendar-activity.js";
 import { createCalendarDrag } from "./calendar-drag.js";
 import { renderQuickEntry, bindQuickEntry } from "./quick-entry.js";
 import { createQuickAddJobs } from "./quick-add-jobs.js";
@@ -63,8 +67,9 @@ import { createCoach } from "./coach.js";
 import { guideTour, GUIDE_TOURS } from "./guide-tours.js";
 import { createSyncHealth, createTaskWatcher } from "./sync-health.js";
 import { loadTaskEvidence } from "./task-evidence.js";
-import { createDuplicateReview, createDuplicateSummary } from "./task-duplicates.js";
 import { createStepsController } from "./task-steps.js";
+import { createStudyPlanner, studyBlocks, studyDayMarkup, studyTasksByDay } from "./study-plan.js";
+import { createDuplicateReview, createDuplicateSummary } from "./task-duplicates.js";
 import { updateDOM, isComposing } from "./dom-update.js";
 import { demoWorkspace } from "./demo.js";
 import { createImportUI } from "./import-ui.js";
@@ -74,6 +79,8 @@ import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
 import { feedbackBox } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
+import { createWeeklyReview } from "./review-page.js";
+import { createCompletionMinutes } from "./completion-minutes.js";
 import { renderCourseBadge, renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { describeUserError, userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
 
@@ -93,7 +100,7 @@ const app = document.querySelector("#app"),
   drawer = document.querySelector("#task-drawer"),
   sidebarTooltip = document.querySelector("#sidebar-tooltip");
 const params = new URLSearchParams(location.search);
-let today = todayKey(), dayTimer, deadlineTimer, nextDeadline = Infinity;
+let today = todayKey(), reviewDay = beijingToday(), dayTimer, deadlineTimer, nextDeadline = Infinity;
 const dateFormat = new Intl.DateTimeFormat("zh-CN", {
   month: "long", day: "numeric", weekday: "long",
 });
@@ -113,8 +120,7 @@ let demo = params.get("demo") === "1",
   environment = null,
   backendRevision = "unknown";
 const busyTasks = new Set();
-// Rows playing their completion beat, and row positions for the next render to glide from.
-const completing = new Set();
+// Row positions for the next render to glide from.
 let rowGlide = null, renderedPage = "";
 function taskLocks() {
   const pending = demo ? null : pendingBulkTaskIds();
@@ -373,8 +379,9 @@ function toast(message, undo, extra) {
     el.querySelector("#toast-undo").onclick = async () => {
       if (epoch !== accountVersion()) return;
       try {
+        const button = el.querySelector("#toast-undo");
         await undo();
-        el.classList.remove("visible");
+        if (button === el.querySelector("#toast-undo")) el.classList.remove("visible");
       } catch (e) {
         toastError(e);
       }
@@ -542,7 +549,7 @@ const syncHealth = createSyncHealth({ onChange() {
 } });
 let teachingSummary = null;
 const watchTasks = createTaskWatcher({ read(current) {
-  const idle = () => current() && !calendarDrag.tracking() && !completing.size;
+  const idle = () => current() && !calendarDrag.tracking();
   return idle() ? readTaskUpdates(idle) : null;
 }, apply(update) {
   teachingSummary = { epoch: accountVersion(), active: update.active, last_check: update.last_check };
@@ -569,10 +576,12 @@ const navTargets = {
   near: { label: "临近截止", icon: "clock" },
   done: { label: "已完成", icon: "check" },
   trash: { label: "回收站", icon: "trash" },
+  review: { label: "周回顾", icon: "chart" },
 };
 function activeNav() {
   // Import sources are settings sub-pages.
   if (ui.page === "settings" || ui.page === "import") return "settings";
+  if (ui.page === "review") return "review";
   return ui.scope;
 }
 function taskCounts() {
@@ -590,12 +599,12 @@ function accountEntry() {
 }
 function sidebar(counts) {
   const toggleLabel = ui.sidebarCollapsed ? "展开侧栏" : "收起侧栏";
-  return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务"${loading ? " disabled" : ""} data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group">${navItem("all", counts.all)}${navItem("near", counts.near)}${navItem("done", counts.done)}${navItem("trash", counts.trash)}</div></nav><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
+  return `<aside id="sidebar" class="sidebar" aria-label="主导航"><div class="sidebar-top"><button type="button" id="sidebar-toggle" class="icon-button sidebar-toggle" data-action="sidebar-toggle" aria-controls="sidebar" aria-expanded="${!ui.sidebarCollapsed}" aria-label="${toggleLabel}" data-sidebar-label="${toggleLabel}">${icon("sidebar")}</button><a href="/" class="brand" aria-label="牛马管理器"><img class="brand-logo" src="${esc(brandLogo)}" width="36" height="32" alt="" aria-hidden="true" decoding="async"><span>牛马管理器</span></a></div><button type="button" class="btn primary sidebar-add" data-action="task-new" aria-label="添加任务"${loading ? " disabled" : ""} data-sidebar-label="添加任务">${icon("plus")}<span>添加任务</span></button><nav class="sidebar-nav" aria-label="页面"><div class="nav-group">${navItem("all", counts.all)}${navItem("near", counts.near)}${navItem("done", counts.done)}${navItem("trash", counts.trash)}</div>${demo || !session.user ? "" : `<div class="nav-group">${navItem("review", null)}</div>`}</nav><div class="sidebar-bottom">${demo ? '<div class="preview-note">示例预览 <a href="/">使用我的账号 ↗</a></div>' : ""}${accountEntry()}</div></aside>`;
 }
 function tabBar() {
   const active = activeNav();
   const tab = (key, label, markup, isActive) => `<button type="button" class="tab-item${isActive ? " active" : ""}" data-nav="${key}"${isActive ? ' aria-current="page"' : ""}>${markup}<span>${label}</span></button>`;
-  return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), ui.page === "tasks")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务"${loading ? " disabled" : ""}>${icon("plus")}</button>${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), active === "settings")}</nav>`;
+  return `<nav class="tab-bar" aria-label="主导航">${tab("all", "任务", icon("tasks"), ui.page === "tasks")}<button type="button" class="tab-add" data-action="task-new" aria-label="添加任务"${loading ? " disabled" : ""}>${icon("plus")}</button>${tab("settings", "我的", session.user ? `<span class="avatar">${avatarContent(session.user, esc)}</span>` : icon("user"), active === "settings" || active === "review")}</nav>`;
 }
 function scopeChips(counts) {
   const active = activeNav();
@@ -685,7 +694,7 @@ function monthLabel() {
   return `${d.getFullYear()}年 ${d.getMonth() + 1}月`;
 }
 function calendarTools() {
-  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options"><button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog" aria-label="导入课表" title="导入课表">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
+  return `<div class="calendar-tools"><div class="calendar-period"><h2>${monthLabel()}</h2><div class="calendar-arrows"><button type="button" class="icon-button" data-action="calendar-prev" aria-label="${ui.mode === "month" ? "上个月" : "上一周"}">${icon("chevron", "flip")}</button><button type="button" class="icon-button" data-action="calendar-next" aria-label="${ui.mode === "month" ? "下个月" : "下一周"}">${icon("chevron")}</button><button type="button" class="btn quiet" data-action="calendar-today">今天</button></div></div><div class="calendar-options">${demo ? "" : `<button type="button" class="btn quiet planner-entry" data-action="planner-open" aria-label="安排学习" aria-haspopup="dialog" title="把剩余工作排进学习时间">${icon("clock")}<span>安排学习</span></button>`}<button type="button" class="btn quiet timetable-entry" data-timetable-open aria-haspopup="dialog" aria-label="导入课表" title="导入课表">${icon("grid")}<span>课表</span></button><label class="jump-control" title="跳转日期">${icon("calendar")}<span class="sr-only">跳转日期</span><input id="calendar-jump" type="date" value="${esc(ui.selectedDate)}" aria-label="跳转日期"></label><div class="segmented" aria-label="日历范围"><button type="button" data-calendar-mode="month" aria-pressed="${ui.mode === "month"}">月</button><button type="button" data-calendar-mode="week" aria-pressed="${ui.mode === "week"}">周</button></div></div></div>`;
 }
 const hasFilters = () => Boolean(ui.query || ui.course || ui.kind || ui.source || ui.dateFrom || ui.dateTo);
 const isFirstRun = () => !demo && !state.tasks.length && !state.trash.length;
@@ -819,7 +828,16 @@ function taskResults(tasks) {
   const items = calendarItems();
   const activityTasks = demo ? state.tasks : readSavedTasks();
   scheduleDeadlineRefresh(activityTasks, now);
-  return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout"><div class="calendar-grid-wrap" id="calendar-grid">${renderCalendar({ tasks: items, activityTasks, classes: timetable.events(), anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc })}</div>${renderDayPanel({ tasks: items, activityTasks, selectedDate: ui.selectedDate, pane: ui.pane, classesMarkup: ui.pane === 'day' ? timetable.day(ui.selectedDate) : '', allowDateDrag: true, escapeHtml: esc, icon, today, now })}</div>`;
+  const studies = studyBlocks(state.tasks);
+  const studiesByDay = studyTasksByDay(studies);
+  const activityByDay = buildCalendarActivity(activityTasks, { today, now, studiesByDay });
+  const grid = renderCalendar({ tasks: items, activityByDay, classes: timetable.events(), studiesByDay,
+    anchorDate: ui.anchor, mode: ui.mode, selectedDate: ui.selectedDate, today, now, allowDateDrag: true, escapeHtml: esc });
+  const panel = renderDayPanel({ tasks: items, activityTasks, activityByDay, selectedDate: ui.selectedDate, pane: ui.pane,
+    classesMarkup: ui.pane === "day" ? timetable.day(ui.selectedDate) : "",
+    studyMarkup: ui.pane === "day" ? studyDayMarkup(studies, ui.selectedDate, esc, icon) : "",
+    allowDateDrag: true, escapeHtml: esc, icon, today, now });
+  return `${calendarTools()}${renderCalendarActivityLegend()}<div class="calendar-layout${studies.length ? " has-study" : ""}"><div class="calendar-grid-wrap" id="calendar-grid">${grid}</div>${panel}</div>`;
 }
 function bulkControls(trash = false, rows = trash ? state.trash : filtered()) {
   const visible = rows.filter(isBulkSelectable);
@@ -848,7 +866,7 @@ function repaintBulkControls() {
 function workspaceHeading({ summary = false, ...options }) {
   return renderPageHeading({
     ...options,
-    metadata: `${summary ? summaryMarkup() : ""}<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
+    metadata: options.metadata ?? `${summary ? summaryMarkup() : ""}<time class="main-date" datetime="${today}">${esc(dateLabel())}</time>`,
     escapeHtml: esc,
   });
 }
@@ -939,7 +957,7 @@ function syncAlert() {
   return loadError
     ? `<div class="connection-alert">${userErrorMarkup(loadError, "tasks_load")}<button type="button" class="btn quiet" data-action="reconnect">重新连接</button></div>`
     : session.sync === "error" && !demo
-      ? `<div class="connection-alert task-save-alert"><div class="sync-error-message">${userErrorMarkup(session.failure || session.error, "tasks_save")}<p>${taskWritesAreOnlineOnly() ? '待保存操作仅保留在当前页面，刷新或关闭后无法自动恢复。' : '待保存操作保留在当前浏览器。'}${session.conflict ? '重新读取将放弃本页待保存的修改。' : '重试前会先核对服务器是否已经保存。'}</p></div><button type="button" class="btn quiet" data-action="${session.conflict ? "reload" : "retry-save"}">${session.conflict ? "重新读取" : "重试保存"}</button></div>`
+      ? `<div class="connection-alert task-save-alert"><div class="sync-error-message"><strong>修改未能确认，请核对后重试。</strong>${userErrorMarkup(session.failure || session.error, "tasks_save")}<p>${taskWritesAreOnlineOnly() ? '待保存操作仅保留在当前页面，刷新或关闭后无法自动恢复。' : '待保存操作保留在当前浏览器。'}${session.conflict ? '重新读取将放弃本页待保存的修改。' : '重试前会先核对服务器是否已经保存。'}</p></div><button type="button" class="btn quiet" data-action="${session.conflict ? "reload" : "retry-save"}">${session.conflict ? "重新读取" : "重试保存"}</button></div>`
       : (!demo && session.user && taskWritesAreOnlineOnly()
         ? '<p class="status-note">当前入口使用在线保存，请等到“已保存”后再刷新或关闭页面。</p>' : '') + teachingAlert() + mailAlert();
 }
@@ -985,6 +1003,11 @@ function refreshToday() {
 }
 function syncToday() {
   watchVisibleTasks(true);
+  const beijing = beijingToday();
+  if (document.visibilityState !== "hidden" && reviewDay !== beijing) {
+    reviewDay = beijing;
+    weeklyReview.invalidate();
+  }
   if (document.visibilityState !== "hidden" && refreshToday()) {
     if (ui.page === "tasks") render();
     else {
@@ -998,8 +1021,9 @@ function syncToday() {
   } else if (document.visibilityState !== "hidden" && ui.page === "tasks" && Date.now() >= nextDeadline) renderResults();
   clearTimeout(dayTimer);
   const now = new Date();
-  dayTimer = setTimeout(syncToday,
-    new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1) - now);
+  const localMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const beijingMidnight = Date.parse(beijing + "T00:00:00+08:00") + 86_400_000;
+  dayTimer = setTimeout(syncToday, Math.min(localMidnight, beijingMidnight) - now);
 }
 function scheduleDeadlineRefresh(tasks, now) {
   clearTimeout(deadlineTimer);
@@ -1034,6 +1058,7 @@ function render() {
   const page = loading ? `${workspaceHeading({ title: "全部任务" })}${loadingSkeleton()}`
     : ui.page === "import" ? `<section class="import-page">${imports.render()}</section>`
     : ui.page === "settings" ? settingsPage()
+    : ui.page === "review" && !demo && session.user ? reviewPage()
     : tasksPage(counts);
   watchVisibleTasks();
   // Sync health only matters once a teaching account is connected.
@@ -1124,6 +1149,23 @@ function navigateTo(key) {
     navigatePage("import");
     void imports.load();
   } else if (key === "settings") navigatePage("settings");
+  else if (key === "review" && !demo) {
+    if (!requireAccount()) return;
+    navigatePage("review");
+    void weeklyReview.load();
+  }
+}
+function reviewPage() {
+  if (!weeklyReview.loaded()) queueMicrotask(() => {
+    if (ui.page === "review" && !weeklyReview.loaded()) void weeklyReview.load();
+  });
+  return weeklyReview.render();
+}
+function settingsCompletionPrompt() {
+  const prompt = completionMinutes.settingsState();
+  if (!prompt.loaded && !prompt.busy && !prompt.error && session.user && !demo)
+    void completionMinutes.loadPrefs().then(() => { if (ui.page === "settings") render(); }, () => { if (ui.page === "settings") render(); });
+  return prompt;
 }
 function settingsPage() {
   return renderSettingsPage({
@@ -1131,6 +1173,7 @@ function settingsPage() {
     profile: () => account.profile(), tools: () => host.accountTools?.render(account.isBusy()) || "",
     feedback: feedbackBox, feedbackOpen: ui.feedbackOpen, signingOut: account.isSigningOut(), accountBusy: account.isBusy(),
     teaching: imports.teachingConnected(), readingCredentials: imports.credentialsBusy(),
+    completionPrompt: settingsCompletionPrompt(),
   });
 }
 function requireAccount() {
@@ -1215,6 +1258,39 @@ function openTask(id, editing = false, selectedDate = "", recovered = null, exam
     if (example && !recovered) input.select();
   }
 }
+const weeklyReview = createWeeklyReview({
+  api, esc, today: () => beijingToday(), heading: workspaceHeading,
+  rerender: () => { if (ui.page === "review") render(); },
+  isVisible: () => ui.page === "review",
+  onRecorded: (id, version) => completionMinutes.remember(id, version),
+});
+const completionMinutes = createCompletionMinutes({ api, esc, owner: () => session.user?.id, onRecorded: () => weeklyReview.invalidate() });
+const studyPlanner = createStudyPlanner({
+  api,
+  apply: applyStudyPlan,
+  lock: setStudyLock,
+  onApplied(day, taskId, count) {
+    if (drawer.open && drawerId === taskId && !drawerEditing) closeDrawer();
+    toast(`已安排 ${count} 段学习时间`, null, day && { label: "查看安排", run() {
+      ui.selectedDate = ui.anchor = day;
+      ui.pane = "day";
+      navigateTo("calendar");
+      const row = document.querySelector(`.study-row[data-task-open="${CSS.escape(taskId)}"]`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: "center" });
+    } });
+  },
+  esc,
+  icon,
+  flush: flushStore,
+  guard: taskWriteGuard,
+  tasks: () => state.tasks,
+  refresh: async () => {
+    state = await refreshStore();
+    render();
+    if (drawer.open && editableTask(drawerId)) { renderedDrawer = null; updateDrawer(); }
+  },
+});
 const taskSteps = createStepsController({
   notify: (message) => toast(message),
   apply: async body => {
@@ -1299,8 +1375,8 @@ function updateDrawer() {
     });
 }
 function closeDrawer() {
-  duplicateReview.cancel();
   taskSteps.reset();
+  duplicateReview.cancel();
   if (readQuickDraft?.isImporting()) return;
   drawerVisit++;
   drawer.close();
@@ -1398,7 +1474,7 @@ async function toggleTask(id) {
   if (!task) return;
   drawerError = null;
   const previous = { status: task.status, completedAt: task.completedAt || "" };
-  const next = { status: task.status === "done" ? "todo" : "done", completedAt: task.status === "done" ? "" : todayKey() };
+  const next = { status: task.status === "done" ? "todo" : "done", completedAt: task.status === "done" ? "" : beijingToday() };
   await saveStatus(id, next, previous);
 }
 async function completeFocusTask(id) {
@@ -1419,7 +1495,7 @@ async function completeFocusTask(id) {
   const expected = { status: task.status, completedAt: task.completedAt || "" };
   busyTasks.add(id);
   try {
-    await setStoredTaskStatus(id, { status: "done", completedAt: todayKey() }, expected);
+    await setStoredTaskStatus(id, { status: "done", completedAt: beijingToday() }, expected);
     if (epoch !== accountVersion()) throw new Error("账号已切换，请重新打开专注计时");
   } finally {
     if (epoch === accountVersion()) state = readProjectedStore();
@@ -1434,26 +1510,27 @@ async function saveStatus(id, next, expected) {
   const notice = isNotice(task);
   busyTasks.add(id);
   const saving = demo ? Promise.resolve() : setStoredTaskStatus(id, next, expected);
+  if (!await stageTaskSave(saving, id, epoch)) return;
+  if (demo) Object.assign(task, next);
+  else state = readProjectedStore();
+  // Allow undo to queue against the projected status before the first receipt.
+  finishTask(id, epoch, true);
+  const offer = !demo && !notice && next.status === "done" ? completionMinutes.offer(task, saving) : null;
+  if (!offer) completionMinutes.forget(id);
+  // The global toast is inert while the task detail dialog is open.
+  if (offer && drawer.open && drawerId === id && !drawerEditing) closeDrawer();
+  toast(notice
+    ? next.status === "done" ? "通知已标记为已阅读" : "通知已标记为未阅读"
+    : next.status === "done" ? "任务已完成" : "任务已重新打开",
+  () => saveStatus(id, expected, next), offer);
   try {
-    if (!await stageTaskSave(saving, id, epoch)) return;
-    if (demo) Object.assign(task, next);
-    else state = readProjectedStore();
-    render();
-    if (drawer.open && drawerId === id && !drawerEditing) updateDrawer();
     await saving;
-    if (epoch !== accountVersion()) return;
-    toast(notice
-      ? next.status === "done" ? "通知已标记为已阅读" : "通知已标记为未阅读"
-      : next.status === "done" ? "任务已完成" : "任务已重新打开",
-    () => saveStatus(id, expected, next));
   } catch (error) {
-    if (epoch === accountVersion() && session.sync !== "error") {
-      Object.assign(task, expected);
-      render();
-      toastError(error, "tasks_save");
-    }
-  } finally {
-    finishTask(id, epoch);
+    if (epoch !== accountVersion()) return;
+    completionMinutes.forget(id);
+    clearUndo();
+    host.onWorkspaceChange();
+    if (session.sync !== "error") toastError(error, "tasks_save");
   }
 }
 async function trashTask() {
@@ -1548,7 +1625,7 @@ function demoBulk(action, tasks, options) {
       } else {
         if (action === 'complete' && task.status === 'done' || action === 'reopen' && task.status !== 'done') continue;
         task.status = action === 'complete' ? 'done' : 'todo';
-        task.completedAt = action === 'complete' ? todayKey() : '';
+        task.completedAt = action === 'complete' ? beijingToday() : '';
       }
     }
   }
@@ -1566,8 +1643,8 @@ async function runBulk(action, { trash = false, date, undo, undoTasks = [] } = {
   bulkFailure = null;
   ids.forEach(id => busyTasks.add(id));
   if (dateForm) dateForm.querySelectorAll('input,button[type="submit"]').forEach(field => { field.disabled = true; });
-  // The journal will repaint deleted rows as soon as it has persisted the batch.
-  if (action !== 'trash' || demo || taskWritesAreOnlineOnly()) render();
+  // Staging the batch repaints the affected rows, including undo previews.
+  if (demo) render();
   else repaintBulkControls();
   toast(`正在保存 ${tasks.length} 项…`);
   try {
@@ -1707,6 +1784,7 @@ const actions = {
     } else closeDrawer();
   },
   "drawer-trash": trashTask,
+  "planner-open": () => { if (requireAccount()) studyPlanner.open(); },
   "filter-toggle": () => {
     ui.filterOpen = !ui.filterOpen;
     render();
@@ -1741,6 +1819,9 @@ const actions = {
     return mountFocusTimer(dialog.querySelector("#focus-timer"), esc, completeFocusTask, () => {
       const launcher = document.querySelector("#focus-launcher");
       if (launcher) paintLauncher(launcher);
+    }, (name, record) => {
+      if (name === "feedback") completionMinutes.acceptFeedback(record);
+      if (name === "feedback" || !record.value.running) weeklyReview.invalidate();
     });
   },
   "notices-toggle": () => {
@@ -1781,6 +1862,11 @@ const actions = {
     await imports.connectTeaching();
   },
   "sync-alert-dismiss": () => syncHealth.dismiss(),
+  "completion-ask-toggle": () => {
+    if (!session.user || session.changing) return;
+    const { enabled } = completionMinutes.settingsState();
+    return completionMinutes.setAsk(!enabled, () => { if (ui.page === "settings") render(); });
+  },
   "mail-alert-dismiss": () => {
     const keys = document.querySelector("[data-mail-alert-keys]")?.dataset.mailAlertKeys.split(" ").filter(Boolean) || [];
     try { localStorage.setItem(MAIL_ALERT_KEY, JSON.stringify([...new Set([...mailAlertDismissed(), ...keys])].slice(-50))); } catch {}
@@ -1917,6 +2003,16 @@ document.addEventListener("click", async (e) => {
       await actions[button.dataset.action]();
       return;
     }
+    if (ui.page === "review" && weeklyReview.click(button)) return;
+    if (button.dataset.studyLock) {
+      await studyPlanner.toggleLock(button.dataset.studyLock, button.dataset.studyBlock);
+      return;
+    }
+    if ("plannerTask" in button.dataset) {
+      const task = editableTask(drawerId);
+      if (task) studyPlanner.open(task);
+      return;
+    }
     if (Object.keys(button.dataset).some(key => key.startsWith("steps"))) {
       await taskSteps.handle(button);
       return;
@@ -1939,23 +2035,12 @@ document.addEventListener("click", async (e) => {
     }
     if (button.dataset.taskComplete) {
       const id = button.dataset.taskComplete, row = button.closest?.(".task-row");
-      if (completing.has(id)) return;
       if (row && !row.matches(".is-completed, .is-read") && !taskBusy(id) && !loading && (demo || session.user)) {
-        const epoch = accountVersion(), status = editableTask(id)?.status;
-        completing.add(id);
-        try {
-          await playCompletion(row, icon("check"));
-        } finally {
-          completing.delete(id);
-        }
-        if (epoch !== accountVersion() || editableTask(id)?.status !== status) return;
         rowGlide = snapshotRows();
+        playCompletion(row, icon("check"));
       }
-      try {
-        await toggleTask(id);
-      } finally {
-        rowGlide = null;
-      }
+      await toggleTask(id);
+      rowGlide = null;
       return;
     }
     if (button.dataset.restoreTask) {
@@ -2007,6 +2092,7 @@ document.addEventListener("click", async (e) => {
   }
 });
 document.addEventListener("input", (e) => {
+  if (ui.page === "review") weeklyReview.input(e.target);
   imports.cancelRecoveryNavigation();
   if (e.target.id === "task-search") {
     recentTaskId = "";
@@ -2063,6 +2149,10 @@ document.addEventListener("toggle", (event) => {
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const form = e.target;
+  if (form.dataset.reviewMinutesForm) {
+    await weeklyReview.submit(form);
+    return;
+  }
   if (form.id === 'bulk-deadline-form') {
     const date = String(new FormData(form).get('date') || '');
     if (date && !shiftDay(date, 0)) {
@@ -2090,7 +2180,15 @@ document.addEventListener("submit", async (e) => {
       error.textContent = "请先填写截止日期";
       return;
     }
+    if (values.estimatedMinutesInput && !/^\d+$/.test(values.estimatedMinutesInput.trim()) ||
+        values.estimatedMinutesInput && !(Number(values.estimatedMinutesInput) >= 1 && Number(values.estimatedMinutesInput) <= 100000)) {
+      error.textContent = "预计用时请填写 1 到 100000 之间的整数分钟";
+      return;
+    }
     const existing = editableTask(form.dataset.id);
+    // Send the estimate only when it was actually changed, so an untouched field never overwrites another window.
+    if (existing && String(values.estimatedMinutesInput ?? "").trim() === String(Number.isInteger(existing.estimatedMinutes) ? existing.estimatedMinutes : ""))
+      delete values.estimatedMinutesInput;
     if (form.dataset.id) {
       try {
         assertCurrentTaskEdit(existing, form.dataset.taskEditSnapshot);
@@ -2216,6 +2314,9 @@ drawer.addEventListener("cancel", (e) => {
   closeDrawer();
 });
 window.addEventListener("niuma:account-reset", () => {
+  weeklyReview.reset();
+  completionMinutes.reset();
+  studyPlanner.reset();
   taskSteps.forget();
   duplicateReview.cancel();
   duplicateSummary.reset();
@@ -2272,6 +2373,7 @@ window.addEventListener("popstate", () => {
   if (ui.page === "import") void imports.load();
 });
 // Any completed sign-in (including ones started outside the account dialog) shows the new account.
+window.addEventListener("niuma:workspace-preferences", ({ detail }) => completionMinutes.seed(detail));
 window.addEventListener("niuma:session-ready", () => {
   if (demo || loading || !session.user) return;
   state = readProjectedStore();
@@ -2312,7 +2414,8 @@ matchMedia("(max-width: 700px)").addEventListener("change", () => {
 document.addEventListener("visibilitychange", () => {
   syncToday();
 });
-window.addEventListener("niuma:task-revision", () => watchVisibleTasks("revision"));
+window.addEventListener("niuma:task-commit", () => weeklyReview.invalidate());
+window.addEventListener("niuma:task-revision", () => { watchVisibleTasks("revision"); weeklyReview.invalidate(); });
 window.addEventListener("focus", syncToday);
 window.addEventListener("pageshow", syncToday);
 syncNavigation("replace");
@@ -2372,6 +2475,16 @@ async function initialize() {
   }
 }
 void initialize();
+// Another tab switched or signed out the shared account: start over with whoever is signed in now.
+window.addEventListener("niuma:session-changed", () => {
+  if (demo) return;
+  loading = true;
+  loadError = "";
+  render();
+  void initialize();
+});
+// Coming back to the tab is a cheap moment to notice a switch made elsewhere.
+window.addEventListener("focus", () => { if (!demo && session.user) void revalidateSession(); });
 api("/api/version")
   .then(async (version) => {
     backendRevision = version.revision;

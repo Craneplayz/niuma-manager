@@ -1,0 +1,83 @@
+/* Weekly review page */
+.review-page { max-width: 880px; }
+.review-date { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.review-page.is-loading .review-stats, .review-page.is-loading .review-section { opacity: .55; transition: opacity .15s; }
+.review-week-nav { display: flex; align-items: center; gap: 6px; margin: 4px 0 18px; }
+.review-week-nav .icon-button { font-size: 18px; width: 40px; height: 40px; }
+.review-week-label { min-width: 130px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
+.review-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.review-stat { display: grid; gap: 2px; padding: 14px 16px; border-radius: 10px; background: var(--surface, #fff); border: 1px solid var(--line, #ece7e2); align-content: start; grid-template-rows: auto auto 1fr; }
+.review-stat strong { white-space: normal; font-size: clamp(17px, 2.1vw, 22px); font-weight: 650; font-variant-numeric: tabular-nums; color: var(--ink); overflow-wrap: anywhere; }
+.review-stat span { font-size: 12.5px; color: var(--muted); }
+.review-stat small { font-size: 11.5px; color: var(--faint); }
+.review-note { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+.review-section { margin-top: 26px; }
+.review-section h2 { font-size: 14px; font-weight: 600; margin: 0 0 10px; display: flex; gap: 6px; align-items: baseline; }
+.review-section h2 span { font-size: 12px; font-weight: 400; color: var(--muted); }
+.review-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.review-list li { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; flex-wrap: wrap; }
+.review-list li:hover { background: var(--sidebar); }
+.review-item { flex: 1; min-width: 180px; display: grid; gap: 1px; text-align: left; border: 0; background: none; padding: 4px 0; font: inherit; color: var(--ink); cursor: pointer; }
+.review-item-title { font-size: 13.5px; overflow-wrap: anywhere; font-weight: 500; }
+.review-item-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; text-wrap: pretty; }
+.review-tag { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; }
+.review-tag.is-late { background: #fcf1dc; color: #8a5a0b; }
+.review-minutes { font: inherit; font-size: 12.5px; border: 1px solid transparent; background: none; border-radius: 6px; padding: 3px 8px; color: var(--ink); cursor: pointer; font-variant-numeric: tabular-nums; min-height: 40px; }
+.review-minutes:not(.is-empty) { text-decoration: underline dotted var(--faint); text-underline-offset: 4px; }
+.review-minutes:hover { border-color: var(--line, #ece7e2); background: #fff; }
+.review-minutes.is-empty { color: var(--action-text); background: var(--action-soft); }
+.review-minutes-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.review-minutes-form input { width: 90px; padding: 4px 8px; font: inherit; font-size: 13px; }
+.review-minutes-error { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--danger, #b54232); }
+.review-empty, .review-loading { color: var(--muted); font-size: 13px; }
+.review-table-wrap { overflow-x: auto; }
+.review-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.review-table th, .review-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line, #ece7e2); white-space: nowrap; }
+.review-table thead th { font-size: 12px; font-weight: 500; color: var(--muted); }
+.review-table tbody th { font-weight: 500; }
+.review-table td small { margin-left: 6px; color: #8a5a0b; font-size: 11.5px; }
+.review-table tr.is-unlinked th { color: var(--muted); font-weight: 400; }
+@media (max-width: 700px) {
+  .review-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+#toast:has(#toast-extra):has(#toast-undo) {
+  width: max-content;
+  gap: 14px;
+  padding: 6px 16px;
+  flex-wrap: wrap;
+}
+#toast:has(#toast-extra):has(#toast-undo) button { min-height: 40px; }
+#toast:has(#toast-undo) #toast-extra { color: #fff; font-weight: 600; }
+/* After-completion minutes prompt */
+.completion-host { position: fixed; left: 50%; bottom: max(84px, calc(72px + env(safe-area-inset-bottom))); transform: translateX(-50%); z-index: 60; width: min(420px, calc(100vw - 24px)); }
+.completion-host:empty { display: none; }
+.completion-card { background: #fff; border-radius: var(--radius-panel, 14px); box-shadow: var(--shadow-raised); padding: 14px 16px 12px; display: grid; gap: 12px; max-height: 65dvh; overflow: auto; border: 1px solid var(--line); }
+.completion-title { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.completion-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.completion-row input { width: 96px; padding: 5px 8px; font: inherit; font-size: 16px; min-height: 40px; border: 1px solid var(--control-border); border-radius: var(--radius-small); }
+.completion-unit { font-size: 13px; color: var(--muted); margin-right: 4px; }
+.completion-hint { margin: 0; font-size: 12px; color: var(--muted); }
+.completion-row .btn { min-height: 40px; }
+.review-stat:first-child { background: var(--action-soft); border-color: var(--action-border); }
+.review-list li + li { border-top: 1px solid var(--line); }
+@media (max-width: 600px) {
+  .review-week-nav { justify-content: space-between; margin-bottom: 12px; }
+  .review-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; padding: 9px 0; }
+  .review-item { min-width: 0; grid-column: 1; }
+  .review-minutes { grid-area: 1 / 2; }
+  .review-tag { justify-self: start; }
+  .review-minutes-form { grid-column: 1 / -1; }
+  .review-minutes-form input { font-size: 16px; min-height: 40px; }
+  .review-minutes-form button { min-height: 40px; }
+  .review-stat { padding: 12px; }
+  .review-table th, .review-table td { padding-inline: 6px; }
+  .review-table tbody th { white-space: normal; overflow-wrap: anywhere; min-width: 72px; }
+  .completion-row label { flex: 1; min-width: 64px; }
+  .completion-row input { width: 100%; }
+  .completion-row .btn { padding-inline: 9px; }
+}
+@media (max-width: 380px) {
+  .review-week-nav { gap: 2px; }
+  .review-week-label { min-width: 0; font-size: 13px; }
+  .review-week-nav .btn { padding-inline: 6px; font-size: 12px; }
+}

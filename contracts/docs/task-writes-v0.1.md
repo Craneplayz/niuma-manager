@@ -2,7 +2,7 @@
 
 HTTPS 和 localhost 的任务操作先写入按当前账号分隔的 IndexedDB，再更新页面；恢复时使用当前账号会话核对回执及服务器最新任务与候选状态，按原顺序应用尚未确认的单条操作，不重放旧的整个工作区。
 
-`GET /api/workspace` 同时返回 `taskWriteOwner`，客户端先确认它与刚查询的登录账号一致，避免另一个页面在两次请求之间切换账号时混用任务与本地队列。
+`GET /api/workspace` 同时返回 `taskWriteOwner`，冷启动并发读取账号和工作区，客户端先确认工作区归属与登录账号一致，避免另一个页面在两次请求之间切换账号时混用任务与本地队列。
 
 `PUT /api/data/tasks` 保留 `value` 与 `version`，新增可选 `operation: {id, owner, intent}`；`id` 是 16–100 位字母、数字、下划线或连字符，`owner` 必须等于会话用户，`intent.kind` 为 `save/status/deadline/trash/restore`。`intent.workspaceGeneration` 来自 `GET /api/workspace` 的 `taskWriteGeneration`，默认 0；测试账号清空后增加，清空前未执行的操作拒绝恢复。
 
@@ -16,7 +16,7 @@ HTTPS 和 localhost 的任务操作先写入按当前账号分隔的 IndexedDB�
 
 本地仅保存必要操作字段（修改的标题、说明、日期、状态或任务编号及比较前值），不保存密码、Cookie、附件或整个任务列表；操作使用 AES-GCM 加密，账号各有一个不可导出的 WebCrypto 密钥，密钥与密文由同源 IndexedDB 保存。持久暂存需要 HTTPS 或 localhost；安全入口存储禁用、损坏、容量不足或不支持加密时拒绝暂存，不提前更改任务。加密不能防止已经能运行同源脚本或控制浏览器的攻击者；共享设备应使用独立浏览器资料并退出账号。
 
-浏览器明确报告 `isSecureContext === false` 的普通 HTTP 入口的单条与混合批量操作沿用同一意图、回执与串行保存逻辑，仅在当前页面内存保留未确认操作，不调用本地操作日志；等待服务器回执后才更新可见任务和候选。网络失败可在本页用原操作编号重试或重新连接，先 reconcile 再继续；刷新、关页或进程退出不能恢复尚未送达的操作。此兼容路径不因安全入口的 IndexedDB/WebCrypto 失败而启用，不写本地明文。
+浏览器明确报告 `isSecureContext === false` 的普通 HTTP 入口的单条与混合批量操作沿用同一意图、回执与串行保存逻辑，仅在当前页面内存保留未确认操作，不调用本地操作日志；完成、重新打开、已读、未读和普通任务批量操作在内存中立即预览，失败时撤回预览并保留操作队列。编辑和旧候选决定仍等待回执。步骤勾选在抽屉中立即预览，按任务版本顺序提交并读取返回的任务快照，未确认时提示重新核对，不写入恢复日志。网络失败可在本页用原操作编号重试或重新连接，先 reconcile 再继续；刷新、关页或进程退出不能恢复尚未送达的操作。此兼容路径不因安全入口的 IndexedDB/WebCrypto 失败而启用，不写本地明文。
 
 使用加密持久暂存的 HTTPS/localhost 入口中，已确认操作立即删除；正常退出/切换账号先保存当前队列，再清除空队列的密钥，其他窗口仍有待保存内容时不静默清除。会话过期或强制关闭时保留待保存内容，必须重新登录原账号恢复；不按时间静默淘汰。所有入口的显式“重新读取”均放弃本页已加载的待保存操作；浏览器清理站点数据、私密窗口结束或浏览器自行回收存储仍会使未送达内容丢失，不能承诺此类情况下恢复。
 
@@ -28,7 +28,7 @@ HTTPS 和 localhost 的任务操作先写入按当前账号分隔的 IndexedDB�
 
 `tasks_version` 在每条操作实际发送前取队列最新已确认任务版本，不计入稳定意图摘要；仍严格检查服务器任务版本，遇到 409 不自动覆盖。update/postpone/cancel 必须携带目标编辑前值 `{title,description,course,content_type,due,status,completedAt}`，空文本归一为空串、空课程和截止为 null、默认类型 task、默认状态 not_started；目标已回收或这些字段发生变化时拒绝，独立来源元数据保留。
 
-create 提供稳定 `newTaskId`（16–100 位字母数字、下划线或连字符），服务端拒绝覆盖当前账号已有任务 ID；可提供带时区 ISO 创建时间 `createdAt`。直接完成时 `complete:true` 必须携带用户操作当天的 `completedAt` 日期，避免延迟或跨午夜后破坏后续状态比较。`previewSource` 仅用于本地预览，不决定服务器保存的真实来源。
+create 提供稳定 `newTaskId`（16–100 位字母数字、下划线或连字符），服务端拒绝覆盖当前账号已有任务 ID；可提供带时区 ISO 创建时间 `createdAt`。直接完成时 `complete:true` 必须携带用户操作时的北京时间 `completedAt` 日期，避免延迟或跨午夜后破坏后续状态比较。`previewSource` 仅用于本地预览，不决定服务器保存的真实来源。
 
 新操作在同一事务内提交候选、任务与既有回执表，不另建日志表；确认、忽略和撤回都记录回执。新客户端响应 `{operationId,replayed,tasks,candidates,generation}`，不重复传输整批通知正文；无 operation 的旧客户端仍收到原 batches 响应。只允许候选意图通过 resolve 提交，普通任务 PUT 拒绝 review 意图。
 
