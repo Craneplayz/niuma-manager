@@ -100,6 +100,10 @@ class PlanningRuntimeTests(unittest.TestCase):
     def replace_tasks(self, *tasks):
         self.assertEqual(self.call(self.client, '/data/tasks', dict(value=list(tasks), version=1), 'PUT')[0], 200)
 
+    def due_day_window(self):
+        day = app.datetime.fromisoformat(self.task['due']['date'])
+        return dict(startTime='19:00', endTime='20:00', weekdays=[(day.weekday() + 1) % 7])
+
     def test_shared_examples(self):
         Draft202012Validator.check_schema(SCHEMA)
         examples = json.loads((CONTRACT / 'api-examples.json').read_text(encoding='utf-8'))
@@ -119,12 +123,14 @@ class PlanningRuntimeTests(unittest.TestCase):
         dated = dict(self.task, id='date', due=day, estimatedMinutes=20)
         timed = dict(self.task, id='time', due=day+'T11:25:00Z', estimatedMinutes=25)
         self.replace_tasks(dated, timed)
-        status, preview = self.propose()
+        # An open slot this evening can also be within 24 hours of tomorrow's deadline.
+        status, preview = self.call(self.client, '/planning/proposals', dict(availability=self.due_day_window()))
         self.assertEqual(status, 200, preview)
         validate('proposalResponse', preview)
         self.assertEqual(preview['shortfalls'], [])
         self.assertEqual({b['taskId'] for b in preview['blocks']}, {'date', 'time'})
-        self.assertEqual(preview['blocks'][0]['endAt'], day+'T19:25:00+08:00')
+        timed_block = next(b for b in preview['blocks'] if b['taskId'] == 'time')
+        self.assertEqual(timed_block['endAt'], day+'T19:25:00+08:00')
         self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [dated, timed])
 
     def test_old_lock_without_end_counts_the_same_hour_as_the_calendar(self):
@@ -271,6 +277,61 @@ class PlanningRuntimeTests(unittest.TestCase):
                 check_partial()
                 remote.assert_not_called()
             direct.assert_not_called()
+
+    def test_model_only_replan_reallocates_around_a_retained_booking(self):
+        day = self.task['due']['date']
+        old = dict(id='old', startAt=day+'T19:00:00+08:00', endAt=day+'T19:30:00+08:00', isLocked=False)
+        self.replace_tasks(dict(self.task, id='a'), dict(self.task, id='b', title='复习', plans=[old]))
+        guard = self.guard()
+        availability = self.due_day_window()
+        with patch.dict(planning.os.environ, QINIU_API_KEY='synthetic-key'), \
+                patch.object(planning.planning_harness.ChatClient, 'complete_json',
+                             return_value=json.dumps(dict(estimates={'a': 60, 'b': 30}))) as model:
+            status, preview = self.call(self.client, '/planning/proposals', dict(guard, replan=True, availability=availability))
+        model.assert_called_once()
+        self.assertEqual(status, 200, preview)
+        validate('proposalResponse', preview)
+        self.assertEqual(preview['replannedTaskIds'], [])
+        self.assertEqual(preview['estimates'], {'a': 60, 'b': 30})
+        self.assertEqual({p['taskId']: p['estimatedMinutes'] for p in preview['priorityOrder']}, {'a': 60, 'b': 0})
+        block, = preview['blocks']
+        self.assertEqual((block['taskId'], block['startAt'], block['endAt']), ('a', old['endAt'], day+'T20:00:00+08:00'))
+        self.assertEqual(preview['shortfalls'], [dict(taskId='a', reason='insufficient_time', missingMinutes=30)])
+        status, saved = self.call(self.client, '/planning/apply', dict(guard, requestId=preview['requestId']))
+        self.assertEqual(status, 200, saved)
+        self.assertEqual(saved['value'][1]['plans'], [old])
+        self.assertEqual(saved['value'][0]['plans'][0]['startAt'], old['endAt'])
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks'], saved)
+
+    def test_replan_credits_retained_time_even_without_a_collision(self):
+        day = self.task['due']['date']
+        old = dict(id='old', startAt=day+'T20:00:00+08:00', endAt=day+'T20:20:00+08:00', isLocked=False)
+        self.replace_tasks(dict(self.task, id='a', estimatedMinutes=60),
+                           dict(self.task, id='b', title='复习', plans=[old], estimatedMinutes=30))
+        status, preview = self.call(self.client, '/planning/proposals',
+                                    dict(self.guard(), replan=True, availability=self.due_day_window()))
+        self.assertEqual(status, 200, preview)
+        self.assertEqual(preview['shortfalls'], [dict(taskId='b', reason='insufficient_time', missingMinutes=10)])
+        self.assertEqual([b['taskId'] for b in preview['blocks']], ['a'])
+        self.assertTrue(any('复习' in w and '尚缺 10 分钟' in w for w in preview['warnings']))
+
+    def test_replan_retains_bookings_until_every_replacement_has_a_block(self):
+        day = self.task['due']['date']
+        first = dict(id='c1', startAt=day+'T19:00:00+08:00', endAt=day+'T19:30:00+08:00')
+        last = dict(id='b1', startAt=day+'T19:40:00+08:00', endAt=day+'T20:00:00+08:00')
+        self.replace_tasks(dict(self.task, id='a', estimatedMinutes=40),
+                           dict(self.task, id='b', estimatedMinutes=20, plans=[last]),
+                           dict(self.task, id='c', estimatedMinutes=20, plans=[first]))
+        guard = self.guard()
+        status, preview = self.call(self.client, '/planning/proposals',
+                                    dict(guard, replan=True, availability=self.due_day_window()))
+        self.assertEqual(status, 200, preview)
+        block, = preview['blocks']
+        self.assertEqual((block['taskId'], block['startAt'], block['endAt']), ('a', first['endAt'], last['startAt']))
+        self.assertEqual(preview['shortfalls'], [dict(taskId='a', reason='insufficient_time', missingMinutes=30)])
+        status, saved = self.call(self.client, '/planning/apply', dict(guard, requestId=preview['requestId']))
+        self.assertEqual(status, 200, saved)
+        self.assertEqual([t['plans'] for t in saved['value'][1:]], [[last], [first]])
 
     def test_partial_replan_reserves_unknown_bookings_and_preserves_them_on_apply(self):
         day = self.task['due']['date']

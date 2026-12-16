@@ -236,7 +236,7 @@ def build_proposal(request, estimates):
     for item in ranked:
         task = item["task"]
         if item["estimate"] == 0:
-            warnings.append(f"{task.get('title', task['id'])}：已锁定的学习安排已覆盖预计工时")
+            warnings.append(f"{task.get('title', task['id'])}：现有学习安排已覆盖预计工时")
         elif task["id"] in shortfalls:
             warnings.append(f"{task.get('title', task['id'])}：P{item['level']}，DDL 前尚缺 {math.ceil(shortfalls[task['id']])} 分钟")
 

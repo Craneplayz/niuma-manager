@@ -244,6 +244,8 @@ def _finalize(request, result, candidates, Error):
     ready = datetime.now(TZ)
     stale = any(_time(b['startAt']) < ready + timedelta(minutes=1) for b in result['blocks'])
     movable = candidates
+    by_id = {task['id']: task for task in request['tasks']}
+    rebuilt = False
     # Reserving more original bookings can cause another task to lose its last new block.
     # Each pass removes at least one candidate or consumes the single clock refresh.
     while True:
@@ -251,20 +253,26 @@ def _finalize(request, result, candidates, Error):
         retained = [p for p in movable if p['taskId'] not in scheduled or _time(p['startAt']) <= ready]
         if not retained and not stale:
             break
-        gaps = None  # Occupancy or the clock changed. Revalidate the final allocation.
+        # Compare before reserving time. A partial legacy allocation must stand on
+        # its own, including the conflict check against bookings it did not replace.
+        legacy = (not rebuilt and bool(retained)
+                  and result['blocks'] != scheduling.build_proposal(request, result['estimates'])['blocks'])
         request['existingPlans'].extend(retained)
         movable = [p for p in movable if p['taskId'] in scheduled and _time(p['startAt']) > ready]
-        if not stale and not any(_time(p['startAt']) <= ready for p in retained):
-            # Validate a partial harness response against all retained bookings too.
-            if not planning_harness.confirmed_estimates(request['tasks']):
+        if legacy:
+            gaps = validate_proposal(request, result, Error)
+            if not stale:
                 break
-            if not any(_time(b['startAt']) < _time(p['endAt']) and _time(p['startAt']) < _time(b['endAt'])
-                       for p in retained for b in result['blocks']):
-                break
+        # Only the planning copy treats retained future work like a lock. This
+        # credits even a non-overlapping booking without changing its saved state.
+        for plan in retained:
+            if _time(plan['startAt']) > ready:
+                by_id[plan['taskId']]['plans'].append(dict(plan, isLocked=True))
         request['requestedAt'] = ready.isoformat()
         result = scheduling.build_proposal(request, result['estimates'])
+        rebuilt = True
         stale = False
-    if gaps is None:
+    if rebuilt:
         gaps = validate_proposal(request, result, Error)
     replacements = {}
     for plan in movable:
