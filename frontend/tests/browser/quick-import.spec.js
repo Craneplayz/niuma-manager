@@ -32,7 +32,7 @@ test("a guest can still open login from quick entry once the account check finis
   await expect(page.locator('[data-account-form="login"]')).toBeVisible();
 });
 
-async function workspace(page) {
+async function workspace(page, start = "/") {
   const requests = [];
   const textJobs = new Map();
   let rejected = true;
@@ -71,7 +71,7 @@ async function workspace(page) {
     }
     await route.fulfill({ status, json });
   });
-  await page.goto("/"); await addTaskButton(page).click();
+  await page.goto(start); await addTaskButton(page).click();
   return { requests };
 }
 
@@ -168,4 +168,20 @@ test("typed and pasted personal plans enqueue once each without provisional task
     expect(request.records[0]).toMatchObject({ text: i === 2 ? "买面包" : text, timezone: await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
       quick_settings: { course: "运动", when: { date: "2026-12-02", precision: "date" } } });
   }
+});
+
+test("trash quick add shows failed recognition and retry", async ({ page }) => {
+  await workspace(page, "/?scope=trash");
+  let requestId;
+  await page.route("**/api/recognition/text-jobs", route => {
+    const post = route.request().method() === "POST";
+    if (post) requestId = route.request().postDataJSON().request_id;
+    return route.fulfill({ json: { contract_version: "text-import-jobs/0.1", jobs: requestId ? [{
+      request_id: requestId, attempt: 1, state: post ? "queued" : "failed", error: { message: "识别超时" },
+    }] : [] } });
+  });
+  await page.locator("#quick-text").fill("明天交作业");
+  await page.locator(".quick-submit").click();
+  await expect(page.locator("[data-quick-status]")).toContainText("识别超时");
+  await expect(page.locator('[data-job-action="retry"]')).toBeVisible();
 });

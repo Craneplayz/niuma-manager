@@ -712,7 +712,10 @@ function watchGuideProgress() {
 function queueTour(key) {
   if (!session.user) return;
   const saved = readGuide(session.user.id);
-  if (!saved.dismissed && !saved.toured?.[key] && !pendingTours.includes(key)) pendingTours.push(key);
+  if (saved.dismissed || saved.toured?.[key] || pendingTours.includes(key)) return;
+  // A sync may start before the delayed automatic tour draws its first step.
+  if (key === "teaching") guideSeen.teachingStartsAtQueue = imports.teachingStarts();
+  pendingTours.push(key);
 }
 function cancelTours() {
   clearTimeout(tourTimer);
@@ -740,8 +743,10 @@ function startTour(key, { auto = false } = {}) {
   hideSidebarTooltip();
   // Saving the account is not the end: the sync still has to be switched on.
   const starts = imports.teachingStarts();
-  const setup = key === "teaching" && auto && ui.page === "import" && ui.importSource === "teaching" &&
-    document.querySelector(".teaching-controls") ? { started: () => imports.teachingStarts() > starts } : null;
+  const setup = key === "teaching" && auto && starts === guideSeen.teachingStartsAtQueue &&
+    ui.page === "import" && ui.importSource === "teaching" &&
+    document.querySelector('.teaching-controls [data-sync-intent="start"]:enabled')
+    ? { started: () => imports.teachingStarts() > starts } : null;
   coach.start(() => guideTour(key, { mobile: mobileLayout(), setup }));
 }
 function guideMarkup(full) {
@@ -1793,7 +1798,9 @@ document.addEventListener("click", async (e) => {
       return;
     } else if (button.dataset.action === "task-new") {
       if (!requireAccount()) return;
-      if (ui.page !== "tasks") navigatePage("tasks");
+      // New tasks and quick-entry feedback belong in the active list, not trash.
+      if (ui.scope === "trash") navigatePage("tasks", "all");
+      else if (ui.page !== "tasks") navigatePage("tasks");
       const selected = button.dataset.quickDate || (taskView() === "calendar" && ui.pane === "day" ? ui.selectedDate : "");
       openTask(null, true, selected);
       return;
