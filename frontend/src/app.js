@@ -55,7 +55,7 @@ import { createImportUI } from "./import-ui.js";
 import { createAccountUI } from "./account-ui.js";
 import { mountFocusTimer } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
-import { feedbackBox } from "./usage-feedback.js";
+import { mountCandidateFeedback, experimentPrompt } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { renderCourseDot, syncCourseColors } from "./course-identity.js";
 import { userErrorMarkup, submitErrorFeedback, resetErrorFeedback, pruneErrorFeedback } from "./user-errors.js";
@@ -195,6 +195,7 @@ const host = {
     document.documentElement.style.removeProperty("--recovery-scroll-space");
   },
   openDialog,
+  onRecognitionResults: experimentPrompt,
   closeDialog,
   isDialogOpen: selector => dialog.open && Boolean(dialog.querySelector(selector)),
   refresh,
@@ -218,7 +219,6 @@ const host = {
     syncNavigation();
   },
   isImportVisible: () => ui.page === "import",
-  feedbackBox: () => demo ? "" : feedbackBox(),
   setState(next) {
     state = next;
     demo = false;
@@ -235,7 +235,7 @@ const host = {
 const imports = createImportUI(host),
   account = createAccountUI(host);
 const timetable = createTimetableUI(host, { api, session, accountVersion, readStoredTimetable, acceptStoredTimetable });
-const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, async refreshTasks(requestId) {
+const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, onRecognitionResults: experimentPrompt, async refreshTasks(requestId) {
   const epoch = accountVersion();
   const next = await refreshStore();
   if (epoch !== accountVersion()) return 0;
@@ -798,19 +798,24 @@ function updateDrawer() {
     escapeHtml: esc,
     icon,
     deadlineLabel,
+    feedbackCandidateId: demo ? undefined : task.recognitionHistory?.find(event => event.action === "create")?.storageId,
+    reuse,
   }).replace('id="task-evidence"', `id="task-evidence"${reuse ? ' data-preserve-content' : ''}`), { reset: !reuse });
   renderedDrawer = identity;
   const actionError = drawer.querySelector("#task-action-error");
   if (actionError) actionError.innerHTML = drawerError ? userErrorMarkup(drawerError.error, drawerError.action) : "";
-  if (!reuse && !drawerEditing && task.id && !task.originalText && !task.quickRecognition?.text) {
-    const evidence = drawer.querySelector("#task-evidence");
-    if (demo)
-      evidence.innerHTML = `<p>${esc(task.notes || "这项任务由手动添加。")}</p>`;
-    else void loadTaskEvidence(task.id, evidence, api);
+  if (!reuse && !drawerEditing && task.id) {
+    void mountCandidateFeedback(drawer.querySelector("#task-feedback"));
+    if (!task.originalText && !task.quickRecognition?.text) {
+      const evidence = drawer.querySelector("#task-evidence");
+      if (demo)
+        evidence.innerHTML = `<p>${esc(task.notes || "这项任务由手动添加。")}</p>`;
+      else void loadTaskEvidence(task.id, evidence, api);
+    }
   }
   if (taskBusy(drawerId))
     drawer.querySelectorAll("button,input,textarea,select").forEach(el => {
-      if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action)) el.disabled = true;
+      if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action) && !el.closest("#task-feedback")) el.disabled = true;
     });
 }
 function closeDrawer() {

@@ -1044,7 +1044,7 @@ dialog input[type="checkbox"] {
   width: 16px;
   height: 16px;
 }
-#dialog {
+#dialog, #model-experiment-prompt {
   border: 0;
   border-radius: var(--radius-panel);
   width: min(490px, calc(100% - 32px));
@@ -1053,6 +1053,12 @@ dialog input[type="checkbox"] {
   box-shadow: 0 18px 70px #16223022;
   color: var(--ink);
 }
+.rating-result-list { display: grid; gap: 10px; margin-block: 14px; }
+.rating-result-list article { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); }
+.rating-result-list h3 { margin: 0 0 4px; overflow-wrap: anywhere; }
+.rating-result-list p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rating-result-score { padding-top: 14px; border-top: 1px solid var(--line); }
+#model-experiment-prompt .dialog-header h2 { margin: 0; }
 dialog::backdrop {
   background: #17202a36;
   backdrop-filter: blur(1px);
@@ -1254,14 +1260,16 @@ dialog p {
   flex: 0 0 auto;
   margin: 0;
 }
-.account-feedback {
-  margin-top: 24px;
-  padding-top: 20px;
-  border-top: 1px solid var(--line);
-}
-.account-feedback h3 {
-  margin: 0 0 14px;
+.candidate-feedback p {
+  margin: 0;
   font-size: 14px;
+}
+.candidate-feedback .usage-rating-options {
+  margin-top: 8px;
+}
+.candidate-feedback .usage-rating-options button {
+  min-width: 0;
+  padding-inline: 0;
 }
 .usage-rating {
   position: fixed;
@@ -1742,7 +1750,7 @@ dialog p {
   #task-drawer {
     width: min(420px, calc(100vw - 16px));
   }
-  #dialog {
+  #dialog, #model-experiment-prompt {
     padding: 22px;
     max-height: calc(100dvh - 28px);
   }
@@ -2031,7 +2039,6 @@ dialog p {
 .account-connection h3 { margin: 0 0 5px; font-size: 14px; }
 .account-connection p { margin: 0; font-size: 12px; line-height: 1.6; }
 .account-connection > button { flex: none; }
-.account-connection + .account-feedback { margin-top: 0; }
 .account-summary h3 {
   font-size: 18px;
   margin: 0 0 6px;

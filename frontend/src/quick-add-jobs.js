@@ -3,7 +3,7 @@
 import { api, session } from "./team-store.js";
 import { newId } from "./id.js";
 
-export function createQuickAddJobs({ render, refreshTasks, escapeHtml, toast }) {
+export function createQuickAddJobs({ render, refreshTasks, escapeHtml, toast, onRecognitionResults }) {
   let owner, jobs = [], timer, checking = false;
   function persist() {
     try { sessionStorage.setItem("quick-add:" + owner, JSON.stringify(jobs)); } catch {}
@@ -53,6 +53,7 @@ export function createQuickAddJobs({ render, refreshTasks, escapeHtml, toast }) 
         if (["success","succeeded","no_tasks"].includes(status)) {
           jobs = jobs.filter(j => j !== job);
           toast(count ? "已加入 " + count + " 条" : "未识别出可加入的任务");
+          if (!isFile) void onRecognitionResults?.();
         } else {
           job.attempt = receipt.attempt;
           job.failed = true;

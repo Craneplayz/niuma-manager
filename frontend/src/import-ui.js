@@ -97,7 +97,9 @@ export function createImportUI(host) {
     if (!valid(stamp) || !isCurrent()) return false;
     if (superseded()) return null;
     acceptHistory(next); loaded = true;
-    refresh(); return true;
+    refresh();
+    void host.onRecognitionResults?.();
+    return true;
   }
   const source = () => host.getImportSource?.() || "teaching";
   const publicSources = createPublicSourcesUI({

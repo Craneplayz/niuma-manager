@@ -23,6 +23,8 @@ async function openHistory(page, runs, linked = null, { batches = [], tasks = []
     else if (path === "/api/version") value = { environment: "test", revision: "pr171", managed: true };
     else if (path === "/api/usage/visit") value = { offerRating: false };
     else if (path === "/api/usage/guest-visit") value = { saved: true };
+    else if (path === "/api/usage/model-experiment" && request.method() === "GET"
+      && new URL(request.url()).searchParams.has("candidate")) value = { result: null };
     else if (path === "/api/recognition/text-jobs") value = { contract_version: "text-import-jobs/0.1", jobs: [] };
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/recognition/batches") value = batches;
@@ -134,8 +136,13 @@ test("historical receipts open the saved task and keep their original totals aft
   await page.getByRole("button", { name: "刷新", exact: true }).click();
   await expect(categories).toHaveText(["新增 1 项", "历史记录 1 项", "错误 1 条"]);
   await row.getByRole("button", { name: "历史记录 1 项", exact: true }).click();
+  const scoreLookup = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname === "/api/usage/model-experiment" && url.searchParams.get("candidate") === "legacy";
+  });
   await row.locator(".sync-result-name").click();
   await expect(page.locator("#task-drawer")).toContainText("课程作业");
+  expect(await (await scoreLookup).json()).toEqual({ result: null });
   expect(writes).toHaveLength(0);
 });
 
