@@ -166,7 +166,7 @@ def route(handler, db, uid, path, body, error):
         return model_experiment.route(handler,db,uid,path,body,error)
     if path=='/api/usage/visit' and handler.command=='POST':
         result=visit(db,uid)
-        if model_experiment.assignment(uid):result['modelExperiment']=True
+        if model_experiment.feedback_assignment(uid):result['modelExperiment']=True
         return handler.reply(200,result) or True
     if path=='/api/usage/feedback' and handler.command=='POST':
         kind,score,message = body.get('kind'),body.get('score'),body.get('message','')
