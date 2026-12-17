@@ -113,7 +113,7 @@ frontend/
 │   ├── calendar-drag.js      任务拖放分配日期与改期、日期高亮和手势区分
 │   ├── calendar.css          日历、任务清单和当日面板样式
 │   ├── task-drawer.js        任务详情及新增、编辑表单
-│   ├── task-evidence.js      原文、证据摘录和安全来源链接
+│   ├── task-evidence.js      原文、课程旁证、附件状态和安全来源链接
 │   ├── dom-update.js         更新变化节点，保留输入、组合输入和展开内容
 │   ├── team-store.js         任务、候选及回收站投影、账号请求和共用保存队列
 │   ├── demo.js               仅在内存中的合成任务
@@ -215,6 +215,7 @@ frontend/
     │   ├── focus-timer-desktop.png 桌面计时结束和实际用时
     │   ├── focus-timer-mobile.png 手机计时结束和实际用时
     │   ├── test-account-reset.png 测试账号面板的清空入口
+    │   ├── course-evidence-mobile.png 任务详情中的课程旁证及附件状态
     │   ├── reprocessing-mobile.png 已保存来源与历史运行的手机界面
     │   ├── submission-controls-mobile.png 任务提交关联的手机界面
     │   ├── public-sources-mobile.png 公开活动预览和通知导入的手机界面

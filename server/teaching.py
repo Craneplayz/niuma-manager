@@ -49,6 +49,8 @@ def initialize(db):
     # Snapshot lookup and attachment pruning use request_id, not input_id.
     db.execute('''CREATE INDEX IF NOT EXISTS teaching_sources_request
         ON teaching_sources(user_id,account,request_id)''')
+    db.execute('''CREATE INDEX IF NOT EXISTS teaching_sources_user_request
+        ON teaching_sources(user_id,request_id)''')
     course_context.initialize(db)
     teaching_identity.upgrade_pending_candidates(db)
 
