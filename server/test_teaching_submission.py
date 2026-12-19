@@ -41,13 +41,13 @@ class SubmissionProtectionTests(unittest.TestCase):
                   ('manual','owner','old-rid','{}','ignored',2,json.dumps(dict(action='ignore',version=1))),
                   ('applied','owner','old-rid','{}','applied',2,legacy),
                   ('unbound','other','other-rid','{}','ignored',2,legacy)]
-            db.executemany('INSERT INTO recognition_candidates VALUES(?,?,?,?,?,?,?)',rows)
+            db.executemany('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,state,version,resolution) VALUES(?,?,?,?,?,?,?)',rows)
             db.execute('INSERT INTO teaching_submission_requests VALUES(?,?,?,?)',('owner','campus','old-rid','source:1'))
             db.execute('INSERT INTO recognition_batches VALUES(?,?,?,?,?,?,NULL)',('owner','old-rid','digest','{}','{"raw":"unchanged"}',0))
             submission.initialize(db)
             current={row['id']:row for row in db.execute('SELECT * FROM recognition_candidates')}
             self.assertEqual((current['auto']['state'],current['auto']['version'],current['auto']['resolution']),('pending',3,None))
-            for original in rows[1:]: self.assertEqual(tuple(current[original[0]]),original)
+            for original in rows[1:]: self.assertEqual(tuple(current[original[0]]),(*original,None))
             audit=db.execute('SELECT * FROM teaching_submission_recoveries').fetchone()
             self.assertEqual((audit['candidate_id'],audit['user_id'],audit['previous_resolution']),('auto','owner',legacy))
             self.assertEqual(db.execute('SELECT result FROM recognition_batches').fetchone()[0],'{"raw":"unchanged"}')
