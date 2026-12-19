@@ -61,7 +61,7 @@ class SourceIdentityTests(unittest.TestCase):
                 ('other-source','u','a','t','pending',1,None,card),
                 ('unmarked','u','a','s','pending',1,None,dict(card, review_reasons=['Other reason']))]:
                 db.execute('INSERT INTO teaching_submission_requests VALUES(?,?,?,?)', (uid,account,name,source))
-                db.execute('INSERT INTO recognition_candidates VALUES(?,?,?,?,?,?,?)',
+                db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,state,version,resolution) VALUES(?,?,?,?,?,?,?)',
                            (name,uid,name,json.dumps(candidate),state,version,resolution))
             before = db.execute('SELECT * FROM recognition_candidates ORDER BY id').fetchall()
             upgrade_pending_candidates(db)
