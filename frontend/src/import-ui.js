@@ -114,7 +114,9 @@ export function createImportUI(host) {
     if (tasks.status === "rejected") throw tasks.reason;
     if (history.status === "rejected") throw history.reason;
     acceptHistory(history.value); loaded = true;
-    refresh(); return true;
+    refresh();
+    void host.onRecognitionResults?.();
+    return true;
   }
   const source = () => host.getImportSource?.() || "teaching";
   const publicSources = createPublicSourcesUI({

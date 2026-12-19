@@ -136,6 +136,9 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS recognition_import_records(user_id TEXT NOT NULL,request_id TEXT NOT NULL,import_id TEXT NOT NULL,created_at TEXT NOT NULL,source TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_record_policies(user_id TEXT NOT NULL,request_id TEXT NOT NULL,input_id TEXT NOT NULL,policy TEXT,PRIMARY KEY(user_id,request_id,input_id));
     ''')
+    if not db.execute("SELECT 1 FROM pragma_table_info('recognition_candidates') WHERE name='feedback_receipt'").fetchone():
+        db.execute('ALTER TABLE recognition_candidates ADD COLUMN feedback_receipt TEXT')
+    db.execute('CREATE INDEX IF NOT EXISTS recognition_feedback_receipt ON recognition_candidates(user_id,feedback_receipt) WHERE feedback_receipt IS NOT NULL')
     if not db.execute("SELECT 1 FROM pragma_table_info('recognition_batches') WHERE name='attempt_id'").fetchone():
         db.execute('ALTER TABLE recognition_batches ADD COLUMN attempt_id TEXT')
     mail_history.initialize(db)
@@ -189,6 +192,7 @@ def batches(db,uid):
         {visible} {owner} ORDER BY b.rowid DESC''',(uid,)):
         items = by_request.pop(row['request_id'], [])
         request, output = json.loads(row['request']), json.loads(row['result'])
+        omitted={}
         if request.get('contract_version')=='0.4':
             import teaching
             model_classified = output.get('classification_mode') == teaching.CLASSIFICATION_MODE
@@ -208,6 +212,7 @@ def batches(db,uid):
                         card[field]=item['candidate'][field]
                 item['candidate'] = teaching.submission.decorate(db,uid,row['request_id'],card)
             request = teaching.request_view(request)
+            omitted=omitted_teaching_attachments(db,uid,request)
         elif request.get('contract_version') == '0.2':
             request.pop('mail_source', None)
             output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
@@ -224,6 +229,7 @@ def batches(db,uid):
                            importSource=row['import_source'], importKind=kind)
         result.append(dict(request=request, result=output, demo=bool(row['demo']), items=items,
                            sourceSyncManaged=sync_managed, **history))
+        if omitted: result[-1]['omittedAttachments']=omitted
     result.extend(mail_history.extra_batches(db, uid))
     return result
 
@@ -334,7 +340,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             if previous is not None and json.loads(row['result'])==previous:
                 model_experiment.accept(db,exposure,result['status'])
                 db.execute('UPDATE recognition_batches SET result=?,attempt_id=? WHERE user_id=? AND request_id=?',(json.dumps(result),attempt_id,uid,request['request_id']))
-                for c in new_tasks: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c)))
+                for c in new_tasks: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,feedback_receipt) VALUES(?,?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c),exposure))
                 for record in extraction_request['records']:
                     db.execute('INSERT INTO recognition_record_policies VALUES(?,?,?,?) ON CONFLICT(user_id,request_id,input_id) DO UPDATE SET policy=excluded.policy',
                         (uid,request['request_id'],record['input_id'],json.dumps(policy) if policy is not None else None))
@@ -345,7 +351,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             if mail_source is not None and result['tasks']:
                 saved = dict(saved, mail_source=mail_source)
             db.execute('INSERT INTO recognition_batches VALUES(?,?,?,?,?,?,?)',(uid,request['request_id'],fingerprint,json.dumps(saved),json.dumps(result),int(demo),attempt_id))
-            for c in result['tasks']: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c)))
+            for c in result['tasks']: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,feedback_receipt) VALUES(?,?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c),exposure))
             for record in request['records']:
                 db.execute('INSERT INTO recognition_record_policies VALUES(?,?,?,?)',
                     (uid,request['request_id'],record['input_id'],json.dumps(policy) if policy is not None else None))
@@ -353,6 +359,25 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             mail_publish(db, request, result)
         elif not demo:
             publish_results(db, uid, request, ApiError)
+    return result
+
+
+def omitted_teaching_attachments(db, uid, view):
+    """Show captured attachments omitted from the saved model input."""
+    source=db.execute('SELECT request FROM teaching_sources WHERE user_id=? AND request_id=?',
+                      (uid,view['request_id'])).fetchone()
+    if not source:
+        return {}
+    original={entry['record']['input_id']:entry['record']['references']
+              for entry in json.loads(source['request'])['records']}
+    result={}
+    for record in view['records']:
+        references=record['upstream_hints']['references']
+        included={ref['ref_id'] for ref in references}
+        omitted=[dict(ref_id=ref['ref_id'],kind=ref['kind'],label=ref['label'],excluded=True)
+                 for ref in original.get(record['input_id'],[])
+                 if ref['kind'] in ('attachment','content_image') and ref['ref_id'] not in included]
+        if omitted: result[record['input_id']]=omitted
     return result
 
 
@@ -393,12 +418,20 @@ def route(handler,db,uid,path,body,ApiError):
             if not batch: continue
             item=json.loads(candidate['candidate'])
             request=json.loads(batch['request'])
-            if request.get('contract_version')=='0.4':
+            native=request.get('contract_version')=='0.4'
+            if native:
                 import teaching
                 request=teaching.request_view(request)
             record=next((r for r in request.get('records',[]) if r.get('input_id')==item.get('input_id')),{})
             original = request.get('mail_original', record.get('text','')) if is_mail_import(record) else record.get('text','')
-            evidence.append(dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=original,sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform')))
+            entry=dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=original,sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform'))
+            if native and record.get('upstream_hints'):
+                hints=record['upstream_hints']
+                entry['sourceEvidence']=dict(course_context=hints.get('course_context'),references=[
+                    dict(ref) if ref['kind']=='course_context' else {key:ref[key] for key in ('ref_id','kind','label','read_state')}
+                    for ref in hints['references']
+                ]+omitted_teaching_attachments(db,uid,request).get(record['input_id'],[]))
+            evidence.append(entry)
         handler.reply(200,dict(evidence=evidence));return True
     if path=='/api/recognition/imports' and handler.command=='POST':
         ids=body.get('request_ids')

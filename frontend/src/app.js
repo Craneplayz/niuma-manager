@@ -77,7 +77,7 @@ import { ignoreSender, mailAdditions } from "./mail-ui.js";
 import { createAccountUI } from "./account-ui.js";
 import { mountFocusTimer, focusDock } from "./focus-timer.js";
 import { readNavigation, navigationURL } from "./navigation.js";
-import { feedbackBox } from "./usage-feedback.js";
+import { feedbackBox, mountCandidateFeedback, experimentPrompt } from "./usage-feedback.js";
 import { describeEnvironment } from "./environment-badge.js";
 import { createWeeklyReview } from "./review-page.js";
 import { createCompletionMinutes } from "./completion-minutes.js";
@@ -230,6 +230,7 @@ const host = {
     document.documentElement.style.removeProperty("--recovery-scroll-space");
   },
   openDialog,
+  onRecognitionResults: experimentPrompt,
   closeDialog,
   confirm: confirmAction,
   toastError,
@@ -288,7 +289,7 @@ const host = {
 const imports = createImportUI(host),
   account = createAccountUI(host);
 const timetable = createTimetableUI(host, { api, session, accountVersion, readStoredTimetable, acceptStoredTimetable });
-const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, openHistory: id => openImportResult("text", id),
+const quickAdds = createQuickAddJobs({ render, toast, escapeHtml: esc, onRecognitionResults: experimentPrompt, openHistory: id => openImportResult("text", id),
   updateProgress(id, label) {
     const note = document.querySelector(`[data-quick-status="${CSS.escape(id)}"]`);
     if (note) note.textContent = label;
@@ -1354,6 +1355,8 @@ function updateDrawer() {
     escapeHtml: esc,
     icon,
     deadlineLabel,
+    feedbackCandidateId: demo ? undefined : task.recognitionHistory?.find(event => event.action === "create")?.storageId,
+    reuse,
   }).replace('id="task-evidence"', `id="task-evidence"${reuse ? ' data-preserve-content' : ''}`), { reset: !reuse });
   renderedDrawer = identity;
   const steps = drawer.querySelector("#task-steps");
@@ -1361,17 +1364,20 @@ function updateDrawer() {
   else if (steps) steps.hidden = true;
   const actionError = drawer.querySelector("#task-action-error");
   if (actionError) actionError.innerHTML = drawerError ? userErrorMarkup(drawerError.error, drawerError.action) : "";
-  if (!reuse && !drawerEditing && task.id && !task.originalText && !task.quickRecognition?.text) {
-    const evidence = drawer.querySelector("#task-evidence");
-    if (demo)
-      evidence.innerHTML = `<p>${esc(task.notes || "这项任务由手动添加。")}</p>`;
-    else void loadTaskEvidence(task.id, evidence, api);
+  if (!reuse && !drawerEditing && task.id) {
+    void mountCandidateFeedback(drawer.querySelector("#task-feedback"));
+    if (!task.originalText && !task.quickRecognition?.text) {
+      const evidence = drawer.querySelector("#task-evidence");
+      if (demo && evidence)
+        evidence.innerHTML = `<p>${esc(task.notes || "这项任务由手动添加。")}</p>`;
+      else void loadTaskEvidence(task.id, evidence, api);
+    }
   }
   const duplicates = drawer.querySelector("#task-duplicates");
   if (duplicates && !demo) void duplicateReview.load(task.id, duplicates, taskWriteGuard());
   if (taskBusy(drawerId))
     drawer.querySelectorAll("button,input,textarea,select").forEach(el => {
-      if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action)) el.disabled = true;
+      if (!["drawer-close", "drawer-cancel"].includes(el.dataset.action) && !el.closest("#task-feedback")) el.disabled = true;
     });
 }
 function closeDrawer() {
