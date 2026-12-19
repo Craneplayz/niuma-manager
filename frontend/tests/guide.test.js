@@ -14,4 +14,17 @@ test("the task step opens the example until it is done, then a blank entry", () 
   assert.match(html(false), /data-action="guide-task"[^>]*>.*试着添加一个任务/s);
   assert.doesNotMatch(html(false), /data-action="task-new"/);
   assert.match(html(true), /data-action="task-new"[^>]*>.*再添加一个/s);
+  assert.doesNotMatch(html(false), /data-action="guide-tour"/);
+  assert.match(html(true), /data-action="guide-tour" data-tour="task"/);
+});
+
+test("every tour starts from a real entry and ends on a read-only step", async () => {
+  const { guideTour, GUIDE_TOURS } = await import("../src/guide-tours.js");
+  for (const mobile of [false, true]) for (const key of GUIDE_TOURS) {
+    const steps = guideTour(key, { mobile });
+    assert.ok(steps.length > 0, key);
+    assert.equal(steps[0].kind, "click", key);
+    assert.match(steps[0].target(), mobile ? /\.tab-bar/ : /\.sidebar/, key);
+    if (steps.length > 1) assert.equal(steps.at(-1).kind, "done", key);
+  }
 });
