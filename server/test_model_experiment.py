@@ -30,7 +30,7 @@ class ModelExperimentTests(TestCase):
         base=dict(provider='qiniu',key='synthetic-not-stored',model='deepseek/deepseek-v4.1-flash',endpoint='https://api.qnaigc.com/v1')
         def evaluate():
             selected=experiment.options(base)
-            expected=os.environ['NIUMA_EXPERIMENT_B_MODEL'] if experiment.assignment(self.uid)['arm']=='B' else base['model']
+            expected=os.environ['NIUMA_EXPERIMENT_B_MODEL'] if experiment.feedback_assignment(self.uid)['arm']=='B' else base['model']
             self.assertEqual(selected['model'],expected)
             self.assertEqual(selected['key'],'synthetic-alt' if expected!=base['model'] else base['key'])
             self.assertEqual(experiment.assignment(self.uid),experiment.assignment(self.uid))
@@ -57,9 +57,9 @@ class ModelExperimentTests(TestCase):
         self.assertFalse(first['promptDue'])
         self.result('decomposition','ready_to_plan')
         second=self.call('/usage/model-experiment')[1]
-        self.assertTrue(second['promptDue'])
+        self.assertFalse(second['promptDue'])
         self.assertEqual([r['ordinal'] for r in second['results']],[2,1])
-        receipt=self.call('/usage/model-experiment/prompt',{})[1]['result']['id']
+        receipt=second['results'][0]['id']
         self.assertIsNone(self.call('/usage/model-experiment/prompt',{})[1]['result'])
         first_id=first['results'][0]['id']
         self.assertEqual(self.call('/usage/model-experiment',{'id':first_id,'score':5})[0],200)
@@ -83,12 +83,91 @@ class ModelExperimentTests(TestCase):
         self.assertEqual(self.call('/usage/model-experiment')[1]['results'],[])
         self.assertEqual(self.call('/usage/model-experiment',{'id':receipt,'score':5})[0],404)
 
+    def test_baseline_results_can_be_rated_with_ab_disabled(self):
+        with patch.dict(os.environ, NIUMA_EXPERIMENT_B_KEY='',
+                        NIUMA_ENABLE_MODEL_FEEDBACK='1'):
+            self.assertIsNone(experiment.assignment(self.uid))
+            self.assertTrue(self.call('/usage/visit',{})[1]['modelExperiment'])
+            self.result('text')
+            self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
+            self.result('teaching',status='no_tasks')
+            self.assertTrue(self.call('/usage/model-experiment')[1]['promptDue'])
+            result=self.call('/usage/model-experiment/prompt',{})[1]['result']
+            self.assertEqual(result['ordinal'],2)
+            self.assertEqual(result['preview'],[])
+            self.assertEqual(self.call('/usage/model-experiment',{'id':result['id'],'score':4})[0],200)
+            with patch.dict(os.environ,NIUMA_ADMIN_USER_IDS=self.uid):
+                self.assertEqual(self.call('/admin/auth/login',{'email':'usage@example.test','password':'Usage-Test-2026!'})[0],200)
+                rows=self.call('/admin/model-experiment')[1]['rows']
+            self.assertEqual({r['arm'] for r in rows},{'baseline'})
+            self.assertEqual(sum(r['feedback'] for r in rows),1)
+
+    def test_recognition_prompt_is_offered_every_two_accepted_results(self):
+        for ordinal,module in enumerate(('text','teaching','text','teaching'),1):
+            with self.subTest(ordinal=ordinal,module=module):
+                self.result(module,status='no_tasks')
+                expected=ordinal%2==0
+                self.assertEqual(self.call('/usage/model-experiment')[1]['promptDue'],expected)
+                result=self.call('/usage/model-experiment/prompt',{})[1]['result']
+                if expected:
+                    self.assertEqual(result['ordinal'],ordinal)
+                    self.assertEqual(result['preview'],[])
+                else:
+                    self.assertIsNone(result)
+                self.assertIsNone(self.call('/usage/model-experiment/prompt',{})[1]['result'])
+                self.assertFalse(self.call('/usage/model-experiment')[1]['promptDue'])
+
     def test_alternative_is_fixed_and_unenrolled_uses_baseline(self):
         with patch.object(experiment,'actor',return_value='1'*64):
             self.result('teaching')
         self.assertIsNone(experiment.assignment('not-enrolled'))
         with patch.dict(os.environ,NIUMA_EXPERIMENT_B_ENDPOINT='https://example.test/v1'):
             self.assertIsNone(experiment.assignment(self.uid))
+
+    def test_all_accounts_can_use_b_only_with_same_baseline_endpoint(self):
+        base=dict(provider='qiniu',key='synthetic',model='baseline',endpoint='https://api.qnaigc.com/v1')
+        with patch.dict(os.environ, NIUMA_EXPERIMENT_ALL_ACCOUNTS='1',
+                        NIUMA_EXPERIMENT_ACCOUNTS='', NIUMA_EXPERIMENT_B_KEY='',
+                        NIUMA_EXPERIMENT_USE_BASE_CREDENTIAL='1', DDL_PROVIDER='qiniu',
+                        DDL_ENDPOINT=base['endpoint'], NIUMA_EXPERIMENT_B_ENDPOINT=base['endpoint']):
+            with patch.object(experiment,'actor',return_value='1'*64):
+                entry=experiment.assignment('another-account')
+            self.assertEqual(entry['arm'],'B')
+            token=experiment._current.set(entry)
+            try:
+                self.assertEqual(experiment.options(base)['model'], os.environ['NIUMA_EXPERIMENT_B_MODEL'])
+                self.assertEqual(experiment.options(base)['key'],base['key'])
+                changed=dict(base,endpoint='https://api.modelink.ai/v1')
+                self.assertEqual(experiment.options(changed),changed)
+            finally:
+                experiment._current.reset(token)
+            with patch.dict(os.environ,NIUMA_EXPERIMENT_B_ENDPOINT='https://api.modelink.ai/v1'):
+                self.assertIsNone(experiment.assignment('another-account'))
+
+    def test_one_account_receives_and_rates_results_from_both_arms(self):
+        base=dict(provider='qiniu',key='synthetic',model='baseline',endpoint='https://api.qnaigc.com/v1')
+        def evaluate():
+            selected=experiment.options(base)
+            self.assertEqual(experiment.options(base),selected)
+            operations.emit('model_call')
+            return selected['model']
+        with patch.dict(os.environ, NIUMA_EXPERIMENT_RANDOMIZE_RESULTS='1'), \
+                patch.object(experiment.secrets,'randbelow',side_effect=[0,1]):
+            with app.connection() as db:
+                for expected in (base['model'],os.environ['NIUMA_EXPERIMENT_B_MODEL']):
+                    actual,receipt=experiment.run(db,self.uid,'text',evaluate)
+                    self.assertEqual(actual,expected)
+                    experiment.accept(db,receipt,'success')
+                    db.commit()
+        result=self.call('/usage/model-experiment')[1]
+        self.assertEqual([row['ordinal'] for row in result['results']],[2,1])
+        self.assertFalse(result['promptDue'])
+        for row in result['results']:
+            self.assertEqual(self.call('/usage/model-experiment',{'id':row['id'],'score':4})[0],200)
+        with patch.dict(os.environ,NIUMA_ADMIN_USER_IDS=self.uid):
+            self.assertEqual(self.call('/admin/auth/login',{'email':'usage@example.test','password':'Usage-Test-2026!'})[0],200)
+            rows=self.call('/admin/model-experiment')[1]['rows']
+        self.assertEqual([(r['arm'],r['feedback']) for r in rows],[('A',1),('B',1)])
 
     def test_legacy_exposures_keep_ratings_and_usage_on_upgrade(self):
         with operations.connection(app.DB) as db:
