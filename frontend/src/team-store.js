@@ -1,7 +1,6 @@
 // Maps the task UI to the account workspace API.
 import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit } from "./task-model.js";
 import { appendOperation, readOperations, removeOperations, archiveQuickDrafts, readQuickDrafts, removeQuickDraft, clearJournal } from './task-journal.js';
-import { newId } from './id.js';
 export const session = {
   user: null,
   recoveredDrafts: [],
@@ -27,7 +26,29 @@ export function acceptStoredTimetable(value) {
 const clone = (value) => structuredClone(value);
 let accountEpoch = 0, editRevision = 0, retrying = null;
 let staging = Promise.resolve(), journalLoaded = null, order = 0, taskGeneration = 0;
-let taskWriteDelta = false, refreshing = null;
+let taskWriteDelta = false, taskUpdates = false, refreshing = null;
+// The focus round from the last workspace read, so the launcher can show a running timer.
+let workspaceFocus = null;
+export const storedFocus = userId => userId != null && workspaceFocus?.owner === userId ? workspaceFocus.record : null;
+export const supportsTaskUpdates = () => taskUpdates;
+// Other tabs only get a revision hint. The receiving tab still validates the
+// authenticated snapshot, generation and pending edits before updating its UI.
+let taskChannel;
+try {
+  if (globalThis.window?.BroadcastChannel) {
+    taskChannel = new window.BroadcastChannel("niuma.task-revisions.v1");
+    taskChannel.onmessage = ({ data }) => {
+      if (session.user && data?.owner === session.user.id &&
+          (data.generation > taskGeneration || data.generation === taskGeneration && data.version > taskVersion))
+        window.dispatchEvent(new CustomEvent("niuma:task-revision"));
+    };
+  }
+} catch { /* Polling remains available if browser storage is restricted. */ }
+function announceTaskRevision() {
+  if (!session.user || !taskChannel) return;
+  try { taskChannel.postMessage({ owner: session.user.id, generation: taskGeneration, version: taskVersion }); }
+  catch { /* An unavailable peer channel must not turn a durable save into a failure. */ }
+}
 const requests = new Set();
 export const accountVersion = () => accountEpoch;
 // Public HTTP origins cannot use WebCrypto; keep their writes in memory until receipt.
@@ -50,6 +71,8 @@ function resetAccount() {
   taskVersion = 0;
   taskGeneration = 0;
   taskWriteDelta = false;
+  taskUpdates = false;
+  workspaceFocus = null;
   refreshing = null;
   latest = null;
   failed = false;
@@ -115,7 +138,8 @@ export function readStore() {
 }
 // Cancelled tasks stay out of active lists but still explain import-history results.
 export function readCancelledTasks() {
-  return clone(projectOperations(false).tasks.filter(task => task.status === "cancelled" && !task.recycleBin));
+  const tasks = pendingChanges.length ? projectOperations(false).tasks : canonicalTasks;
+  return clone(tasks.filter(task => task.status === "cancelled" && !task.recycleBin));
 }
 const status = {
   completed: "done",
@@ -199,14 +223,14 @@ export function acceptStoredCandidates(items, { authoritative = false } = {}) {
   }
 }
 export function readStoredCandidates(items) {
-  const states = projectOperations(false).candidates;
+  const states = pendingChanges.length ? projectOperations(false).candidates : canonicalCandidates;
   return items.map(item => ({ ...item, ...(states.get(item.id) || {}) }));
 }
 export function readSavedTasks() {
   return viewOf(canonicalTasks).tasks;
 }
 export function readProjectedStore() {
-  return viewOf(projectOperations(false).tasks);
+  return viewOf(pendingChanges.length ? projectOperations(false).tasks : canonicalTasks);
 }
 export function isTaskPendingCreate(id) {
   return pendingChanges.some(change => change.durable && !change.acknowledged && change.operation.intent.kind === 'review' &&
@@ -321,12 +345,16 @@ async function loadSession(discardPending = false) {
         continue;
       }
       session.user = result.user;
+      workspaceFocus = { owner: result.user.id, record: next.focus ?? { value: null, version: 0 } };
       taskWriteDelta = next.taskWriteDelta === true;
+      taskUpdates = next.taskUpdates === true;
       acceptStoredTimetable(next.timetable || { value: [], version: 0 });
-      if ((next.tasks?.version || 0) >= taskVersion) {
+      const generation = next.taskWriteGeneration ?? taskGeneration;
+      if (generation > taskGeneration ||
+          generation === taskGeneration && (next.tasks?.version || 0) >= taskVersion) {
         canonicalTasks = clone(next.tasks?.value || []);
         taskVersion = next.tasks?.version || 0;
-        taskGeneration = next.taskWriteGeneration || 0;
+        taskGeneration = generation;
       }
       if (discardPending) {
         await forgetPersistedChanges(pendingChanges);
@@ -398,6 +426,38 @@ export async function reconnectStore() {
   session.conflict = false;
   return loadSession();
 }
+// A background check must never drain, acknowledge or project an in-flight edit.
+export async function readTaskUpdates(current = () => true) {
+  const idle = () => taskUpdates && session.user && !session.changing && !failed && !latest && !pendingChanges.length;
+  if (!idle()) return null;
+  const epoch = accountEpoch, revision = editRevision, version = taskVersion, generation = taskGeneration;
+  const update = await api(`/api/workspace/task-updates?version=${version}&generation=${generation}`);
+  if (!current() || !idle() || epoch !== accountEpoch || revision !== editRevision ||
+      version !== taskVersion || generation !== taskGeneration) return null;
+  if (update.owner !== session.user.id) throw new Error("账号已切换，请重新读取任务");
+  if (!Number.isSafeInteger(update.version) || !Number.isSafeInteger(update.generation) ||
+      update.generation < generation || update.generation === generation && update.version < version) return null;
+  let state = null;
+  if (update.version !== version || update.generation !== generation) {
+    if (!Array.isArray(update.tasks)) throw new Error("任务列表未读取完整");
+    canonicalTasks = update.tasks;
+    taskVersion = update.version;
+    taskGeneration = update.generation;
+    state = viewOf(canonicalTasks);
+    announceTaskRevision();
+  }
+  return { state, active: update.active, last_check: update.last_check };
+}
+
+// Capture the exact list that the panel's conditional read validates. Later writes
+// replace canonicalTasks; an overlapping receipt must not change this snapshot.
+export async function readFocusWorkspace() {
+  const tasks = canonicalTasks;
+  const workspace = await api(`/api/workspace?panel=focus&version=${taskVersion}&generation=${taskGeneration}`);
+  if (workspace.tasksUnchanged) workspace.tasks = { value: tasks };
+  return workspace;
+}
+
 export async function refreshStore() {
   const epoch = accountEpoch;
   await flushStore();
@@ -454,6 +514,7 @@ function enqueue(snapshot) {
         if (epoch !== accountEpoch) return;
         taskVersion = result.version;
         canonicalTasks = clone(value);
+        announceTaskRevision();
       }
       if (latest === snapshot) latest = null;
       report(latest || pendingChanges.length ? "saving" : "saved");
@@ -544,6 +605,7 @@ function enqueueChange(change) {
         taskVersion = result.version;
         canonicalTasks = clone(result.value ?? value);
       }
+      announceTaskRevision();
       // Receipted changes are already in canonicalTasks while journal removal commits.
       change.acknowledged = true;
       await forgetPersistedChanges([change]);
@@ -592,6 +654,7 @@ async function saveTaskOperation(tasks, operation, epoch) {
       // An older backend can reappear while this browser still has its last workspace capabilities.
       if (epoch !== accountEpoch || error.status !== 404) throw error;
       taskWriteDelta = false;
+  taskUpdates = false;
     }
   }
   return api('/api/data/tasks', { ...body, value: tasks }, 'PUT');
@@ -660,6 +723,7 @@ async function reconcileChanges(epoch) {
   canonicalTasks = clone(result.tasks.value);
   taskVersion = result.tasks.version;
   taskGeneration = result.generation || 0;
+  if (result.applied.length) announceTaskRevision();
   reviewChanged();
   for (const { operation } of appliedBulk) {
     const recovered = result.bulkResults.find(item => item.operationId === operation.id);

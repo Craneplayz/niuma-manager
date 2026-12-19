@@ -22,6 +22,7 @@ async function openRating(page, { failRatingOnce = false, failFeedbackOnce = fal
       else value = { saved: true };
     } else if (path === '/api/version') value = { environment: 'test', revision: 'synthetic', managed: true };
     else if (path === '/api/recognition/task-evidence') value = { evidence: [] };
+    else if (path === '/api/sources/credentials') value = { configured: false };
     else throw new Error('Unmocked API: ' + path);
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
   });

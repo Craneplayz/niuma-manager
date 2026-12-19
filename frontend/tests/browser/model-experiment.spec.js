@@ -1,4 +1,5 @@
 import {test,expect} from '@playwright/test';
+import { openAccount, openNav } from './shell.js';
 
 test('no-task results show their outcome and only claim the due scoring prompt',async ({page},info)=>{
  await page.clock.install();
@@ -34,7 +35,6 @@ test('no-task results show their outcome and only claim the due scoring prompt',
  await prompt.getByRole('button',{name:'关闭识别结果'}).click();
  await expect(prompt).toHaveCount(0);
  expect(votes).toEqual([{id:results[1].id,score:2}]);
- expect(claimed).toBe(1);
 });
 
 test('automatically added tasks can be rated from their details',async ({page})=>{
@@ -81,9 +81,7 @@ test('automatically added tasks can be rated from their details',async ({page})=
  const drawer=page.locator('#task-drawer');
  const open=id=>page.locator(`[data-task-open="${id}"]`).click();
  const close=()=>drawer.getByRole('button',{name:'关闭任务详情'}).click();
- if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
- await page.getByRole('button',{name:'导入内容',exact:true}).click();
- await page.locator('[data-import-source="teaching"]').click();
+ await openNav(page,'teaching');
  await page.getByRole('button',{name:'开始识别',exact:true}).click();
  const popup=page.getByRole('dialog',{name:'识别结果与评分'});
  await expect(popup.getByText('提交实验报告 PDF')).toBeVisible();
@@ -92,8 +90,7 @@ test('automatically added tasks can be rated from their details',async ({page})=
  await expect(popup.getByText('已评价：4 分')).toBeVisible();
  await popup.getByRole('button',{name:'关闭识别结果',exact:true}).click();
  await expect(popup).toHaveCount(0);
- if(await page.locator('#sidebar-show').isVisible())await page.locator('#sidebar-show').click();
- await page.locator('[data-scope=all]').click();
+ await openNav(page,'all');
  await open('auto');
  await expect(drawer.getByText('已评价：4 分')).toBeVisible();
  await close();

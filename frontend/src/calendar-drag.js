@@ -114,5 +114,5 @@ export function createCalendarDrag({ root, getTask, onDrop }) {
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") cancel();
   });
-  return { cancel };
+  return { cancel, tracking: () => Boolean(gesture) };
 }

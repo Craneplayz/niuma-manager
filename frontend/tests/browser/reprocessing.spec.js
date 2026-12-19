@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -85,9 +86,7 @@ async function startAccount(page, name) {
 
 
 async function openSources(page) {
-  if (page.viewportSize().width <= 700 && await page.locator("#sidebar").getAttribute("inert") !== null)
-    await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "导入内容", exact: true }).click();
+  await openNav(page, "history");
   await page.getByRole("button", { name: "重新识别已保存来源", exact: true }).click();
   return page.getByRole("dialog", { name: "重新识别已保存来源" });
 }

@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -93,11 +94,10 @@ test("public activities preview, reload and import selected notices without dead
   await passToAPI(page);
   await page.goto("/");
   await startAccount(page, "owner");
-  await page.goto("/?page=import");
-  await page.getByRole("button", { name: "公开活动", exact: true }).click();
+  await openNav(page, "public");
   await expect(page).toHaveURL(/importSource=public/);
   await page.goBack();
-  await expect(page.locator(".teaching-connection")).toBeVisible();
+  await expect(page.locator(".settings-page")).toBeVisible();
   await page.goForward();
   const panel = page.locator(".public-sources");
   const start = panel.getByRole("button", { name: "获取近期活动" });
@@ -150,9 +150,7 @@ test("public activities preview, reload and import selected notices without dead
   await input.check();
   await importButton.click();
   await expect(panel.getByRole("status")).toHaveText("已加入 0 条通知，1 条此前已加入。");
-  const menu = page.locator("#sidebar-show");
-  if (await menu.isVisible() && await page.locator("#sidebar").getAttribute("inert") !== null) await menu.click();
-  await page.locator('[data-scope="notices"]').click();
+  await openNav(page, "notices");
   await page.locator(`[data-task-open="${notice.id}"]`).click();
   const drawer = page.locator("#task-drawer");
   await expect(drawer.getByText("活动开始")).toBeVisible();

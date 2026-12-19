@@ -210,6 +210,17 @@ function showRating(uid) {
  document.body.append(panel);
 }
 
+export function feedbackBox(){
+ return session.user?`<section class="account-feedback"><h3>使用反馈</h3><form id="usage-feedback-form"><label class="field">有什么可以改进？<textarea name="message" maxlength="2000" required rows="3" placeholder="写下你的建议…"></textarea></label><button class="btn" type="submit">发送反馈</button><div role="status" data-feedback-status></div></form></section>`:'';
+}
+export async function submitUsageFeedback(form){
+ if(session.changing||!session.user)return;
+ const status=form.querySelector('[data-feedback-status]'),button=form.querySelector('button');button.disabled=true;
+ try{await api('/api/usage/feedback',{kind:'feedback',message:new FormData(form).get('message')});form.reset();status.textContent='已收到，谢谢你的反馈。';}
+ catch(error){status.innerHTML=userErrorMarkup(error,'feedback');}finally{button.disabled=false;}
+}
+document.addEventListener('submit',event=>{if(event.target.id==='usage-feedback-form'){event.preventDefault();event.stopImmediatePropagation();void submitUsageFeedback(event.target);}},true);
+
 export async function usageVisit(){
  if(document.visibilityState==='hidden')return;
  const uid=session.user?.id;

@@ -3,15 +3,25 @@
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-synthesis: none;
   color: var(--ink);
-  background: #fff;
-  --ink: #2d3034;
-  --muted: #6d747c;
-  --line: #eceef0;
-  --sidebar: #fff;
+  background: var(--canvas);
+  /* Warm neutrals: the greys lean toward the brand's brown so text, lines and
+     surfaces sit with the coral accent instead of against it. */
+  --ink: #2a2421;
+  --muted: #776c65;
+  --faint: #a1958d;
+  --line: #eee6df;
+  --canvas: #fff;
+  --surface: #fff;
+  --sidebar: #f5f0ea;
+  /* On the white page a card is drawn by a faint warm ring plus a soft drop. */
+  --shadow-card: 0 0 0 1px rgba(74, 41, 28, .07), 0 1px 2px rgba(74, 41, 28, .04), 0 6px 18px -10px rgba(74, 41, 28, .14);
+  --shadow-raised: 0 0 0 1px rgba(74, 41, 28, .08), 0 2px 4px rgba(74, 41, 28, .05), 0 12px 32px -10px rgba(74, 41, 28, .18);
   --blue: #547895;
   --blue-light: #edf3f8;
   --danger: #ad5455;
-  --rail: #fafbfc;
+  --overdue: #a63a2c;
+  --overdue-soft: #fbe5e0;
+  --rail: #f7f1ec;
   --selected: #edf3f8;
   --brand-ink: #4a291c;
   --action: #f2a18a;
@@ -23,8 +33,8 @@
   --action-border: #f0d1c7;
   --action-soft-active: #fbe2d9;
   --focus: #a44f3a;
-  --control-bg: #f9fafb;
-  --control-border: #e1e4e8;
+  --control-bg: #fff;
+  --control-border: #e8dfd7;
   --radius: 12px;
   --radius-small: 8px;
   --radius-panel: 16px;

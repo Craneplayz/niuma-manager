@@ -77,7 +77,7 @@ export function createSourceSyncUI(host) {
   let error = null, timer = null, generation = 0, readSequence = 0, refreshSequence = 0;
   let account = host.accountVersion(), readController = null, writeController = null;
   let renderedWhileLoading = false;
-  let pendingOperation = null, consumed = null, showHistory = false, focusedRun = null, actionInFlight = null;
+  let pendingOperation = null, consumed = null, showHistory = true, focusedRun = null, actionInFlight = null;
   let locatedRun = null, linkedRuns = new Map(), locateController = null;
   let recoveryHighlight = null;
   const categories = new Map(), selectedProblems = new Map();
@@ -119,7 +119,8 @@ export function createSourceSyncUI(host) {
     runs = []; loaded = writing = refreshing = false;
     error = null; pendingOperation = consumed = focusedRun = actionInFlight = null;
     locatedRun = null; linkedRuns.clear();
-    showHistory = false; categories.clear(); selectedProblems.clear();
+    // History has its own page now, so it starts expanded there.
+    showHistory = true; categories.clear(); selectedProblems.clear();
     lastCheck = null; manualRuns.clear(); announced.clear();
   }
   function syncAccount() { if (account !== host.accountVersion()) reset(); }
@@ -195,7 +196,12 @@ export function createSourceSyncUI(host) {
     }
   }
   async function changed(valid) {
-    const fingerprint = JSON.stringify(runs);
+    // Queue/worker progress updates the controls, but only persisted outcomes
+    // can change the workspace or the candidate history consumed by onChanged.
+    const fingerprint = JSON.stringify(runs.map(run => ACTIVE.has(run.state)
+      ? [run.run_id, run.updated_tasks, run.records.filter(record =>
+        record.state !== "queued" && record.state !== "running" || usefulRecord(record))]
+      : run));
     if (!valid() || fingerprint === consumed) return true;
     if (!runs.length && consumed === null) { consumed = fingerprint; return true; }
     const sequence = ++refreshSequence;
@@ -462,7 +468,7 @@ export function createSourceSyncUI(host) {
     const plan = recoveryPlan(run, latest);
     const blocked = isBusy() || host.isImportBusy();
     const collections = Object.fromEntries(["added", "review", "updated", "error"].map(key => [key, resultItems(run, key).items]));
-    const groups = importCategorySummaries(collections, host, counts);
+    const groups = importCategorySummaries(collections, counts);
     const selected = categories.get(run.run_id);
     const category = groups.some(group => group.key === selected) ? selected : null;
     const highlight = recoveryHighlight?.get(run.run_id);
@@ -488,19 +494,20 @@ export function createSourceSyncUI(host) {
     const content = `${errorMarkup(error)}${error ? `<button class="btn quiet" type="button" data-source-sync-action="refresh" ${loading || writing || refreshing ? "disabled" : ""}>刷新进度</button>` : ""}${run ? runMarkup(run, latestAttempts(), true) : ""}${checked}`;
     return content ? `<div class="teaching-progress" data-source-sync-progress aria-label="教学网导入结果">${content}</div>` : "";
   }
-  function renderHistory({ entries = [], includeSync = true } = {}) {
+  function renderHistory(entries = []) {
     syncAccount();
     if (host.isDemo() || !host.isAuthenticated()) return "";
     const current = currentRun(), latest = latestAttempts();
     const available = [...runs, ...[...linkedRuns.values()].filter(linked => !runs.some(run => run.run_id === linked.run_id))];
-    const all = [...entries, ...(includeSync ? available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id))).map(run => ({
-      id: run.run_id, time: run.created_at, html: runMarkup(run, latest),
-    })) : [])].sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0));
+    const historyRuns = available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id)));
+    const all = entries.concat(historyRuns.map(run => ({
+      id: run.run_id, time: run.created_at, render: () => runMarkup(run, latest),
+    }))).sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0));
     const required = all.filter(entry => recoveryHighlight?.has(entry.id) || entry.id === locatedRun);
     const ordinary = all.filter(entry => !required.includes(entry)).slice(0, Math.max(0, 20 - required.length));
     const history = all.filter(entry => required.includes(entry) || ordinary.includes(entry));
     if (!history.length) return "";
-    return `<details class="import-history" data-sync-disclosure-open="${showHistory}" data-source-sync-history ${showHistory ? "open" : ""}><summary>历史导入 · ${history.length}</summary><button type="button" class="btn quiet" data-import-action="refresh">刷新</button>${history.map(entry => entry.html).join("")}</details>`;
+    return `<details class="import-history" data-sync-disclosure-open="${showHistory}" data-source-sync-history ${showHistory ? "open" : ""}><summary>历史导入 · ${history.length}</summary><button type="button" class="btn quiet" data-import-action="refresh">刷新</button>${history.map(entry => entry.render()).join("")}</details>`;
   }
   async function click(button) {
     const data = button?.dataset, action = data?.sourceSyncAction;

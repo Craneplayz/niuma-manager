@@ -58,7 +58,7 @@ function resolveTime(groups, period) {
   return [hour, minute].map(part => String(part).padStart(2, "0")).join(":");
 }
 
-export function takeCourse(text, courses, defaultCourse) {
+export function takeCourse(text, courses, defaultCourse, matchCourse = knownCourseIn) {
   const tags = [...text.matchAll(/(?<![a-zA-Z0-9_#&])[#＃](?<tag>[^\s#＃，,。；;：:、]+)[#＃]?|(?:^|(?<=[\s，,；;]))(?:课程|科目|分类)\s*[:：]\s*(?<field>[^\s，,。；;、]+)/gu)];
   // Mask tags without shifting offsets. A punctuation marker also prevents one
   // time match from spanning a tag between its day part and its clock digits.
@@ -72,7 +72,7 @@ export function takeCourse(text, courses, defaultCourse) {
     const course = courses.find(known => typeof known === "string" && known.toLowerCase() === name.toLowerCase()) || name;
     return { masked, course, tag: { start: tag.index, end: tag.index + tag[0].length } };
   }
-  return { masked, course: tags.length ? "" : knownCourseIn(text, courses) || defaultCourse };
+  return { masked, course: tags.length ? "" : matchCourse(text, courses) || defaultCourse };
 }
 
 function isUncertain(text, dates, times) {
@@ -160,11 +160,11 @@ function summarizeAction(raw, source, spans) {
 }
 
 /** Spans index the original UTF-16 string, including whitespace and any tags. */
-export function analyzeQuickTask(input, { today = "", defaultDate = "", defaultCourse = "", courses = [] } = {}) {
+export function analyzeQuickTask(input, { today = "", defaultDate = "", defaultCourse = "", courses = [], matchCourse = knownCourseIn } = {}) {
   const source = String(input ?? "");
   const notice = summarizeQuickNotice(source, today);
   if (notice) {
-    const course = notice.explicitCourse ? (knownCourseIn(notice.course, courses) || notice.course) : knownCourseIn(notice.title, courses) || defaultCourse || notice.course;
+    const course = notice.explicitCourse ? (matchCourse(notice.course, courses) || notice.course) : matchCourse(notice.title, courses) || defaultCourse || notice.course;
     const { explicitCourse = false, ...task } = notice;
     return { task: { ...task, course }, spans: [], explicitCourse, localOnly: true };
   }
@@ -175,7 +175,7 @@ export function analyzeQuickTask(input, { today = "", defaultDate = "", defaultC
     return { task: { title: first.slice(0, 100), due: "", dueTime: "", course: defaultCourse },
       spans: [], explicitCourse: false, localOnly: false };
   }
-  const { masked, course, tag } = takeCourse(source, courses, defaultCourse);
+  const { masked, course, tag } = takeCourse(source, courses, defaultCourse, matchCourse);
   const tags = tag ? [tag] : [];
   const explicitCourse = Boolean(tag);
   const task = { title: stripTokens(source, tags), due: shiftDay(defaultDate, 0), dueTime: "", course };
