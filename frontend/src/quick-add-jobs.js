@@ -5,7 +5,7 @@ import { importErrorMessage } from "./user-errors.js";
 import { canRetryMaterial } from "./quick-import-data.js";
 import { newId } from "./id.js";
 
-export function createQuickAddJobs({ render, refreshTasks, updateProgress, escapeHtml, toast, openHistory }) {
+export function createQuickAddJobs({ render, refreshTasks, updateProgress, escapeHtml, toast, openHistory, onRecognitionResults }) {
   let owner, jobs = [], timer, checking = false, generation = 0;
   let delay = 400;
   // A second pending job can wake the poller before a retry is acknowledged.
@@ -97,6 +97,7 @@ export function createQuickAddJobs({ render, refreshTasks, updateProgress, escap
             jobs = jobs.filter(j => j !== job);
             toast(count ? "已加入 " + count + " 条" : "未识别出可加入的任务", undefined,
               openHistory ? { label: "导入记录", linkMessage: true, run: () => openHistory(job.requestId) } : undefined);
+            if (job.kind !== "files") void onRecognitionResults?.();
           } else {
             job.attempt = receipt.attempt;
             job.failed = true;
