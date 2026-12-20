@@ -14,6 +14,7 @@ for (const source of ['text', 'files']) {
         '/api/recognition/text-jobs': { jobs: [] },
         '/api/sources/credentials': { configured: true, username: 'synthetic-campus' },
         '/api/sources/sync-runs': { contract_version: 'source-sync/0.1', runs: [] },
+        '/api/mail/accounts': { accounts: [], limit: 5 },
         '/api/sources/sync-schedule': { contract_version: 'source-sync/0.1', enabled: false, available: true, revision: 0, interval_minutes: 60 },
       };
       await route.fulfill({ json: data[path] || {} });
