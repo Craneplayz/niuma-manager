@@ -1,10 +1,10 @@
 #task-drawer.is-quick-entry {
-  inset: clamp(60px, 9dvh, 86px) max(24px, calc((100vw - var(--page-max-width)) / 2 + 24px)) auto auto;
-  width: min(570px, calc(100vw - 48px));
+  inset: clamp(64px, 14dvh, 140px) 0 auto;
+  width: min(600px, calc(100vw - 48px));
   height: auto;
   max-height: calc(100dvh - 112px);
   padding: 16px;
-  margin: 0;
+  margin: 0 auto;
   border-radius: var(--radius-panel);
   background: #fff;
   box-shadow: 0 14px 54px #32251d29;
@@ -164,3 +164,17 @@
 #task-drawer.is-file-drop { outline: 2px dashed var(--focus); outline-offset: -4px; background: var(--action-soft); }
 #quick-task-form [hidden] { display: none; }
 @media (max-width: 700px) { #quick-attach { min-width: 44px; } }
+
+/* Anchored beside the sidebar's add button, growing out of it. */
+@media (min-width: 701px) {
+  #task-drawer.is-quick-entry.is-anchored {
+    inset: var(--quick-top) auto auto var(--quick-left);
+    margin: 0;
+    width: min(560px, calc(100vw - var(--quick-left) - 24px));
+    max-height: calc(100dvh - var(--quick-top) - 24px);
+    transform-origin: top left;
+    animation: quick-entry-in 170ms cubic-bezier(.2, .8, .2, 1);
+  }
+}
+@keyframes quick-entry-in { from { opacity: 0; transform: translateX(-8px) scale(.98); } }
+@media (prefers-reduced-motion: reduce) { #task-drawer.is-quick-entry.is-anchored { animation: none; } }

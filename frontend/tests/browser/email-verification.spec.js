@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openAccount, openNav } from "./shell.js";
 
 const initialUser = { id: "synthetic", name: "合成账号", email: "synthetic@example.test" };
 
@@ -36,11 +37,6 @@ async function openApp(page, { anonymous = false, onRequest } = {}) {
   await page.goto("/");
   return calls;
 }
-async function openAccount(page) {
-  if (await page.locator("#sidebar-show").isVisible() && await page.locator("#sidebar-show").getAttribute("aria-expanded") !== "true") await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "账号与数据", exact: true }).click();
-  return page.locator("#dialog");
-}
 async function registerForm(page) {
   const dialog = await openAccount(page);
   await dialog.getByRole("button", { name: "注册账号", exact: true }).click();
@@ -74,10 +70,10 @@ test("registration requires a sent code, preserves its draft and logs in after v
   await expect(dialog).not.toBeVisible();
   expect(calls.find(call => call.path === "/api/auth/register").body).toEqual({ name: "合成昵称", email: "synthetic@example.test", password: "Synthetic-2026!", challengeId: "challenge-1", code: "123456" });
   await expect(page.getByText("合成任务", { exact: true })).toBeVisible();
-  await openAccount(page);
-  await expect(dialog.getByText("邮箱已验证", { exact: true })).toBeVisible();
-  await expect(dialog.getByRole("region", { name: "教学网账号管理" }).getByRole("button", { name: "管理连接" })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "验证邮箱", exact: true })).toHaveCount(0);
+  const settings = await openAccount(page);
+  await expect(settings.getByText("邮箱已验证", { exact: true })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "管理连接" })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "验证邮箱", exact: true })).toHaveCount(0);
 });
 
 test("editing the email discards the old challenge without losing passwords or nickname", async ({ page }) => {
@@ -162,9 +158,9 @@ test("legacy users verify without resetting tasks or pending writes", async ({ p
   } });
   await page.getByRole("button", { name: "完成任务：合成任务", exact: true }).click();
   await entered;
-  const initialReads = calls.filter(call => call.path === "/api/workspace").length, dialog = await openAccount(page);
-  await expect(dialog.getByText(/邮箱未验证，现有功能可正常使用/)).toBeVisible();
-  await dialog.getByRole("button", { name: "验证邮箱", exact: true }).click();
+  const initialReads = calls.filter(call => call.path === "/api/workspace").length, settings = await openAccount(page), dialog = page.locator("#dialog");
+  await expect(settings.getByText(/邮箱未验证，现有功能可正常使用/)).toBeVisible();
+  await settings.getByRole("button", { name: "验证邮箱", exact: true }).click();
   await expect(dialog.getByText("验证当前账号邮箱：synthetic@example.test")).toBeVisible();
   await dialog.getByRole("button", { name: "发送验证码", exact: true }).click();
   await screenshot(page, "email-legacy-verification");
@@ -175,11 +171,10 @@ test("legacy users verify without resetting tasks or pending writes", async ({ p
   expect(calls.filter(call => call.path === "/api/workspace")).toHaveLength(initialReads);
   expect(calls.filter(call => call.path === "/api/auth/me")).toHaveLength(1);
   releaseSave();
-  if (await page.locator("#sidebar-show").isVisible() && await page.locator("#sidebar-show").getAttribute("aria-expanded") !== "true") await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "已完成", exact: true }).click();
+  await openNav(page, "done");
   await expect(page.getByText("合成任务", { exact: true })).toBeVisible();
   await openAccount(page);
-  await expect(dialog.getByText("邮箱已验证", { exact: true })).toBeVisible();
+  await expect(settings.getByText("邮箱已验证", { exact: true })).toBeVisible();
 });
 
 test("closing during a send ignores its late result in a reopened form", async ({ page }) => {
@@ -206,8 +201,8 @@ test("closing during verification ignores the late result and permits reopening"
   await openApp(page, { async onRequest({ path }) {
     if (path === "/api/auth/verify-email") { enter(); await waiting; }
   } });
-  const dialog = await openAccount(page);
-  await dialog.getByRole("button", { name: "验证邮箱", exact: true }).click();
+  const settings = await openAccount(page), dialog = page.locator("#dialog");
+  await settings.getByRole("button", { name: "验证邮箱", exact: true }).click();
   await dialog.getByRole("button", { name: "发送验证码", exact: true }).click();
   await expect(dialog.getByText(/验证码已发送/)).toBeVisible();
   await dialog.getByLabel("邮箱验证码").fill("123456");
@@ -218,7 +213,7 @@ test("closing during verification ignores the late result and permits reopening"
   release();
   await expect(dialog.locator('[type="submit"]')).toBeEnabled();
   await openAccount(page);
-  await expect(dialog.getByText(/邮箱未验证，现有功能可正常使用/)).toBeVisible();
+  await expect(settings.getByText(/邮箱未验证，现有功能可正常使用/)).toBeVisible();
   await expect(page.locator("#toast")).not.toContainText("邮箱已验证");
 });
 
@@ -228,14 +223,14 @@ test("an old account send cannot populate registration after logout", async ({ p
   await openApp(page, { async onRequest({ path }) {
     if (path === "/api/auth/email-code") { enter(); await waiting; }
   } });
-  const dialog = await openAccount(page);
-  await dialog.getByRole("button", { name: "验证邮箱", exact: true }).click();
+  const settings = await openAccount(page), dialog = page.locator("#dialog");
+  await settings.getByRole("button", { name: "验证邮箱", exact: true }).click();
   await dialog.getByRole("button", { name: "发送验证码", exact: true }).click();
   await entered;
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await openAccount(page);
-  await dialog.getByRole("button", { name: "退出登录", exact: true }).click();
-  await expect(dialog).not.toBeVisible();
+  await settings.getByRole("button", { name: "退出登录", exact: true }).click();
+  await expect(page.locator("#toast")).toContainText("已退出登录");
   await registerForm(page);
   release();
   await expect(dialog.getByText(/验证码已发送/)).toHaveCount(0);

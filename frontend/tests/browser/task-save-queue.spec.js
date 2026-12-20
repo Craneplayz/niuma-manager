@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addTaskButton, openNav, openTrash } from "./shell.js";
 
 async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {}) {
   let version = 1, reads = 0, release;
@@ -39,6 +40,7 @@ async function openApp(page, { firstStatus = 200, taskWriteDelta = false } = {})
     else if (path === '/api/usage/guest-visit') value = {};
     else if (path === '/api/usage/visit') value = { offerRating: false };
     else if (path === '/api/version') value = { environment: 'test', revision: 'synthetic' };
+    else if (path === '/api/sources/credentials') value = { configured: false };
     else throw new Error('Unexpected API ' + path);
     await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
   });
@@ -148,13 +150,13 @@ test('trash recovery becomes available as soon as the pending deletion is acknow
   const f = await openApp(page);
   try {
     await remove(page, 'a');
-    await page.locator('[data-action="open-trash"]').click();
+    await openTrash(page);
     const recovery = page.locator('[data-restore-task="a"]');
     await expect(recovery).toBeDisabled();
     f.release();
     await expect(recovery).toBeEnabled();
     await recovery.click();
-    await page.locator('[data-action="dialog-close"]').click();
+    await openNav(page, 'all');
     await expect(row(page, 'a')).toBeVisible();
     await expect(page.locator('#toast')).toContainText('任务已恢复');
     await expect(page.locator('#dialog')).not.toBeVisible();
@@ -168,7 +170,7 @@ test('quick inputs wait for an earlier task receipt and keep independent identit
     await row(page, 'a').locator('[data-task-complete]').click();
     await expect.poll(() => f.writes.length).toBe(1);
     for (const title of ['排队添加一', '排队添加二']) {
-      await page.locator('[data-action="task-new"]').click();
+      await addTaskButton(page).click();
       await drawer(page).locator('#quick-text').fill(title);
       await drawer(page).getByRole('button', { name: '加入', exact: true }).click();
       if (!f.textRequests.length) {

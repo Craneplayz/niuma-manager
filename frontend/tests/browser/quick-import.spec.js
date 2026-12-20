@@ -1,6 +1,38 @@
 import { test, expect } from "@playwright/test";
+import { addTaskButton } from "./shell.js";
 
-async function workspace(page) {
+test("quick entry waits for the workspace instead of prompting a returning user to log in", async ({ page }) => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/auth/me") return route.fulfill({ json: { user: { id: "student", name: "学生", emailVerified: true } } });
+    if (path === "/api/workspace") {
+      await pending;
+      return route.fulfill({ json: { taskWriteOwner: "student", tasks: { value: [], version: 0 } } });
+    }
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/");
+  try {
+    await expect(page.locator(".loading-state")).toBeVisible();
+    await expect(addTaskButton(page)).toBeDisabled();
+    await page.screenshot({ path: test.info().outputPath("quick-entry-waiting.png"), animations: "disabled" });
+  } finally { release(); }
+  await addTaskButton(page).click();
+  await expect(page.locator("#quick-text")).toBeFocused();
+});
+
+test("a guest can still open login from quick entry once the account check finishes", async ({ page }) => {
+  await page.route("**/api/**", route => route.fulfill(new URL(route.request().url()).pathname === "/api/auth/me"
+    ? { status: 401, json: { error: "请先登录" } } : { json: {} }));
+  await page.goto("/");
+  await expect(page.locator(".welcome")).toBeVisible();
+  await addTaskButton(page).click();
+  await expect(page.locator('[data-account-form="login"]')).toBeVisible();
+});
+
+async function workspace(page, start = "/") {
   const requests = [];
   const textJobs = new Map();
   let rejected = true;
@@ -39,7 +71,7 @@ async function workspace(page) {
     }
     await route.fulfill({ status, json });
   });
-  await page.goto("/"); await page.locator(".add-task").click();
+  await page.goto(start); await addTaskButton(page).click();
   return { requests };
 }
 
@@ -117,7 +149,7 @@ test("typed and pasted personal plans enqueue once each without provisional task
   await page.route("**/api/data/tasks", route => { taskWrites++; return route.fulfill({json: {}}); });
   for (const [i, sample] of [text, text, "买面包"].entries()) {
     if (i) {
-      await page.locator(".add-task").click();
+      await addTaskButton(page).click();
       if (i === 1) await page.locator("#quick-text").dispatchEvent("paste");
     }
     await page.locator("#quick-text").fill(sample);
@@ -137,3 +169,35 @@ test("typed and pasted personal plans enqueue once each without provisional task
       quick_settings: { course: "运动", when: { date: "2026-12-02", precision: "date" } } });
   }
 });
+
+test("trash quick add shows failed recognition and retry", async ({ page }) => {
+  await workspace(page, "/?scope=trash");
+  let requestId;
+  await page.route("**/api/recognition/text-jobs", route => {
+    const post = route.request().method() === "POST";
+    if (post) requestId = route.request().postDataJSON().request_id;
+    return route.fulfill({ json: { contract_version: "text-import-jobs/0.1", jobs: requestId ? [{
+      request_id: requestId, attempt: 1, state: post ? "queued" : "failed", error: { message: "识别超时" },
+    }] : [] } });
+  });
+  await page.locator("#quick-text").fill("明天交作业");
+  await page.locator(".quick-submit").click();
+  await expect(page.locator("[data-quick-status]")).toContainText("识别超时");
+  await expect(page.locator('[data-job-action="retry"]')).toBeVisible();
+});
+
+for (const [origin, query, calendar] of [
+  ["trash", "page=tasks&scope=trash", false],
+  ["settings", "page=settings&scope=all", false],
+  ["calendar", "page=tasks&scope=all", true],
+]) {
+  test("only an active calendar supplies a default date when adding from " + origin, async ({ page }) => {
+    const date = "2026-04-22";
+    const { requests } = await workspace(page, "/?" + query + "&view=calendar&pane=day&date=" + date + "&anchor=" + date);
+    await page.locator("#quick-text").fill("整理实验报告");
+    await page.locator(".quick-submit").click();
+    await expect(page.locator("#quick-task-form")).toHaveCount(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].records[0].quick_settings?.default_date).toBe(calendar ? date : undefined);
+  });
+}

@@ -146,6 +146,17 @@ def workspace(db, uid):
     return dict(value=json.loads(row['value']) if row else [], version=row['version'] if row else 0)
 
 
+def conditional_tasks(db, uid, query):
+    """Within the caller's read snapshot, omit task JSON only for the same generation and version."""
+    epoch = generation(db, uid)
+    known = query.get('version', [''])[0] if query.get('generation') == [str(epoch)] else ''
+    row = db.execute("""SELECT version, CASE WHEN CAST(version AS TEXT)=? THEN NULL ELSE value END AS value
+                       FROM workspace WHERE user_id=? AND name='tasks'""", (known, uid)).fetchone()
+    if row is None:
+        return epoch, 0, None if known == '0' else []
+    return epoch, row['version'], json.loads(row['value']) if row['value'] is not None else None
+
+
 def validate_task_rows(tasks, ApiError):
     ids = set()
     for task in tasks:
