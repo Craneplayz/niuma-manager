@@ -77,7 +77,12 @@ def normalize_record(record, version="0.1"):
     for key in list(result) + ["input_id", "text"]:
         if key in record:
             result[key] = deepcopy(record[key])
-    require(nonempty(result.get("text")) and len(result["text"]) <= 200000)
+    from contracts.mail_import import is_import
+    if version == "0.2" and is_import(result):
+        from contracts.mail_import import DEFAULTS
+        result["mail_profile"] = deepcopy(record.get("mail_profile", dict(identity={}, types=DEFAULTS, notes="")))
+    empty_mail = version == "0.2" and is_import(result) and result.get("text") == ""
+    require(empty_mail or (nonempty(result.get("text")) and len(result["text"]) <= 200000))
     require(result["text_quality"] in {"complete", "partial", "summary"})
     require(result["platform"] in {"teaching_web", "wechat", "email", "web", "manual", "unknown"})
     check_publication(result["published_at"])
@@ -116,8 +121,13 @@ def validate_tasks(tasks, record):
                     "deadline", "needs_review", "review_reasons", "sources", "evidence"}
         if record.get("contract_version") == "0.2":
             from .contract_v02 import validate_candidate
+            from contracts.mail_import import is_import
+            if is_import(record):
+                required.update(("content_type", "type", "valid_until"))
             for task in tasks:
                 require(isinstance(task, dict) and required == task.keys())
+                if "content_type" in required:
+                    require(task["content_type"] in ("task", "notice"))
                 require(task["candidate_id"] not in seen)
                 seen.add(task["candidate_id"])
                 validate_candidate(task, record)

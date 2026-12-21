@@ -58,6 +58,12 @@ def active(task):
     return task and not task.get('recycleBin') and task.get('status') != 'cancelled'
 
 
+def trash_fields(task, deleted_at):
+    status = task.get('status', 'not_started')
+    return dict(recycleBin=dict(deletedAt=deleted_at, status=status),
+                status='completed' if status == 'completed' else 'cancelled')
+
+
 def due(day, clock):
     return dict(date=day, precision='datetime', time=clock) if day and clock else dict(date=day, precision='date') if day else None
 
@@ -112,8 +118,7 @@ def apply_tasks(tasks, entries, intent, ApiError):
         elif action == 'deadline':
             changes = {date_field(task): due(intent['date'], entry['expected']['dueTime'])}
         elif action == 'trash':
-            changes = dict(recycleBin=dict(deletedAt=intent['deletedAt'], status=task['status']),
-                           status='completed' if task['status'] == 'completed' else 'cancelled')
+            changes = trash_fields(task, intent['deletedAt'])
         elif action == 'restore':
             changes = dict(recycleBin=None, status=task['recycleBin']['status'])
         else:
