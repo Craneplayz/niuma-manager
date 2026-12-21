@@ -79,8 +79,11 @@ def sender_key(address):
 
 
 def decode_sender_name(value):
-    # BytesHeaderParser can leave raw From bytes as surrogate escapes, including
-    # in previously saved trial headers. Recover UTF-8 and replace only bad bytes.
+    if not isinstance(value, str):
+        return ""
+    # Only DC80–DCFF can represent raw From bytes from BytesHeaderParser.
+    # Replace other lone surrogates in old snapshots without losing recoverable bytes.
+    value = re.sub(r"[\ud800-\udc7f\udd00-\udfff]", "\ufffd", value)
     return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 

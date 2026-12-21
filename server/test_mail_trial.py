@@ -46,6 +46,26 @@ class TrialTests(MailCase):
                      for row in db.execute("SELECT header FROM mail_trial_messages")]
             self.assertCountEqual(saved, ["校团委", "Lab\ufffd", "教学办"])
 
+    def test_damaged_saved_sender_does_not_hide_other_trial_items(self):
+        now = time.time()
+        self.box.put(99, now, "无事项")
+        self.box.put(98, now, "交报告", sender="教学办 <office@example.org>")
+        aid = self.bind()
+        original = self.run_trial(aid)
+        escaped = "实验室".encode().decode("ascii", "surrogateescape")
+        with app.connection() as db:
+            header = json.loads(db.execute("SELECT header FROM mail_trial_messages WHERE uid=99").fetchone()[0])
+        for value, expected in [(None, ""), (123, ""), ("\ud83d", "\ufffd"),
+                                (escaped + "\udfff📚", "实验室\ufffd📚")]:
+            with self.subTest(value=value):
+                with app.connection() as db:
+                    db.execute("UPDATE mail_trial_messages SET header=? WHERE uid=99",
+                               (json.dumps(dict(header, sender_name=value)),))
+                code, trial = self.api(f"/mail/accounts/{aid}/trial")
+                self.assertEqual(code, 200)
+                self.assertEqual(trial["unextracted"][0]["sender_name"], expected)
+                self.assertEqual(trial["items"], original["items"])
+
     def test_saved_trial_sender_is_recovered_before_preview_rerun_and_confirmation(self):
         self.box.put(99, time.time())
         aid = self.bind()
