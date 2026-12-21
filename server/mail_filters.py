@@ -78,6 +78,12 @@ def sender_key(address):
         return ""
 
 
+def decode_sender_name(value):
+    # BytesHeaderParser can leave raw From bytes as surrogate escapes, including
+    # in previously saved trial headers. Recover UTF-8 and replace only bad bytes.
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def headers(raw):
     msg = BytesHeaderParser(policy=policy.default).parsebytes(raw)
     senders = getattr(msg["From"], "addresses", ())
@@ -89,7 +95,7 @@ def headers(raw):
         identity = msg.get("Message-ID")
     except (MessageError, ValueError, IndexError):
         identity = None
-    return dict(subject=str(msg.get("Subject", "")), sender_name=sender.display_name if sender else "",
+    return dict(subject=str(msg.get("Subject", "")), sender_name=decode_sender_name(sender.display_name) if sender else "",
                 sender_address=address, sender_domain=address.rpartition("@")[2].lower() if "@" in address else "",
                 message_id=str(identity).strip() if identity and not identity.defects and identity.strip() != "<>" else "",
                 date=str(msg.get("Date", "")),
