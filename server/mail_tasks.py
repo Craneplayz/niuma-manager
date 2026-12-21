@@ -10,6 +10,7 @@ import mail_profile
 import mail_feedback
 import usage
 import recognition
+from mail_filters import decode_sender_name
 from mail_store import digest, timestamp
 
 
@@ -44,7 +45,7 @@ def thread_keys(mail):
 
 def publication_source(acc, mail, mid, received):
     origin = dict(accountId=acc["account_id"], mailId=mid, address=acc["address"],
-                  senderName=mail["sender_name"], senderAddress=mail["sender_address"],
+                  senderName=decode_sender_name(mail["sender_name"]), senderAddress=mail["sender_address"],
                   subject=mail["subject"], receivedAt=timestamp(received))
     return dict(origin=origin, threads=sorted(thread_keys(mail)))
 
@@ -88,7 +89,8 @@ def request_for(mail_id, mail, body, quality, received, profile=None, header_typ
     published = dict(value=timestamp(received), precision="datetime", basis="source")
     context = dict(input_id=input_id + ":header", platform="email", source_url=None, source_label="邮件头",
                    timezone="Asia/Shanghai", published_at=published,
-                   text="\n".join((mail["subject"], mail["sender_name"], mail["date"] or timestamp(received))))
+                   text="\n".join((mail["subject"], decode_sender_name(mail["sender_name"]),
+                                   mail["date"] or timestamp(received))))
     signals = dict(bulk=mail.get("bulk") if mail.get("bulk") in ("list", "bulk") else None,
                    auto=mail.get("auto") if mail.get("auto") in ("auto-replied", "auto-generated") else None,
                    unsubscribe=bool(mail.get("unsubscribe")), to_count=mail.get("to_count"))

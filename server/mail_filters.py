@@ -78,6 +78,15 @@ def sender_key(address):
         return ""
 
 
+def decode_sender_name(value):
+    if not isinstance(value, str):
+        return ""
+    # Only DC80–DCFF can represent raw From bytes from BytesHeaderParser.
+    # Replace other lone surrogates in old snapshots without losing recoverable bytes.
+    value = re.sub(r"[\ud800-\udc7f\udd00-\udfff]", "\ufffd", value)
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def headers(raw):
     msg = BytesHeaderParser(policy=policy.default).parsebytes(raw)
     senders = getattr(msg["From"], "addresses", ())
@@ -89,7 +98,7 @@ def headers(raw):
         identity = msg.get("Message-ID")
     except (MessageError, ValueError, IndexError):
         identity = None
-    return dict(subject=str(msg.get("Subject", "")), sender_name=sender.display_name if sender else "",
+    return dict(subject=str(msg.get("Subject", "")), sender_name=decode_sender_name(sender.display_name) if sender else "",
                 sender_address=address, sender_domain=address.rpartition("@")[2].lower() if "@" in address else "",
                 message_id=str(identity).strip() if identity and not identity.defects and identity.strip() != "<>" else "",
                 date=str(msg.get("Date", "")),

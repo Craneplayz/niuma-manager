@@ -13,7 +13,7 @@ import recognition
 import source_sync
 import usage
 from contracts import mail_import as spec
-from mail_filters import header_filter, headers, model_text, sensitive_mail
+from mail_filters import decode_sender_name, header_filter, headers, model_text, sensitive_mail
 from mail_imap import MessageVanished
 from mail_tasks import BEIJING, CHANGES, PublishPlan, due_at, item_timing, legacy_type, match, publication_source, request_for, result_outcome, thread_keys
 from source_jobs import connection
@@ -27,7 +27,8 @@ def result_rows(db, tid):
 
 def origin(row):
     header = json.loads(row["header"]) if row["header"] else {}
-    return dict(mail_id=row["mail_id"], subject=header.get("subject", ""), sender_name=header.get("sender_name", ""),
+    return dict(mail_id=row["mail_id"], subject=header.get("subject", ""),
+                sender_name=decode_sender_name(header.get("sender_name", "")),
                 sender_address=header.get("sender_address", ""), received_at=store.timestamp(row["received"]))
 
 
