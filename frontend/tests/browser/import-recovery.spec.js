@@ -12,7 +12,14 @@ function failedRun(id, count, recovered) {
   return run;
 }
 
-async function openHistory(page, runs, linked = null, { batches = [], tasks = [] } = {}) {
+async function openTeachingHistory(page) {
+  const group = page.locator('[data-history-group="teaching"]');
+  await expect(group).toBeVisible();
+  if (!(await group.evaluate(element => element.open))) await group.locator(":scope > summary").click();
+  await expect(group).toHaveJSProperty("open", true);
+}
+
+async function openHistory(page, runs, linked = null, { batches = [], tasks = [], fileJob = null } = {}) {
   const writes = [];
   const version = 1;
   await page.route("**/api/**", async route => {
@@ -28,6 +35,7 @@ async function openHistory(page, runs, linked = null, { batches = [], tasks = []
       && new URL(request.url()).searchParams.has("candidate")) value = { result: null };
     else if (path === "/api/recognition/text-jobs") value = { contract_version: "text-import-jobs/0.1", jobs: [] };
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
+    else if (fileJob && path === "/api/materials/imports/" + fileJob.job_id) value = fileJob;
     else if (path === "/api/recognition/batches") value = batches;
     else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs };
     else if (path.startsWith("/api/sources/sync-runs/")) {
@@ -37,14 +45,54 @@ async function openHistory(page, runs, linked = null, { batches = [], tasks = []
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/sources/credentials") value = { configured: true, username: "synthetic" };
     else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
   });
   await page.goto("/");
   await openNav(page, "history");
-  await expect(page.locator("[data-source-sync-history]")).toHaveAttribute("open", "");
+  await openTeachingHistory(page);
   return writes;
 }
+
+test("a partial file entry leads back to a single material retry", async ({ page }, info) => {
+  const requestId = "quick-add:partial-file", jobId = "material-1";
+  const request = { contract_version: "0.3.1", request_id: requestId, records: [
+    { input_id: "note", platform: "wechat" }, { input_id: "file", platform: "wechat" },
+  ] };
+  const result = { status: "partial_success", record_results: [{ input_id: "file", status: "failed" }],
+    errors: [{ input_id: "file", stage: "recognize", code: "agent_timeout", retryable: true }] };
+  const item = { id: "applied-note", state: "applied", version: 1, candidate: { input_id: "note", title: "整理实验报告" } };
+  const task = { id: "lab", title: item.candidate.title, status: "not_started",
+    recognitionHistory: [{ storageId: item.id, requestId, action: "create" }] };
+  const retries = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().endsWith("/retry")) retries.push(new URL(req.url()).pathname);
+  });
+  await page.addInitScript(job => {
+    sessionStorage.setItem("quick-add:synthetic", JSON.stringify([job]));
+  }, { kind: "files", id: jobId, requestId, failed: true, message: "部分文件未完成" });
+  await openHistory(page, [], null, { batches: [{ request, result, items: [item], importKind: "text" }], tasks: [task] });
+  await page.route("**/api/materials/imports/" + jobId + "/retry", route => {
+    expect(route.request().postDataJSON().retry_id).toBeTruthy();
+    return route.fulfill({ status: 202, json: { job_id: jobId, status: "queued" } });
+  });
+  await page.route("**/api/materials/imports/" + jobId, route => route.fulfill({ json: { job_id: jobId, status: "succeeded" } }));
+  const section = page.locator('[data-history-group="text"]');
+  if (!await section.evaluate(el => el.open)) await section.locator("summary").click();
+  const entry = section.locator("[data-import-history-batch-entry]");
+  await expect(entry).toContainText("部分完成");
+  await expect(entry).toContainText("新增 1 项");
+  await expect(entry).toContainText("错误 1 条");
+  await expect(entry.locator("[data-import-history-retry]")).toHaveCount(0);
+  await expect(entry.locator('[data-nav="all"]')).toBeVisible();
+  await page.screenshot({ path: info.outputPath("partial-file-entry.png"), fullPage: true });
+  await entry.locator('[data-nav="all"]').click();
+  await page.locator('[data-quick-job="material-1"][data-job-action="retry"]').click();
+  await expect(page.locator('[data-quick-status="material-1"]')).toHaveCount(0);
+  await expect(page.locator('[data-task-id="lab"] .task-open')).toHaveCount(1);
+  expect(retries).toEqual(["/api/materials/imports/material-1/retry"]);
+});
 
 test("recovery summaries and individual errors keep distinct colors on desktop and mobile", async ({ page }, info) => {
   const all = failedRun("all:recovered", 8, 8), partial = failedRun("part:recovered", 2, 1), unresolved = failedRun("not:recovered", 1, 0);
@@ -255,7 +303,7 @@ test("whole connection recovery highlights every related category across several
   unrelated.records[0].added_items = [{ candidate_id: "other", task_id: "other", label: "无关任务", course: null }];
   const writes = await openHistory(page, [unrelated, target, old], [target, later], { batches: [{
     sourceSyncManaged: true, request: { contract_version: "0.2", request_id: "whole:reviews", records: [] },
-    result: { status: "success" }, items: ["initial-review", "retried-review"].map(id => ({ id, state: "pending", candidate: { title: "合成待核对内容" } })),
+    result: { status: "success" }, items: ["initial-review", "retried-review"].map(id => ({ id, version: 1, state: "pending", candidate: { title: "合成待核对内容" } })),
   }], tasks: [
     { id: "initial", title: "首次恢复后保存的任务", status: "not_started" },
     { id: "retried", title: "后续批次新增的任务", status: "not_started" },
@@ -280,4 +328,83 @@ test("whole connection recovery highlights every related category across several
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("import-recovery-multiple-batches.png"), fullPage: true });
   expect(writes).toHaveLength(0);
+});
+
+test("a missing file needs a new upload even when its error is marked retryable", async ({ page }) => {
+  const requestId = "quick-add:missing-file", jobId = "unavailable-file";
+  const request = { contract_version: "0.3.1", request_id: requestId, records: [{ input_id: "file", platform: "wechat" }] };
+  const result = { status: "failed", record_results: [{ input_id: "file", status: "failed" }],
+    errors: [{ input_id: "file", stage: "read", code: "file_ref_unavailable", retryable: true, message: "文件已失效" }] };
+  const retries = [];
+  page.on("request", req => { if (req.url().endsWith("/retry")) retries.push(req.url()); });
+  await page.addInitScript(job => {
+    sessionStorage.setItem("quick-add:synthetic", JSON.stringify([job]));
+  }, { kind: "files", id: jobId, requestId });
+  await openHistory(page, [], null, {
+    batches: [{ request, result, items: [], importKind: "text" }],
+    fileJob: { job_id: jobId, status: "failed", result },
+  });
+  const section = page.locator('[data-history-group="text"]');
+  if (!await section.evaluate(el => el.open)) await section.locator("summary").click();
+  const entry = section.locator("[data-import-history-batch-entry]");
+  await expect(entry).toContainText("错误 1 条");
+  await expect.soft(entry.locator('[data-nav="all"]')).toHaveCount(0, { timeout: 1000 });
+  await openNav(page, "all");
+  const notice = page.locator('[data-quick-status="unavailable-file"]');
+  await expect(notice.locator('[data-job-action="dismiss"]')).toBeVisible();
+  await expect(notice.locator('[data-job-action="retry"]')).toHaveCount(0, { timeout: 1000 });
+  await expect(notice).toContainText("重新上传");
+  await notice.locator('[data-job-action="dismiss"]').click();
+  await expect(notice).toHaveCount(0);
+  expect(retries).toEqual([]);
+});
+
+test("a retry refused after another page finished the job reloads the result once", async ({ page }) => {
+  const id = "recovered-file", requestId = "quick-add:recovered";
+  await page.addInitScript(job => {
+    sessionStorage.setItem("quick-add:synthetic", JSON.stringify([job]));
+  }, { kind: "files", id, requestId, failed: true, message: "上次识别超时" });
+  await openHistory(page, []);
+  const calls = [];
+  await page.route("**/api/materials/imports/" + id + "/retry", route => {
+    calls.push("retry");
+    return route.fulfill({ status: 409, json: { error: { code: "invalid_job_state", message: "当前任务不能重试" } } });
+  });
+  await page.route("**/api/materials/imports/" + id, route => {
+    calls.push("read");
+    return route.fulfill({ json: { job_id: id, status: "succeeded" } });
+  });
+  await openNav(page, "all");
+  await page.locator('[data-quick-job="recovered-file"][data-job-action="retry"]').click();
+  await expect(page.locator('[data-quick-status="recovered-file"]')).toHaveCount(0);
+  expect(calls).toEqual(["retry", "read"]);
+});
+
+test("a third material retry that still fails has no fourth retry or recovery link", async ({ page }) => {
+  const id = "last-attempt", requestId = "quick-add:last-attempt";
+  const request = { contract_version: "0.3.1", request_id: requestId, records: [{ input_id: "pdf", platform: "wechat" }] };
+  const result = { status: "failed", record_results: [{ input_id: "pdf", status: "failed" }],
+    errors: [{ input_id: "pdf", stage: "read", code: "file_read_failed", retryable: true }] };
+  await page.addInitScript(job => {
+    sessionStorage.setItem("quick-add:synthetic", JSON.stringify([job]));
+  }, { kind: "files", id, requestId, failed: true, message: "读取失败", retries: 2 });
+  await openHistory(page, [], null, {
+    batches: [{ request, result, items: [], importKind: "text" }],
+    fileJob: { job_id: id, status: "failed", result },
+  });
+  let writes = 0;
+  await page.route("**/api/materials/imports/" + id + "/retry", route => {
+    writes++;
+    return route.fulfill({ status: 202, json: { job_id: id, status: "queued" } });
+  });
+  await openNav(page, "all");
+  const note = page.locator('[data-quick-status="last-attempt"]');
+  await note.locator('[data-job-action="retry"]').click();
+  await expect(note).toContainText("重试次数上限");
+  await expect(note.locator('[data-job-action="retry"]')).toHaveCount(0);
+  await openNav(page, "history");
+  const batch = page.locator('[data-import-history-batch-entry="quick-add:last-attempt"]');
+  await expect(batch).toHaveCount(1);
+  await expect(batch.locator('[data-nav="all"]')).toHaveCount(0);
+  expect(writes).toBe(1);
 });

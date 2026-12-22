@@ -94,6 +94,7 @@ def update(db, uid, aid, action, body, path, ApiError):
             db.execute("UPDATE mail_messages SET release_day=?,state='pending' WHERE account_id=? AND state='held'", (day, aid))
             db.execute("UPDATE mail_accounts SET state='active',next_check=? WHERE account_id=?", (time.time(), aid))
         elif action == "remove":
+            db.execute("UPDATE mail_import_runs SET unbound=1 WHERE user_id=? AND account_id=?", (uid, aid))
             db.execute("UPDATE mail_trials SET state='failed' WHERE user_id=? AND address=? AND state='running'",
                        (uid, acc["address"]))
             db.execute("DELETE FROM mail_ignored WHERE account_id=?", (aid,))
@@ -116,6 +117,8 @@ def route(handler, db, uid, path, body, ApiError, database):
     try:
         if path == "/api/admin/mail-stats" and method == "GET":
             result = mail_admin.stats(handler, db, uid, ApiError)
+        elif path == "/api/mail/ignored-items" and method == "GET":
+            result = dict(items=mail_reuse.ignored_items(db, uid))
         elif path in ("/api/mail/ignored-senders", "/api/mail/ignored-senders/remove"):
             result = mail_feedback.ignored(db, uid, method, path.endswith("/remove"), body)
         elif (match := re.fullmatch(r"/api/mail/accounts/([^/]+)/debug/recent", path)) and method == "GET":

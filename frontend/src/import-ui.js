@@ -10,9 +10,12 @@ import {
   readStoredCandidates,
 } from "./team-store.js";
 import { renderPageHeading } from "./page-layout.js";
+import { canRetryMaterial } from "./quick-import-data.js";
 import { failureSources } from "./import-evidence.js";
 import { createPublicSourcesUI } from "./public-sources-ui.js";
+import { createIgnoredMail } from "./ignored-mail.js";
 import { createMailUI } from "./mail-ui.js";
+import { batchKind, buildSections, renderSections, focusKeys } from "./import-history-view.js";
 import { createSourceSyncUI } from "./source-sync-ui.js";
 import { createSyncScheduleUI } from "./source-schedule-ui.js";
 import { importResultStatus, importStatusMarkup, importTypeMarkup, importCategorySummaries } from "./import-result-status.js";
@@ -58,20 +61,27 @@ export function createImportUI(host) {
     controller = null,
     revision = 0,
     batchesRevision = 0;
-  let batchesRead = null, historyError = '', historyJobs = [];
+  let batchesRead = null, historyError = '', historyJobs = [], publicImports = [], publicFailed = false;
+  const historyOpen = new Map(), historyShown = new Map();
+  let historyAccountsAsked = '';
   let credentialsLoading = false, credentialsLoaded = false, credentialsError = null, credentialsRead = null, credentialsRevision = 0;
   const candidatesById = new Map();
   const historyCategories = new Map(), historyProblems = new Map();
   const jobLabels = { queued: '等待识别', recognizing: '正在识别', success: '识别完成',
     partial_success: '部分完成', no_tasks: '未识别出任务', failed: '识别失败', stopped: '已停止', interrupted: '识别中断' };
   async function readHistory() {
-    const [next, text] = await Promise.all([api('/api/recognition/batches'), api('/api/recognition/text-jobs')]);
+    // Public activity imports are optional: a server without that list still shows the rest.
+    const [next, text, pub] = await Promise.all([api('/api/recognition/batches'), api('/api/recognition/text-jobs'),
+      api('/api/sources/public/imports').catch(cause => cause.status === 404 ? { imports: [] } : null)]);
     if (!Array.isArray(next) || !Array.isArray(text.jobs)) throw new Error('导入结果暂时无法读取');
-    return { batches: next, jobs: text.jobs };
+    return { batches: next, jobs: text.jobs, publicFailed: !Array.isArray(pub?.imports), publicImports: Array.isArray(pub?.imports) ? pub.imports : [] };
   }
   function acceptHistory(next) {
     acceptBatches(next.batches);
     historyJobs = next.jobs;
+    publicImports = next.publicImports || [];
+    publicFailed = next.publicFailed;
+    void recovery.load();
   }
   const current = () => ({ epoch: accountVersion(), revision });
   const valid = (stamp) =>
@@ -161,6 +171,41 @@ export function createImportUI(host) {
     }
     return true;
   };
+  // A mail item left out of a trial or check can still be added later (R106), without new recognition.
+  function addableStatus(group, status) {
+    return group.kind === "mail" && status.label === "已忽略" ? { ...status, label: "已忽略 · 点击加入", addable: true } : status;
+  }
+  const recovery = createIgnoredMail({ api, esc, render: refresh, add: addIgnored, busy: historyBusy });
+  async function addIgnored(candidate) {
+    if (!candidate || candidate.state !== "ignored" || historyBusy() || !allowed()) return;
+    const title = candidate.candidate?.title || "这一项";
+    const stamp = current();
+    if (!await host.confirm?.({ title: "加入任务？", message: `把「${title}」加入任务清单。会沿用当时识别的类型和时间，不会重新识别。`, confirmLabel: "加入" })) return;
+    if (!valid(stamp) || historyBusy() || !allowed()) return;
+    busy = true; error = ""; refresh();
+    try {
+      await flushStore();
+      if (!valid(stamp)) return;
+      const next = await api(`/api/recognition/candidates/${encodeURIComponent(candidate.id)}/resolve`, { action: "reopen", version: candidate.version });
+      if (!valid(stamp)) return;
+      acceptBatches(next.batches);
+      void recovery.load();
+      try {
+        await host.refresh?.();
+        if (valid(stamp)) host.toast("已加入任务");
+      } catch {
+        if (valid(stamp)) host.toast("已加入任务，清单暂时无法更新。请刷新页面查看。");
+      }
+    } catch (cause) {
+      if (!valid(stamp)) return;
+      if (cause.status === 409) {
+        host.toast("这项记录已经变化，正在刷新");
+        await refreshHistory().catch(() => {});
+      } else host.toast("暂时无法加入任务，请刷新记录后重试");
+    } finally {
+      if (valid(stamp)) { busy = false; refresh(); }
+    }
+  }
   function itemById(id) {
     const item = candidatesById.get(id);
     return item && readStoredCandidates([item])[0];
@@ -174,6 +219,9 @@ export function createImportUI(host) {
     controller = null;
     batches = [];
     historyJobs = [];
+    publicImports = []; publicFailed = false;
+    historyOpen.clear(); historyShown.clear(); historyAccountsAsked = "";
+    recovery.reset();
     candidatesById.clear();
     historyError = '';
     batchesRead = null;
@@ -287,13 +335,15 @@ export function createImportUI(host) {
   function independentHistory() {
     const groups = new Map(), tasks = host.getState().tasks || [];
     for (const batch of batches) {
-      if (syncOwnsBatch(batch) || batch.request.contract_version === "0.3.1") continue;
+      // File imports (0.3.1) belong under 文本与文件 like pasted text.
+      if (syncOwnsBatch(batch)) continue;
       const id = batch.importId || batch.request.request_id;
-      if (!groups.has(id)) groups.set(id, { id, batches: [], time: batch.importedAt || batch.request.records?.[0]?.collected_at });
+      if (!groups.has(id)) groups.set(id, { id, batches: [], time: batch.importedAt || batch.request.records?.[0]?.collected_at,
+        kind: batchKind(batch), mail: batch.importMail || null });
       groups.get(id).batches.push(batch);
     }
     for (const job of historyJobs) {
-      if (!groups.has(job.request_id)) groups.set(job.request_id, { id: job.request_id, batches: [], time: job.created_at });
+      if (!groups.has(job.request_id)) groups.set(job.request_id, { id: job.request_id, batches: [], time: job.created_at, kind: "text" });
       groups.get(job.request_id).job = job;
     }
     // Build the joins once, keeping task order and the first matching receipt.
@@ -335,7 +385,13 @@ export function createImportUI(host) {
           batch: { request: { request_id: group.id }, result: { errors: [group.job.error] } } });
       }
       return { ...group, added, review, updated, problems };
-    }).filter(group => group.job || group.added.length || group.review.length || group.updated.length || group.problems.length);
+    }).filter(group => group.job || group.kind === "mail" || group.added.length || group.review.length || group.updated.length || group.problems.length);
+  }
+  function retryBatches(group) {
+    // Mail and text jobs own their retries. Material retries require a separate job ID.
+    if (group.job || group.kind === "mail") return [];
+    return group.batches.filter(batch => batch.request.contract_version !== "0.3.1" &&
+      ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch));
   }
   function independentBatchMarkup(group) {
     const collections = { added: group.added, review: group.review, updated: group.updated, error: group.problems };
@@ -346,17 +402,23 @@ export function createImportUI(host) {
       `<button id="${esc(region)}-${key}" class="sync-category sync-category-${tone}" type="button" data-import-history-category="${key}" data-import-history-batch="${esc(group.id)}" aria-expanded="${category === key}" aria-controls="${esc(region)}" title="${esc(description)}" aria-description="${esc(description)}">${label} ${count} ${unit}</button>`).join("");
     const items = collections[category] || [];
     const names = items.map((item, index) => {
-      const status = importResultStatus(item, category, { ...host, getCandidate: itemById });
+      const status = addableStatus(group, importResultStatus(item, category, { ...host, getCandidate: itemById }));
       return `<li><button id="${esc(region)}-${category}-${index}" class="sync-result-name" type="button" data-import-history-item="${index}" data-import-history-batch="${esc(group.id)}" title="${esc([item.label,item.course,status.label].filter(Boolean).join(" · "))}" ${category === "error" ? `aria-expanded="${historyProblems.get(group.id) === index}"` : ""}>${importTypeMarkup(status)}<span class="sync-result-title">${esc(item.label)}</span>${importStatusMarkup(status)}</button></li>`;
     }).join("");
     const problem = category === "error" ? items[historyProblems.get(group.id)] : null;
     const detail = problem ? `<div class="sync-problem" role="region" aria-label="${esc(problem.label)}的处理情况"><strong>${esc(problem.label)}</strong>${errorMarkup(batchErrorReport(problem.batch, problem.input_id), "teaching_sync", JSON.stringify(["recognition",problem.batch.request.request_id,problem.input_id]))}${problem.links ? `<p class="status-note">${problem.links}</p>` : ""}</div>` : "";
-    const retry = group.job ? [] : group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch));
+    const retry = retryBatches(group);
+    const quickFile = group.problems.some(({ batch }) => batch.request.contract_version === "0.3.1" &&
+      batch.request.request_id.startsWith("quick-add:") && canRetryMaterial(batch.result) &&
+      host.canRetryQuickFile?.(batch.request.request_id) !== false);
+    const fileHint = quickFile
+      ? '<p class="status-note">如果这次文件导入的失败提示还在，可到<button type="button" class="mail-link" data-nav="all">全部任务</button>点「重试」。</p>'
+      : "";
     const results = group.added.length || group.review.length || group.updated.length;
     const statusLabel = group.job ? jobLabels[group.job.state] : group.batches.every(batch => batch.result?.status === 'no_tasks') ? '未识别出任务' : null;
     const archive = !group.job || !["queued", "recognizing"].includes(group.job.state)
       ? `<button class="btn quiet" type="button" data-import-history-archive="${esc(group.id)}" ${historyBusy() ? "disabled" : ""}>归档本次导入</button>` : "";
-    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${archive || retry.length ? `<div class="candidate-actions">${archive}${retry.length ? `<button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${historyBusy() ? "disabled" : ""}>处理未完成</button>` : ""}</div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div></article>`;
+    return `<article class="sync-run" data-import-history-batch-entry="${esc(group.id)}"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">${esc(statusLabel || (group.problems.length ? results ? "部分完成" : "导入未完成" : "导入完成"))}</strong><div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div></div>${archive || retry.length ? `<div class="candidate-actions">${archive}${retry.length ? `<button class="btn quiet" type="button" data-import-history-retry="${esc(group.id)}" ${historyBusy() ? "disabled" : ""}>处理未完成</button>` : ""}</div>` : ""}</div><div id="${esc(region)}" class="sync-results" role="region" aria-label="${labels[category] || "导入"}内容" ${category ? "" : "hidden"}>${names ? `<ul class="sync-result-list">${names}</ul>` : ""}${detail}</div>${fileHint}</article>`;
   }
   function renderTeaching() {
     if (session.user && !session.changing && !demo() && !credentialsLoaded && !credentialsLoading && !credentialsError)
@@ -366,13 +428,41 @@ export function createImportUI(host) {
         ${errorMarkup(error)}${notice && !busy ? `<p class="status-note" role="status">${esc(notice)}</p>` : ""}
       </section>`;
   }
-  // Every import — teaching sync, public activities, pasted text and files — is listed together here.
+  function publicImportMarkup(record, tasks) {
+    const items = (record.added || []).map((item, index) => {
+      const live = tasks.has(item.task_id);
+      return `<li><button class="sync-result-name" type="button" data-import-history-public="${esc(item.task_id || "")}" ${live ? "" : 'aria-disabled="true"'}><span class="sync-result-title">${esc(item.title)}</span>${live ? "" : '<small class="sync-item-changes">已删除</small>'}</button></li>`;
+    }).join("");
+    return `<article class="sync-run"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">加入 ${(record.added || []).length} 项活动</strong></div></div>${items ? `<ul class="sync-result-list">${items}</ul>` : ""}</article>`;
+  }
+  // Opens the history page at one source, or one mailbox ("mail:<accountId>").
+  function focusHistory(focus) {
+    for (const key of focusKeys(focus)) historyOpen.set(key, true);
+    if (focus) globalThis.requestAnimationFrame?.(() => globalThis.document?.querySelector(`[data-history-group="${CSS.escape(focusKeys(focus).at(-1) || "")}"]`)?.scrollIntoView({ block: "start" }));
+  }
+  // Every import is listed here, grouped by source: teaching site, mailboxes, text and files, public activities.
   function renderHistoryPage() {
     if (session.user && !demo() && !loaded && !loading && !busy) queueMicrotask(load);
-    const history = independentHistory().map(group => ({ time: group.time, render: () => independentBatchMarkup(group) }));
-    const list = !demo() ? sourceSync.renderHistory(history) : "";
+    let publicTaskIds;
+    const entries = demo() ? [] : [
+      ...independentHistory().map(group => ({ id: group.id, time: group.time, kind: group.kind, mail: group.mail,
+        error: group.problems.length > 0, render: () => independentBatchMarkup(group) })),
+      ...sourceSync.historyEntries().map(entry => ({ ...entry, kind: "teaching" })),
+      ...publicImports.map(record => ({ id: record.import_id, time: record.imported_at, kind: "public", label: record.source_label,
+        render: () => publicImportMarkup(record, publicTaskIds ??= new Set((host.getState().tasks || []).map(task => task.id))) })),
+    ];
+    const mailAccounts = demo() ? [] : mail.boundAccounts();
+    // Ask once per account: a failed read leaves the section as it is rather than retrying on every render.
+    if (mailAccounts === null && session.user && !session.changing && historyAccountsAsked !== session.user.id) {
+      historyAccountsAsked = session.user.id;
+      queueMicrotask(() => mail.ensureAccounts());
+    }
+    if (session.user && !session.changing && !credentialsLoaded && !credentialsLoading && !credentialsError) queueMicrotask(() => loadCredentials());
+    const bound = { teaching: Boolean(credentials?.configured), mail: mailAccounts || [] };
+    // Empty sections only once the history was read, so a failed read never looks like "no records".
+    const list = session.user && !demo() && (loaded || entries.length) && !historyError ? `<div class="import-history-sources">${renderSections(buildSections(entries, bound), { esc, open: historyOpen, shown: historyShown, recovery: recovery.markup, publicFailed })}</div>` : "";
     const empty = !list && !historyError && !loading
-      ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、获取公开活动或粘贴识别后，每次导入的结果都会记录在这里。</p></div>' : "";
+      ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、绑定邮箱、粘贴文本或上传文件、导入公开活动后，每次的结果都会按来源记录在这里。</p></div>' : "";
     return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>
       ${historyError ? errorMarkup(historyError) + '<button type="button" class="btn quiet" data-import-action="retry-history">重试读取导入历史</button>' : ""}`;
   }
@@ -381,13 +471,13 @@ export function createImportUI(host) {
     teaching: "连接教学网账号后，课程作业与通知会自动整理进任务清单。",
     public: "获取学校公开讲座与活动，识别后的活动会加入任务清单。",
     mail: "绑定邮箱后，每小时自动从新邮件中提取任务与通知，无关邮件会被过滤。",
-    history: "教学网同步、公开活动和粘贴识别的每次导入结果。",
+    history: "每次导入的结果，按来源分开：教学网、邮箱、文本与文件、公开活动。",
   };
   function render() {
     const view = TITLES[source()] ? source() : "teaching";
-    const actions = session.user && !demo() && view === "history"
-      ? '<button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
-      : "";
+    const actions = !session.user || demo() ? ""
+      : view === "history" ? '<button type="button" class="btn quiet" data-import-action="refresh">刷新</button><button type="button" class="btn quiet" data-import-action="reprocessing">重新识别已保存来源</button>'
+      : `<button type="button" class="btn quiet" data-nav="history:${view}">查看导入记录</button>`;
     // Import sources are settings: the page always offers the way back.
     const navigation = `<button type="button" class="btn quiet page-back" data-nav="settings">${host.icon("chevron", "flip")}设置</button>`;
     return `${(host.renderPageHeading || renderPageHeading)({ title: TITLES[view], actions, navigation, escapeHtml: esc })}<div class="page-reading">
@@ -501,14 +591,25 @@ export function createImportUI(host) {
       return true;
     }
     if (d.syncScheduleAction) return schedule.click(button);
+    if (d.mailRecovery) { if (allowed()) await recovery.click(d); return true; }
+    if (d.historyMore) {
+      historyShown.set(d.historyMore, (historyShown.get(d.historyMore) || 10) + 20);
+      refresh(); return true;
+    }
+    if (d.importHistoryPublic !== undefined) {
+      const task = (host.getState().tasks || []).find(item => item.id === d.importHistoryPublic);
+      if (task) host.openTask?.(task.id); else host.toast("这项活动已经删除");
+      return true;
+    }
     if (d.importHistoryArchive) {
       if (historyBusy() || !allowed()) return true;
+      const stamp = current();
       const group = independentHistory().find(item => item.id === d.importHistoryArchive);
       if (!group || ["queued", "recognizing"].includes(group.job?.state)) return true;
       const ids = group.batches.map(batch => batch.request.request_id);
       if (group.job && !ids.includes(group.job.request_id)) ids.push(group.job.request_id);
-      if (!ids.length || !confirm("归档本次导入？待核对的结果将标记为已忽略，已保存的任务仍然保留。")) return true;
-      const stamp = current();
+      if (!ids.length || !await host.confirm?.({ title: "归档本次导入？", message: "待核对的结果将标记为已忽略，已保存的任务仍然保留。", confirmLabel: "归档" })) return true;
+      if (!valid(stamp) || historyBusy() || !allowed()) return true;
       busy = true;
       error = "";
       refresh();
@@ -519,6 +620,7 @@ export function createImportUI(host) {
         if (!valid(stamp)) return true;
         acceptBatches(next);
         historyJobs = historyJobs.filter(job => !ids.includes(job.request_id));
+        if (group.kind === "mail") void recovery.load();
         host.toast("本次导入已归档");
       } catch (cause) {
         if (valid(stamp)) error = describeImportError(cause);
@@ -533,7 +635,7 @@ export function createImportUI(host) {
       if (!group) return true;
       if (d.importHistoryRetry) {
         const stamp = current();
-        for (const batch of group.batches.filter(batch => ["failed", "partial_success"].includes(batch.result?.status) && !incomplete(batch))) {
+        for (const batch of retryBatches(group)) {
           if (!valid(stamp)) break;
           await retryBatch(batch);
         }
@@ -550,8 +652,9 @@ export function createImportUI(host) {
         if (category === "error") {
           historyProblems.set(group.id, historyProblems.get(group.id) === index ? null : index); refresh();
         } else {
-          const status = importResultStatus(item, category, { ...host, getCandidate: itemById });
+          const status = addableStatus(group, importResultStatus(item, category, { ...host, getCandidate: itemById }));
           if (status.taskId) host.openTask?.(status.taskId);
+          else if (status.addable) await addIgnored(itemById(item.candidate_id));
           else if (status.message) host.toast(status.message);
         }
       }
@@ -684,7 +787,7 @@ export function createImportUI(host) {
     publicSources.schedule();
     mail.schedule();
   }
-  const input = event => publicSources.input(event.target) || mail.input(event.target) || schedule.input(event);
+  const input = event => recovery.input(event.target) || publicSources.input(event.target) || mail.input(event.target) || schedule.input(event);
   // Onboarding asks whether the teaching account is connected and can open the connect form directly.
   const teachingConnected = () => credentialsLoaded ? Boolean(credentials?.configured) : null;
   async function connectTeaching() {
@@ -696,5 +799,17 @@ export function createImportUI(host) {
     teachingConnected, teachingStarts: () => teachingStarts, ensureCredentials: () => loadCredentials(), connectTeaching,
     mailGuideDone: () => mail.guideDone(), mailPauseAlert: dismissed => mail.pauseAlert(dismissed), mailAccounts: () => mail.boundAccounts(),
     mailTypeChoice: id => mail.typeChoice(id), disableMailType: id => mail.disableType(id), ensureMail: () => mail.ensureAccounts(), connectMail: () => mail.connect(),
-    setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), toggle: sourceSync.toggle };
+    setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), focusHistory,
+    toggle(event) {
+      const group = event.target?.dataset?.historyGroup;
+      if (group) {
+        if (historyOpen.get(group) !== event.target.open && event.target.isConnected !== false) {
+          historyOpen.set(group, event.target.open);
+          if (group === "mail" && !event.target.open) recovery.reset();
+          refresh();
+        }
+        return true;
+      }
+      return sourceSync.toggle(event);
+    } };
 }

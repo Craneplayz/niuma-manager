@@ -494,6 +494,19 @@ export function createSourceSyncUI(host) {
     const content = `${errorMarkup(error)}${error ? `<button class="btn quiet" type="button" data-source-sync-action="refresh" ${loading || writing || refreshing ? "disabled" : ""}>刷新进度</button>` : ""}${run ? runMarkup(run, latestAttempts(), true) : ""}${checked}`;
     return content ? `<div class="teaching-progress" data-source-sync-progress aria-label="教学网导入结果">${content}</div>` : "";
   }
+  // Teaching runs for the import history page, newest first; that page groups them by source.
+  function historyEntries() {
+    syncAccount();
+    if (host.isDemo() || !host.isAuthenticated()) return [];
+    const current = currentRun(), latest = latestAttempts();
+    const available = [...runs, ...[...linkedRuns.values()].filter(linked => !runs.some(run => run.run_id === linked.run_id))];
+    return available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id)))
+      .map(run => ({
+        id: run.run_id, time: run.created_at, render: () => runMarkup(run, latest),
+        error: problemsFor(run).some(record => !record.recovered),
+        pinned: recoveryHighlight?.has(run.run_id) || run.run_id === locatedRun,
+      }));
+  }
   function renderHistory(entries = []) {
     syncAccount();
     if (host.isDemo() || !host.isAuthenticated()) return "";
@@ -570,5 +583,5 @@ export function createSourceSyncUI(host) {
     if (!loaded && !loading && !writing && !error) return load();
     poll();
   }
-  return { renderProgress, renderHistory, click, toggle, reset, load, start, stop, canStop, isBusy, isRunning, progressLabel, ownsRequest, setVisible, cancelRecoveryNavigation, dismissRecoveryHighlight };
+  return { renderProgress, renderHistory, historyEntries, click, toggle, reset, load, start, stop, canStop, isBusy, isRunning, progressLabel, ownsRequest, setVisible, cancelRecoveryNavigation, dismissRecoveryHighlight };
 }

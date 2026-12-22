@@ -84,6 +84,20 @@ export function buildMaterialRequest(receipts, id = "material:" + newId(), now =
   }) };
 }
 
+// A recoverable upload error can require a different file. A job retry only
+// repeats the record stages in contracts/check_v031_examples.retryable_records.
+const retryableFileCodes = new Set(["agent_timeout", "agent_unavailable", "file_read_failed", "invalid_agent_output"]);
+export function canRetryMaterial(result) {
+  const errors = result?.errors || [];
+  const records = result?.record_results || [];
+  // A request failure before the first record is also recoverable by the server.
+  if (!records.length && !result?.tasks?.length && errors.length &&
+      errors.every(e => e.input_id === null && e.code === "agent_unavailable" && e.retryable)) return true;
+  const failed = new Set(records.filter(r => ["failed", "partial_success"].includes(r.status)).map(r => r.input_id));
+  return errors.some(e => e.retryable && failed.has(e.input_id) &&
+    ["read", "recognize"].includes(e.stage) && retryableFileCodes.has(e.code));
+}
+
 export const materialAccept = ".png,.jpg,.jpeg,.pdf,.docx";
 export function newMaterialDraft(prefix = "material:") {
   return { id: prefix + newId(), receipts: [], request: null };

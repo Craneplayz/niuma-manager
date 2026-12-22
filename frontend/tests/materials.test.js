@@ -26,3 +26,19 @@ test('pasted notices carry the unique workspace course across the request bounda
   assert.equal(course('数据结构与算法（A）作业', sections), dsa);
   assert.equal(course('写数算作业', [algebra]), null);
 });
+
+test("material job retries match the 0.3.1 examples, not just the retryable flag", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { canRetryMaterial } = await import("../src/quick-import-data.js");
+  const cases = JSON.parse(await readFile(new URL("../../contracts/examples/text-attachments-v031-cases.json", import.meta.url)));
+  for (const { name, expected } of cases) {
+    assert.equal(canRetryMaterial(expected), name === "recognition-timeout-preserves-first-task", name);
+  }
+  const error = { input_id: null, code: "agent_unavailable", retryable: true, stage: "request" };
+  assert.equal(canRetryMaterial({ record_results: [], tasks: [], errors: [error] }), true);
+  assert.equal(canRetryMaterial({ record_results: [], tasks: [{}], errors: [error] }), false);
+  const read = { input_id: "missing-page", code: "file_read_failed", retryable: true, stage: "read" };
+  const record = { input_id: read.input_id, status: "partial_success" };
+  assert.equal(canRetryMaterial({ record_results: [record], errors: [{ ...read, retryable: false }, read] }), true);
+  assert.equal(canRetryMaterial({ record_results: [record], errors: [{ ...read, input_id: "other" }] }), false);
+});
