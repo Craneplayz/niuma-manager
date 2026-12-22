@@ -229,6 +229,33 @@ class PlanningRuntimeTests(unittest.TestCase):
         self.assertEqual(preview['shortfalls'], [])
         self.assertEqual({b['stepId'] for b in preview['blocks']}, {'s2', 's3', 's4'})
 
+    def test_cyclic_steps_keep_task_blocks_without_disrupting_other_tasks(self):
+        cyclic = dict(self.task, id='a', subtasks=[
+            dict(id='s1', title='整理', status='pending', estimatedMinutes=20, dependsOn=['s2']),
+            dict(id='s2', title='分析', status='pending', estimatedMinutes=20, dependsOn=['s1'])])
+        normal = dict(self.task, id='b', title='复习', subtasks=[
+            dict(id='quiz', title='自测', status='pending', estimatedMinutes=10, dependsOn=['read']),
+            dict(id='read', title='阅读', status='pending', estimatedMinutes=10)])
+        self.replace_tasks(cyclic, normal)
+        guard = self.guard()
+        status, preview = self.call(self.client, '/planning/proposals',
+                                    dict(guard, availability=self.due_day_window()))
+        self.assertEqual(status, 200, preview)
+        validate('proposalResponse', preview)
+        self.assertEqual(preview['shortfalls'], [])
+        self.assertEqual([(b['taskId'], b['stepId'], b['startAt'][11:16], b['endAt'][11:16])
+                          for b in preview['blocks']],
+                         [('a', None, '19:00', '19:40'), ('b', 'read', '19:40', '19:50'),
+                          ('b', 'quiz', '19:50', '20:00')])
+        self.assertEqual(self.call(self.client, '/workspace')[1]['tasks']['value'], [cyclic, normal])
+
+        status, applied = self.call(self.client, '/planning/apply', dict(guard, requestId=preview['requestId']))
+        self.assertEqual(status, 200, applied)
+        saved = self.call(self.client, '/workspace')[1]['tasks']['value']
+        self.assertEqual(saved, applied['value'])
+        self.assertEqual(saved[0]['subtasks'], cyclic['subtasks'])
+        self.assertEqual([[p['stepId'] for p in t['plans']] for t in saved], [[None], ['read', 'quiz']])
+
     def test_manual_task_minutes_survive_delta_and_can_be_cleared(self):
         guard = self.guard()
         task = dict(self.task, estimatedMinutes=35)

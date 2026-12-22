@@ -33,7 +33,7 @@ task-planning/
 
 - requestId、owner、version、generation、timetableVersion 和 availabilityVersion 对应生成快照。预览不修改任务、学习时间或日历。
 - estimates 是按任务 ID 记录的剩余总分钟，priorityOrder 按风险排列，含 rank、level、availableMinutes、estimatedMinutes、slackMinutes 和 reason，其中 estimatedMinutes 是抵扣锁定安排和本次保留的未来安排后尚需排入的分钟。
-- blocks 含 taskId、stepId、title、startAt、endAt。对能确定时长和依赖的步骤按顺序切分。没有子步骤、步骤工时不全或已有锁定时段导致无法可靠归属时，stepId 可为 null。
+- blocks 含 taskId、stepId、title、startAt、endAt。对能确定时长和依赖的步骤按顺序切分。没有子步骤、步骤工时不全或已有锁定时段导致无法可靠归属时，stepId 可为 null。未完成步骤存在循环依赖时，该任务的新时段不关联具体步骤，stepId 为 null，其他任务照常分段。
 - warnings 可直接展示，估时不可用时汇总跳过的任务数。shortfalls 逐项给出 taskId、missingMinutes 和 reason，按下表展示。空方案不提供采纳入口。
 - replannedTaskIds 仅列出采纳后会移除旧安排的任务。未排出新时段的任务保留全部旧安排。排程器沿用本次估时，避开保留的时段，按锁定时段的规则抵扣其中尚未开始的安排，不改变原有锁定状态。替换清单只在服务端保存。
 

@@ -4,7 +4,7 @@ import math
 from bisect import bisect_left
 from collections import defaultdict, deque
 from datetime import datetime, time, timedelta
-from graphlib import TopologicalSorter
+from graphlib import CycleError, TopologicalSorter
 
 
 MAX_HORIZON_DAYS = 366
@@ -250,6 +250,20 @@ def build_proposal(request, estimates):
     return {"estimates": dict(estimates), "blocks": blocks, "warnings": warnings}
 
 
+def _step_order(steps):
+    """Leave blocks at task level if the pending steps cannot be ordered."""
+    graph = {}
+    for key, step in steps.items():
+        deps = step.get("dependsOn", [])
+        if not isinstance(deps, list) or any(not isinstance(dep, str) for dep in deps):
+            return []
+        graph[key] = [dep for dep in deps if dep in steps]
+    try:
+        return list(TopologicalSorter(graph).static_order())
+    except CycleError:
+        return []
+
+
 def link_steps(request, blocks):
     """Slice chronological task blocks at confirmed step boundaries, never guess a step."""
     requested = datetime.fromisoformat(request["requestedAt"])
@@ -265,8 +279,11 @@ def link_steps(request, blocks):
         steps = {s["id"]: s for s in pending if isinstance(s.get("id"), str) and s["id"]}
         if not steps or len(steps) != len(pending):
             continue
-        if len(steps) == 1:
-            queues[task["id"]] = deque([[next(iter(steps)), math.inf]])
+        order = _step_order(steps)
+        if not order:
+            continue
+        if len(order) == 1:
+            queues[task["id"]] = deque([[order[0], math.inf]])
             continue
         credits = _locked_minutes(task, requested)
         # Do not infer dependencies across a future lock, or attribute a task-wide lock to a step.
@@ -277,8 +294,6 @@ def link_steps(request, blocks):
         if not all(type(s.get("estimatedMinutes")) is int and 0 < s["estimatedMinutes"] <= 100000
                    for s in pending):
             continue
-        graph = {key: [d for d in s.get("dependsOn", []) if d in steps] for key, s in steps.items()}
-        order = TopologicalSorter(graph).static_order()
         remaining = ((key, steps[key]["estimatedMinutes"] - credits.get(key, 0)) for key in order)
         queues[task["id"]] = deque([key, round(minutes * 60, 6)] for key, minutes in remaining if minutes > 1e-6)
 

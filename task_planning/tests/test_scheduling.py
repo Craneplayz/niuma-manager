@@ -2,7 +2,7 @@ import random
 import unittest
 from datetime import datetime
 
-from task_planning.scheduling import _subtract, build_proposal, rank_tasks
+from task_planning.scheduling import _subtract, build_proposal, link_steps, rank_tasks
 
 
 def request(tasks, *, requested="2026-10-01T18:00:00+08:00", existing=None,
@@ -122,6 +122,28 @@ class SchedulingTest(unittest.TestCase):
         work["plans"] = bookings
         proposal = build_proposal(request([work], existing=bookings), {"work": 50})
         self.assertEqual(self.minutes(proposal, "work"), 40)
+
+    def test_partial_cycle_keeps_locked_credit_and_never_links_a_partial_order(self):
+        work = task("work", "报告", "2026-10-01", subtasks=[
+            dict(id="read", estimatedMinutes=20),
+            dict(id="a", estimatedMinutes=20, dependsOn=["b"]),
+            dict(id="b", estimatedMinutes=20, dependsOn=["a"])])
+        work["plans"] = [dict(stepId="read", isLocked=True, startAt="2026-10-01T19:00:00+08:00",
+                              endAt="2026-10-01T19:10:00+08:00")]
+        body = request([work], existing=work["plans"])
+        proposal = build_proposal(body, {"work": 60})
+        self.assertEqual(self.minutes(proposal, "work"), 50)
+        self.assertEqual(proposal["blocks"][0]["startAt"], work["plans"][0]["endAt"])
+        self.assertEqual(link_steps(body, proposal["blocks"]), [dict(proposal["blocks"][0], stepId=None)])
+
+    def test_single_pending_step_checks_its_dependencies_even_without_an_estimate(self):
+        for deps, expected in [(["write"], None), (None, None), ([{}], None), (["read"], "write"), ([], "write")]:
+            with self.subTest(deps=deps):
+                work = task("work", "报告", "2026-10-01", subtasks=[
+                    dict(id="read", status="completed"), dict(id="write", dependsOn=deps)])
+                body = request([work])
+                blocks = build_proposal(body, {"work": 30})["blocks"]
+                self.assertEqual(link_steps(body, blocks), [dict(blocks[0], stepId=expected)])
 
     def test_existing_plan_is_never_overlapped(self):
         existing = [{"id": "busy", "taskId": "other", "title": "Class",
