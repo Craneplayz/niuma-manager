@@ -5,7 +5,7 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;
 const incidents = new Map();
 let errorIdentities = new WeakMap();
 const normalized = new WeakSet();
-const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "account", "feedback", "general"]);
+const actions = new Set(["tasks_load", "tasks_save", "tasks_delete", "tasks_restore", "text_import", "teaching_sync", "import_review", "notice_reprocessing", "task_evidence", "task_steps", "task_decompose", "account", "feedback", "general"]);
 
 const teachingErrors = {
   teaching_login_failed: ["teaching_connection", "教学网登录没有成功。", "请先在学校网站确认能登录，再回来点「管理连接」重新保存。"],
@@ -61,6 +61,10 @@ export function describeUserError(error, action = "general") {
     normalized.add(value);
     return value;
   };
+  if (action === "task_steps" && code === "steps_save_reloaded")
+    return report("service_connection", "未收到保存结果，已重新读取任务。请核对当前步骤。");
+  if (action === "task_steps" && code === "steps_save_unknown")
+    return report("service_connection", "暂时无法确认步骤是否保存。请刷新页面核对后再操作。");
   if (Object.hasOwn(teachingErrors, code)) return report(...teachingErrors[code]);
   if (code === "teaching_credentials") return report("teaching_credentials", "请填写并保存教学网账号和密码后获取通知。");
   if (code === "crawler_dependency") return report("crawler_dependency", "暂时无法从教学网获取通知，请反馈此问题。可在任务页的「＋」粘贴通知内容。");
@@ -152,6 +156,8 @@ export function describeUserError(error, action = "general") {
     tasks_delete: "暂时无法删除任务，请稍后重试。",
     tasks_restore: "暂时无法恢复任务，请稍后重试。",
     task_evidence: "暂时无法显示通知原文，请稍后重试。",
+    task_steps: "步骤没有更新，请稍后重试。",
+    task_decompose: "暂时无法生成拆解建议，请稍后重试；任务本身没有变化。",
     account: "账号操作未完成，请稍后重试。",
     feedback: "反馈发送未完成，请稍后重试。",
   };

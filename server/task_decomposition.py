@@ -1,13 +1,19 @@
 """Account-scoped AI task decomposition preview and apply flow."""
 import json
-if __package__:
-    from .runtime_environment import model_env_path
-else:
-    from runtime_environment import model_env_path
 import secrets
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from jsonschema import Draft202012Validator, ValidationError
+
+if __package__:
+    from . import task_operations, task_steps
+    from .runtime_environment import model_env_path
+else:
+    import task_operations
+    import task_steps
+    from runtime_environment import model_env_path
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -55,7 +61,9 @@ def _request(task, conversation):
     progress = []
     for step in task.get('subtasks', []):
         if isinstance(step, dict) and isinstance(step.get('title'), str):
-            progress.append(('已完成：' if step.get('status') == 'completed' else '未完成：') + step['title'])
+            state = '已完成' if step.get('status') == 'completed' else '未完成'
+            outcome = step.get('outcome')
+            progress.append(f"{state} {step['title']}" + (f"（交付物 {outcome}）" if outcome else ''))
     sources = []
     remaining_source_chars = 100_000
     for index, text in enumerate(task.get('sourceRequirements', [])):
@@ -96,18 +104,14 @@ def generate(task, conversation, ApiError):
             raise ApiError(503, 'AI 拆解配置不可用，请检查模型配置与密钥') from None
         try:
             client = model_experiment.direct_client(options)
+            request = _request(task, conversation)
             if client is not None:
-                from ddl_text.config import Settings
-                from task_planning.decomposition import load_instructions, validate_request
-                request = _request(task, conversation)
-                validate_request(request)
-                settings = Settings(mode='real', model=options['model'], endpoint=options['endpoint'],
-                                    timeout_seconds=20, max_retries=0)
-                raw = client.complete_json(load_instructions(),json.dumps(request,ensure_ascii=False),settings)
-                return validate_model_draft(json.loads(raw),request)
-            with operations.span('model_call','decomposition.harness'):
-                return generate_decomposition(_request(task, conversation), options)
+                return generate_decomposition(request, options, client=client)
+            with operations.span('model_call', 'decomposition.harness'):
+                return generate_decomposition(request, options)
         except AgentError as error:
+            if error.diagnostic == 'model_configuration':
+                raise ApiError(503, 'AI 拆解配置不可用，请检查模型配置与密钥') from None
             message = 'AI 拆解请求超时，请稍后重试' if error.code == 'agent_timeout' else 'AI 拆解模型暂时不可用，请稍后重试'
             raise ApiError(502, message) from None
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
@@ -116,74 +120,102 @@ def generate(task, conversation, ApiError):
         _ACTIVE.release()
 
 
-def route(handler, db, user_id, path, body, ApiError):
-    if path == '/api/decomposition/proposals' and handler.command == 'POST':
-        task_id = body.get('taskId')
-        if not isinstance(task_id, str) or not task_id:
-            raise ApiError(400, '请选择需要拆解的任务')
-        conversation = _conversation(body.get('conversation', []), ApiError)
-        row = db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="tasks"', (user_id,)).fetchone()
-        tasks = json.loads(row['value']) if row else []
-        task = next((item for item in tasks if item.get('id') == task_id), None)
-        if not task:
-            raise ApiError(404, '任务不存在')
-        if task.get('status') in ['completed', 'cancelled']:
-            raise ApiError(400, '已完成或已取消的任务无需拆解')
-        result, exposure = model_experiment.run(db,user_id,'decomposition',generate,task,conversation,ApiError)
-        if result['status'] == 'ready_to_plan':
-            request_id = secrets.token_hex(16)
-            db.execute('INSERT INTO decomposition_proposals VALUES(?,?,?,?,?,0)',
-                       (request_id, user_id, task_id, row['version'], json.dumps(result)))
-            result = dict(result, requestId=request_id)
-        response = {key: result[key] for key in ['status', 'assessment', 'questions', 'plan']}
-        response.update(contract_version='0.1', taskId=task_id)
-        if 'requestId' in result:
-            response['requestId'] = result['requestId']
-        model_experiment.accept(db,exposure,result['status'])
-        return handler.reply(200, response) or True
+def _validators():
+    validators = {}
+    for version in ('0.1', '0.2'):
+        source = ROOT / 'contracts' / 'task-decomposition' / f'schema-v{version}.json'
+        schema = json.loads(source.read_text(encoding='utf-8'))
+        for name in schema['$defs']:
+            validators[version, name] = Draft202012Validator({**schema, '$ref': '#/$defs/' + name})
+    return validators
 
-    if path == '/api/decomposition/apply' and handler.command == 'POST':
-        request_id = body.get('requestId')
-        if not isinstance(request_id, str) or not request_id:
-            raise ApiError(400, '拆解方案编号不正确')
-        task_id = body.get('taskId')
-        if not isinstance(task_id, str) or not task_id:
-            raise ApiError(400, '请选择需要拆解的任务')
-        db.execute('BEGIN IMMEDIATE')
-        proposal = db.execute('SELECT * FROM decomposition_proposals WHERE id=? AND user_id=?',
-                              (request_id, user_id)).fetchone()
-        row = db.execute('SELECT value,version FROM workspace WHERE user_id=? AND name="tasks"',
-                         (user_id,)).fetchone()
-        if not proposal or not row:
-            raise ApiError(404, '拆解方案不存在')
-        if proposal['task_id'] != task_id:
-            raise ApiError(409, '拆解方案与当前任务不匹配')
-        if proposal['applied']:
-            raise ApiError(409, '拆解方案已经应用')
-        if row['version'] != proposal['version']:
-            raise ApiError(409, '任务已经变化，请重新拆解')
-        tasks = json.loads(row['value'])
-        handler.usage_tasks = json.loads(row['value'])
-        task = next((item for item in tasks if item.get('id') == proposal['task_id']), None)
-        if not task:
-            raise ApiError(404, '任务不存在')
-        result = json.loads(proposal['result'])
+
+_VALIDATORS = _validators()
+
+
+def _preview(db, uid, body, version, ApiError):
+    task_id = body['taskId']
+    conversation = _conversation(body.get('conversation', []), ApiError)
+    db.execute('BEGIN')
+    snapshot = task_operations.workspace(db, uid)
+    guard = dict(owner=uid, generation=task_operations.generation(db, uid), version=snapshot['version'])
+    if version == '0.2':
+        task_operations.check_snapshot(db, uid, body, snapshot['version'], ApiError)
+    task = task_steps.actionable(snapshot['value'], task_id, ApiError)
+    steps = task_steps.index_steps(task, ApiError)
+    db.commit()  # Never hold a transaction while waiting for the queue or model.
+    result, exposure = model_experiment.run(db, uid, 'decomposition', generate, task, conversation, ApiError)
+    status = result['status']
+    pending = [s for s in steps.values() if s['status'] != 'completed']
+    confirmable = status == 'ready_to_plan' or (status == 'no_split' and version == '0.2' and bool(pending))
+    if confirmable and pending and version == '0.1':
+        raise ApiError(409, '替换已有步骤需要新版预览，请刷新后重新拆解')
+    response = {key: result[key] for key in ('status', 'assessment', 'questions', 'plan')}
+    response.update(contract_version=version, taskId=task_id)
+    if version == '0.2':
+        matches = task_steps.completed_matches(task, result['plan']['subtasks']) if status == 'ready_to_plan' else {}
+        response.update(guard, replacedSteps=pending if confirmable else [], completedMatches=matches)
+    if confirmable:
+        response['requestId'] = secrets.token_hex(16)
+    try:
+        _VALIDATORS[version, 'proposalResponse'].validate(response)
+    except ValidationError:
+        raise ApiError(502, '模型返回的拆解结果不符合要求，请重试') from None
+    db.execute('BEGIN IMMEDIATE')
+    row = db.execute("SELECT version FROM workspace WHERE user_id=? AND name='tasks'", (uid,)).fetchone()
+    task_operations.check_snapshot(db, uid, guard, row['version'] if row else 0, ApiError)
+    if confirmable:
+        db.execute('INSERT INTO decomposition_proposals VALUES(?,?,?,?,?,0)',
+                   (response['requestId'], uid, task_id, guard['version'],
+                    json.dumps(dict(result, contract_version=version))))
+    model_experiment.accept(db, exposure, status)
+    return response
+
+
+def _apply(db, uid, body, version, snapshot, ApiError):
+    task_id = body['taskId']
+    result = task_operations.claim_proposal(db, uid, body['requestId'], snapshot['version'],
+                                            ApiError, task_id=task_id)
+    if result.get('contract_version', '0.1') != version:
+        raise ApiError(409, '拆解协议不匹配，请重新预览')
+    task = task_steps.actionable(snapshot['value'], task_id, ApiError)
+    steps = task_steps.index_steps(task, ApiError)
+    pending = [key for key, step in steps.items() if step['status'] != 'completed']
+    if pending != body.get('replaceStepIds', []):
+        raise ApiError(409, '将被替换的步骤不一致，请重新预览并确认')
+    try:
         validate_model_draft(result)
-        items = result['plan']['subtasks']
-        identifiers = {item['id']: secrets.token_hex(16) for item in items}
-        task['subtasks'] = [{
-            'id': identifiers[item['id']],
-            'title': item['title'],
-            'status': 'pending',
-            'outcome': item['outcome'],
-            'estimatedMinutes': item['duration_minutes'],
-            'dependsOn': [identifiers[value] for value in item['depends_on']],
-            'sourceBasis': item['source_basis'],
-            'assumption': item['assumption'],
-        } for item in items]
-        task['estimatedMinutes'] = sum(item['duration_minutes'] for item in items)
-        db.execute('UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name="tasks"',
-                   (json.dumps(tasks), user_id))
-        db.execute('UPDATE decomposition_proposals SET applied=1 WHERE id=?', (request_id,))
-        return handler.reply(200, dict(value=tasks, version=row['version'] + 1)) or True
-    return False
+    except (ValueError, TypeError, KeyError):
+        raise ApiError(409, '拆解方案已失效，请重新预览') from None
+    if result['status'] == 'needs_clarification' or (result['status'] == 'no_split' and not pending):
+        raise ApiError(409, '此建议不能替换步骤，请重新预览')
+    items = result['plan']['subtasks']
+    # A confirmed no_split always represents one remaining action, even for a repeated deliverable.
+    matches = task_steps.completed_matches(task, items) if result['status'] == 'ready_to_plan' else {}
+    task_steps.apply_remaining(task, items, matches)
+
+
+_ROUTES = {'/api/decomposition/proposals': 'proposalRequest',
+           '/api/decomposition/apply': 'applyRequest',
+           '/api/decomposition/steps/status': 'stepStatusRequest'}
+
+
+def route(handler, db, user_id, path, body, ApiError):
+    kind = _ROUTES.get(path)
+    if not kind or handler.command != 'POST':
+        return False
+    version = '0.2' if kind == 'stepStatusRequest' else body.get('contract_version', '0.1')
+    if version not in ('0.1', '0.2') or not _VALIDATORS[version, kind].is_valid(body):
+        raise ApiError(400, '拆解请求格式不正确，请检查任务、版本和步骤')
+    if kind == 'proposalRequest':
+        response = _preview(db, user_id, body, version, ApiError)
+    else:
+        expected = body if version == '0.2' else None
+        with task_operations.task_write(handler, db, user_id, ApiError, expected=expected) as response:
+            if kind == 'stepStatusRequest':
+                task = task_steps.actionable(response['value'], body['taskId'], ApiError)
+                task_steps.set_status(task, body['stepId'], body['status'], ApiError)
+            else:
+                _apply(db, user_id, body, version, response, ApiError)
+    handler.reply(200, response)
+    return True
