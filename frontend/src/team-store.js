@@ -1,5 +1,5 @@
 // Maps the task UI to the account workspace API.
-import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit } from "./task-model.js";
+import { todayKey as dayKey, shiftDay, assertCurrentTaskEdit, dueParts } from "./task-model.js";
 import { appendOperation, readOperations, removeOperations, archiveQuickDrafts, readQuickDrafts, removeQuickDraft, clearJournal } from './task-journal.js';
 export const session = {
   user: null,
@@ -28,7 +28,7 @@ let accountEpoch = 0, editRevision = 0, retrying = null;
 let staging = Promise.resolve(), journalLoaded = null, order = 0, taskGeneration = 0;
 let taskWriteDelta = false, taskUpdates = false, refreshing = null;
 // The focus round from the last workspace read, so the launcher can show a running timer.
-let workspaceFocus = null, stepWrites = 0;
+let workspaceFocus = null, snapshotWrites = 0;
 export const storedFocus = userId => userId != null && workspaceFocus?.owner === userId ? workspaceFocus.record : null;
 export const supportsTaskUpdates = () => taskUpdates;
 // Other tabs only get a revision hint. The receiving tab still validates the
@@ -73,7 +73,7 @@ function resetAccount() {
   taskWriteDelta = false;
   taskUpdates = false;
   workspaceFocus = null;
-  stepWrites = 0;
+  snapshotWrites = 0;
   refreshing = null;
   latest = null;
   failed = false;
@@ -154,6 +154,7 @@ const canonicalStatus = {
   todo: "not_started",
 };
 function toView(task) {
+  const due = dueParts(task.due || task.eventAt);
   const pendingReview = pendingChanges.find(change => change.durable && !change.acknowledged && change.operation.intent.kind === 'review' &&
     change.operation.intent.action === 'create' && change.operation.intent.newTaskId === task.id);
   return {
@@ -163,14 +164,32 @@ function toView(task) {
     source: task.source === "微信" && task.recognitionHistory?.some(
       entry => entry.action === "create" && entry.requestId?.startsWith("material:"),
     ) ? "图片与文件" : task.source,
-    due: (task.due || task.eventAt)?.date || "",
-    dueTime: (task.due || task.eventAt)?.time || "",
+    due: due.date,
+    dueTime: due.time,
     course: task.course || "",
     notes: task.description || "",
     status: status[task.status] || "todo",
   };
 }
+function savedDate(task, previous) {
+  if (previous) {
+    const old = dueParts(previous);
+    // Do not rewrite an untouched instant (including seconds or offset) on a title edit.
+    if (old.date === (task.due || "") && old.time === (task.dueTime || "")) return previous;
+    // A date edit must not opt an old string deadline into push delivery.
+    if (typeof previous === "string" && old.date && task.due) {
+      if (!task.dueTime) return task.due;
+      const seconds = old.time === task.dueTime && previous.match(/T\d\d:\d\d(:\d\d(?:\.\d+)?)/)?.[1];
+      return `${task.due}T${task.dueTime}${seconds || ":00"}+08:00`;
+    }
+  }
+  return task.due ? {
+    date: task.due, precision: task.dueTime ? "datetime" : "date",
+    ...(task.dueTime ? { time: task.dueTime } : {}),
+  } : null;
+}
 function toCanonical(task, previous = {}) {
+  const field = Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due";
   return {
     ...previous,
     id: task.id,
@@ -185,13 +204,7 @@ function toCanonical(task, previous = {}) {
         ? task.completedAt ||
           (status[previous.status] === "done" ? previous.completedAt || "" : dayKey())
         : "",
-    [Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due"]: task.due
-      ? {
-          date: task.due,
-          precision: task.dueTime ? "datetime" : "date",
-          ...(task.dueTime ? { time: task.dueTime } : {}),
-        }
-      : null,
+    [field]: savedDate(task, previous[field]),
     source: previous.source || task.source || "手动添加",
     createdAt: previous.createdAt || new Date().toISOString(),
     // The task API requires these arrays; existing metadata passes through untouched.
@@ -430,7 +443,7 @@ export async function reconnectStore() {
 }
 // A background check must never drain, acknowledge or project an in-flight edit.
 export async function readTaskUpdates(current = () => true) {
-  const idle = () => !stepWrites && taskUpdates && session.user && !session.changing && !failed && !latest && !pendingChanges.length;
+  const idle = () => !snapshotWrites && taskUpdates && session.user && !session.changing && !failed && !latest && !pendingChanges.length;
   if (!idle()) return null;
   const epoch = accountEpoch, revision = editRevision, version = taskVersion, generation = taskGeneration;
   const update = await api(`/api/workspace/task-updates?version=${version}&generation=${generation}`);
@@ -865,16 +878,13 @@ function transformIntent(intent, optimistic = false) {
   if (kind === 'deadline') return tasks => {
     const task = tasks.find((item) => item.id === id && !item.recycleBin && item.status !== "cancelled");
     const field = task && Object.hasOwn(task, 'eventAt') && !task.due ? 'eventAt' : 'due';
+    const date = dueParts(task?.[field]);
     if (!task ||
-        (task[field]?.date || "") !== expected.due ||
-        (task[field]?.time || "") !== expected.dueTime)
+        date.date !== expected.due ||
+        date.time !== expected.dueTime)
       throw new Error("任务日期已变化，请重新核对");
     delete task.reviewPending;
-    task[field] = next.due ? {
-      date: next.due,
-      precision: next.dueTime ? "datetime" : "date",
-      ...(next.dueTime ? { time: next.dueTime } : {}),
-    } : null;
+    task[field] = savedDate(next, task[field]);
     return tasks;
   };
   const selected = new Set(intent.ids);
@@ -1036,16 +1046,16 @@ export async function logout() {
     session.changing = false;
   }
 }
-// Both step changes and accepted plans return a full task snapshot. Serialize
+// Step changes and duplicate decisions return a full task snapshot. Serialize
 // them with ordinary writes, including when the drawer has already closed.
-function writeSteps(path, payload) {
+function writeTaskSnapshot(path, payload, snapshot = result => result) {
   const epoch = accountEpoch, generation = taskGeneration;
   if (!session.user || session.changing || failed) return Promise.reject(new Error("请先处理未保存的任务"));
-  stepWrites++;
+  snapshotWrites++;
   editRevision++;
   const update = queue.then(async () => {
     if (epoch !== accountEpoch || generation !== taskGeneration || failed) throw new Error("任务已变化，请重新读取");
-    const result = await api(path, payload());
+    const result = snapshot(await api(path, payload()));
     if (epoch !== accountEpoch || generation !== taskGeneration) throw new Error("任务已变化，请重新读取");
     if (!Array.isArray(result?.value) || !Number.isSafeInteger(result.version) || result.version < taskVersion) return false;
     canonicalTasks = result.value;
@@ -1053,19 +1063,30 @@ function writeSteps(path, payload) {
     announceTaskRevision();
     reviewChanged();
     return true;
-  }).finally(() => { if (epoch === accountEpoch) stepWrites--; });
+  }).finally(() => { if (epoch === accountEpoch) snapshotWrites--; });
   queue = update.catch(() => {});
   return update;
 }
 export async function saveStoredStep(taskId, stepId, status) {
-  const accepted = await writeSteps("/api/decomposition/steps/status", () => ({ taskId, stepId, status, ...taskWriteGuard() }));
+  const accepted = await writeTaskSnapshot("/api/decomposition/steps/status", () => ({ taskId, stepId, status, ...taskWriteGuard() }));
   if (!accepted) throw new Error("未能确认步骤，请重新读取");
 }
 export function applyStoredSteps(body) {
   // Never upgrade the version of a preview when another edit finishes first.
-  return writeSteps("/api/decomposition/apply", () => body);
+  return writeTaskSnapshot("/api/decomposition/apply", () => body);
 }
-// Server-side task writes (decomposition, step status) pin the list they were based on.
+export function saveDuplicateDecision(path, body) {
+  // Replays return the latest tasks, not necessarily the version at first commit.
+  // A missing or unrelated receipt calls for a read, never a second submission.
+  return writeTaskSnapshot(path, () => body, result => {
+    if (result?.contract_version !== "same-event/0.1" || result.owner !== body.owner ||
+        result.generation !== body.generation || result.operation_id !== body.operation_id ||
+        !result.task_id || !path.startsWith(`/api/tasks/${encodeURIComponent(result.task_id)}/duplicates/`) ||
+        !(result.tasks?.version > body.tasks_version)) return null;
+    return result.tasks;
+  });
+}
+// A preview is confirmed against the snapshot the person saw, even if a newer write finishes first.
 export function taskWriteGuard() {
   return { owner: session.user?.id, version: taskVersion, generation: taskGeneration };
 }
@@ -1073,7 +1094,7 @@ export function getTaskVersion() {
   return taskVersion;
 }
 window.addEventListener("beforeunload", (event) => {
-  if (latest || failed || pendingChanges.length || stepWrites) {
+  if (latest || failed || pendingChanges.length || snapshotWrites) {
     event.preventDefault();
     event.returnValue = "";
   }

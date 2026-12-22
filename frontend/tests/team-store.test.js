@@ -722,6 +722,30 @@ test("API preserves top-level email error codes and retry intervals", async () =
   });
 });
 
+test("legacy deadlines survive a title edit, and a calendar move compares the visible Beijing time", async () => {
+  const original = [task("day", { due: "2031-09-01" }), task("utc", { due: "2031-09-01T16:05:30Z" }),
+    task("wall", { due: "2031-09-02T10:45:00" }), task("empty"), task("invalid", { due: "2031-02-30" })];
+  const f = fixture("legacy-dates", original);
+  const state = await initSession();
+  assert.deepEqual(state.tasks.map(t => [t.due, t.dueTime]), [
+    ["2031-09-01", ""], ["2031-09-02", "00:05"], ["2031-09-02", "10:45"], ["", ""], ["", ""],
+  ]);
+  const utc = state.tasks[1];
+  await saveStoredTask({ ...utc, title: "笔记补全" }, taskEditSnapshot(utc));
+  assert.equal(f.tasks[1].due, original[1].due);
+  const moved = { due: "2031-09-03", dueTime: "00:05" };
+  await assert.rejects(setStoredTaskDeadline("utc", moved, { due: "2031-09-01", dueTime: "16:05" }), /任务日期已变化/);
+  await setStoredTaskDeadline("utc", moved, { due: utc.due, dueTime: utc.dueTime });
+  assert.equal(f.tasks[1].due, "2031-09-03T00:05:30+08:00");
+  assert.equal(f.tasks[0].due, original[0].due);
+  await saveStoredTask({ ...state.tasks[0], due: "2031-10-12" }, taskEditSnapshot(state.tasks[0]));
+  assert.equal(f.tasks[0].due, "2031-10-12");
+  await setStoredTaskDeadline("utc", { due: moved.due, dueTime: "08:30" }, moved);
+  assert.equal(f.tasks[1].due, "2031-09-03T08:30:00+08:00");
+  await setStoredTaskDeadline("wall", { due: "2031-09-02", dueTime: "10:45" }, { due: "2031-09-02", dueTime: "10:45" });
+  assert.equal(f.tasks[2].due, original[2].due);
+});
+
 test("calendar assignment and undo save only the date while preserving task metadata", async () => {
   const original = task("calendar", { description: "原文", sourceUrl: "https://example.test/course", plans: [{ id: "existing-plan" }], serverMetadata: { untouched: true } });
   const f = fixture("calendar-assign", [original]);

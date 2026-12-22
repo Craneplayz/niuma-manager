@@ -1,4 +1,5 @@
 """Reuse stored mail candidates and detach their workspace links when unbinding."""
+from collections import defaultdict
 import json
 import time
 
@@ -9,6 +10,7 @@ import recognition
 import task_bulk
 import task_operations
 import usage
+from server import event_store
 
 
 def ignored_items(db, user):
@@ -87,7 +89,7 @@ def reopen(db, user, request, cid, ApiError):
     source = stored_source(db, user, request)
     if source is None:
         raise ApiError(409, '该邮件的来源记录已不可用')
-    plan = mail_tasks.PublishPlan(db, user, source, time.time(), decision="confirmed")
+    plan = mail_tasks.PublishPlan(db, user, source, time.time(), decision="confirmed", reopen=True)
     recognition.publish_results(db, user, request, ApiError, source="邮箱", candidate_id=cid, mail_plan=plan)
     mid = source["origin"]["mailId"]
     counts = (plan.tasks, plan.notices, plan.duplicates, user, mid)
@@ -157,8 +159,13 @@ def detach_shared(db, user, task, remaining, removed, sources, primary_removed):
                                        replacement["senderAddress"], replacement["type"])
         elif task.get("source") == "邮箱":
             task["source"] = next((s["label"] for s in kept if s.get("label")), "导入记录")
-    removed_keys = {key for cid in removed for key in sources.get(cid, {}).get("threads", [])}
-    kept_keys = {key for source in kept for key in source.get("threads", [])}
+    def keys(source):
+        for key in source.get("threads", []):
+            yield key  # legacy index
+            yield mail_tasks.thread_binding(source["origin"]["accountId"], key)
+
+    removed_keys = {key for cid in removed for key in keys(sources.get(cid, {}))}
+    kept_keys = {key for source in kept for key in keys(source)}
     if not task.get("mailOrigin") and not any("origin" in source for source in kept):
         db.execute("DELETE FROM mail_threads WHERE user_id=? AND task_id=?", (user, task["id"]))
     else:
@@ -168,14 +175,60 @@ def detach_shared(db, user, task, remaining, removed, sources, primary_removed):
         WHERE user_id=? AND id=? AND state='applied'""", ((user, cid) for cid in removed))
 
 
-def trash_from_account(db, account):
+def detach_merges(db, user, task, account, removed, sources, merges):
+    """Retire detached auto sources, including their copies inside outer undo snapshots."""
+    removed = set(removed)
+    for row, backup in merges:
+        child = backup["task"]
+        stored = child.get("recognitionHistory", [])
+        remaining = [h for h in stored if h.get("storageId") not in removed]
+        primary = from_account(child.get("mailOrigin"), account)
+        if primary and row["action"] == "auto" and not remaining:
+            # Auto children are unpublished provisional IDs. They never held user edits.
+            db.execute("DELETE FROM event_decisions WHERE user_id=? AND id=?", (user, row["id"]))
+            db.execute("DELETE FROM mail_threads WHERE user_id=? AND task_id=?", (user, child["id"]))
+        elif primary or remaining != stored:
+            # Keep manually merged content reversible without restoring detached mail.
+            detach_shared(db, user, child, remaining, removed, sources, primary)
+            backup["appended"] = [h for h in backup["appended"] if h["storageId"] not in removed]
+            db.execute("UPDATE event_decisions SET backup=? WHERE user_id=? AND id=?",
+                       (json.dumps(backup), user, row["id"]))
+    db.execute("""DELETE FROM event_sources WHERE user_id=? AND
+                  json_extract(fact,'$.storage_id') IN (SELECT value FROM json_each(?))""",
+               (user, json.dumps(list(removed))))
+    # The keeper can outlive its original source. Promote the next automatic
+    # source in place so undo cannot turn that last source into a second task.
+    if task.get("recognitionHistory"):
+        cid = task["recognitionHistory"][0].get("storageId")
+        promoted = db.execute("""SELECT d.id,d.other FROM event_decisions d JOIN event_sources s
+            ON d.user_id=s.user_id AND d.other=s.task_id WHERE d.user_id=? AND d.keeper=?
+            AND d.action='auto' AND json_extract(s.fact,'$.storage_id')=?
+            AND NOT EXISTS(SELECT 1 FROM event_sources WHERE user_id=d.user_id AND task_id=d.keeper)""",
+            (user, task["id"], cid)).fetchone()
+        if promoted:
+            db.execute("DELETE FROM event_decisions WHERE user_id=? AND id=?", (user, promoted["id"]))
+            db.execute("UPDATE event_sources SET task_id=? WHERE user_id=? AND task_id=?",
+                       (task["id"], user, promoted["other"]))
+            db.execute("UPDATE OR IGNORE mail_threads SET task_id=? WHERE user_id=? AND task_id=?",
+                       (task["id"], user, promoted["other"]))
+            db.execute("DELETE FROM mail_threads WHERE user_id=? AND task_id=?", (user, promoted["other"]))
+
+
+def trash_from_account(db, account, ApiError):
     user = account["user_id"]
-    workspace = task_operations.workspace(db, user)
-    tasks = workspace["value"]
-    sources = linked_sources(db, user, tasks)
+    with task_operations.task_write(db, user, ApiError, record_usage=False) as (workspace, _):
+        return detach_account(db, account, workspace["value"])
+
+
+def detach_account(db, account, tasks):
+    user = account["user_id"]
+    registry = event_store.Registry(db, user, tasks)
+    merges = defaultdict(list)
+    for row in db.execute("SELECT * FROM event_decisions WHERE user_id=? AND action IN ('merge','auto')", (user,)):
+        merges[registry.root(row["keeper"])].append((row, json.loads(row["backup"])))
+    sources = linked_sources(db, user, tasks + [b["task"] for group in merges.values() for _, b in group])
     deleted_at = mail_store.timestamp(time.time())
     before_trash, after_trash = [], []
-    changed = False
     for task in tasks:
         primary = task.get("mailOrigin")
         primary_removed = from_account(primary, account)
@@ -198,17 +251,14 @@ def trash_from_account(db, account):
         else:
             # A manual task may have no source label and only one (merged) mail link.
             other_source = bool(primary) or task.get("source") != "邮箱"
-        if remaining or other_source:
+        group = merges.get(task["id"], [])
+        if remaining or other_source or any(not from_account(b["task"].get("mailOrigin"), account) for _, b in group):
             detach_shared(db, user, task, remaining, removed, sources, primary_removed)
+            detach_merges(db, user, task, account, removed, sources, group)
         elif not task.get("recycleBin"):
             before_trash.append(dict(task))
             task.update(task_bulk.trash_fields(task, deleted_at))
             after_trash.append(task)
-        else:
-            continue
-        changed = True
-    if changed:
-        task_operations.write_tasks(db, user, tasks, workspace["version"] + 1)
     if before_trash:
         usage.workspace_changes(db, user, before_trash, after_trash)
     return len(after_trash)

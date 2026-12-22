@@ -44,6 +44,19 @@ server/
 ├── mail_history.py           邮箱试跑与定时检查的导入回执、整组归档和旧批次归并。
 ├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
 ├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
+├── same_event.py             比较课程、行动、时间和来源证据。
+├── event_store.py            按账号记录证据、重复项决定和撤销信息。
+├── event_api.py              清单摘要、重复项详情、合并与撤销接口。
+├── event_advice.py           按配置为待核对事项提供只读建议。
+├── event_suites.py           生成合成任务对和工作区样例。
+├── eval_same_event.py        离线评估任务对及等价表述。
+├── eval_publisher.py         在内存数据库重放真实的入库与核对流程。
+├── eval_workspaces.py        检查多目标歧义和导入顺序的影响。
+├── test_event_advice.py      建议的读取边界和降级测试。
+├── test_event_publication.py 导入、人工决定、重放和撤销回归。
+├── test_event_workspaces.py  工作区样例和入库评估回归。
+├── test_mail_changes.py      邮件变更和目标关联回归。
+├── test_same_event.py        行动证据和冲突判断回归。
 ├── mail_reuse.py             查找和补加已忽略的邮件识别项，解绑时按任务来源移入回收站。
 ├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
 ├── mail_trial.py             首次试跑、基于原文的重跑、决定和确认入库。
@@ -346,6 +359,8 @@ Windows 不支持 POSIX 0600 权限；请将 `credential.key` 所在目录设为
 
 识别事务直接把新事项写入工作区。旧版确认接口用于重放已有写入；升级时，同账号的未处理事项转成任务或通知。详见[识别结果与旧操作](../contracts/docs/review-task-actions.md)。
 
+一次导入有多个候选时，仅在该账号的本批写入中复用未变的来源解析和标题特征。每个候选仍按最新来源分组核对，只有证据充分且目标唯一才自动合并。运行 `PYTHONPATH=.:server python scripts/benchmark_event_publication.py --count 500 --batch-size 10 --span 60` 可用本地内存数据库测量入库耗时。
+
 ## 教学网导入排障
 
 “暂时无法从教学网获取通知，需要维护人员处理。你可以先粘贴通知内容。”对应前端 `crawler_dependency` 分类，通常是采集依赖缺失，并非模型识别失败。后端在启动采集前检查 `crawler/node_modules/tsx` 或 `.bin/tsx` 是否存在，缺失即返回“教学网采集依赖未安装”；前端也会将匹配的模块加载错误归入此类。仅凭页面提示不能确定具体机器或安装步骤，应先核对实际后端版本和本轮错误。
@@ -479,3 +494,7 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 本轮覆盖直接调用七牛的文本识别、教学网识别（含其课程旁证流程）、任务拆解和工时估计。外部桥接、附件导入、缓存、确定性流程和未观察到模型调用的结果不进入实验。在识别结果的「核对并加入」对话框内可给最近 30 天的参与结果打分，评分与确认加入互相独立。自动加入或没有识别出任务时，结果会显示在可关闭的评分弹窗中。待核对结果在核对界面评分。管理员在「真实反馈」查看模型、组、尝试、生成结果、可用数、耗时、已知 Token 小计、观测调用覆盖和 1–5 分评分分布（每条以最后一次评分为准）；无评分与缺测分别保留。只存聚合所需元数据和数值评分，不复制任务原文或响应。
 
 系统通知由 API 内置工作线程处理；配置与验证步骤见 [Web Push 部署](deploy/PUSH.md)。
+
+### 去重与撤销
+
+入库使用本地规则，同批次只复用证据未变的标题分析，清单按账号和任务版本异步读取摘要。只有详情核对时可选用本地模型建议，默认关闭。接口见[重复项契约](../contracts/docs/same-event-v0.1.md)，邮件中的独立行动见[变更关联](../docs/mail-import/change-targets.md)。从仓库根目录运行 `PYTHONPATH=.:server python scripts/benchmark_event_publication.py --count 500 --span 60` 测量合成数据下单次去重及冷摘要耗时，不含识别请求、网络和整份任务序列化。

@@ -38,6 +38,8 @@ async function openApp(page, { holdCredentials = false } = {}) {
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs: [], last_check: null };
     else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
+    else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });

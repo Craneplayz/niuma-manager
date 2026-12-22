@@ -116,6 +116,8 @@ frontend/
 │   ├── course-identity.css   课程签、紧凑简称与色点的 8 色样式
 │   ├── task-model.js         日期、筛选、排序与截止分组
 │   ├── task-bulk-ui.js       清单多选、批量操作栏与日期表单
+│   ├── task-duplicates.js     重复任务核对、合并与撤销
+│   ├── task-duplicates.css    重复任务对比样式
 │   ├── task-views.js         任务行、分组清单和当日面板
 │   ├── calendar.js           周一开头的月历与周截止日程
 │   ├── calendar-activity.js  按截止日、时刻和完成日汇总，并决定单色底与数量档位
@@ -135,6 +137,8 @@ frontend/
 │   └── styles.css            应用布局、导航、抽屉和表单
 ├── tests/
 │   ├── browser/brand-theme.spec.js 白底主题、主站与后台共用标识及三视口截图
+│   ├── task-duplicates.test.js 重复核对、回执与撤销
+│   ├── browser/duplicate-review.spec.js 合并后关闭详情、撤销、分开和刷新回读
 │   ├── timetable.test.js     共享样例、学期边界、单双周和日历显示
 │   ├── browser/task-steps.spec.js 真实抽屉里的草稿保留、步骤勾选和保存
 │   ├── harness/               离线页面、账号、接口与工作区测试夹具
@@ -380,3 +384,9 @@ npm run build
 浏览器回归可用 `NIUMA_BROWSER_TEST_PORT` 指定本任务独立端口；`tests/browser/task-save-queue.spec.js` 用延迟与失败的合成 API 检查不同任务连续处理、排队保存、冲突重读、撤销恢复及未提交草稿保护。
 
 登录后从设置页或「开始使用」引导打开「作业提醒」，勾选或添加提前量，核对示例后保存；在同一窗口启用或测试本机通知，展开「已连接设备」可解绑。账号面板也提供「设置提醒」入口。通知设置与侧栏教学通知列表独立。见 [接口与提醒时间](../contracts/docs/system-push.md)。
+
+### 重复任务
+
+合成示例展示[重复项对比](docs/archive/2026-12-12-duplicates.png)和[窄屏下保留唯一截止日期的提示](docs/archive/2026-12-12-duplicates-compact.png)。
+
+清单按工作区版本异步读取一次可能重复的数量。打开详情对比两个任务，选择保留哪条、分开或撤销。仅一项有截止日期时优先推荐保留带日期的任务。合并、分开和撤销直接用服务端回执更新清单，校验不通过时重读工作区。变更通知单独关联。来源见 [行动匹配](../contracts/docs/same-event-v0.1.md)。
