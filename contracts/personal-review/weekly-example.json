@@ -1,0 +1,17 @@
+{
+  "owner":"alice","generation":0,"weekStart":"2026-12-07","weekEnd":"2026-12-14","asOf":"2026-12-11T12:00:00.000+08:00",
+  "completionBasis":"current_tasks","undatedCompleted":1,
+  "focusHistoryStart":"2026-12-08T19:00:00.000+08:00","focusCoverage":"partial",
+  "totals":{"completed":3,"lateCompleted":1,"stillOverdue":1,"actualCount":2,"actualMinutes":32.5,"focusSeconds":100},
+  "unlinkedFocusSeconds":10,
+  "courses":[
+    {"course":"数学","completed":2,"lateCompleted":1,"stillOverdue":1,"actualCount":1,"actualMinutes":12.5,"focusSeconds":90},
+    {"course":null,"completed":1,"lateCompleted":0,"stillOverdue":0,"actualCount":1,"actualMinutes":20,"focusSeconds":0}
+  ],
+  "completed":[
+    {"taskId":"b","title":"读书","course":null,"due":null,"completedAt":"2026-12-07","late":null,"actualMinutes":20},
+    {"taskId":"a","title":"习题","course":"数学","due":"2026-12-07","completedAt":"2026-12-08","late":true,"actualMinutes":12.5},
+    {"taskId":"c","title":"证明","course":"数学","due":"2026-12-09T08:00:00+08:00","completedAt":"2026-12-09","late":null,"actualMinutes":null}
+  ],
+  "stillOverdue":[{"taskId":"d","title":"报告","course":"数学","due":"2026-12-11T11:59:00+08:00"}]
+}

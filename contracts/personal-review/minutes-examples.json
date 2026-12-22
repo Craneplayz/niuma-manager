@@ -1,0 +1,6 @@
+{
+  "preferences":{"taskWriteOwner":"alice","preferences":{"value":{"askCompletionMinutes":false},"version":0}},
+  "savePreferences":{"owner":"alice","version":0,"value":{"askCompletionMinutes":true}},
+  "minutes":{"owner":"alice","generation":0,"version":1,"feedbackVersion":0,"taskId":"a","actualMinutes":null},
+  "saveMinutes":{"owner":"alice","generation":0,"version":1,"feedbackVersion":0,"taskId":"a","actualMinutes":12.5}
+}

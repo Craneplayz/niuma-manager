@@ -5,26 +5,21 @@ export function reducedMotion() {
   return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-// Plays the "ticked off" beat on a task row before it is saved: the circle
-// fills, the tick draws itself and the title is struck through.
-// It resolves when the strike-through finishes; the timer is only a fallback,
-// because page timers can be paused or throttled while CSS animations still run.
-export function playCompletion(row, checkIcon, fallback = 600) {
-  if (!row || typeof row.animate !== "function" || reducedMotion()) return Promise.resolve();
+// Animate only a non-interactive tick: the original row can disappear immediately.
+export function playCompletion(row, checkIcon) {
+  if (reducedMotion() || typeof row.animate !== "function") return;
   const mark = row.querySelector(".task-complete-mark");
-  if (mark && !mark.firstElementChild) mark.innerHTML = checkIcon;
-  return new Promise((resolve) => {
-    const title = row.querySelector(".task-title");
-    const done = () => {
-      clearTimeout(timer);
-      title?.removeEventListener("animationend", end);
-      resolve();
-    };
-    const end = (event) => event.animationName === "complete-strike" && done();
-    const timer = setTimeout(done, fallback);
-    title?.addEventListener("animationend", end);
-    row.classList.add("is-completing");
-  });
+  if (!mark) return;
+  const { left, top, width, height } = mark.getBoundingClientRect();
+  const tick = document.createElement("span");
+  tick.className = "completion-tick";
+  tick.innerHTML = checkIcon;
+  tick.setAttribute("aria-hidden", "true");
+  Object.assign(tick.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  document.body.append(tick);
+  const animation = tick.animate([{ transform: "scale(1)" }, { transform: "translateY(-12px) scale(1.2)", opacity: 0 }],
+    { duration: 260, easing: "ease-out" });
+  animation.onfinish = animation.oncancel = () => tick.remove();
 }
 
 // Records where each task row sits so the next render can glide the rows
