@@ -450,6 +450,32 @@ test("a failed trial with no reruns left says so and disables the button", async
   assert.match(html, /今天的重跑次数已用完/);
   assert.match(html, /data-mail-action="rerun"[^>]*disabled[^>]*>重新试跑/);
 });
+test("mailbox status uses this check only and exposes the matching receipt", async t => {
+  const receipt = { import_id: "mc_current", run: "check", imported_at: "2026-12-09T09:00:00Z",
+    listed: true, added: 3, updated: 1, failed: 1, failure_reason: "model_timeout" };
+  const f = fixture(t, { "/api/mail/accounts": { accounts: [{ ...account, last_import: receipt,
+    counts: { ...account.counts, added_tasks: 102 } }] } });
+  await f.ui.load();
+  assert.match(f.html, /data-history-focus="mail:ma_1" data-history-target="mc_current"/);
+  assert.match(f.html, /新增 3 项 · 修改 1 项 · 1 条失败，模型未在规定时间内完成识别/);
+  assert.match(f.html, /绑定以来自动加入 102/);
+  assert.equal(f.ui.findReceipt("ma_1", "mc_old"), null);
+  assert.equal(f.ui.findReceipt("ma_2", "mc_current"), null);
+});
+
+test("a failed mailbox refresh cannot turn an accepted decision into a failed submission", async t => {
+  const f = fixture(t);
+  await f.ui.load();
+  await tick();
+  const fetchWithReceipts = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (path, ...args) => path === "/api/mail/accounts"
+    ? Promise.reject(new TypeError("offline")) : fetchWithReceipts(path, ...args));
+  await f.ui.click(button({ mailAction: "decide", account: "ma_1" }));
+  assert.match(f.html, /选择已保存，最新结果暂时无法显示/);
+  assert.doesNotMatch(f.html, /加入任务（1 项）/);
+  assert.equal(f.calls.filter(call => call.path.endsWith("/trial/decision")).length, 1);
+});
+
 
 test("another tab's rerun replaces stale choices while a same-run refresh preserves edits", async t => {
   const latest = structuredClone(trial);

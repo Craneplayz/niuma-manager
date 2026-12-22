@@ -20,7 +20,7 @@ MAX_EVENTS = DETAIL_LIMIT
 _context = ContextVar('niuma_operations', default=None)
 _lock = threading.Lock()
 _dropped = 0
-STAGES = {'http','sync_queue','model_queue','collection','attachment_download','attachment_read',
+STAGES = {'http','sync_queue','model_queue','context_wait','collection','attachment_download','attachment_read',
           'model_call','recognition','validation','save','database_lock','commit','outcome','run'}
 CODES = {'ok','http_400','unauthorized','forbidden','not_found','conflict','too_large','rate_limited',
          'queue_timeout','queue_full','download_failed',

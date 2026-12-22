@@ -63,7 +63,7 @@ export function createImportUI(host) {
     batchesRevision = 0;
   let batchesRead = null, historyError = '', historyJobs = [], publicImports = [], publicFailed = false;
   const historyOpen = new Map(), historyShown = new Map();
-  let historyAccountsAsked = '';
+  let historyAccountsAsked = '', historyTarget = null;
   let credentialsLoading = false, credentialsLoaded = false, credentialsError = null, credentialsRead = null, credentialsRevision = 0;
   const candidatesById = new Map();
   const historyCategories = new Map(), historyProblems = new Map();
@@ -238,6 +238,7 @@ export function createImportUI(host) {
     progress = "";
     sourceSync.reset(); schedule.reset(); publicSources.reset(); mail.reset();
     historyCategories.clear(); historyProblems.clear();
+    historyTarget = null; historyAccountsAsked = ""; historyOpen.clear(); historyShown.clear(); publicImports = [];
   }
   globalThis.window?.addEventListener("niuma:account-reset", reset);
   globalThis.window?.addEventListener("niuma:review-store", () => {
@@ -385,7 +386,7 @@ export function createImportUI(host) {
           batch: { request: { request_id: group.id }, result: { errors: [group.job.error] } } });
       }
       return { ...group, added, review, updated, problems };
-    }).filter(group => group.job || group.kind === "mail" || group.added.length || group.review.length || group.updated.length || group.problems.length);
+    }).filter(group => group.job || group.kind === "mail" || group.id === historyTarget?.id || group.added.length || group.review.length || group.updated.length || group.problems.length);
   }
   function retryBatches(group) {
     // Mail and text jobs own their retries. Material retries require a separate job ID.
@@ -395,11 +396,14 @@ export function createImportUI(host) {
   }
   function independentBatchMarkup(group) {
     const collections = { added: group.added, review: group.review, updated: group.updated, error: group.problems };
-    const labels = { added: "新增", review: "历史记录", updated: "修改", error: "错误" };
+    // History links all applied sources, including ones folded into an existing task.
+    const addedLabel = group.kind === "mail" && mail.findReceipt(group.mail?.accountId, group.id)?.added !== group.added.length
+      ? "新增与合并" : "新增";
+    const labels = { added: addedLabel, review: "历史记录", updated: "修改", error: "错误" };
     const selected = historyCategories.get(group.id), category = collections[selected]?.length ? selected : null;
     const token = encodeURIComponent(group.id), region = `import-batch-${token}`;
-    const summary = importCategorySummaries(collections).map(({ key, label, count, unit, tone, description }) =>
-      `<button id="${esc(region)}-${key}" class="sync-category sync-category-${tone}" type="button" data-import-history-category="${key}" data-import-history-batch="${esc(group.id)}" aria-expanded="${category === key}" aria-controls="${esc(region)}" title="${esc(description)}" aria-description="${esc(description)}">${label} ${count} ${unit}</button>`).join("");
+    const summary = importCategorySummaries(collections).map(({ key, count, unit, tone, description }) =>
+      `<button id="${esc(region)}-${key}" class="sync-category sync-category-${tone}" type="button" data-import-history-category="${key}" data-import-history-batch="${esc(group.id)}" aria-expanded="${category === key}" aria-controls="${esc(region)}" title="${esc(description)}" aria-description="${esc(description)}">${labels[key]} ${count} ${unit}</button>`).join("");
     const items = collections[category] || [];
     const names = items.map((item, index) => {
       const status = addableStatus(group, importResultStatus(item, category, { ...host, getCandidate: itemById }));
@@ -436,7 +440,70 @@ export function createImportUI(host) {
     return `<article class="sync-run"><div class="sync-run-heading"><div class="sync-run-status"><strong role="status">加入 ${(record.added || []).length} 项活动</strong></div></div>${items ? `<ul class="sync-result-list">${items}</ul>` : ""}</article>`;
   }
   // Opens the history page at one source, or one mailbox ("mail:<accountId>").
+  function clearHistoryTarget() {
+    if (!historyTarget) return;
+    if (historyTarget.focus === "teaching") sourceSync.releaseResult(historyTarget.id);
+    historyTarget = null;
+    host.clearImportResultHighlight?.();
+  }
+  async function locateHistory(focus, id) {
+    if (!id || !session.user || session.changing || demo() || source() !== "history") return false;
+    clearHistoryTarget();
+    const stamp = current(), account = focus.startsWith("mail:") ? focus.slice(5) : null;
+    const target = { id, focus, account, receipt: account ? mail.findReceipt(account, id) : null };
+    historyTarget = target;
+    const live = () => historyTarget === target && valid(stamp) && source() === "history" && (host.isImportVisible?.() ?? true);
+    const missing = () => {
+      if (live()) {
+        clearHistoryTarget();
+        refresh();
+        host.toast("这次导入记录已无法查看，已保存的任务不受影响");
+      }
+      return false;
+    };
+    try {
+      const sharedRead = Boolean(batchesRead);
+      const [teaching] = await Promise.all([focus === "teaching" ? sourceSync.locateResult(id) : true, loadHistory()]);
+      if (!live()) return false;
+      if (historyError) { clearHistoryTarget(); return false; }
+      if (!teaching) return missing();
+      if (focus !== "teaching" && target.receipt?.listed !== false) {
+        const findGroup = () => independentHistory().find(group =>
+          (account ? group.kind === "mail" && group.mail?.accountId === account : group.kind === "text") &&
+          (group.id === id || !account && group.batches.some(batch => batch.request.request_id === id)));
+        let group = findGroup();
+        // An already pending read may have started before the import committed.
+        // Only re-read on a miss, once, and never fall back to a different run.
+        if (!group && sharedRead) {
+          await loadHistory();
+          if (!live()) return false;
+          if (historyError) { clearHistoryTarget(); return false; }
+          group = findGroup();
+        }
+        if (!group) return missing();
+        target.id = group.id;
+        const category = group.problems.length ? "error" : ["added", "updated", "review"].find(key => group[key].length);
+        historyCategories.set(group.id, category);
+        if (category === "error") historyProblems.set(group.id, 0);
+      }
+      for (const key of focusKeys(focus)) historyOpen.set(key, true);
+      target.ready = true;
+      refresh();
+      const reveal = () => { if (live()) host.revealImportResult?.("history-target"); };
+      if (globalThis.requestAnimationFrame) requestAnimationFrame(reveal);
+      else reveal();
+      return true;
+    } catch (cause) {
+      if (cause?.status === 404) return missing();
+      if (live()) {
+        clearHistoryTarget();
+        host.toast("暂时无法读取这次导入记录，请稍后重试");
+      }
+      return false;
+    }
+  }
   function focusHistory(focus) {
+    clearHistoryTarget();
     for (const key of focusKeys(focus)) historyOpen.set(key, true);
     if (focus) globalThis.requestAnimationFrame?.(() => globalThis.document?.querySelector(`[data-history-group="${CSS.escape(focusKeys(focus).at(-1) || "")}"]`)?.scrollIntoView({ block: "start" }));
   }
@@ -451,6 +518,24 @@ export function createImportUI(host) {
       ...publicImports.map(record => ({ id: record.import_id, time: record.imported_at, kind: "public", label: record.source_label,
         render: () => publicImportMarkup(record, publicTaskIds ??= new Set((host.getState().tasks || []).map(task => task.id))) })),
     ];
+    const target = historyTarget?.ready ? historyTarget : null;
+    if (target) {
+      const receipt = target.receipt;
+      if (receipt?.listed === false) {
+        entries.push({ id: target.id, time: receipt.imported_at, kind: "mail", error: Boolean(receipt.error_code),
+          mail: { accountId: target.account, address: receipt.address, run: receipt.run },
+          render: () => `<article class="sync-run"><strong>${receipt.error_code ? "检查未完成" : "检查完成"}</strong><p class="status-note">${esc(receipt.summary)}</p></article>` });
+      }
+      const row = entries.find(entry => entry.id === target.id && (target.account
+        ? entry.kind === "mail" && entry.mail?.accountId === target.account : entry.kind === target.focus));
+      if (row) {
+        row.pinned = row.selected = true;
+        if (receipt?.listed && receipt.error_code) {
+          const render = row.render;
+          row.render = () => `<p class="status-note">${esc(receipt.summary)}</p>${render()}`;
+        }
+      }
+    }
     const mailAccounts = demo() ? [] : mail.boundAccounts();
     // Ask once per account: a failed read leaves the section as it is rather than retrying on every render.
     if (mailAccounts === null && session.user && !session.changing && historyAccountsAsked !== session.user.id) {
@@ -463,7 +548,7 @@ export function createImportUI(host) {
     const list = session.user && !demo() && (loaded || entries.length) && !historyError ? `<div class="import-history-sources">${renderSections(buildSections(entries, bound), { esc, open: historyOpen, shown: historyShown, recovery: recovery.markup, publicFailed })}</div>` : "";
     const empty = !list && !historyError && !loading
       ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、绑定邮箱、粘贴文本或上传文件、导入公开活动后，每次的结果都会按来源记录在这里。</p></div>' : "";
-    return `<section class="import-input">${sourceSync.renderProgress()}${list}${empty}</section>
+    return `<section class="import-input">${sourceSync.renderProgress(true)}${list}${empty}</section>
       ${historyError ? errorMarkup(historyError) + '<button type="button" class="btn quiet" data-import-action="retry-history">重试读取导入历史</button>' : ""}`;
   }
   const TITLES = { teaching: "教学网", public: "公开活动", mail: "邮箱", history: "导入记录" };
@@ -618,6 +703,7 @@ export function createImportUI(host) {
         if (!valid(stamp)) return true;
         const next = await api("/api/recognition/imports/archive", { request_ids: ids });
         if (!valid(stamp)) return true;
+        if (historyTarget?.id === group.id) clearHistoryTarget();
         acceptBatches(next);
         historyJobs = historyJobs.filter(job => !ids.includes(job.request_id));
         if (group.kind === "mail") void recovery.load();
@@ -783,6 +869,7 @@ export function createImportUI(host) {
     return true;
   }
   function setVisible(visible) {
+    if (!visible || source() !== "history") clearHistoryTarget();
     sourceSync.setVisible(visible && !["public", "mail"].includes(source()));
     publicSources.schedule();
     mail.schedule();
@@ -799,7 +886,7 @@ export function createImportUI(host) {
     teachingConnected, teachingStarts: () => teachingStarts, ensureCredentials: () => loadCredentials(), connectTeaching,
     mailGuideDone: () => mail.guideDone(), mailPauseAlert: dismissed => mail.pauseAlert(dismissed), mailAccounts: () => mail.boundAccounts(),
     mailTypeChoice: id => mail.typeChoice(id), disableMailType: id => mail.disableType(id), ensureMail: () => mail.ensureAccounts(), connectMail: () => mail.connect(),
-    setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), focusHistory,
+    setVisible, cancelRecoveryNavigation: () => sourceSync.cancelRecoveryNavigation(), dismissRecoveryHighlight: () => sourceSync.dismissRecoveryHighlight(), loadSourceSync: () => sourceSync.load(), focusHistory, locateHistory,
     toggle(event) {
       const group = event.target?.dataset?.historyGroup;
       if (group) {

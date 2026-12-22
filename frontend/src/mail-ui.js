@@ -3,6 +3,8 @@
 // New mail is checked hourly by the server; this page never reads mail itself.
 import { api as storeApi, session, accountVersion, flushStore } from "./team-store.js";
 
+import { describeUserError, mailErrorMessage as describe } from "./user-errors.js";
+
 const root = "/api/mail";
 const STATES = {
   active: "每小时自动检查新邮件",
@@ -214,7 +216,7 @@ export function createMailUI(host) {
         if (!accounts.length) queueMicrotask(openBind);
       }
     } catch (error) {
-      if (current(epoch, generation) && !background) failure = error.message;
+      if (current(epoch, generation) && !background) failure = describe(error);
     } finally {
       if (current(epoch, generation)) {
         reading = false;
@@ -352,16 +354,6 @@ export function createMailUI(host) {
     if (!submit) return;
     if (locked && label) { submit.dataset.label ??= submit.textContent; submit.textContent = label; }
     else if (!locked && submit.dataset.label) submit.textContent = submit.dataset.label;
-  }
-  function describe(error) {
-    // R91: a wrong code, IMAP switched off and an unreachable server each need a different fix.
-    if (error.code === "auth_failed") return "邮箱登录失败：请确认填写的是授权码（不是邮箱登录密码），没有多余的空格，并且已在邮箱设置中开启 IMAP。授权码作废后需要重新生成。";
-    if (error.code === "imap_disabled") return "这个邮箱还没开启 IMAP：请先在邮箱网页版的设置里开启 IMAP 服务，再生成授权码后重试。";
-    if (error.code === "imap_unreachable" || error.code === "busy") return "暂时连不上邮箱服务器：可能是网络问题或邮箱服务器繁忙，请稍后再试。";
-    if (error.code === "rerun_limited") return "今天的重跑次数已用完，明天再试。";
-    if (error.code === "trial_changed") return "试跑结果已更新，本次操作未生效。如有待确认的事项，请重新核对。";
-    if (error.code === "trial_not_ready") return "试跑还没完成，请等待最新结果。";
-    return error.message;
   }
   const accountById = id => accounts.find(account => account.account_id === id);
   function replace(account) {
@@ -528,11 +520,15 @@ export function createMailUI(host) {
         const added = receipt.added_task_ids.length, missed = receipt.decision.missed_mail_ids.length;
         if (missed) notes.set(id, `标记的 ${missed} 封邮件正在重新识别，识别出的事项会带“待核对”标记出现在任务里。`);
         host.toast(skipped ? "已跳过试跑结果，之后的新邮件仍会自动识别" : added ? `已加入 ${added} 项` : "已保存你的选择");
-        try { await host.refresh(); }
-        catch {
-          if (current(epoch, generation))
-            notes.set(id, "已保存试跑选择，暂时无法更新任务清单。请刷新页面查看，无需重新提交。");
-        }
+        // The decision is already committed. Refresh both views in parallel.
+        // A failed status read must not make the user submit it again.
+        const [workspace, summary] = await Promise.allSettled([
+          Promise.resolve().then(() => host.refresh()), skipped ? null : readAccounts(),
+        ]);
+        if (!current(epoch, generation)) return true;
+        if (summary.value?.accounts) accounts = summary.value.accounts;
+        if (workspace.status === "rejected" || summary.status === "rejected")
+          notes.set(id, "选择已保存，最新结果暂时无法显示，请刷新页面查看。");
       }
     } catch (error) {
       if (current(epoch, generation)) {
@@ -598,6 +594,22 @@ export function createMailUI(host) {
       <button type="button" class="btn quiet" data-mail-action="skip" data-account="${id}" ${busy ? "disabled" : ""}>跳过</button></div></section>`;
   }
 
+  function receiptSummary(receipt) {
+    const parts = [];
+    if (receipt.added) parts.push(`新增 ${receipt.added} 项`);
+    if (receipt.updated) parts.push(`修改 ${receipt.updated} 项`);
+    if (receipt.failed) {
+      const reason = receipt.failure_reason ? describeUserError({ failure: { reason: receipt.failure_reason } }).message : "邮件识别未完成。";
+      parts.push(`${receipt.failed} 条失败，${reason}`);
+    }
+    if (receipt.error_code) parts.push(describe({ code: receipt.error_code }));
+    return parts.join(" · ") || "没有新增任务或通知";
+  }
+  function findReceipt(accountId, importId) {
+    const account = accountById(accountId), receipt = account?.last_import;
+    return receipt?.import_id === importId ? { ...receipt, address: account.address, summary: receiptSummary(receipt) } : null;
+  }
+
   function renderAccount(account) {
     const id = esc(account.account_id), c = account.counts;
     const senders = ignored.filter(item => item.account_id === account.account_id);
@@ -608,9 +620,13 @@ export function createMailUI(host) {
     const trouble = account.state === "active" && account.last_error?.persistent
       ? `<p class="mail-warning" role="status">已经超过一天连不上这个邮箱，会继续自动重试。</p>` : "";
     const checked = account.last_checked_at ? `上次检查 ${timeLabel(account.last_checked_at)}` : "等待第一次检查";
+    const receipt = account.last_import;
+    const status = receipt?.import_id
+      ? `<button type="button" class="import-status-link" data-history-focus="mail:${id}" data-history-target="${esc(receipt.import_id)}"><span>${esc(STATES[account.state] || "")} · ${receipt.run === "trial" ? "上次试跑" : "上次检查"} ${esc(timeLabel(receipt.imported_at))}</span><small>${esc(receiptSummary(receipt))}</small></button>`
+      : `<p class="status-note">${esc(STATES[account.state] || "")} · ${esc(checked)}</p>`;
     const note = notes.get(account.account_id);
     return `<article class="mail-account" data-mail-account="${id}">
-      <div class="mail-account-heading"><div><h3>${esc(account.address)}</h3><p class="status-note">${esc(STATES[account.state] || "")} · ${esc(checked)}</p></div>
+      <div class="mail-account-heading"><div><h3>${esc(account.address)}</h3>${status}</div>
       <div class="mail-account-actions"><button type="button" class="btn quiet" data-nav="history:mail:${id}">导入记录</button><button type="button" class="btn quiet" data-mail-action="credentials" data-account="${id}" ${busy ? "disabled" : ""}>更新授权码</button><button type="button" class="btn quiet" data-mail-action="remove" data-account="${id}" ${busy ? "disabled" : ""}>解绑</button></div></div>
       ${paused}${trouble}
       <p class="mail-counts">绑定以来自动加入 ${c.added_tasks} 项任务、${c.added_notices} 条通知${c.filtered ? `，过滤 ${c.filtered} 封无关邮件` : ""}${c.failed ? `，${c.failed} 封识别失败` : ""}。</p>
@@ -638,5 +654,5 @@ export function createMailUI(host) {
 
   // Other pages (import history) list bound mailboxes even before they have records; null until read.
   const boundAccounts = () => loaded || summaryLoaded ? accounts.map(account => ({ accountId: account.account_id, address: account.address })) : null;
-  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone, pauseAlert, typeChoice, disableType, boundAccounts };
+  return { render, click, submit, input, load, reset, schedule, ensureAccounts, connect, guideDone, pauseAlert, typeChoice, disableType, boundAccounts, findReceipt };
 }

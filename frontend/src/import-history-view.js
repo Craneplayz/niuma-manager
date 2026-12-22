@@ -83,7 +83,7 @@ export function renderSections(sections, { esc, open, shown, recovery, publicFai
     const limit = Math.max(PAGE_SIZE, shown.get(key) || 0);
     const visible = entries.filter((entry, index) => index < limit || entry.pinned);
     const rest = entries.length - visible.length;
-    return visible.map(entry => `<div class="history-entry" data-history-entry="${esc(entry.id)}"><p class="history-entry-time"><time datetime="${esc(entry.time || "")}">${esc(historyTime(entry.time))}</time>${entry.label ? `<span class="history-entry-label">${esc(entry.label)}</span>` : ""}</p><div class="history-entry-body">${entry.render()}</div></div>`).join("")
+    return visible.map(entry => `<div class="history-entry" data-history-entry="${esc(entry.id)}"${entry.selected ? ' id="history-target" data-history-highlight tabindex="-1" aria-label="本次导入结果"' : ""}><p class="history-entry-time"><time datetime="${esc(entry.time || "")}">${esc(historyTime(entry.time))}</time>${entry.label ? `<span class="history-entry-label">${esc(entry.label)}</span>` : ""}</p><div class="history-entry-body">${entry.render()}</div></div>`).join("")
       + (rest > 0 ? `<button type="button" class="btn quiet history-more" data-history-more="${esc(key)}">显示更早的 ${rest} 次</button>` : "");
   };
   return sections.map(section => {

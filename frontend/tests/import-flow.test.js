@@ -548,6 +548,81 @@ test('an ignored mail item in history can be added later without new recognition
  assert.equal(f.messages.at(-1),'已加入任务');
 });
 
+test('an exact teaching receipt opens its first unresolved error even outside the list', async t => {
+ const run=syncRun({id:'older:login',state:'failed',states:[]});
+ run.error={code:'collection_failed',message:'PRIVATE',collection_failure:{stage:'login',code:'operation_failed'}};
+ const f=fixture({intercept(path){
+  if(path==='/api/sources/sync-runs')return {contract_version:'source-sync/0.1',runs:[],last_check:{...run,changed:false}};
+  if(path==='/api/sources/sync-runs/older%3Alogin')return run;
+ }});
+ const revealed=[];f.host.revealImportResult=id=>revealed.push(id);
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());await ui.loadSourceSync();
+ assert.match(ui.render(),/data-history-focus="teaching" data-history-target="older:login"/);
+ f.host.importSource='history';
+ assert.equal(await ui.locateHistory('teaching',run.run_id),true);
+ const html=ui.render();
+ assert.match(html,/data-history-entry="older:login" id="history-target" data-history-highlight/);
+ assert.match(html,/data-source-sync-category="error" aria-expanded="true"/);
+ assert.match(html,/教学网登录没有成功/);assert.doesNotMatch(html,/PRIVATE/);
+ assert.deepEqual(revealed,['history-target']);
+});
+
+test('locating a mail run checks its mailbox, pins beyond ten rows and never picks the newest on failure', async t=>{
+ const f=fixture();f.host.importSource='history';
+ f.batches.A=Array.from({length:12},(_,i)=>({...f.batch('A','m'+i),importId:'check:'+i,importKind:'mail',
+  importMail:{accountId:'ma_1',address:'a@example.test',run:'check'},importedAt:new Date(1730000000000+i*1000).toISOString(),
+  items:[{...structuredClone(item),id:'c'+i,state:'applied'}]}));
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ assert.equal(await ui.locateHistory('mail:ma_1','check:0'),true);
+ assert.match(ui.render(),/data-history-group="mail:ma_1" open/);
+ assert.match(ui.render(),/data-history-entry="check:0" id="history-target" data-history-highlight/);
+ assert.match(ui.render(),/data-import-history-batch="check:0" aria-expanded="true"/);
+ assert.equal(await ui.locateHistory('mail:ma_2','check:0'),false);
+ assert.doesNotMatch(ui.render(),/data-history-highlight/);assert.match(f.messages.at(-1),/无法查看/);
+});
+
+test('a pasted request opens the enclosing batch, while leaving the page cancels an older jump',async t=>{
+ const f=fixture();f.host.importSource='history';
+ f.batches.A=[{...f.batch('A','paste:1'),importId:'group:1',items:[{...structuredClone(item),state:'applied'}]}];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ assert.equal(await ui.locateHistory('text','paste:1'),true);
+ assert.match(ui.render(),/data-history-entry="group:1" id="history-target"/);
+ assert.match(ui.render(),/data-import-history-batch="group:1" aria-expanded="true"/);
+ const hold=f.defer(), next=ui.locateHistory('text','paste:1');
+ await hold.entered;f.host.importSource='mail';ui.setVisible(false);hold.release();
+ assert.equal(await next,false);f.host.importSource='history';
+ assert.doesNotMatch(ui.render(),/data-history-highlight/);
+});
+
+test("jumping to a new paste while a previous history read is in flight obtains its receipt",async t=>{
+ const f=fixture();f.host.importSource="history";
+ f.batches.A=[];
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ const hold=f.defer(), first=ui.load();
+ await hold.entered;
+ f.batches.A=[{...f.batch("A","paste:late"),importId:"latest",items:[{...structuredClone(item),state:"applied"}]}];
+ const jump=ui.locateHistory("text","paste:late");
+ hold.release(); await first;
+ assert.equal(await jump,true);
+ assert.match(ui.render(),/data-history-entry="latest" id="history-target"/);
+ assert.equal(f.calls.filter(c=>c.path==="/api/recognition/batches").length,2);
+});
+
+test("leaving history while locating an older teaching run cannot pin a stale result",async t=>{
+ const hold=heldRequest(), run=syncRun({id:"outside:stale",state:"succeeded",states:[]});
+ const f=fixture({async intercept(path){
+  if(path.endsWith("outside%3Astale")) { await hold.wait(); return run; }
+ }});
+ f.host.importSource="history";
+ await f.login();const ui=createImportUI(f.host);t.after(()=>ui.reset());
+ const jump=ui.locateHistory("teaching",run.run_id);
+ await hold.entered;
+ f.host.importSource="mail";ui.setVisible(false);
+ hold.release();assert.equal(await jump,false);
+ f.host.importSource="history";ui.focusHistory("teaching");
+ assert.doesNotMatch(ui.render(),/outside:stale/);
+});
+
 test("a confirmed empty trial is visible and a public history outage does not hide it", async t => {
  const f=fixture({intercept(path) {
   if (path === "/api/sources/public/imports") throw new TypeError("offline");
