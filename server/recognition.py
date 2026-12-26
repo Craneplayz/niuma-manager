@@ -195,7 +195,7 @@ def batches(db,uid):
         omitted={}
         if request.get('contract_version')=='0.4':
             import teaching
-            model_classified = output.get('classification_mode') == teaching.CLASSIFICATION_MODE
+            model_classified = output.get('classification_mode') in teaching.CLASSIFICATION_MODES
             output = teaching.submission.project_result(db,uid,row['request_id'],teaching.result_view(request,output))
             output['errors'] = [teaching.diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
             cards = {c['candidate_id']: c for c in output['tasks']}
@@ -418,13 +418,23 @@ def route(handler,db,uid,path,body,ApiError):
             if not batch: continue
             item=json.loads(candidate['candidate'])
             request=json.loads(batch['request'])
+            attachments=[]
             native=request.get('contract_version')=='0.4'
             if native:
                 import teaching
+                entry=next((e for e in request['records'] if e['record']['input_id']==item.get('input_id')),None)
+                if entry is not None:
+                    if 'page_attachments' not in entry or any(link['url'] is None for link in entry['page_attachments']):
+                        # A pre-upgrade result can share its snapshot with the refreshed link index.
+                        current=db.execute('SELECT request FROM teaching_sources WHERE user_id=? AND request_id=? AND input_id=?',
+                            (uid,candidate['request_id'],item['input_id'])).fetchone()
+                        if current: entry=json.loads(current['request'])['records'][0]
+                    attachments=entry.get('page_attachments', [dict(label=r['label'],url=None)
+                        for r in entry['record']['references'] if r['kind'] in teaching.teaching_platform.FILE_KINDS])
                 request=teaching.request_view(request)
             record=next((r for r in request.get('records',[]) if r.get('input_id')==item.get('input_id')),{})
             original = request.get('mail_original', record.get('text','')) if is_mail_import(record) else record.get('text','')
-            entry=dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=original,sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform'))
+            entry=dict(action=history.get('action'),attachments=attachments,quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=original,sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform'))
             if native and record.get('upstream_hints'):
                 hints=record['upstream_hints']
                 entry['sourceEvidence']=dict(course_context=hints.get('course_context'),references=[
@@ -541,6 +551,7 @@ def candidate_draft(candidate, record, source=None):
 
 def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=None, mail_plan=None):
     """Materialize new items in the recognition transaction, preserving prior decisions."""
+    assignment = None
     request_version = request.get('contract_version')
     if request_version == '0.4':
         import teaching
@@ -549,6 +560,15 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
         # migrations must respect the live submission latch in this transaction.
         if candidate_id is None and state and (state['review_pending'] or state['state'] == 'submitted'):
             return set()
+        if candidate_id is None and teaching.teaching_identity.ambiguous_legacy_assignment(db, uid, request['request_id'], state):
+            return set()
+        if not db.execute('SELECT 1 FROM teaching_submission_requests WHERE user_id=? AND account=? AND request_id=?',
+                          (uid, teaching.submission.controls.current_account(db, uid), request['request_id'])).fetchone():
+            return set()
+        if len(request['records']) == 1:
+            entry = request['records'][0]
+            if entry.get('platform_item', {}).get('kind') in teaching.teaching_identity.ASSIGNMENT_KINDS:
+                assignment = request
         request = teaching.request_view(request)
     records = {r['input_id']: r for r in request['records']}
     rows = db.execute("""SELECT id,version,candidate,request_id FROM recognition_candidates
@@ -560,6 +580,15 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
         candidate = json.loads(row['candidate'])
         record = records[candidate['input_id']]
         draft, source_range = candidate_draft(candidate, record, source)
+        operation = dict(action='create', draft=draft)
+        if assignment:
+            # Legacy split results retain their evidence, never pick one by position.
+            if candidate['candidate_id'] not in ('platform-assignment', candidate['input_id'] + ':assignment'):
+                continue
+            draft['content_type'] = 'task'
+            operation = teaching.teaching_identity.assignment_publication(db, uid, assignment, row['id'], draft)
+            if operation is None:
+                continue
         mail_fields = None
         if mail_plan is not None:
             mail_fields = mail_plan(candidate, draft)
@@ -567,7 +596,7 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
                 resolve_candidate(db, uid, row['id'], dict(action='ignore', version=row['version']), ApiError)
                 continue
         created = resolve_candidate(
-            db, uid, row['id'], dict(action='create', version=row['version'], draft=draft, auto_apply=True),
+            db, uid, row['id'], dict(operation, version=row['version'], auto_apply=True),
             ApiError, direct_add=True, source_range=source_range, source=source,
             source_zone=record.get('timezone') or candidate['deadline'].get('timezone'),
             request_version=request_version, record=record if request_version == '0.3.1' else None,
@@ -768,7 +797,10 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         if mail_fields:
             target.update(mail_fields)
         entry = dict(storageId=cid, requestId=row['request_id'], candidateId=c['candidate_id'], action=action)
-        if direct_add and c['notice_type'] in ('update', 'postpone', 'cancel'):
+        from teaching_identity import CHANGED_SOURCE_REVIEW, GRADEBOOK_REVIEW
+        source_change = c['notice_type'] == 'uncertain' and any(
+            reason in (CHANGED_SOURCE_REVIEW, GRADEBOOK_REVIEW) for reason in c.get('review_reasons', []))
+        if direct_add and action == 'create' and (c['notice_type'] in ('update', 'postpone', 'cancel') or source_change):
             entry['noticeType'] = c['notice_type']
         target.setdefault('recognitionHistory', []).append(entry)
         if action == 'create':
@@ -786,7 +818,8 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
             if mail_plan is not None:
                 mail_plan.link(incoming['id'], None if created else target['id'], draft, mail_fields)
     db.execute("UPDATE recognition_candidates SET state='applied',version=version+1,resolution=? WHERE id=?", (canonical, cid))
-    submission_runtime.candidate_applied(db, uid, cid, target['id'])
+    submission_runtime.candidate_applied(db, uid, cid, target['id'],
+        same_assignment=direct_add and action == 'update' and 'source_draft' in body)
     if action == 'create' and not created:
         # A new source must never grant auto-completion rights over the keeper.
         submission_runtime.manual_task_write(db, uid, tasks, previous=previous)
