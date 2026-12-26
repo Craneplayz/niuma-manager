@@ -634,6 +634,38 @@ class TeachingIntegrationTests(unittest.TestCase):
         self.sync_native(capture)
         self.assertEqual(self.call('/workspace')[1]['tasks']['value'][0]['status'], 'not_started')
 
+    def test_assignment_reschedule_matches_new_date_across_channels_and_keeps_original_evidence(self):
+        from server import event_store
+        capture = json.loads((teaching.ROOT/'contracts/examples/teaching-platform-native.json').read_text())
+        entry, = capture['request']['records']
+
+        def process():
+            view, = self.sync_native(capture)['requests']
+            status, result = self.call('/recognition/batches', dict(contract_version=teaching.RUN, request_id=view['request_id']))
+            self.assertEqual(status, 200, result)
+
+        process()
+        saved = self.call('/workspace')[1]['tasks']
+        task, = saved['value']
+        task['title'] = '我的报告'
+        self.assertEqual(self.call('/data/tasks', saved, method='PUT')[0], 200)
+        entry['platform_item']['due'] = '2026-12-09T01:30:00+08:00'
+        entry['record'].update(collected_at='2026-11-02T10:00:00+08:00',
+                               source_metadata_text='平台到期时间：'+entry['platform_item']['due'])
+        process()
+        current, = self.call('/workspace')[1]['tasks']['value']
+        self.assertEqual((current['title'], current['due']['date']), ('我的报告', '2026-12-09'))
+        original, = self.call('/tasks/'+task['id']+'/duplicates')[1]['sources']
+        self.assertEqual((original['title'], original['due']['date']), ('第四章作业', '2026-12-02'))
+        for day, expected in [('2026-12-02', 'incoming'), ('2026-12-09', task['id'])]:
+            with self.subTest(day=day), app.connection() as db:
+                db.execute('BEGIN')
+                incoming = dict(id='incoming', title='第四章作业', course='合成课', source='微信',
+                                due=dict(date=day, time='01:30', precision='datetime'))
+                keeper = event_store.publish(db, self.uid, [deepcopy(current)], incoming, event_store.projection(incoming))
+                db.rollback()
+                self.assertEqual(keeper['id'], expected)
+
     def test_native_revision_does_not_rewrite_manual_keeper_or_leak_history_after_undo(self):
         capture = json.loads((teaching.ROOT/'contracts/examples/teaching-platform-native.json').read_text())
         entry, = capture['request']['records']

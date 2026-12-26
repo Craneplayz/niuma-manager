@@ -116,6 +116,20 @@ def remember(db, uid, task, fact):
     db.execute('INSERT OR IGNORE INTO event_sources VALUES(?,?,?)', (uid, task['id'], json.dumps(fact)))
 
 
+def remember_assignment_revision(db, uid, task_id, source_draft, card, entry):
+    """Use the latest verified platform facts for matching, not the student's edits.
+
+    The original source is still shown by the duplicates API. Keep just one
+    current revision and record it in the same transaction as the task update.
+    """
+    revision = recognized(db, uid, source_draft, dict(card, notice_type='create'), entry, None,
+                          request_version='0.4')
+    if revision.get('native_id'):
+        db.execute("""UPDATE event_sources SET fact=json_set(fact,'$.assignment_revision',json(?))
+                      WHERE user_id=? AND task_id=? AND json_extract(fact,'$.source')='teaching_web'""",
+                   (json.dumps(revision), uid, task_id))
+
+
 def history(task):
     return [h for h in task.get('recognitionHistory') or [] if isinstance(h, dict) and h.get('storageId')]
 
@@ -178,7 +192,8 @@ class Registry:
             if cached and cached[0] == facts:
                 self._prepared[tid] = cached[1]
             else:
-                pairs = [(fact, same_event.features(fact)) for fact in facts]
+                current = (fact.get('assignment_revision', fact) for fact in facts)
+                pairs = [(fact, same_event.features(fact)) for fact in current]
                 self._prepared[tid] = pairs
                 if self._batch is not None:
                     self._batch[tid] = (facts, pairs)
@@ -197,6 +212,7 @@ class Registry:
         proof = incoming.get('proof')
 
         def possible(fact):
+            fact = fact.get('assignment_revision', fact)
             if fact.get('notice_type') in changes or (proof and proof == fact.get('proof')):
                 return True
             existing_day = same_event.when(fact.get('due'))[0]
@@ -269,7 +285,7 @@ class Registry:
                 # Only unambiguous single-source reviews may be sent for advice.
                 if (pairs is not None and best['decision'] == 'review' and
                         len(inputs) == len(self.facts[other]) == 1):
-                    pairs[other] = (inputs[0][0], self.facts[other][0])
+                    pairs[other] = (inputs[0][0], self.prepared(other)[0][0])
                 yield best
 
     def summary(self):

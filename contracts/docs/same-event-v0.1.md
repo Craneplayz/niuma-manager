@@ -148,6 +148,8 @@ decision 限 same、different、review。reason 为 1–160 个可打印字符�
 
 普通文本可标注教学网来源，只有 0.4 采集批次并能核对账号和原始条目时才采用教学网原生标识。只有「按通知要求办理相关事项」这类通用表述时，课程与日期相同也只提示核对，具体的行动编号和已验证来源仍可作为独立证据。
 
+同一教学网作业的可信平台信息更新后，跨来源匹配使用最新的教师原题、课程和截止日期。用户手改的标题和时间不参与替换匹配依据。
+
 sources 为各原始任务的入库事实，storage_id 可选，对应 recognitionHistory 中的 storageId。识别的原文、引用和链接仍由 `POST /api/recognition/task-evidence` 传 `{"task_id":"a"}` 读取。公开活动用 sources 内的 url 和原始 start_time（due 中的字符串），不把开始时间写成作业截止。
 
 decisions 中的 `{decision_id,action,other_id}` 供撤销使用，action 为 auto、merge 或 different。响应保证包含 `other_title`，历史数据缺失时为 null。`other_source` 可选且可空，是任务的来源显示名。合并时取被收起项的快照，标记不同时取另一项当前值。处理记录可直接显示“已合并「街区夜间照度分布图」（微信）”，无需在任务数组中查找 other_id。多层合并先在当前保留项撤销外层，再到恢复出的任务处理内层。

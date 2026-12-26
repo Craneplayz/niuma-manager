@@ -803,6 +803,9 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         if direct_add and action == 'create' and (c['notice_type'] in ('update', 'postpone', 'cancel') or source_change):
             entry['noticeType'] = c['notice_type']
         target.setdefault('recognitionHistory', []).append(entry)
+        same_assignment = direct_add and action == 'update' and 'source_draft' in body
+        if same_assignment:
+            event_store.remember_assignment_revision(db, uid, target['id'], body['source_draft'], c, entry)
         if action == 'create':
             incoming = target
             fact = event_store.recognized(db, uid, incoming, c, entry, record, request_version=request_version)
@@ -818,8 +821,7 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
             if mail_plan is not None:
                 mail_plan.link(incoming['id'], None if created else target['id'], draft, mail_fields)
     db.execute("UPDATE recognition_candidates SET state='applied',version=version+1,resolution=? WHERE id=?", (canonical, cid))
-    submission_runtime.candidate_applied(db, uid, cid, target['id'],
-        same_assignment=direct_add and action == 'update' and 'source_draft' in body)
+    submission_runtime.candidate_applied(db, uid, cid, target['id'], same_assignment=same_assignment)
     if action == 'create' and not created:
         # A new source must never grant auto-completion rights over the keeper.
         submission_runtime.manual_task_write(db, uid, tasks, previous=previous)
