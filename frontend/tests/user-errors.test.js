@@ -258,6 +258,7 @@ test("teaching recovery uses stable codes, including receipts from older servers
     teaching_credentials: /保存教学网账号/, crawler_dependency: /反馈.*粘贴/,
     teaching_page_failed: /教学网页面.*重新获取/, teaching_export_failed: /无法读取.*反馈/,
     collection_failed: /检查教学网连接/, partial_success: /部分内容.*导入记录/,
+    source_missing: /未取得这条教学网页面.*重新获取/, source_changed: /来源已变化.*重新获取/,
     model_unavailable: /模型服务.*重试/, queue_full: /繁忙.*重试/, queue_timeout: /繁忙.*重试/,
   };
   for (const [code, expected] of Object.entries(cases)) {

@@ -198,7 +198,7 @@ const noClientRecognition = f => {
   assert.equal(f.calls.some(call => call.method === 'POST' && ['/api/recognition/batches','/api/recognition/retry'].includes(call.path) && call.body.contract_version !== '0.2'), false);
 };
 
-check('returning to import unlocks controls for either read order with empty or completed progress', async t => {
+check('returning to import reuses known results and only waits for the schedule before starting', async t => {
   for (const withHistory of [false, true]) for (const progressLast of [true, false]) {
     const f = fixture();
     let onRender = () => {};
@@ -220,7 +220,7 @@ check('returning to import unlocks controls for either read order with empty or 
     await gate.entered;
     if (progressLast) await loading;
     else await new Promise(resolve => setImmediate(resolve));
-    assert.match(html,/data-import-action="sync"[^>]*disabled/);
+    assert.equal(/data-import-action="sync"[^>]*disabled/.test(html), !progressLast);
 
     const reads = f.calls.filter(call => call.path === '/api/workspace').length;
     gate.release(); await loading; await new Promise(resolve => setImmediate(resolve));
@@ -229,6 +229,43 @@ check('returning to import unlocks controls for either read order with empty or 
     assert.equal(f.calls.filter(call => call.path === '/api/workspace').length, reads, 'unchanged progress does not reload the workspace');
     assert.equal(f.calls.filter(call => call.path === '/api/sources/credentials').length, credentialReads, 'returning reuses the known teaching connection');
     assert.equal(f.starts().length, Number(withHistory), 'returning never starts another import');
+    ui.setVisible(false);
+  }
+});
+
+check('returning to import can start once during a background progress read and stop the active run', async t => {
+  for (const withHistory of [false, true]) {
+    const f = fixture({ startState: 'recognizing' });
+    let onRender = () => {};
+    f.host.render = () => onRender();
+    const ui = await ready(f, t);
+    if (withHistory) { await sync(ui); f.finish(); await ui.loadSourceSync(); }
+    let visible = false, html = '';
+    onRender = () => {
+      ui.setVisible(visible);
+      if (visible) html = ui.render();
+    };
+    f.host.render();
+    const credentialReads = f.calls.filter(call => call.path === '/api/sources/credentials').length;
+    const gate = f.pauseNext('runs'); t.after(gate.release);
+    visible = true; f.host.render();
+    const loading = ui.load();
+    await gate.entered;
+    await loading;
+    assert.match(html, /data-import-action="sync"[^>]*>开始识别/);
+    assert.doesNotMatch(html, /data-import-action="sync"[^>]*disabled/);
+    assert.match(html, /data-nav="history:teaching"/);
+    const post = f.pauseNext('start'); t.after(post.release);
+    const starting = sync(ui);
+    await post.entered;
+    await sync(ui);
+    assert.equal(f.starts().length, Number(withHistory) + 1);
+    post.release(); await starting;
+    gate.release(); await new Promise(resolve => setImmediate(resolve));
+    assert.match(html, /停止导入/);
+    await sync(ui);
+    assert.equal(f.accounts.A.runs[0].state, 'stopped');
+    assert.equal(f.calls.filter(call => call.path === '/api/sources/credentials').length, credentialReads);
     ui.setVisible(false);
   }
 });
@@ -328,11 +365,11 @@ check('an old run-list response cannot restore a previous account run or its imp
   await new Promise(resolve => setImmediate(resolve));await sync(ui);assert.equal(f.starts().at(-1).account, 'B');noClientRecognition(f);
 });
 
-check('terminal task refresh blocks duplicate sync', async t => {
+check('a finished run can start again while its saved tasks are being read', async t => {
   const f = fixture({startState: 'recognizing'}), ui = await ready(f, t);await sync(ui);f.finish();
   const gate = f.pauseNext('workspace');t.after(gate.release);const refreshing = ui.loadSourceSync();await gate.entered;
   await sync(ui);
-  assert.equal(f.starts().length, 1);
+  assert.equal(f.starts().length, 2);
   gate.release();await refreshing;assert.equal(f.state.tasks.length, 2);
   noClientRecognition(f);
 });

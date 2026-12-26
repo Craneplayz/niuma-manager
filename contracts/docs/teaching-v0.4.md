@@ -4,7 +4,7 @@
 
 - [请求根 Schema](../schemas/teaching-request-v0.4.schema.json) 与 [结果根 Schema](../schemas/teaching-result-v0.4.schema.json) 自包含，无外部 URN；以 `python -m contracts.build_teaching_v04 --check` 核对生成文件。
 - [7 组样例](../examples/teaching-v04-cases.json) 覆盖日精度、补充附件、学期补年、年份依据不足、无截止、纯资讯/空课程名和一条双任务；`verified` 是测试包装，不能送进请求。
-- 每个 decision 的 `pair` 保留 `0.4-draft.1` 字段结构；新结果用 `classification_mode=model-v1` 显式区分模型分类，旧结果沿用历史政策。新增兼容字段不改变采集请求；生产方和消费方须一起升级，新服务可读旧记录，旧服务不能消费新结果。
+- 每个 decision 的 `pair` 保留 `0.4-draft.1` 字段结构；新结果用 `classification_mode` 记录实际识别路径，旧结果沿用历史政策。生产方和消费方须一起升级，新服务可读旧记录，旧服务不能消费新结果。
 
 ## 输入
 
@@ -15,6 +15,14 @@
 `check_request` 除结构外还检查 input_id 唯一、资料/证据关系、时区和日期语义；已拼接的 v0.2 正文或 `upstream_hints` 不能直接转成完整正文、已读资料或可信学期。
 
 可信标志不在 JSON 中；后端先核对当前账号有权访问的受控快照，再把这些**完整 entry** 的 `snapshot_digest(entry)` 作为 `verified_snapshot_digests` 参数传给识别及消费校验；digest 覆盖原文、引用、快照、学期和展示来源，任何字段改变必须重新核验；hash 本身不是签名或授权，严禁对任意客户端输入直接赋予信任。
+
+受控采集可在每个 entry 中提供 `platform_item`，详见[采集信封](teaching-capture-v0.1.md)。该字段随完整 entry 参与快照摘要。旧记录可以省略。
+
+- `platform-v1` 用已验证的采集快照生成清单。一份原生作业、作业栏帖子或成绩簿作业对应一项任务，一条正式公告对应一条通知。成绩簿明确的已交标记参与状态保护，详情未核实的独立成绩行保留状态说明。
+- 教学内容栏的普通网页以 `no_tasks` 保存原文。平台明确标识的正式作业进入任务，正式公告进入通知。作业优先使用平台截止字段；通知可保留明确的活动开始时间或改期后的日期，每项附原文证据。
+- `text-v0.2` 保留历史公告的共享文本结果。`model-v1` 保留对早期缺少来源分类快照的证据识别能力。手动文本导入可以从一条输入中识别多项。
+
+网页采集的 `entry.page_attachments` 保存附件名称、引用 ID 和同源 URL，方便从来源查看文件。
 
 ## 输出与消费
 
@@ -60,3 +68,8 @@ error.code 为 agent_timeout、agent_unavailable、invalid_agent_output 或 limi
 后端必须从实际工作进程取得并保存 manifest、批次预算、逐条状态及结果；不能接受客户端声称的版本，不能将失败、未尝试或旧结果标为当前成功；输入、模型版本或读取器结果变化应按 #112 启动重新识别。
 
 `candidate_id` 是批次记录内的序号身份，多任务重排会变化，永久任务匹配与用户确认/忽略/删除决定由后端独立维护；本接口不撤销用户决定、不自动完成 submitted 作业、不建立账号隔离或重复入库保护，前述内容须在消费端联调验收。
+
+
+## 清单标题
+
+正式作业和正式公告使用平台原题建立任务或通知。采集快照保存教师原文，工作区的 `tasks.value[].title` 保存当前任务标题。清单、日历、搜索和编辑均使用该字段，用户改名后展示手改标题。
