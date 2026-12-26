@@ -125,7 +125,10 @@ function fixture({entries = [teaching(), teaching('no-deadline')], manualRequest
       if (body.version !== db.version) return rejection(409, '任务已变化');
       db.tasks = clone(body.value);db.version++;return response({version: db.version});
     }
-    if (path === '/api/sources/sync-schedule') return response({contract_version:'source-sync/0.1', enabled:false, available:true, interval_minutes:180, revision:0});
+    if (path === '/api/sources/sync-schedule') {
+      await pause('schedule', call);
+      return response({contract_version:'source-sync/0.1', enabled:false, available:true, interval_minutes:180, revision:0});
+    }
     if (path === '/api/sources/credentials') {
       await pause('credentials', call);
       return response({configured: true, username: `${who}-campus`});
@@ -209,9 +212,9 @@ check('returning to import unlocks controls for either read order with empty or 
     };
     f.host.render();
     const credentialReads = f.calls.filter(call => call.path === '/api/sources/credentials').length;
-    // Returning reuses the account's teaching connection. Candidate and run
-    // reads remain independent and must unlock in either completion order.
-    const gate = f.pauseNext(progressLast ? 'runs' : 'batches'); t.after(gate.release);
+    // Connection is cached. The run and schedule reads can finish in either order.
+    const batchReads = f.calls.filter(call => call.path === '/api/recognition/batches').length;
+    const gate = f.pauseNext(progressLast ? 'runs' : 'schedule'); t.after(gate.release);
     visible = true; f.host.render();
     const loading = ui.load();
     await gate.entered;
@@ -221,8 +224,8 @@ check('returning to import unlocks controls for either read order with empty or 
 
     const reads = f.calls.filter(call => call.path === '/api/workspace').length;
     gate.release(); await loading; await new Promise(resolve => setImmediate(resolve));
-    for (const control of ['data-import-action="sync"', 'data-import-action="refresh"'])
-      assert.doesNotMatch(html, new RegExp(control + '[^>]*disabled'), control + ' unlocks after unchanged progress');
+    assert.doesNotMatch(html, /data-import-action="sync"[^>]*disabled/);
+    assert.equal(f.calls.filter(call => call.path === '/api/recognition/batches').length, batchReads);
     assert.equal(f.calls.filter(call => call.path === '/api/workspace').length, reads, 'unchanged progress does not reload the workspace');
     assert.equal(f.calls.filter(call => call.path === '/api/sources/credentials').length, credentialReads, 'returning reuses the known teaching connection');
     assert.equal(f.starts().length, Number(withHistory), 'returning never starts another import');

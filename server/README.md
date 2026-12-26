@@ -26,7 +26,7 @@ server/
 ├── test_phone_calendar.py   真实 HTTP 与开源 CalDAV 客户端互操作回归。
 ├── timetable.py             教务XLS课表解析、账号保存、单双周展开与排程占用。
 ├── test_timetable.py        合成二进制XLS、真实HTTP/SQLite及课程排程冲突回归。
-├── task_operations.py        当前账号任务写入回执、幂等恢复与测试清空代次。
+├── task_operations.py        账号任务写入事务、提案消费、幂等回执和清空代次。
 ├── test_review_operations.py  候选稳定任务身份、混合队列、回执及目标冲突的真实 HTTP/SQLite 回归。
 ├── test_task_operations.py   真实 HTTP/SQLite 的回执丢失、原子性、账号及契约回归。
 ├── README.md                 本目录的文件说明与启动命令。
@@ -35,6 +35,46 @@ server/
 ├── account_avatar.py         当前账号头像的 PNG 校验、去除元数据与 SQLite 保存。
 ├── test_account_avatar.py    真实 HTTP 头像保存、恢复、账号隔离与非法图片回归。
 ├── email_verification.py     邮箱验证码、密码版本绑定、一次性消费、持久限流及验证状态。
+├── mail_providers.py         邮箱导入的服务商配置、授权码帮助与地址规范化。
+├── mail_imap.py              只读访问收件箱，按 UID 读取邮件头和正文段。
+├── mail_connection.py        共享四个 IMAP 连接名额并限制凭据校验耗时。
+├── mail_mime.py              从 MIME 结构选择正文段并统计附件。
+├── mail_filters.py           邮件头规则、本地敏感检查和模型输入清洗。
+├── mail_profile.py           应用账号画像、偏好生效时间和旧设置迁移。
+├── test_mail_profile.py      偏好接口、迁移及延迟收信回归。
+├── test_mail_rules.py        邮件判断原则、时间、证据和按项分类回归。
+├── mail_store.py             邮箱归属、处理水位、统计和接口对象。
+├── mail_history.py           邮箱试跑与定时检查的导入回执、整组归档和旧批次归并。
+├── mail_sync.py              按小时检查新邮件，恢复未完成的识别。
+├── mail_tasks.py             邮件识别项的去重、过期判断及关联通知。
+├── same_event.py             比较课程、行动、时间和来源证据。
+├── event_store.py            按账号记录证据、重复项决定和撤销信息。
+├── event_api.py              清单摘要、重复项详情、合并与撤销接口。
+├── event_advice.py           按配置为待核对事项提供只读建议。
+├── event_suites.py           生成合成任务对和工作区样例。
+├── eval_same_event.py        离线评估任务对及等价表述。
+├── eval_publisher.py         在内存数据库重放真实的入库与核对流程。
+├── eval_workspaces.py        检查多目标歧义和导入顺序的影响。
+├── test_event_advice.py      建议的读取边界和降级测试。
+├── test_event_publication.py 导入、人工决定、重放和撤销回归。
+├── test_event_workspaces.py  工作区样例和入库评估回归。
+├── test_mail_changes.py      邮件变更和目标关联回归。
+├── test_same_event.py        行动证据和冲突判断回归。
+├── mail_reuse.py             查找和补加已忽略的邮件识别项，解绑时按任务来源移入回收站。
+├── mail_api.py               已登录用户的邮箱绑定、设置、恢复和解绑。
+├── mail_trial.py             首次试跑、基于原文的重跑、决定和确认入库。
+├── mail_feedback.py          工作区反馈与精确发件地址的忽略名单。
+├── mail_admin.py             管理员汇总及当前账号的测试环境排查列表。
+├── mail_eval.py              按 mail-label 数据集运行识别并统计配对指标。
+├── mail_eval_data/dev-v1.json 自编合成开发集，覆盖类型、主要事项和时间边界。
+├── test_mail_feedback.py     反馈、忽略、推送、运维接口及账号隔离回归。
+├── test_mail_eval.py         评测分母、逐项配对、隐私及数据集重放回归。
+├── test_mail_trial.py        试跑边界、敏感数据清除和决定幂等回归。
+├── test_mail_reuse.py        验证多来源解绑、回收站恢复与历史邮件项加入。
+├── test_mail_import.py       邮箱契约、隔离、增量检查、识别与事务入库测试。
+├── mail_probe.py             在测试服务器终端验证真实邮箱的 IMAP 连通性。
+├── mail_acceptance.py        在独立终端进程中，用真实邮箱验证绑定和首次试跑。
+├── test_mail_probe.py        服务商、只读协议、探针脱敏及禁止命令扫描测试。
 ├── mail_delivery.py          阿里云邮件推送 TLS SMTP 适配，不记录凭据或验证码。
 ├── mail_budget.py            多进程共享发信预算，预占后不退款，累计额度不自动恢复。
 ├── test_mail_budget.py       跨环境并发、重启、耗尽与 SMTP 失败停发回归。
@@ -82,6 +122,8 @@ server/
 ├── wechat_media.py           微信附件上传、账号凭证、异步导入与结果查询。
 ├── manual_materials.py       登录用户主动上传材料的隔离入口，不接受采集器凭证。
 ├── test_manual_materials.py  主动上传、加密拒绝、会话鉴权与旧作业隔离测试。
+├── task_steps.py             已完成步骤匹配、依赖校验、状态与剩余工时。
+├── test_task_decomposition_api.py  拆解契约、账号、版本与并发回归。
 ├── task_decomposition.py     AI 任务拆解、追问预览与确认写入接口。
 ├── source_sync.py            调用教学网采集并保存 v0.4 来源快照。
 ├── source_jobs.py            教学网后台同步、逐条持久进度、受控并发与自动入库。
@@ -156,6 +198,39 @@ server/
 测试环境导入错误附带可展开的诊断详情，记录失败阶段、版本、耗时、附件摘要、缓存/页码进度及安全的输出校验位置；生产和开发环境不记录或返回此详情。每用户最多保留 200 次尝试，接口见 [后台同步约定](../contracts/docs/source-sync-v0.1.md)。
 
 同来源指纹使用附件原件字节，忽略引用排序和读取状态漂移；真正变更且已有任务或处理决定的来源将差异保存为独立通知，已有任务与用户决定保留。新附件引用先绑定，再清理淘汰文件并核算配额，保留未变附件的读取缓存；超出配额的新附件直接略过，其他来源内容照常保存。测试环境同步回执沿调用链绑定本次尝试 ID，读取时按账号和保留上限附加对应详情；无精确 ID、已被清理或本次结果被并发结果取代时不附加诊断，不回退到“最新一次”。采集回滚后独立保存失败诊断。
+
+## 邮箱导入连通验证
+
+在仓库根目录使用七牛配置运行 `python server/mail_eval.py --dataset server/mail_eval_data/dev-v1.json`。评测使用数据集的画像和参考时间，只输出汇总，零分母为 `null`。合成集可加 `--details` 查看配对；真实集使用 `source: "real"`，脚本拒绝输出详情。`by_reason.failed` 大于零时退出码为 1。
+
+加 `--failure-summary` 可按公开错误类别和校验字段统计整封失败数，适用于真实或合成评测。邮箱识别保留有正文证据的事项及有效时间，所有候选均无有效依据时走原有的纠错与失败流程。
+
+增量检查、试跑、缓存重跑和漏提补识别都在模型调用前检查账号安全通知。主题或正文出现中英文凭据签发与到期、应用获准访问、新设备或位置登录、密码或多因素验证变更时，按敏感邮件处理。
+
+试跑确认、标记漏识别和跳过均在同一写事务内核对所见轮次 `run`，旧请求未携带轮次时只能提交首轮。过期请求返回 409 `trial_changed`，同轮同一决定重试返回原回执。
+
+试跑中，邮件头命中已关闭类型或全部事项均因类型关闭而被排除时，`unextracted[].reason` 为 `category_ignored`，`type` 给出过滤类型。多种类型按事项数取最多的一种，同数按类型表顺序选取。旧试跑已有的邮件头类型可直接回读，旧模型结果在重跑后生成该字段。
+
+试跑遇到可重试的模型服务故障或超时，最多退避重试两次。定时检查首次遇到同类故障时当轮重试一次，保留最后一次给后续检查。单封最终失败列入 `unextracted`，失败占全批至少 80% 时整次为 `failed`，仍可按当天额度重跑。[试跑状态与接口](../contracts/docs/mail-import-v0.2.md)
+
+在测试服务器仓库根目录运行 `python server/mail_probe.py <邮箱地址>`，按隐藏提示输入客户端授权密码。探针只需 Python 3.10+ 和项目已有的 `idna` 依赖，只输出登录、ID、EXAMINE 和读取最近五封邮件头的状态与耗时。服务端未声明 ID 时跳过该步，空收件箱会跳过读取并以非零状态退出。在 `server/` 下运行 `python -m unittest -v test_mail_probe` 可执行合成回归。
+
+最终验收时，在本机开发环境的邮箱绑定页分别绑定 QQ、网易 163、网易 126 和 Gmail，使用有邮件的收件箱，确认各自首次试跑读到邮件并达到 `ready`。QQ 和网易邮箱使用开启 IMAP 后生成的授权码。Gmail 使用开启两步验证后生成的 16 位应用专用密码，输入时去掉分组空格。
+
+开发环境默认列出上述四种邮箱及两个北大邮箱域名。测试和生产默认仅开放北大邮箱。验收成功后，在对应环境的 `.env.mail` 中设置 `NIUMA_MAIL_IMPORT_PROVIDERS`，逗号分隔要开放的服务商 ID（`qq`、`163`、`126`、`gmail`），例如 `NIUMA_MAIL_IMPORT_PROVIDERS=qq,163`，再重新创建 API 容器使配置生效。显式空值仅保留北大邮箱。配置只接受服务商表中的 ID，撤下服务商后已绑定账号仍可查看和解绑。
+
+绑定收到明确的 IMAP 停用答复时返回 `imap_disabled`（401），普通登录拒绝返回 `auth_failed`（401）。部分服务商将授权码错误和客户端访问未开通合并返回，页面需提示用户检查这两项。网络、TLS 连接失败或服务暂不可用时返回 `imap_unreachable`（502）。
+
+需要单独排查时，可在已配置七牛的 API 环境从仓库根目录运行备用命令。
+
+```sh
+python server/mail_acceptance.py qq
+python server/mail_acceptance.py 163
+python server/mail_acceptance.py 126
+python server/mail_acceptance.py gmail
+```
+
+备用命令仅在自身进程内放行指定服务商。授权码隐藏输入，绑定密文与试跑数据写入临时私有目录，退出时清理。它只读检查最近最多 30 封邮件，使用环境配置的模型识别。绑定完成、读到邮件且首次试跑达到 `ready` 时退出码为 0。
 
 ## 邮箱注册与验证
 
@@ -266,12 +341,13 @@ PDF 证据只采用通过可见性校验的本地文字或视觉转录；超过�
 规划默认调用 `task_planning.planning_harness.generate`，同样读取当前环境的模型配置，沿用独立规划服务的七牛配置要求；未配置密钥返回 503，不用本地假排程代替模型。
 显式导出 `HARNESS_URL` 时走原 HTTP 通道，仍支持 `HARNESS_TOKEN`；HTTP 失败不会转而再调用本地模型。恢复直调需清除此环境变量并重启，`.env` 中的路由变量不生效。
 规划使用同一模型队列，异常后释放名额；排队不占模型执行预算，模型网络超时保持 20 秒、HTTP 等待保持 25 秒，无自动重试。
-任务拆解同样读取当前环境的模型配置并进入共享队列。`POST /api/decomposition/proposals` 只生成追问或预览，复杂任务的方案须通过 `POST /api/decomposition/apply` 确认后才替换任务步骤；任务版本变化时旧方案拒绝写入；回应携带任务 ID，确认时必须提交同一任务 ID，公开格式见 [拆解契约](../contracts/task-decomposition/README.md)。
+任务拆解同样读取当前环境的模型配置并进入共享队列。普通和实验模型共用材料编号和步骤校验，在 20 秒预算内最多纠正一次无效草稿，网络与配置失败不重试。`POST /api/decomposition/proposals` 只生成追问或预览，复杂任务的方案须通过 `POST /api/decomposition/apply` 确认后才替换任务步骤；任务版本变化时旧方案拒绝写入；回应携带任务 ID，确认时必须提交同一任务 ID，公开格式见 [拆解契约](../contracts/task-decomposition/README.md)。
+拆解 v0.2 预览列出待替换步骤，确认只替换未完成步骤。通过 `POST /api/decomposition/steps/status` 完成或重开步骤，和确认共用账号、清空代次及任务版本校验，不改父任务状态或日历。
 两种规划通道仍使用规划 2.0 和同一结果校验，预览只保存提案，用户确认后按账号与任务版本写日历；DDL、任务状态和已有计划不因生成预览而改变。
 `POST /api/planning/proposals` 可带 `taskIds` 限定本账号有 DDL、未完成且未安排的新增任务；无匹配任务返回 400，提案仍须通过 `/api/planning/apply` 确认。
 同一接口可带 `replan: true` 纳入已有安排的任务，格式见 [规划接口约定](../contracts/task-planning/README.md)；使用 `taskIds` 时只重新规划选中任务。共享规划 2.0 输入输出不变，服务端记录待替换的时段 ID，确认时原子替换有新时段的任务尚未开始的安排；无新时段、模型失败、取消预览或版本冲突保留原安排，等待期间原时段已经开始时拒绝应用。
 在 `frontend/` 运行 `npm test` 执行前端测试；业务 API 在仓库根运行 `python -m unittest discover -s server -p 'test_*.py' -q`；规划模块另运行 `python -m unittest discover -s task_planning/tests -t . -q`。旧规划 API 保留，当前新版界面不提供规划入口。
-完整业务测试需 Python 3.10+，`npm test` 安装共享附件运行依赖，Windows/Linux CI 均实际执行图片读取测试。
+完整业务测试需 Python 3.10+，先安装 `python -m pip install -r server/requirements-test.txt`。前端的 `npm test` 不安装这些依赖。当前 GitHub Actions 仅手动触发，仓库工作流执行 Linux 检查。
 已完成任务的未来安排不占用新规划的可用时间，原计划保留在任务历史中；任务完成更新版本后拒绝应用此前生成的旧提案。
 直调识别保留 90 秒整批预算，HTTP 传输保持 95 秒；前端识别、规划和拆解最多等待 280 秒，包含最长 180 秒排队，代理 330 秒等待保持不变；独立 Harness 和模型供应商的并发/额度限制仍由对应服务决定。
 直调识别按记录保存 `text_policy_manifest` 的规则、实际模型配置及运行环境版本；失败记录重试只更新该记录的版本，不重标此前成功结果。
@@ -290,6 +366,8 @@ Windows 不支持 POSIX 0600 权限；请将 `credential.key` 所在目录设为
 任务清单的批量完成、重新打开、改期、回收和恢复使用原子接口 `POST /api/tasks/bulk`。用户可撤销整批操作，遇到冲突时保留原操作。详见[批量操作契约](../contracts/docs/task-bulk-v0.1.md)。
 
 识别事务直接把新事项写入工作区。旧版确认接口用于重放已有写入；升级时，同账号的未处理事项转成任务或通知。详见[识别结果与旧操作](../contracts/docs/review-task-actions.md)。
+
+一次导入有多个候选时，仅在该账号的本批写入中复用未变的来源解析和标题特征。每个候选仍按最新来源分组核对，只有证据充分且目标唯一才自动合并。运行 `PYTHONPATH=.:server python scripts/benchmark_event_publication.py --count 500 --batch-size 10 --span 60` 可用本地内存数据库测量入库耗时。
 
 ## 教学网导入排障
 
@@ -357,7 +435,7 @@ Docker 部署禁用 `/api/sources/wechat/`；`NIUMA_ENABLE_MANUAL_MATERIALS=1` �
 上传只接受一个 `file` 文件 part，拒绝额外文字字段和多文件；回执的类型、长度与哈希由原件计算。
 附件接口接收请求体最多等待 30 秒，拒绝非法或重复长度、分块传输及不完整 multipart；JSON/字段/数量超限返回 413，格式错误返回 400，均使用正式错误对象。
 来源凭据查询返回当前文件大小、账号配额、队列容量与未引用保留时间，前端在“附件限制与保留”中折叠展示。
-附件候选保存到账号候选库，文件模型证据须经确认后入库；忽略、确认与刷新状态持久化，重试保留已有候选及用户决定。
+附件结果保存到账号识别历史，能发布的新事项由服务端写入任务或通知；忽略、确认与刷新状态持久化，重试保留已有结果及用户决定。
 相同 request_id 的采集时间或引用变化返回 409；每次 retry_id 及其选定记录持久化，历史重放返回 200，识别请求级失败保留此前的部分成功结果。
 同账号的内容缓存包含消息身份、上下文、原始发布时间、附件哈希、读取器代码/规则和模型配置；采集时间、请求编号和重签句柄不触发重识别，新请求保留自己的回执/查询身份并复用原候选处理状态。
 PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本进入缓存指纹；依赖未安装时不复用语义缓存。
@@ -386,7 +464,7 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 每条通知生成独立 v0.2 请求并保留首次采集时间作为重试的时间基准；成功（含无任务）且没有待自动创建的任务时跳过。识别成功后若页面关闭或创建失败，再次同步复用已保存的候选补建任务，不重复调用模型；当前服务将识别结果与工作区写入一起提交。撤销旧版忽略会将该项保存到工作区。修改后生成新候选，不自动改动已确认任务。
 `POST /api/sources/sync` 返回 `requests`（单条记录的 v0.2 请求列表）及 `summary`（total / skipped / pending），并附带 `updated_tasks` 表示采集事务实际修改的已有任务；爬虫输出契约不变。
 `POST /api/recognition/retry` 接收原 v0.2 请求，仅重新识别失败记录；保留成功候选及确认状态，成功请求保持幂等，原 `/batches` 重放行为不变。
-业务 API 直接使用模型侧校验过的 v0.2 时间字段；无疑点的外部新增行动可自动入库，无日期任务保留空 DDL 并在工作台补充，需核实及手动输入的候选仍待用户确认。
+业务 API 使用校验过的 v0.2 时间字段；能发布的新事项直接写入工作区，无明确截止的任务保留空 DDL。改期、延期和取消呈现为通知，不替用户修改已有任务；旧候选的确认与重放见[兼容规则](../contracts/docs/review-task-actions.md)。
 重试由用户点击或再次同步触发，不在同次同步内无限重试；采集本身的超时独立于每条识别的 90 秒预算。
 
 教学网原生 v0.4 使用 model-v1 分类：task 自动新增，candidate 等待核实，filtered 留存依据，no_tasks 与 incomplete 由模型区分；不在展示或入库时重算正文完整性/补年/历史审核。账号快照、提交状态关联和既有任务操作保护仍生效；旧成功批次通过来源管理显式重新识别，普通 retry 仍返回旧结果，详见 [识别入口](../ddl_text/docs/teaching-draft.md)。
@@ -403,18 +481,28 @@ PDF/DOCX 读取器代码、限制及实际 PDFium、Pillow、defusedxml 版本�
 
 公开活动路由见 [public-import/0.1](../contracts/docs/public-import-v0.1.md)：仅开放三个现有网站，不接受任意 URL；最多 2 轮公开采集并行、每账号 1 轮，每轮最多 6 页/150 秒。采集中读取当前轮次的轻量状态，初始和终态仍从运行列表获取活动。预览不建任务，用户选中后按任务版本原子写入通知；重复导入不复制、不复活回收站记录。
 
+邮箱批次按已确认的试跑或有结果的定时检查归组。公开活动确认导入时保存本次新增的任务 ID 和标题，最近 50 条可通过 `GET /api/sources/public/imports` 查询。字段见 [import-history/0.1](../contracts/docs/import-history-v0.1.md)。
+
 接线回归：`python -m unittest server.test_submission_runtime server.test_public_sources server.test_source_jobs server.test_source_schedule server.test_teaching_reprocessing server.test_manual_materials -q`（`PYTHONPATH` 包含仓库根及 `server`）；浏览器完整入口验收按 [前端说明](../frontend/README.md) 执行，合成外部服务与真实模型联调须分别记录。
 
 文本导入后台接口见 [text-import-jobs/0.1](../contracts/docs/text-import-jobs-v0.1.md)：允许同账号同时提交多条，接受后立即持久化，最多 20 个后台线程从已保存的文本中按提交顺序领取，满员时继续收件；停止拒绝迟到入库，允许后台恢复时重启续办排队文本，已开始的识别标为中断。验证：`python -m unittest discover -s server -p test_text_jobs.py -v`，使用临时数据库和合成模型，不读取私人数据。
 
 文本、教学网和手动文件导入的错误分类、诊断编号及验证边界见 [统一错误约定](../contracts/docs/recognition-errors.md)。文本和文件沿用原有总预算，仅允许一次草稿纠错；DeepSeek 文本/文件识别与教学网一致关闭思考模式，无须改配置。开发和测试环境均可查看详情；生产保留安全诊断供维护人员排查，只向用户返回分类和编号。所有环境都不记录原文、模型回答、异常消息和凭据。
 
-普通任务可按受影响的行发送增量请求，沿用 SQLite 工作区及原版本规则；当前任务写入和旧客户端的候选操作共用浏览器持久队列的幂等回执和当前账号恢复核对，SQLite 首次启动自动增加回执及清空代次表，无需修改部署配置；后端需先于或与前端同版本部署，协议与保留规则见 [任务保存与恢复](../contracts/docs/task-writes-v0.1.md)。
+任务页和快捷添加可按账号、版本与清空代次读取任务更新，接口见[任务保存与恢复](../contracts/docs/task-writes-v0.1.md#任务页读取更新)。
+
+`GET /api/workspace` 即使没有业务数据，也会返回 `taskWriteOwner`、`taskWriteGeneration` 和 `taskWriteDelta`。支持增量时，普通任务操作用 `PUT /api/tasks/delta` 发送受影响的行，沿用 SQLite 工作区及原版本规则；当前任务写入和旧客户端的候选操作共用浏览器持久队列的幂等回执和当前账号恢复核对，SQLite 首次启动自动增加回执及清空代次表，无需修改部署配置；后端需先于或与前端同版本部署，协议与保留规则见 [任务保存与恢复](../contracts/docs/task-writes-v0.1.md)。
 
 ## 在线模型实验
 
+设置 `NIUMA_ENABLE_MODEL_FEEDBACK=1` 并配置 `NIUMA_EXPERIMENT_SALT` 可单独开启日常模型结果评分。未参加 A/B 的账号沿用当前模型，评分在后台标为基线；实验账号优先按实验配置处理。生产与测试应使用各自独立的盐。设置 `NIUMA_EXPERIMENT_ALL_ACCOUNTS=1` 可开放给全部登录账号。通常为 B 组配置专用凭据。同属七牛且端点必须与当前运行配置完全相同时，可显式设置 `NIUMA_EXPERIMENT_USE_BASE_CREDENTIAL=1` 以复用现有凭据。设置 `NIUMA_EXPERIMENT_RANDOMIZE_RESULTS=1` 后，每次生成独立等概率抽取 A 或 B，同一次生成内的模型调用固定使用抽中的组别。
+
 设置 `NIUMA_EXPERIMENT_ID`、至少 32 字符的私有 `NIUMA_EXPERIMENT_SALT`、自愿参加的账号 ID 白名单 `NIUMA_EXPERIMENT_ACCOUNTS`（空格分隔），以及 `NIUMA_EXPERIMENT_B_MODEL=google/gemini-3.1-flash-lite`、`NIUMA_EXPERIMENT_B_ENDPOINT=https://api.modelink.ai/v1`，并注入专用凭据 `NIUMA_EXPERIMENT_B_KEY`（容器通过现有模型 env_file 注入，配置变更后重建 API）。A 使用环境现有直连模型，B 仅使用其专用凭据；缺少 B 的凭据时本轮关闭并沿用原配置；分组由实验 ID 与账号的 HMAC 固定。同一轮实验保持盐、模型、提示词和配置不变；移除实验 ID 或白名单并重启即恢复基线。默认关闭。
 
-本轮覆盖直接调用七牛的文本识别、教学网识别（含其课程旁证流程）、任务拆解和工时估计。外部桥接、附件导入、缓存、确定性流程和未观察到模型调用的结果不进入实验。打开「账号与数据 → 使用反馈 → 评价已有模型结果」可评价最近 30 天的参与结果；每第二条生成结果至多自动弹窗一次，跳过后可手动补评。管理员在使用数据中展开「在线模型实验」查看模型、组、尝试、生成结果、可用数、耗时、已知 Token 小计、观测调用覆盖和 1–5 分评分分布（每条以最后一次评分为准）；无评分与缺测分别保留。只存聚合所需元数据和数值评分，不复制任务原文或响应。
+本轮覆盖直接调用七牛的文本识别、教学网识别（含其课程旁证流程）、任务拆解和工时估计。外部桥接、附件导入、缓存、确定性流程和未观察到模型调用的结果不进入实验。在识别结果的「核对并加入」对话框内可给最近 30 天的参与结果打分，评分与确认加入互相独立。自动加入或没有识别出任务时，结果会显示在可关闭的评分弹窗中。待核对结果在核对界面评分。管理员在「真实反馈」查看模型、组、尝试、生成结果、可用数、耗时、已知 Token 小计、观测调用覆盖和 1–5 分评分分布（每条以最后一次评分为准）；无评分与缺测分别保留。只存聚合所需元数据和数值评分，不复制任务原文或响应。
 
 系统通知由 API 内置工作线程处理；配置与验证步骤见 [Web Push 部署](deploy/PUSH.md)。
+
+### 去重与撤销
+
+入库使用本地规则，同批次只复用证据未变的标题分析，清单按账号和任务版本异步读取摘要。只有详情核对时可选用本地模型建议，默认关闭。接口见[重复项契约](../contracts/docs/same-event-v0.1.md)，邮件中的独立行动见[变更关联](../docs/mail-import/change-targets.md)。从仓库根目录运行 `PYTHONPATH=.:server python scripts/benchmark_event_publication.py --count 500 --span 60` 测量合成数据下单次去重及冷摘要耗时，不含识别请求、网络和整份任务序列化。

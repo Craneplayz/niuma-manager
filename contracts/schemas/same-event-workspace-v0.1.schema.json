@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object", "additionalProperties": false,
+  "required": ["contract_version", "scenarios"],
+  "properties": {
+    "contract_version": {"const": "same-event-workspace/0.1"},
+    "scenarios": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "mode", "events"],
+        "properties": {
+          "id": {"$ref": "same-event-v0.1.schema.json#/$defs/id"},
+          "mode": {"enum": ["query", "arrival"]},
+          "events": {
+            "type": "array", "minItems": 2, "maxItems": 64,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["identity", "action"],
+              "properties": {
+                "identity": {"$ref": "same-event-v0.1.schema.json#/$defs/id"},
+                "action": {
+                  "$ref": "same-event-v0.1.schema.json#/$defs/event",
+                  "properties": {"notice_type": {"const": "create"}}
+                }
+              }
+            }
+          }
+        },
+        "if": {"properties": {"mode": {"const": "arrival"}}},
+        "then": {"properties": {"events": {"maxItems": 4}}}
+      }
+    }
+  }
+}

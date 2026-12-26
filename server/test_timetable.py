@@ -164,8 +164,10 @@ class TimetableHTTPTests(unittest.TestCase):
 
     def model(self, payload, _Error=None):
         self.model_payload = copy.deepcopy(payload)
-        return dict(estimates={'report': 60}, blocks=[dict(taskId='report', title='写报告', startAt=self.monday + 'T10:00:00+08:00',
-                                                         endAt=self.monday + 'T11:00:00+08:00')], warnings=[])
+        # The XLS fixture has a Monday exam that blocks the entire day.
+        tuesday = (date.fromisoformat(self.monday) + timedelta(days=1)).isoformat()
+        return dict(estimates={'report': 60}, blocks=[dict(taskId='report', title='写报告', startAt=tuesday + 'T10:00:00+08:00',
+                                                         endAt=tuesday + 'T11:00:00+08:00')], warnings=[])
 
     def test_preview_no_save_and_unauthorized(self):
         for path, body in (('/timetable', None), ('/timetable/preview', dict(file=self.file)), ('/timetable', self.body)):

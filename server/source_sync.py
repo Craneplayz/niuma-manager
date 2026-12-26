@@ -11,8 +11,7 @@ from pathlib import Path
 from text_contract import validate_request
 import teaching
 import teaching_assets
-from contracts.teaching_capture import check_capture
-from contracts.collection_failure import parse_failure, VERSION as FAILURE_VERSION
+from contracts.collection_failure import parse_failure, user_code, VERSION as FAILURE_VERSION
 
 CRAWLER = Path(__file__).resolve().parent.parent / 'crawler'
 
@@ -34,7 +33,8 @@ def collection_exception(ApiError, status, stage, code='operation_failed'):
     exc = ApiError(status, messages[stage])
     exc.code = 'collection_failed'
     exc.collection_failure = receipt
-    exc.retryable = stage in ('navigation', 'collection') or code == 'timeout'
+    exc.user_code = user_code(receipt)
+    exc.retryable = stage in ('navigation', 'collection') or code in ('timeout', 'site_unreachable')
     return exc
 
 
@@ -146,12 +146,15 @@ def _collect(db, uid, ApiError, key_path, *, guard=None, input_ids=None):
     if guard: guard(db)
     row = db.execute('SELECT username,secret FROM source_credentials WHERE user_id=?', (uid,)).fetchone()
     if not row:
-        raise ApiError(400, '请先在同步信息中保存教学网账号和密码')
+        raise collection_exception(ApiError, 400, 'credentials')
     try:
         from cryptography.fernet import InvalidToken
+    except ImportError:
+        raise collection_exception(ApiError, 503, 'browser') from None
+    try:
         password = cipher(key_path, ApiError).decrypt(row['secret']).decode()
-    except (InvalidToken, UnicodeDecodeError):
-        raise ApiError(503, '无法解密教学网凭据；请重新保存账号和密码')
+    except (InvalidToken, UnicodeDecodeError, ApiError):
+        raise collection_exception(ApiError, 503, 'credentials') from None
     if not (CRAWLER / 'node_modules' / 'tsx').exists() and not (CRAWLER / 'node_modules' / '.bin' / 'tsx').exists():
         exc = collection_exception(ApiError, 503, 'browser')
         exc.message = '教学网采集依赖未安装；请先在 crawler/ 执行 pnpm install'
@@ -177,20 +180,15 @@ def _collect(db, uid, ApiError, key_path, *, guard=None, input_ids=None):
                               if (value:=parse_failure(line))),None) if isinstance(stderr,str) else None
                 if failure:
                     raise collection_exception(ApiError, 502, failure['stage'], failure['code'])
-                raise ApiError(502, '教学网采集失败；请检查账号、密码、浏览器及校园网连接')
+                exc = ApiError(502, '教学网采集未完成，请稍后重新获取。')
+                exc.code = 'collection_failed'
+                raise exc
             try:
                 requests = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
                 if len(requests) > 1000 or any(len(json.dumps(item, ensure_ascii=False).encode()) > 1900000 for item in requests): raise ValueError()
-                for item in requests:
-                    if item.get('contract_version')=='teaching-capture/0.1': check_capture(item)
-                    else: teaching.check_request(item)
-                if input_ids is not None:
-                    selected = []
-                    for item in requests:
-                        payload = item['request'] if item.get('contract_version') == 'teaching-capture/0.1' else item
-                        payload['records'] = [entry for entry in payload['records'] if entry['record']['input_id'] in input_ids]
-                        if payload['records']: selected.append(item)
-                    requests = selected
+                # Validate every captured record before selecting recovery targets,
+                # and before taking the workspace write lock.
+                requests = teaching.CheckedCaptures(requests, input_ids=input_ids)
                 assets = teaching_assets.read_capture(attachment_dir,requests,**({'input_ids':input_ids} if input_ids is not None else {}))
             except Exception:
                 raise collection_exception(ApiError, 502, 'export') from None

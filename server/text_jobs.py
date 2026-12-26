@@ -64,7 +64,8 @@ def view(row):
 
 def listing(db, uid):
     rows = db.execute(
-        """SELECT jobs.* FROM text_import_jobs jobs
+        """SELECT jobs.request_id,jobs.state,jobs.attempt,jobs.created_at,jobs.updated_at,jobs.error
+           FROM text_import_jobs jobs
            LEFT JOIN recognition_import_records imports ON imports.user_id=jobs.user_id AND imports.request_id=jobs.request_id
            WHERE jobs.user_id=? AND coalesce(imports.archived,0)=0
            ORDER BY jobs.state IN ('queued','recognizing') DESC,jobs.updated_at DESC LIMIT 100""", (uid,))

@@ -9,7 +9,7 @@
 | `POST /api/phone-calendar/pair` | 登录后在 HTTPS 下创建一次性只读订阅码，返回连接 ID、URL 与 10 分钟有效期。重新生成会使当前账号未领取的订阅码失效。 |
 | `POST /api/phone-calendar/pair/claim` | 手机明确确认后在 HTTPS 提交 `{ "code": "…" }`。无需登录，成功后返回独立只读订阅地址。一个码限领一次，过期或已领取的码返回 404。 |
 | `POST /api/phone-calendar/deletion-policy` | 提交当前账号 CalDAV 连接的 `id`、新值 `syncDeletions` 和打开设置时的 `expectedPolicyVersion`，修改该连接的删除行为并返回最新状态。检测到过期修改时返回 409。 |
-| `GET /api/phone-calendar/changes` | 返回本账号最近一次日历写回产生的任务版本。返回任务页时，网页只在版本较新时重新读取。 |
+| `GET /api/phone-calendar/changes` | 供旧客户端查询本账号最近一次日历写回产生的任务版本。网页返回任务页时统一通过 `/api/workspace/task-updates` 检查并读取变更。 |
 | `POST /api/phone-calendar/restore-activity` | 通知详情提交 `taskId` 和收起活动时的版本 `expectedHidden`，重新显示该活动时段。 |
 | `POST /api/phone-calendar/revoke` | 登录后提交连接的 `id`。下次协议请求即失效，客户端已下载的副本由用户在设备清理。 |
 | `GET /api/phone-calendar/export.ics` | 登录会话下载当前快照。稳定 UID 可供客户端去重，重复文件导入的结果取决于客户端。 |

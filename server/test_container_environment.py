@@ -173,8 +173,10 @@ with sqlite3.connect('/data/niuma.sqlite3', timeout=10) as db:
             cookie = headers['Set-Cookie'].split(';')[0]
             self.cookies[name] = cookie
             self.assertEqual(self.request(name, '/api/workspace', cookie=cookie)[2], self.expected[name])
+            username = 'synthetic-' + name
             self.assertEqual(self.request(name, '/api/sources/credentials', cookie=cookie)[2],
-                             dict(configured=True, username='synthetic-'+name))
+                             dict(configured=True, username=username,
+                                  source_account_id=hashlib.sha256(username.encode()).hexdigest()))
             receipt = self.receipts[name]
             content = self.read_asset(name, self.user_ids[name], receipt['file_ref'])
             self.assertEqual(content, ('Synthetic attachment '+name+'\n').encode())

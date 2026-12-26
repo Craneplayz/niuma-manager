@@ -77,7 +77,7 @@ export function createSourceSyncUI(host) {
   let error = null, timer = null, generation = 0, readSequence = 0, refreshSequence = 0;
   let account = host.accountVersion(), readController = null, writeController = null;
   let renderedWhileLoading = false;
-  let pendingOperation = null, consumed = null, showHistory = false, focusedRun = null, actionInFlight = null;
+  let pendingOperation = null, consumed = null, showHistory = true, focusedRun = null, actionInFlight = null;
   let locatedRun = null, linkedRuns = new Map(), locateController = null;
   let recoveryHighlight = null;
   const categories = new Map(), selectedProblems = new Map();
@@ -119,7 +119,8 @@ export function createSourceSyncUI(host) {
     runs = []; loaded = writing = refreshing = false;
     error = null; pendingOperation = consumed = focusedRun = actionInFlight = null;
     locatedRun = null; linkedRuns.clear();
-    showHistory = false; categories.clear(); selectedProblems.clear();
+    // History has its own page now, so it starts expanded there.
+    showHistory = true; categories.clear(); selectedProblems.clear();
     lastCheck = null; manualRuns.clear(); announced.clear();
   }
   function syncAccount() { if (account !== host.accountVersion()) reset(); }
@@ -130,7 +131,8 @@ export function createSourceSyncUI(host) {
     const run = runs.find(run => ACTIVE.has(run.state));
     if (!run) return writing ? actionInFlight === "stop" ? "正在停止导入…" : "正在启动识别…" : "";
     const counts = run.counts, done = counts.total - counts.queued - counts.running;
-    return LABELS[run.state] + (counts.total ? `，已处理 ${done} / ${counts.total} 条通知` : "");
+    return LABELS[run.state] + (counts.total ? `，已处理 ${done} / ${counts.total} 条通知` : "") +
+      (counts.skipped ? `，另跳过 ${counts.skipped} 条` : "");
   }
   function canStop() { syncAccount(); return active() && !writing; }
   function ownsRequest(id) { syncAccount(); return runs.some((run) => run.records.some((record) => record.request_id === id)); }
@@ -145,7 +147,7 @@ export function createSourceSyncUI(host) {
     const formatted = host.describeError?.(cause) || describeUserError(cause, "teaching_sync");
     if (formatted?.message && formatted.kind !== "unknown") return formatted;
     if (/^(导入服务版本不匹配|导入进度暂时无法读取)/.test(cause?.message || "")) return { message: cause.message, details: "" };
-    return { message: fallback, details: "", diagnostics: formatted?.diagnostics };
+    return formatted?.diagnostic_id ? formatted : { message: fallback, details: "" };
   }
   function errorMarkup(value, context) {
     return userErrorMarkup(value, "teaching_sync", context);
@@ -195,7 +197,12 @@ export function createSourceSyncUI(host) {
     }
   }
   async function changed(valid) {
-    const fingerprint = JSON.stringify(runs);
+    // Queue/worker progress updates the controls, but only persisted outcomes
+    // can change the workspace or the candidate history consumed by onChanged.
+    const fingerprint = JSON.stringify(runs.map(run => ACTIVE.has(run.state)
+      ? [run.run_id, run.updated_tasks, run.records.filter(record =>
+        record.state !== "queued" && record.state !== "running" || usefulRecord(record))]
+      : run));
     if (!valid() || fingerprint === consumed) return true;
     if (!runs.length && consumed === null) { consumed = fingerprint; return true; }
     const sequence = ++refreshSequence;
@@ -462,7 +469,7 @@ export function createSourceSyncUI(host) {
     const plan = recoveryPlan(run, latest);
     const blocked = isBusy() || host.isImportBusy();
     const collections = Object.fromEntries(["added", "review", "updated", "error"].map(key => [key, resultItems(run, key).items]));
-    const groups = importCategorySummaries(collections, host, counts);
+    const groups = importCategorySummaries(collections, counts);
     const selected = categories.get(run.run_id);
     const category = groups.some(group => group.key === selected) ? selected : null;
     const highlight = recoveryHighlight?.get(run.run_id);
@@ -473,34 +480,99 @@ export function createSourceSyncUI(host) {
     const actions = !ACTIVE.has(run.state) && (plan.records.length || plan.whole) ? `<button class="btn quiet" type="button" data-source-sync-action="recover" data-source-sync-run="${esc(run.run_id)}" ${blocked ? "disabled" : ""}>处理未完成${plan.records.length ? ` · ${plan.records.length}` : ""}</button>` : "";
     const recoveryNote = highlight?.emptySource && !highlight.categories.size
       ? "这条来源已处理完成，没有新增任务或通知。"
-      : locatedRun === run.run_id && !groups.length ? "这次处理已完成，没有新增任务或通知。" : "";
+      : locatedRun === run.run_id && !groups.length ? (run.state === "succeeded" ? "这次处理已完成，没有新增任务或通知。" : LABELS[run.state]) : "";
     return `<article id="sync-run-${esc(run.run_id)}" tabindex="-1" aria-label="${esc(LABELS[run.state])}批次" class="sync-run ${compact ? "sync-run-current" : ""}"><div class="sync-run-heading" ${highlight && !highlight.categories.size ? 'data-source-sync-highlight' : ""}><div class="sync-run-status">${!running ? `<strong role="status">${esc(LABELS[run.state])}</strong>` : ""}${summary ? `<div class="sync-categories" role="group" aria-label="查看本轮导入结果">${summary}</div>` : ""}</div>${actions ? `<div class="candidate-actions">${actions}</div>` : ""}</div>${recoveryNote ? `<p class="status-note">${recoveryNote}</p>` : ""}${groups.map(({ key }) => expanded(key) ? resultMarkup(run, key, latest) : `<div id="sync-results-${esc(run.run_id)}-${key}" hidden></div>`).join("")}</article>`;
   }
   function currentRun() {
     return runs.find(run => ACTIVE.has(run.state)) || runs.find(run => run.run_id === focusedRun && usefulRun(run));
   }
-  function renderProgress() {
+  function resultSummary(run, check) {
+    const parts = [];
+    if (run) {
+      if (run.counts.added) parts.push(`新增 ${run.counts.added} 项`);
+      if (run.counts.updated) parts.push(`修改 ${run.counts.updated} 项`);
+      const failed = problemsFor(run).filter(item => !item.recovered);
+      if (failed.length) {
+        const item = failed[0];
+        const message = item.error ? describeUserError(item.error, "teaching_sync").message : RECORD_LABELS[item.state];
+        const label = item.request_id ? `${failed.length} 条${failed.every(row => row.state === "failed") ? "失败" : "未完成"}` : "未完成";
+        parts.push(`${label}，${message}`);
+      } else if (run.recovered_by) parts.push("后续已恢复");
+    }
+    const skipped = run?.skipped ?? check?.skipped;
+    if (skipped) parts.push(`跳过 ${skipped} 条`);
+    return parts.join(" · ") || (check?.state !== "succeeded" ? "查看本次处理情况" : check?.changed ? "有新结果" : "没有新增任务或通知");
+  }
+  function statusLink(check, latest) {
+    const run = runs.find(item => item.run_id === check.run_id);
+    const time = new Date(check.updated_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const label = check.state === "succeeded" && !check.changed && latest ? "无新内容" : LABELS[check.state];
+    return `<button type="button" class="import-status-link" data-history-focus="teaching" data-history-target="${esc(check.run_id)}" ${latest ? "data-source-sync-last-check" : ""}><span>上次检查 <time datetime="${esc(check.updated_at)}">${esc(time)}</time> · ${esc(label)}</span><small>${esc(resultSummary(run, check))}</small></button>`;
+  }
+  async function locateResult(id) {
+    syncAccount();
+    if (!/^[A-Za-z0-9_.:-]{1,160}$/.test(id) || !allowed()) return false;
+    dismissRecoveryHighlight();
+    const value = stamp(), controller = new AbortController();
+    locateController = controller;
+    try {
+      const run = runs.find(item => item.run_id === id) ||
+        checkRun(await host.api(`${API}/${encodeURIComponent(id)}`, undefined, "GET", { signal: controller.signal }));
+      if (!current(value) || locateController !== controller || run.run_id !== id || ACTIVE.has(run.state)) return false;
+      linkedRuns.set(id, run);
+      focusedRun = null;
+      locatedRun = id;
+      const issues = problemsFor(run), first = issues.find(item => !item.recovered) || issues[0];
+      const category = first ? "error" : ["added", "updated", "review"].find(key => run.counts[key]);
+      categories.set(id, category);
+      if (first) selectedProblems.set(id, first.request_id || "run");
+      return true;
+    } finally {
+      if (locateController === controller) locateController = null;
+    }
+  }
+  function releaseResult(id) {
+    if (locatedRun !== id || recoveryHighlight) return;
+    locatedRun = null;
+    linkedRuns.delete(id);
+  }
+  function renderProgress(history = false) {
     syncAccount();
     if (host.isDemo() || !host.isAuthenticated()) return "";
     const run = currentRun(), starting = ["start", "retry", "recover"].includes(actionInFlight);
     if (!run && !error && !starting && !lastCheck) return "";
-    const checked = lastCheck && !run && !starting ? `<p class="status-note" data-source-sync-last-check>上次检查 <time datetime="${esc(lastCheck.updated_at)}">${esc(new Date(lastCheck.updated_at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }))}</time> · ${lastCheck.state === "succeeded" ? lastCheck.changed ? "有新结果" : "无新内容" : esc(LABELS[lastCheck.state])}</p>` : "";
-    const content = `${errorMarkup(error)}${error ? `<button class="btn quiet" type="button" data-source-sync-action="refresh" ${loading || writing || refreshing ? "disabled" : ""}>刷新进度</button>` : ""}${run ? runMarkup(run, latestAttempts(), true) : ""}${checked}`;
+    const completed = run && !ACTIVE.has(run.state) ? run : !run && !starting ? lastCheck : null;
+    const checked = !history && completed ? statusLink(completed, !run) : "";
+    const content = `${errorMarkup(error)}${error ? `<button class="btn quiet" type="button" data-source-sync-action="refresh" ${loading || writing || refreshing ? "disabled" : ""}>刷新进度</button>` : ""}${checked}${run ? runMarkup(run, latestAttempts(), true) : ""}`;
     return content ? `<div class="teaching-progress" data-source-sync-progress aria-label="教学网导入结果">${content}</div>` : "";
   }
-  function renderHistory({ entries = [], includeSync = true } = {}) {
+  // Teaching runs for the import history page, newest first; that page groups them by source.
+  function historyEntries() {
+    syncAccount();
+    if (host.isDemo() || !host.isAuthenticated()) return [];
+    const current = currentRun(), latest = latestAttempts();
+    const available = [...runs, ...[...linkedRuns.values()].filter(linked => !runs.some(run => run.run_id === linked.run_id))];
+    return available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id)))
+      .map(run => ({
+        id: run.run_id, time: run.created_at, render: () => runMarkup(run, latest),
+        error: problemsFor(run).some(record => !record.recovered),
+        pinned: recoveryHighlight?.has(run.run_id) || run.run_id === locatedRun,
+      }));
+  }
+  function renderHistory(entries = []) {
     syncAccount();
     if (host.isDemo() || !host.isAuthenticated()) return "";
     const current = currentRun(), latest = latestAttempts();
     const available = [...runs, ...[...linkedRuns.values()].filter(linked => !runs.some(run => run.run_id === linked.run_id))];
-    const all = [...entries, ...(includeSync ? available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id))).map(run => ({
-      id: run.run_id, time: run.created_at, html: runMarkup(run, latest),
-    })) : [])].sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0));
+    const historyRuns = available.filter(run => run !== current && (usefulRun(run) || run.run_id === locatedRun || recoveryHighlight?.has(run.run_id)));
+    const all = entries.concat(historyRuns.map(run => ({
+      id: run.run_id, time: run.created_at, render: () => runMarkup(run, latest),
+    }))).sort((a, b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0));
     const required = all.filter(entry => recoveryHighlight?.has(entry.id) || entry.id === locatedRun);
     const ordinary = all.filter(entry => !required.includes(entry)).slice(0, Math.max(0, 20 - required.length));
     const history = all.filter(entry => required.includes(entry) || ordinary.includes(entry));
     if (!history.length) return "";
-    return `<details class="import-history" data-sync-disclosure-open="${showHistory}" data-source-sync-history ${showHistory ? "open" : ""}><summary>历史导入 · ${history.length}</summary><button type="button" class="btn quiet" data-import-action="refresh">刷新</button>${history.map(entry => entry.html).join("")}</details>`;
+    return `<details class="import-history" data-sync-disclosure-open="${showHistory}" data-source-sync-history ${showHistory ? "open" : ""}><summary>历史导入 · ${history.length}</summary><button type="button" class="btn quiet" data-import-action="refresh">刷新</button>${history.map(entry => entry.render()).join("")}</details>`;
   }
   async function click(button) {
     const data = button?.dataset, action = data?.sourceSyncAction;
@@ -563,5 +635,5 @@ export function createSourceSyncUI(host) {
     if (!loaded && !loading && !writing && !error) return load();
     poll();
   }
-  return { renderProgress, renderHistory, click, toggle, reset, load, start, stop, canStop, isBusy, isRunning, progressLabel, ownsRequest, setVisible, cancelRecoveryNavigation, dismissRecoveryHighlight };
+  return { renderProgress, renderHistory, historyEntries, locateResult, releaseResult, click, toggle, reset, load, start, stop, canStop, isBusy, isRunning, progressLabel, ownsRequest, setVisible, cancelRecoveryNavigation, dismissRecoveryHighlight };
 }

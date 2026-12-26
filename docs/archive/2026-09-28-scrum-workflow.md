@@ -55,7 +55,7 @@
 | --- | --- |
 | 项目简介与文档入口 | `README.md` |
 | 产品目标、边界和全局质量要求 | `docs/product-requirements.md` |
-| 高层级功能需求清单 | `docs/product-backlog.md` |
+| 高层级功能需求清单 | [历史需求清单](2026-10-01-product-backlog.md) |
 | 细化后的需求、Bug、调研任务及验收标准 | GitHub Issues |
 | Sprint、任务状态、优先级、估算和负责人 | GitHub Project |
 | 代码与文档修改 | Git 分支与 Pull Request |

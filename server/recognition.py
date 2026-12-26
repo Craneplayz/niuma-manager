@@ -4,21 +4,24 @@ import hashlib
 import json
 import os
 if __package__:
-    from . import usage
+    from . import task_operations, usage
     from .runtime_environment import model_env_path
+    from .text_contract import validate_request, validate_result
 else:
+    import task_operations
     import usage
     from runtime_environment import model_env_path
+    from text_contract import validate_request, validate_result
 import secrets
 import re
 from datetime import datetime, timezone, timedelta, date
 import sys
 import threading
+import time
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from text_contract import validate_request, validate_result
 
 # dev:api launches server/app.py from frontend/, not from the repository root.
 # The same absolute import path is inherited by Windows spawn workers.
@@ -26,11 +29,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR
-from server import operations
+from server.model_queue import ACTIVE as _ACTIVE, WAIT_ERROR, cancel_if
+from server import operations, event_store
 from server import recognition_diagnostics as diagnostics
+from server import mail_history
 from ddl_text.codex_client import live_options
 from server import model_experiment
+from contracts.mail_import import is_import as is_mail_import
+from contracts.public_import import SOURCES as PUBLIC_SOURCES
 from ddl_text.config import Settings
 from ddl_text.extraction import ExtractionAdapter
 from ddl_text.pipeline import process_request
@@ -42,16 +48,19 @@ _POLICY_COMPONENTS = {name:hashlib.sha256((POLICY_ROOT/name).read_text(encoding=
                       for name in COMPONENTS}
 
 
-def recognize(request, ApiError, *, on_admitted=None):
+def recognize(request, ApiError, *, on_admitted=None, deadline=None):
     """Queue model admission across accounts, features and transports."""
     _EXECUTION.policy = None
-    if not _ACTIVE.acquire(durable=on_admitted is not None):
+    with cancel_if(lambda: time.monotonic() >= deadline) if deadline is not None else nullcontext():
+        acquired = _ACTIVE.acquire(durable=on_admitted is not None)
+    if not acquired:
         error=ApiError(503, WAIT_ERROR)
         error.code, error.diagnostic='agent_unavailable','model_busy'
         raise error
     try:
         if on_admitted is not None: on_admitted()
-        endpoint = os.environ.get('TEXT_HARNESS_URL')
+        mail = any(is_mail_import(r) for r in request['records'])
+        endpoint = None if mail else os.environ.get('TEXT_HARNESS_URL')
         if endpoint:
             headers = {'Content-Type': 'application/json'}
             if os.environ.get('TEXT_HARNESS_TOKEN'):
@@ -78,7 +87,11 @@ def recognize(request, ApiError, *, on_admitted=None):
                 failure.diagnostic=reason
                 raise failure from None
         try:
-            options = model_experiment.options(live_options(model_env_path(ROOT)))
+            options = live_options(model_env_path(ROOT))
+            if mail and options['provider'] != 'qiniu':
+                raise ValueError('mail requires qiniu')
+            if not mail:
+                options = model_experiment.options(options)
             if not options['key'].strip():
                 raise ValueError('missing credential')
             adapter = ExtractionAdapter(operations.observe_chat(make_client(options)))
@@ -101,7 +114,8 @@ def recognize(request, ApiError, *, on_admitted=None):
         diagnostics.event('configuration',model=settings.model,provider=options['provider'],
                           timeout_seconds=settings.timeout_seconds,policy_version=policy['version'])
         try:
-            return process_request(request, adapter, settings, budget_seconds=90, diagnostic_event=diagnostics.event)
+            budget = 90 if deadline is None else max(0, deadline - time.monotonic())
+            return process_request(request, adapter, settings, budget_seconds=budget, diagnostic_event=diagnostics.event)
         except Exception as cause:
             from ddl_text import diagnostics as trace
             trace.failure(cause, stage='text_server')
@@ -114,6 +128,7 @@ def recognize(request, ApiError, *, on_admitted=None):
 
 def initialize(db):
     usage.initialize(db)
+    event_store.initialize(db)
     db.executescript('''
     CREATE TABLE IF NOT EXISTS recognition_batches(user_id TEXT NOT NULL, request_id TEXT NOT NULL, fingerprint TEXT NOT NULL, request TEXT NOT NULL, result TEXT NOT NULL, demo INTEGER NOT NULL, attempt_id TEXT, PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_candidates(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,request_id TEXT NOT NULL,candidate TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',version INTEGER NOT NULL DEFAULT 1,resolution TEXT);
@@ -121,8 +136,12 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS recognition_import_records(user_id TEXT NOT NULL,request_id TEXT NOT NULL,import_id TEXT NOT NULL,created_at TEXT NOT NULL,source TEXT NOT NULL,archived INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(user_id,request_id));
     CREATE TABLE IF NOT EXISTS recognition_record_policies(user_id TEXT NOT NULL,request_id TEXT NOT NULL,input_id TEXT NOT NULL,policy TEXT,PRIMARY KEY(user_id,request_id,input_id));
     ''')
+    if not db.execute("SELECT 1 FROM pragma_table_info('recognition_candidates') WHERE name='feedback_receipt'").fetchone():
+        db.execute('ALTER TABLE recognition_candidates ADD COLUMN feedback_receipt TEXT')
+    db.execute('CREATE INDEX IF NOT EXISTS recognition_feedback_receipt ON recognition_candidates(user_id,feedback_receipt) WHERE feedback_receipt IS NOT NULL')
     if not db.execute("SELECT 1 FROM pragma_table_info('recognition_batches') WHERE name='attempt_id'").fetchone():
         db.execute('ALTER TABLE recognition_batches ADD COLUMN attempt_id TEXT')
+    mail_history.initialize(db)
 
 def was_automatically_withdrawn(candidate):
     """A first system withdrawal or history-only migration is replaceable on reprocessing."""
@@ -151,14 +170,29 @@ def batches(db,uid):
             sync_requests.update(item['request_id'] for item in json.loads(row['snapshot'])['records'])
         sync_requests.update(row['request_id'] for row in db.execute('''SELECT i.request_id FROM recognition_import_records i
             JOIN source_sync_runs r ON r.user_id=i.user_id AND r.run_id=i.import_id WHERE i.user_id=?''',(uid,)))
-    for row in db.execute('''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
-            m.import_id,m.created_at,m.source AS import_source
-        FROM recognition_batches b LEFT JOIN recognition_import_records m USING(user_id,request_id)
-        WHERE b.user_id=? AND coalesce(m.archived,0)=0 ORDER BY b.rowid DESC''',(uid,)):
-        items=[dict(id=c['id'],candidate=json.loads(c['candidate']),state=c['state'],version=c['version'],
-                    autoApplied=was_auto_applied(c['resolution']))
-               for c in db.execute('SELECT * FROM recognition_candidates WHERE user_id=? AND request_id=? ORDER BY rowid',(uid,row['request_id']))]
+    # A raw mail batch may still be needed for evidence or a retry even when
+    # its trial was never confirmed or its check had nothing to report.
+    visible = """FROM recognition_batches b
+        LEFT JOIN recognition_import_records m USING(user_id,request_id)
+        LEFT JOIN mail_import_members h USING(user_id,request_id)
+        LEFT JOIN mail_import_runs r ON r.user_id=h.user_id AND r.import_id=h.import_id"""
+    owner = """WHERE b.user_id=? AND coalesce(m.archived,0)=0
+        AND (h.request_id IS NULL OR r.archived=0)"""
+    # Keep candidate order within each batch without a query for every receipt.
+    by_request = {}
+    for candidate in db.execute(f"""SELECT c.request_id,c.id,c.candidate,c.state,c.version,c.resolution
+            {visible} JOIN recognition_candidates c ON c.user_id=b.user_id AND c.request_id=b.request_id
+            {owner} ORDER BY c.rowid""", (uid,)):
+        by_request.setdefault(candidate['request_id'], []).append(dict(
+            id=candidate['id'], candidate=json.loads(candidate['candidate']), state=candidate['state'],
+            version=candidate['version'], autoApplied=was_auto_applied(candidate['resolution'])))
+    for row in db.execute(f'''SELECT b.request_id,b.request,b.result,b.demo,b.attempt_id,
+            m.import_id AS original_import_id,m.created_at,m.source AS import_source,
+            r.import_id,r.imported_at,r.run,r.account_id,r.address,r.unbound
+        {visible} {owner} ORDER BY b.rowid DESC''',(uid,)):
+        items = by_request.pop(row['request_id'], [])
         request, output = json.loads(row['request']), json.loads(row['result'])
+        omitted={}
         if request.get('contract_version')=='0.4':
             import teaching
             model_classified = output.get('classification_mode') == teaching.CLASSIFICATION_MODE
@@ -178,9 +212,25 @@ def batches(db,uid):
                         card[field]=item['candidate'][field]
                 item['candidate'] = teaching.submission.decorate(db,uid,row['request_id'],card)
             request = teaching.request_view(request)
+            omitted=omitted_teaching_attachments(db,uid,request)
         elif request.get('contract_version') == '0.2':
+            request.pop('mail_source', None)
             output['errors'] = [diagnostics.bind(db,uid,row['request_id'],e,attempt_id=row['attempt_id']) for e in output['errors']]
-        result.append(dict(request=request,result=output,demo=bool(row['demo']),items=items,importId=row['import_id'] if row['import_id'] is not None else row['request_id'],importedAt=row['created_at'],importSource=row['import_source'],sourceSyncManaged=row['request_id'] in sync_requests))
+        sync_managed = row['request_id'] in sync_requests
+        if row['run']:
+            history = mail_history.fields(row)
+        else:
+            teaching_source = (sync_managed or row['import_source'] == '教学网'
+                               or any(r.get('platform') == 'teaching_web' for r in request.get('records', [])))
+            kind = 'teaching' if teaching_source else 'text'
+            if row['import_source'] == '公开活动' or row['import_source'] in PUBLIC_SOURCES.values():
+                kind = 'public'
+            history = dict(importId=row['original_import_id'] or row['request_id'], importedAt=row['created_at'],
+                           importSource=row['import_source'], importKind=kind)
+        result.append(dict(request=request, result=output, demo=bool(row['demo']), items=items,
+                           sourceSyncManaged=sync_managed, **history))
+        if omitted: result[-1]['omittedAttachments']=omitted
+    result.extend(mail_history.extra_batches(db, uid))
     return result
 
 def due(value):
@@ -216,7 +266,8 @@ def require_unarchived_import(db, uid, request_id, ApiError):
         raise ApiError(409,'该导入已归档')
 
 
-def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before_save=None, on_admitted=None):
+def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before_save=None, on_admitted=None,
+                  mail_publish=None, mail_original=None, mail_source=None, mail_wait=None, mail_recognize=None):
     """Share validation, idempotency and candidate persistence with durable text jobs."""
     previous=None
     if demo:
@@ -225,6 +276,8 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
         result=fixture['expected'];result['request_id']=request['request_id']
     try: validate_request(request)
     except (ValueError,TypeError,KeyError): raise ApiError(400,'识别请求不符合 v0.2 契约')
+    if mail_publish is None and any(is_mail_import(r) for r in request['records']):
+        raise ApiError(409,'邮箱识别由邮箱导入流程管理')
     def unmanaged_guard():
         if retry: require_unarchived_import(db,uid,request['request_id'],ApiError)
         if before_save is None and db.execute("SELECT name FROM sqlite_master WHERE name='text_import_jobs'").fetchone():
@@ -250,7 +303,10 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
                 result=dict(contract_version='0.2',request_id=request['request_id'],status='no_tasks',record_results=[],tasks=[],errors=[])
             else:
                 _EXECUTION.policy = None
-                result, exposure = model_experiment.run(db,uid,'text',recognize,extraction_request,ApiError,**(dict(on_admitted=on_admitted) if on_admitted is not None else {}))
+                if mail_publish is not None:
+                    result = (mail_recognize or recognize)(extraction_request, ApiError, on_admitted=on_admitted)
+                else:
+                    result, exposure = model_experiment.run(db,uid,'text',recognize,extraction_request,ApiError,**(dict(on_admitted=on_admitted) if on_admitted is not None else {}))
                 result=diagnostics.stamp(result)
         policy = getattr(_EXECUTION,'policy',None) if not demo and extraction_request['records'] else None
         try:
@@ -273,6 +329,7 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             error.code = 'invalid_agent_output'
             raise error from None
         attempt_id = attempt['attempt_id'] if attempt else None
+        if mail_wait is not None: mail_wait()
         db.execute('BEGIN IMMEDIATE')
         unmanaged_guard()
         if before_save is not None: before_save(db)
@@ -283,20 +340,44 @@ def process_batch(db, uid, request, ApiError, *, retry=False, demo=False, before
             if previous is not None and json.loads(row['result'])==previous:
                 model_experiment.accept(db,exposure,result['status'])
                 db.execute('UPDATE recognition_batches SET result=?,attempt_id=? WHERE user_id=? AND request_id=?',(json.dumps(result),attempt_id,uid,request['request_id']))
-                for c in new_tasks: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c)))
+                for c in new_tasks: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,feedback_receipt) VALUES(?,?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c),exposure))
                 for record in extraction_request['records']:
                     db.execute('INSERT INTO recognition_record_policies VALUES(?,?,?,?) ON CONFLICT(user_id,request_id,input_id) DO UPDATE SET policy=excluded.policy',
                         (uid,request['request_id'],record['input_id'],json.dumps(policy) if policy is not None else None))
         else:
             model_experiment.accept(db,exposure,result['status'])
             db.execute('INSERT OR IGNORE INTO recognition_import_records VALUES(?,?,?,?,?,0)',(uid,request['request_id'],request['request_id'],datetime.now(timezone.utc).isoformat(),''))
-            db.execute('INSERT INTO recognition_batches VALUES(?,?,?,?,?,?,?)',(uid,request['request_id'],fingerprint,json.dumps(request),json.dumps(result),int(demo),attempt_id))
-            for c in result['tasks']: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate) VALUES(?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c)))
+            saved = dict(request, mail_original=mail_original) if mail_original is not None else request
+            if mail_source is not None and result['tasks']:
+                saved = dict(saved, mail_source=mail_source)
+            db.execute('INSERT INTO recognition_batches VALUES(?,?,?,?,?,?,?)',(uid,request['request_id'],fingerprint,json.dumps(saved),json.dumps(result),int(demo),attempt_id))
+            for c in result['tasks']: db.execute('INSERT INTO recognition_candidates(id,user_id,request_id,candidate,feedback_receipt) VALUES(?,?,?,?,?)',(secrets.token_hex(16),uid,request['request_id'],json.dumps(c),exposure))
             for record in request['records']:
                 db.execute('INSERT INTO recognition_record_policies VALUES(?,?,?,?)',
                     (uid,request['request_id'],record['input_id'],json.dumps(policy) if policy is not None else None))
-        if not demo:
+        if mail_publish is not None:
+            mail_publish(db, request, result)
+        elif not demo:
             publish_results(db, uid, request, ApiError)
+    return result
+
+
+def omitted_teaching_attachments(db, uid, view):
+    """Show captured attachments omitted from the saved model input."""
+    source=db.execute('SELECT request FROM teaching_sources WHERE user_id=? AND request_id=?',
+                      (uid,view['request_id'])).fetchone()
+    if not source:
+        return {}
+    original={entry['record']['input_id']:entry['record']['references']
+              for entry in json.loads(source['request'])['records']}
+    result={}
+    for record in view['records']:
+        references=record['upstream_hints']['references']
+        included={ref['ref_id'] for ref in references}
+        omitted=[dict(ref_id=ref['ref_id'],kind=ref['kind'],label=ref['label'],excluded=True)
+                 for ref in original.get(record['input_id'],[])
+                 if ref['kind'] in ('attachment','content_image') and ref['ref_id'] not in included]
+        if omitted: result[record['input_id']]=omitted
     return result
 
 
@@ -337,11 +418,20 @@ def route(handler,db,uid,path,body,ApiError):
             if not batch: continue
             item=json.loads(candidate['candidate'])
             request=json.loads(batch['request'])
-            if request.get('contract_version')=='0.4':
+            native=request.get('contract_version')=='0.4'
+            if native:
                 import teaching
                 request=teaching.request_view(request)
             record=next((r for r in request.get('records',[]) if r.get('input_id')==item.get('input_id')),{})
-            evidence.append(dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=record.get('text',''),sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform')))
+            original = request.get('mail_original', record.get('text','')) if is_mail_import(record) else record.get('text','')
+            entry=dict(action=history.get('action'),quotes=item.get('evidence',[]),basis=item.get('deadline',{}).get('basis'),sources=item.get('sources',[]),original=original,sourceUrl=record.get('source_url'),sourceLabel=record.get('source_label'),platform=record.get('platform'))
+            if native and record.get('upstream_hints'):
+                hints=record['upstream_hints']
+                entry['sourceEvidence']=dict(course_context=hints.get('course_context'),references=[
+                    dict(ref) if ref['kind']=='course_context' else {key:ref[key] for key in ('ref_id','kind','label','read_state')}
+                    for ref in hints['references']
+                ]+omitted_teaching_attachments(db,uid,request).get(record['input_id'],[]))
+            evidence.append(entry)
         handler.reply(200,dict(evidence=evidence));return True
     if path=='/api/recognition/imports' and handler.command=='POST':
         ids=body.get('request_ids')
@@ -356,9 +446,14 @@ def route(handler,db,uid,path,body,ApiError):
         handler.reply(200,dict(saved=True));return True
     if path=='/api/recognition/imports/archive' and handler.command=='POST':
         ids=body.get('request_ids')
-        if not isinstance(ids,list) or not 1<=len(ids)<=1000 or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')
+        if not isinstance(ids,list) or not ids or any(not isinstance(r,str) or not 1<=len(r)<=500 for r in ids): raise ApiError(400,'导入批次格式不正确')
         db.execute('BEGIN IMMEDIATE')
+        archived_mail = mail_history.archive(db, uid, ids)
+        if len(ids)>1000 and set(ids) != archived_mail:
+            raise ApiError(400,'导入批次格式不正确')
         for request_id in ids:
+            if request_id in archived_mail:
+                continue
             job = db.execute('SELECT state,created_at FROM text_import_jobs WHERE user_id=? AND request_id=?',
                              (uid,request_id)).fetchone()
             if job and job['state'] in ('queued','recognizing'):
@@ -371,6 +466,7 @@ def route(handler,db,uid,path,body,ApiError):
             db.execute('UPDATE recognition_candidates SET state="ignored",version=version+1 WHERE user_id=? AND request_id=? AND state="pending"',(uid,request_id))
         handler.reply(200,batches(db,uid));return True
     if path=='/api/recognition/batches' and handler.command=='GET':
+        if not db.in_transaction: db.execute('BEGIN')
         handler.reply(200,batches(db,uid));return True
     if path in ['/api/recognition/batches','/api/recognition/retry'] and handler.command=='POST' and body.get('contract_version')=='teaching-run/0.1':
         import teaching
@@ -389,7 +485,6 @@ def route(handler,db,uid,path,body,ApiError):
         db.execute('BEGIN IMMEDIATE')
         operation=body.get('operation')
         if operation is not None:
-            import task_operations
             intent=task_operations.review_request(operation,uid,cid,body,ApiError)
             replayed=task_operations.acknowledged(db,uid,operation,ApiError)
             if not replayed:
@@ -401,9 +496,53 @@ def route(handler,db,uid,path,body,ApiError):
     raise ApiError(404,'识别接口不存在')
 
 
-def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=None):
+def candidate_draft(candidate, record, source=None):
+    deadline = candidate['deadline']
+    attendance = bool(re.search(r'参加|出席|观看|考试|考核|讲座|讲坛|沙龙', candidate['title']))
+    schedule_change = candidate['notice_type'] in ('postpone', 'update')
+    event = deadline['kind'] == 'reference' and (schedule_change or attendance and not re.search(
+        r'报名|提交|申请|截止', candidate['title'] + (deadline.get('raw') or '')))
+    if 'role' in deadline:
+        event = deadline['role'] == 'event_start'
+    if deadline.get('range_end'):
+        event = True
+    when = None
+    if (deadline['status'] in ('explicit', 'inferred') and deadline['value']
+            and (deadline['kind'] == 'deadline' or event and deadline['kind'] == 'reference')):
+        if deadline['precision'] == 'date':
+            when = dict(date=deadline['value'], precision='date')
+        elif deadline['precision'] == 'datetime':
+            stamp = datetime.fromisoformat(deadline['value'].replace('Z', '+00:00')).astimezone(ZoneInfo(record.get('timezone') or deadline.get('timezone') or 'Asia/Shanghai'))
+            when = dict(date=stamp.date().isoformat(), time=stamp.strftime('%H:%M'), precision='datetime')
+    description = candidate['description'] or ''
+    source_range = None
+    if event and when and deadline.get('range_end'):
+        zone = record.get('timezone') or deadline.get('timezone') or 'Asia/Shanghai'
+        start, end = deadline['value'], deadline['range_end']
+        source_range = dict(start=start, end=end, precision=deadline['precision'], timezone=zone)
+        if deadline['precision'] == 'datetime':
+            first, last = (datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(ZoneInfo(zone))
+                           for value in (start, end))
+            start = first.strftime('%Y-%m-%d %H:%M')
+            end = last.strftime('%H:%M' if first.date() == last.date() else '%Y-%m-%d %H:%M')
+        description = (description + '\n时段：' + start + '–' + end).strip()
+    if record.get('source_url') and (source == '一句话添加' or record.get('platform') == 'manual'):
+        description = (description + '\n链接：' + record['source_url']).strip()
+    settings = record.get('quick_settings', {}) if record.get('platform') == 'manual' else {}
+    if 'when' in settings:
+        when = settings['when']
+    elif when is None and deadline['status'] == 'not_provided' and settings.get('default_date'):
+        when = dict(date=settings['default_date'], precision='date')
+    course = settings.get('course', candidate['course_or_project'] or settings.get('default_course'))
+    draft = dict(title=candidate['title'], description=description, course=course, due=when,
+                 content_type=candidate.get('content_type', 'task') if candidate['notice_type'] == 'create' else 'notice')
+    return draft, source_range
+
+
+def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=None, mail_plan=None):
     """Materialize new items in the recognition transaction, preserving prior decisions."""
-    if request.get('contract_version') == '0.4':
+    request_version = request.get('contract_version')
+    if request_version == '0.4':
         import teaching
         state = teaching.submission.for_request(db, uid, request['request_id'])
         # An explicit user reopen is a user decision. Background writes and startup
@@ -412,55 +551,30 @@ def publish_results(db, uid, request, ApiError, *, source=None, candidate_id=Non
             return set()
         request = teaching.request_view(request)
     records = {r['input_id']: r for r in request['records']}
-    rows = db.execute("""SELECT id,version,candidate FROM recognition_candidates
+    rows = db.execute("""SELECT id,version,candidate,request_id FROM recognition_candidates
         WHERE user_id=? AND request_id=? AND state='pending' AND (? IS NULL OR id=?)""",
         (uid, request['request_id'], candidate_id, candidate_id)).fetchall()
+    added = set()
+    publication_cache = event_store.PublicationCache() if len(rows) > 1 else None
     for row in rows:
         candidate = json.loads(row['candidate'])
         record = records[candidate['input_id']]
-        deadline = candidate['deadline']
-        attendance = bool(re.search(r'参加|出席|观看|考试|考核|讲座|讲坛|沙龙', candidate['title']))
-        schedule_change = candidate['notice_type'] in ('postpone', 'update')
-        event = deadline['kind'] == 'reference' and (schedule_change or attendance and not re.search(
-            r'报名|提交|申请|截止', candidate['title'] + (deadline.get('raw') or '')))
-        if 'role' in deadline:
-            event = deadline['role'] == 'event_start'
-        if deadline.get('range_end'):
-            event = True
-        when = None
-        if (deadline['status'] in ('explicit', 'inferred') and deadline['value']
-                and (deadline['kind'] == 'deadline' or event and deadline['kind'] == 'reference')):
-            if deadline['precision'] == 'date':
-                when = dict(date=deadline['value'], precision='date')
-            elif deadline['precision'] == 'datetime':
-                stamp = datetime.fromisoformat(deadline['value'].replace('Z', '+00:00')).astimezone(ZoneInfo(record.get('timezone') or deadline.get('timezone') or 'Asia/Shanghai'))
-                when = dict(date=stamp.date().isoformat(), time=stamp.strftime('%H:%M'), precision='datetime')
-        description = candidate['description'] or ''
-        source_range = None
-        if event and when and deadline.get('range_end'):
-            zone = record.get('timezone') or deadline.get('timezone') or 'Asia/Shanghai'
-            start, end = deadline['value'], deadline['range_end']
-            source_range = dict(start=start, end=end, precision=deadline['precision'], timezone=zone)
-            if deadline['precision'] == 'datetime':
-                first, last = (datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(ZoneInfo(zone))
-                               for value in (start, end))
-                start = first.strftime('%Y-%m-%d %H:%M')
-                end = last.strftime('%H:%M' if first.date() == last.date() else '%Y-%m-%d %H:%M')
-            description = (description + '\n时段：' + start + '–' + end).strip()
-        if record.get('source_url') and (source == '一句话添加' or record.get('platform') == 'manual'):
-            description = (description + '\n链接：' + record['source_url']).strip()
-        settings = record.get('quick_settings', {}) if record.get('platform') == 'manual' else {}
-        if 'when' in settings:
-            when = settings['when']
-        elif when is None and deadline['status'] == 'not_provided' and settings.get('default_date'):
-            when = dict(date=settings['default_date'], precision='date')
-        course = settings.get('course', candidate['course_or_project'] or settings.get('default_course'))
-        draft = dict(title=candidate['title'], description=description, course=course, due=when,
-                     content_type=candidate.get('content_type', 'task') if candidate['notice_type'] == 'create' else 'notice')
-        resolve_candidate(db, uid, row['id'], dict(action='create', version=row['version'], draft=draft, auto_apply=True),
-                          ApiError, direct_add=True, source_range=source_range, source=source,
-                          source_zone=record.get('timezone') or deadline.get('timezone'))
-    return {row['id'] for row in rows}
+        draft, source_range = candidate_draft(candidate, record, source)
+        mail_fields = None
+        if mail_plan is not None:
+            mail_fields = mail_plan(candidate, draft)
+            if mail_fields is None:
+                resolve_candidate(db, uid, row['id'], dict(action='ignore', version=row['version']), ApiError)
+                continue
+        created = resolve_candidate(
+            db, uid, row['id'], dict(action='create', version=row['version'], draft=draft, auto_apply=True),
+            ApiError, direct_add=True, source_range=source_range, source=source,
+            source_zone=record.get('timezone') or candidate['deadline'].get('timezone'),
+            request_version=request_version, record=record if request_version == '0.3.1' else None,
+            mail_fields=mail_fields, mail_plan=mail_plan, publication_cache=publication_cache)
+        if created:
+            added.add(row['id'])
+    return added
 
 
 def current_legacy_task(candidate, record, now):
@@ -530,7 +644,9 @@ def publish_legacy_pending(db, ApiError):
         publish_results(db, batch['user_id'], request, ApiError)
 
 
-def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=False, source_range=None, record_usage=True, source=None, source_zone=None):
+def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=False, source_range=None, record_usage=True,
+                      source=None, source_zone=None, request_version=None, record=None, mail_fields=None,
+                      mail_plan=None, publication_cache=None):
     """Resolve in the caller transaction for HTTP, background sync and reprocessing."""
     import submission_runtime
     row=db.execute('SELECT * FROM recognition_candidates WHERE id=? AND user_id=?',(cid,uid)).fetchone()
@@ -545,14 +661,19 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
     if action=='reopen':
         if body.get('version')!=row['version']: raise ApiError(409,'候选已变化，请刷新')
         if row['state']!='ignored': raise ApiError(409,'只有不加入任务的候选可以撤回')
+        batch = db.execute('SELECT request,demo FROM recognition_batches WHERE user_id=? AND request_id=?',
+                           (uid, row['request_id'])).fetchone()
+        request = json.loads(batch['request'])
         db.execute('UPDATE recognition_candidates SET state="pending",version=version+1,resolution=NULL WHERE id=?',(cid,))
+        if any(is_mail_import(r) for r in request.get('records', [])):
+            import mail_reuse
+            mail_reuse.reopen(db, uid, request, cid, ApiError)
+            return
         # Persist the manual pause before the candidate can become a task. Its
         # version also lets older reopened rows recover the pause after restart.
         submission_runtime.refresh_request(db,uid,row['request_id'],reopened_candidate_id=cid)
-        batch = db.execute('SELECT request,demo FROM recognition_batches WHERE user_id=? AND request_id=?',
-                           (uid, row['request_id'])).fetchone()
         if not batch['demo']:
-            publish_results(db, uid, json.loads(batch['request']), ApiError, candidate_id=cid)
+            publish_results(db, uid, request, ApiError, candidate_id=cid)
         return
     if row['state']!='pending':
         # Old clients can acknowledge a task already saved by this recognition transaction.
@@ -569,29 +690,35 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
     if auto:
         d=c['deadline']
         batch=db.execute('SELECT demo,request FROM recognition_batches WHERE user_id=? AND request_id=?',(uid,row['request_id'])).fetchone()
-        if json.loads(batch['request']).get('contract_version')=='0.4':
+        request = json.loads(batch['request'])
+        request_version = request.get('contract_version')
+        if request_version == '0.4':
             import teaching
             teaching.submission.guard_auto_apply(db,uid,row['request_id'],ApiError)
             teaching.resolve_snapshot(db,uid,row['request_id'],ApiError)
             teaching.teaching_identity.protect_source_changes(db,uid,row['request_id'],[c])
-        if action!='create' or not can_auto_apply(c,json.loads(batch['request']),batch['demo']):
+        if action!='create' or not can_auto_apply(c,request,batch['demo']):
             raise ApiError(400,'此候选需要人工处理，不能自动加入日程')
-    if action!='ignore':
-        if not auto and not direct_add and body.get('reviewed') is not True: raise ApiError(400,'请先核对证据与变更')
-        if not direct_add and c['notice_type']!='uncertain' and action!=c['notice_type']: raise ApiError(400,'操作与通知类型不符')
-        taskrow=db.execute('SELECT * FROM workspace WHERE user_id=? AND name="tasks"',(uid,)).fetchone()
-        version=taskrow['version'] if taskrow else 0
-        if not auto and not direct_add and body.get('tasks_version')!=version:
+    if action=='ignore':
+        db.execute("UPDATE recognition_candidates SET state='ignored',version=version+1,resolution=? WHERE id=?", (canonical, cid))
+        return False
+    if not auto and not direct_add and body.get('reviewed') is not True: raise ApiError(400,'请先核对证据与变更')
+    if not direct_add and c['notice_type']!='uncertain' and action!=c['notice_type']: raise ApiError(400,'操作与通知类型不符')
+    created = False
+    with task_operations.task_write(db, uid, ApiError, record_usage=record_usage) as (snapshot, previous):
+        if not auto and not direct_add and body.get('tasks_version') != snapshot['version']:
             raise ApiError(409,'任务已变化，请刷新后重新核对')
-        tasks=json.loads(taskrow['value']) if taskrow else []
+        tasks = snapshot['value']
         target=next((t for t in tasks if t['id']==body.get('target_id')),None)
         if action!='create' and not target: raise ApiError(400,'请选择当前账号的目标任务')
         if action=='create' and body.get('target_id'): raise ApiError(400,'新增任务不能带目标 ID')
         if intent is not None and action!='create':
-            import task_operations
             if target.get('recycleBin') or target.get('status')=='cancelled' or task_operations.target_snapshot(target)!=intent['expectedTarget']:
                 raise ApiError(409,'目标任务已变化，请重新核对；本地操作仍保留')
-        if intent is not None and action=='create' and any(task['id']==intent['newTaskId'] for task in tasks):
+        if intent is not None and action=='create' and (
+                any(task['id']==intent['newTaskId'] for task in tasks) or
+                db.execute("SELECT 1 FROM event_decisions WHERE user_id=? AND other=? AND action IN ('merge','auto')",
+                           (uid, intent['newTaskId'])).fetchone()):
             raise ApiError(409,'新增任务编号已存在，请重新核对')
         draft=body.get('draft',{})
         if auto:
@@ -623,7 +750,6 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
                     target['timeZone'] = source_zone
                 if source_range:
                     target['sourceTimeRange'] = source_range
-                tasks.append(target)
                 target['course']=course
                 target['category']='课程作业' if course else '个人事务'
                 target['content_type']=content_type
@@ -639,12 +765,29 @@ def resolve_candidate(db, uid, cid, body, ApiError, *, intent=None, direct_add=F
         if body.get('complete') is True:
             target['status']='completed'
             target['completedAt']=intent['completedAt'] if intent is not None else datetime.now(usage.TZ).date().isoformat()
+        if mail_fields:
+            target.update(mail_fields)
         entry = dict(storageId=cid, requestId=row['request_id'], candidateId=c['candidate_id'], action=action)
         if direct_add and c['notice_type'] in ('update', 'postpone', 'cancel'):
             entry['noticeType'] = c['notice_type']
         target.setdefault('recognitionHistory', []).append(entry)
-        db.execute('INSERT INTO workspace VALUES(?,?,?,?) ON CONFLICT(user_id,name) DO UPDATE SET value=excluded.value,version=excluded.version',(uid,'tasks',json.dumps(tasks),version+1))
-        if record_usage: usage.workspace_changes(db,uid,json.loads(taskrow['value']) if taskrow else [],tasks)
-    db.execute('UPDATE recognition_candidates SET state=?,version=version+1,resolution=? WHERE id=?',('ignored' if action=='ignore' else 'applied',canonical,cid))
-    if action!='ignore': submission_runtime.candidate_applied(db,uid,cid,target['id'])
-    return
+        if action == 'create':
+            incoming = target
+            fact = event_store.recognized(db, uid, incoming, c, entry, record, request_version=request_version)
+            if mail_plan is not None:
+                mail_plan.mark_replay(fact)
+            # A trial increments the candidate version before the student's first
+            # selection. Only an explicit recovery from history must stay separate.
+            first_publication = not mail_plan.reopen if mail_plan else row['version'] == 1
+            target = event_store.publish(db, uid, tasks, incoming, fact,
+                                         automatic=auto or (direct_add and first_publication),
+                                         select=mail_plan.select if mail_plan else None, publication_cache=publication_cache)
+            created = target is incoming
+            if mail_plan is not None:
+                mail_plan.link(incoming['id'], None if created else target['id'], draft, mail_fields)
+    db.execute("UPDATE recognition_candidates SET state='applied',version=version+1,resolution=? WHERE id=?", (canonical, cid))
+    submission_runtime.candidate_applied(db, uid, cid, target['id'])
+    if action == 'create' and not created:
+        # A new source must never grant auto-completion rights over the keeper.
+        submission_runtime.manual_task_write(db, uid, tasks, previous=previous)
+    return created

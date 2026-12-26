@@ -484,6 +484,12 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertEqual(self.req(href,'PUT',first,None,put)[0],412)
         stored = self.json('/api/workspace')['tasks']
         new, = (t for t in stored['value'] if t['title']=='延长的实验')
+        with app.connection() as db:
+            fact = db.execute('SELECT fact FROM event_sources WHERE user_id=? AND task_id=?',
+                              ('alice', new['id'])).fetchone()
+            self.assertEqual(json.loads(fact[0])['title'], '手机建的作业')
+            edits = db.execute("SELECT sum(quantity) FROM usage_events WHERE event='task_edited'").fetchone()
+            self.assertEqual(edits[0], 1)
         self.assertEqual(new['due'],dict(date='2027-01-22',time='09:00',precision='datetime'))
         self.assertEqual(new['sourceTimeRange']['end'],'2027-01-22T11:30:00+08:00')
         self.assertTrue(self.json(pc.BASE)['connections'][0]['lastWrite'])

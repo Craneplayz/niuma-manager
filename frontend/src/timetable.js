@@ -111,7 +111,7 @@ export function createTimetableUI(host, { api, session, accountVersion, readStor
     const button = event.target.closest?.('[data-timetable-open],[data-timetable-delete]');
     if (!button || button.dataset.timetableOpen === undefined && button.dataset.timetableDelete === undefined) return;
     if (button.dataset.timetableOpen !== undefined) { await open(); return; }
-    if (busy || !confirm('删除这份课表的全部上课安排？任务不会删除。')) return;
+    if (busy || !await host.confirm?.({ title: '删除这份课表？', message: '会删除它的全部上课安排，任务不会删除。', confirmLabel: '删除', danger: true }) || busy) return;
     const epoch = accountVersion(), serial = generation;
     busy = true; error = ''; paint();
     try {

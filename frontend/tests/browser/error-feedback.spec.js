@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav, openAccount } from "./shell.js";
 
 const receipt = { contract_version: "error-report/0.1", saved: true, report_id: "abc123".repeat(4) };
 
@@ -43,6 +44,10 @@ async function openApp(page, { anonymous = false, workspaceFailure = false, fail
     else if (path === "/api/recognition/task-evidence") value = { evidence: [] };
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/sources/credentials") value = { configured: true, username: "synthetic" };
+    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
+    else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
     else throw new Error("Unmocked API: " + path);
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
   });
@@ -102,22 +107,20 @@ test("delete failures keep report and retry controls accessible after the drawer
   expect(reports[0].action).toBe("tasks_save");
 });
 
-test("restore failures keep feedback inside the recycle-bin dialog", async ({ page }) => {
+test("restore failures on the recycle-bin page keep a reportable message", async ({ page }) => {
   const reports = await openApp(page, { withTrash: true });
-  await page.getByRole("button", { name: /回收站/ }).click();
-  const dialog = page.locator("#dialog");
-  await dialog.getByRole("button", { name: "恢复", exact: true }).click();
-  await expect(dialog.getByText("暂时无法恢复任务，请稍后重试。")).toBeVisible();
-  await dialog.getByRole("button", { name: "反馈此问题" }).click();
-  await expect(dialog.getByText("已提交，感谢反馈。")).toBeVisible();
+  await openNav(page, "trash");
+  await page.locator(".task-page.is-trash").getByRole("button", { name: "恢复", exact: true }).click();
+  const feedback = page.locator("#toast");
+  await expect(feedback.getByText("暂时无法恢复任务，请稍后重试。")).toBeVisible();
+  await feedback.getByRole("button", { name: "反馈此问题" }).click();
+  await expect(feedback.getByText("已提交，感谢反馈。")).toBeVisible();
   expect(reports[0].action).toBe("tasks_restore");
 });
 
 test("login system errors can be reported without erasing the entered email", async ({ page }) => {
   const reports = await openApp(page, { anonymous: true });
-  if (await page.locator("#sidebar-show").isVisible()) await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "账号与数据", exact: true }).click();
-  const dialog = page.locator("#dialog");
+  const dialog = await openAccount(page);
   await dialog.getByLabel("邮箱", { exact: true }).fill("synthetic@example.test");
   await dialog.getByLabel("密码", { exact: true }).fill("Synthetic-2026!");
   await dialog.getByRole("button", { name: "登录", exact: true }).click();
@@ -130,8 +133,7 @@ test("login system errors can be reported without erasing the entered email", as
 
 test("teaching failures offer user guidance and a report instead of maintenance commands", async ({ page }) => {
   const reports = await openApp(page, { teachingFailure: true });
-  if (await page.locator("#sidebar-show").isVisible()) await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "导入内容", exact: true }).click();
+  await openNav(page, "teaching");
   await page.locator('[data-import-action="sync"]').click();
   const alert = page.getByRole("alert").filter({ hasText: "暂时无法整理教学网通知" });
   await expect(alert).toBeVisible();
@@ -147,14 +149,13 @@ test("recognition diagnosis reaches the browser and feedback keeps only its iden
   const reports=await openApp(page,{teachingFailure:{code:'invalid_agent_output',failure:{reason:'draft_schema'},diagnostic_id,
     diagnostic:{schema_path:'properties/tasks/items/required',rule:'required',instance_path:'tasks/0',missing_fields:['prerequisites']},
     diagnostics:'{"stage":"validation","attempt":2,"escaped":"<script>PRIVATE-DETAIL</script>"}'}});
-  if(await page.locator('#sidebar-show').isVisible()) await page.locator('#sidebar-show').click();
-  await page.getByRole('button',{name:'导入内容',exact:true}).click();
+  await openNav(page, "teaching");
   await page.locator('[data-import-action="sync"]').click();
-  const alert=page.getByRole('alert').filter({hasText:'prerequisites'});
+  const alert=page.getByRole('alert').filter({hasText:diagnostic_id});
   await expect(alert).toBeVisible();
   await expect(alert).toContainText(diagnostic_id);
-  await alert.getByText('识别诊断详情',{exact:true}).click();
-  await expect(alert.locator('pre')).toContainText('validation');
+  await expect(alert).not.toContainText(/识别诊断详情|prerequisites|PRIVATE-DETAIL|validation/);
+  await expect(alert.locator('pre')).toHaveCount(0);
   await expect(alert.locator('script')).toHaveCount(0);
   await alert.getByRole('button',{name:'反馈此问题'}).click();
   await expect(alert.getByText('已提交，感谢反馈。')).toBeVisible();
@@ -177,9 +178,10 @@ test("retrying the same import history row reports the new diagnosis and retains
     this.batches = [failedBatch(nextId)]; return this.batches;
   } };
   const reports = await openApp(page, { history });
-  if (await page.locator('#sidebar-show').isVisible()) await page.locator('#sidebar-show').click();
-  await page.getByRole('button', { name: '导入内容', exact: true }).click();
-  await page.locator('[data-source-sync-history] > summary').click();
+  await openNav(page, "history");
+  const teachingGroup = page.locator('[data-history-group="teaching"]');
+  if (!(await teachingGroup.evaluate(element => element.open))) await teachingGroup.locator(":scope > summary").click();
+  await expect(teachingGroup).toHaveJSProperty("open", true);
   const row = page.locator('[data-import-history-batch-entry="synthetic:retry-feedback"]');
   await row.getByRole('button', { name: '错误 1 条', exact: true }).click();
   await row.locator('[data-import-history-item="0"]').click();

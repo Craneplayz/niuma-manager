@@ -33,6 +33,10 @@ contracts/
 ├── schemas/task-writes-v0.1.schema.json # 单条操作身份与恢复请求 Schema
 ├── examples/task-writes-v01.json    # 生产方与消费方共用的保存和回执样例
 ├── docs/text-import-jobs-v0.1.md      # 文本后台作业、幂等、停止与刷新恢复约定
+├── mail_import.py                   # 邮箱类型、默认开关与声明版本
+├── docs/mail-import-v0.2.md          # 按人设置的邮箱画像、按项类型与试跑重跑接口
+├── docs/mail-label-v0.1.md           # 独立邮箱评测数据集格式
+├── docs/mail-import-v0.1.md          # 邮箱绑定、试跑、自动入库与忽略名单接口（需求见 docs/mail-import/）
 ├── schemas/text-import-jobs-v0.1.schema.json # 文本后台作业状态信封 Schema
 ├── examples/text-import-jobs-v01.json # 前后端共用的排队、识别及全部终态样例
 ├── recognition-errors.json          # 识别错误原因、类别、阶段及前后端共用文案
@@ -95,7 +99,7 @@ contracts/
 ├── docs/submission-operations-v0.1.md  # 登录用户操作、回执和持久幂等接入约定
 ├── docs/teaching-review-v0.4-draft.md  # #108/#109 阶段 A 的字段及接入边界
 ├── task-planning/                   # 业务排程及重新规划的请求、回应和确认语义
-├── task-decomposition/              # AI 拆解公开 v0.1 请求、回应 Schema 及合成样例
+├── task-decomposition/              # AI 拆解 v0.1 兼容及 v0.2 重拆与步骤操作 Schema 和样例
 ├── requirements-dev.txt              # 离线契约校验依赖，不加入应用运行依赖
 ├── reprocessing.py                   # #112 独立操作根、状态转换与永久行动关联参考
 ├── schemas/reprocessing-v0.1.schema.json # 定向重识别自包含业务信封
@@ -151,7 +155,7 @@ contracts/
 - #112 [定向重识别业务契约](docs/reprocessing-v0.1.md) 提供选择旧记录、运行/停止、持久进度和用户决定关联的共享校验；供 server/UI 显式实现，不表示路由已开放，也不改变 v0.2 模型信封。
 
 - 业务排程与重新规划以 [规划接口约定](task-planning/README.md) 和 [请求 / 提案样例](task-planning/api-examples.json) 为准；确认后仅替换选中任务尚未开始的安排。
-- AI 拆解接口以 [拆解契约](task-decomposition/README.md)、[Schema](task-decomposition/schema-v0.1.json) 和 [样例](task-decomposition/examples-v0.1.json) 为准；内部模型草稿由后端包装成带任务编号的公开回应，确认须再核对任务编号。
+- AI 拆解接口以 [拆解契约](task-decomposition/README.md)、[Schema](task-decomposition/schema-v0.2.json) 和 [样例](task-decomposition/examples-v0.2.json) 为准；内部模型草稿由后端包装成带任务编号的公开回应，确认须再核对任务编号。
 - 教学网 #108/#109 的 [v0.4 批次契约](docs/teaching-v0.4.md) 复用已审查的 [覆盖/学期政策组件](docs/teaching-review-v0.4-draft.md)；新结果显式标记 model-v1，由模型分类，消费端仅校验格式/证据/身份和一致性；旧结果可读，不改变以下 v0.2 或微信 v0.3.1 规则。
 
 - #110 [已提交状态决策契约](docs/submission-policy-v0.1.md) 区分来源事实和永久行动对应，提供纯校验与参考决策；后端显式接入后才生效，不凭模型或 imported hints 自动完成。
@@ -195,3 +199,5 @@ python -m unittest discover -s contracts/tests -p 'test_*.py' -v
 ```
 
 这些检查验证格式、引用和状态一致性；文字块引用可核对子串，直接文件引用为 model_reported 且必须待审核。它们不验证真实读取、模型语义、鉴权或持久化幂等；后续各模块需读取共享样例验证相应行为。URL 抓取还需真实 DNS/连接校验，文件 TTL/删除须有存储层测试。
+
+[同一行动判据](docs/same-event-criteria.md) · [去重接口与撤销](docs/same-event-v0.1.md) · [工作区回放](docs/same-event-workspace-v0.1.md)

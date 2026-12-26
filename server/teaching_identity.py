@@ -2,6 +2,7 @@
 from copy import deepcopy
 import hashlib
 import json
+from urllib.parse import urlsplit
 
 from contracts.teaching_io import canonical
 
@@ -49,6 +50,46 @@ def source_digest(entry, assignment, files):
     record['references'].sort(key=lambda r: r['ref_id'])
     material = dict(entry=stable, assignment=assignment)
     return hashlib.sha256(canonical(material)).hexdigest()
+
+
+def reuse_capture_ids(old, entry, files, previous_files):
+    """Normalize transport-only differences before comparing the complete digest.
+
+    Crawler reference IDs hash a download URL and list position. Bind a new ID
+    to the stored one only for the same verified bytes, type, role and label.
+    Never infer the identity of an unread link from its title.
+    """
+    adjusted = deepcopy(entry)
+    old_url, url = old['source'].get('url'), entry['source'].get('url')
+    if old_url and url and old_url != url:
+        def navigation(value):
+            parts = urlsplit(value)
+            # Only the display URL may change parameter order. Duplicate keys
+            # can be order-sensitive, so leave those URLs untouched.
+            params = parts.query.split('&')
+            if len({p.partition('=')[0] for p in params}) != len(params):
+                return value
+            return parts._replace(query='&'.join(sorted(params)))
+        if navigation(old_url) == navigation(url):
+            adjusted['source']['url'] = old_url
+
+    def keys(record, assets):
+        refs = {r['ref_id']: r for r in record['references']}
+        result = {}
+        for asset in assets:
+            ref = refs.get(asset['ref_id'])
+            if ref:
+                key = (ref['kind'], ref['label'], asset['sha256'], asset['mime_type'])
+                result.setdefault(key, []).append(ref['ref_id'])
+        return result
+
+    saved = keys(old['record'], previous_files)
+    current = keys(entry['record'], files)
+    ids = {new: before for key, values in current.items() if len(values) == len(saved.get(key, []))
+           for new, before in zip(sorted(values), sorted(saved[key]))}
+    for ref in adjusted['record']['references']:
+        ref['ref_id'] = ids.get(ref['ref_id'], ref['ref_id'])
+    return adjusted, [dict(a, ref_id=ids.get(a['ref_id'], a['ref_id'])) for a in files]
 
 
 def protect_source_changes(db, uid, request_id, cards):

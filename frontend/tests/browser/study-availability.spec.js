@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openAccount } from "./shell.js";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -68,10 +69,8 @@ async function startAccount(page, name) {
 
 
 async function openStudy(page) {
-  if (page.viewportSize().width <= 700 && await page.locator("#sidebar").getAttribute("inert") !== null)
-    await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "账号与数据" }).click();
-  await page.getByRole("button", { name: "学习时间", exact: true }).click();
+  const settings = await openAccount(page);
+  await settings.getByRole("button", { name: "设置时间", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "学习时间" });
   await expect(dialog.getByLabel("开始时间")).toBeEnabled();
   return dialog;

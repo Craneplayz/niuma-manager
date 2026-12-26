@@ -95,6 +95,8 @@ class ManualMaterialTests(unittest.TestCase):
         self.db.start()
         app.initialize(recover=False)
         self.server=app.ThreadingHTTPServer(('127.0.0.1',0),app.Handler)
+        # server_close must wait for post-response metrics before the test DB disappears.
+        self.server.daemon_threads=False
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True)
         self.thread.start()
         self.base='http://127.0.0.1:'+str(self.server.server_port)+'/api'
@@ -158,7 +160,9 @@ class ManualMaterialTests(unittest.TestCase):
             self.assertEqual(model.call_count,1)
         task, = self.call('/workspace')[1]['tasks']['value']
         self.assertEqual(task['title'], result['tasks'][0]['title'])
-        self.assertEqual(self.call('/recognition/batches')[1][0]['items'][0]['state'], 'applied')
+        batch = self.call('/recognition/batches')[1][0]
+        self.assertEqual((batch['importKind'], batch['items'][0]['state']), ('text', 'applied'))
+        self.assertNotIn('importMail', batch)
 
     def test_png_and_docx_keep_real_mime_types(self):
         buffer=io.BytesIO()

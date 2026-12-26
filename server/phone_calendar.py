@@ -11,11 +11,12 @@ import re
 import secrets
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
-from server import operations, task_bulk, task_operations
+from server import event_store, operations, submission_runtime, task_bulk, task_operations
 from icalendar import Calendar, Event, Todo
 from icalendar.parser.ical.component import ComponentIcalParser
 
@@ -301,15 +302,14 @@ def route(handler, db, uid, path, body, origins, error):
     elif path == BASE + '/restore-activity' and handler.command == 'POST':
         if not isinstance(body.get('taskId'), str) or type(body.get('expectedHidden')) is not int:
             raise error(400, '请选择要恢复的活动')
-        workspace = task_operations.workspace(db, uid)
-        task = next((t for t in workspace['value'] if t.get('id') == body.get('taskId') and visible_task(t)), None)
-        if not task:
-            raise error(404, '通知已移除，请重新读取')
-        if task.get('calendarActivityHidden') and task['calendarActivityHidden'] != body['expectedHidden']:
-            raise error(409, '活动已变化，请重新读取后再恢复')
-        if task.pop('calendarActivityHidden', None):
-            task_operations.write_tasks(db, uid, workspace['value'], workspace['version'] + 1)
-            refresh_locked(db, uid)
+        with task_operations.task_write(db, uid, error) as (workspace, _):
+            task = next((t for t in workspace['value'] if t.get('id') == body.get('taskId') and visible_task(t)), None)
+            if not task:
+                raise error(404, '通知已移除，请重新读取')
+            if task.get('calendarActivityHidden') and task['calendarActivityHidden'] != body['expectedHidden']:
+                raise error(409, '活动已变化，请重新读取后再恢复')
+            task.pop('calendarActivityHidden', None)
+        refresh_locked(db, uid)
         handler.reply(200, {'restored':True})
     elif path == BASE + '/export.ics' and handler.command == 'GET':
         project(db, uid)
@@ -765,11 +765,22 @@ def projected_range(day, clock, end, zone):
     return value
 
 
-def put_assignment(db, uid, row, filename, content, error, todo=False, require_marker=False, default_zone=BEIJING):
+@contextmanager
+def device_write(db, uid, error):
+    """Apply the same manual-edit side effects as the website under the DAV write lock."""
+    with task_operations.task_write(db, uid, error) as (workspace, previous):
+        yield workspace
+        tasks = workspace['value']
+        if tasks != previous:
+            submission_runtime.manual_task_write(db, uid, tasks, previous=previous)
+            event_store.manual_write(db, uid, previous, tasks, error)
+    refresh_locked(db, uid)
+
+
+def put_assignment(db, uid, workspace, row, filename, content, error, todo=False, require_marker=False, default_zone=BEIJING):
     event_uid, title, due, span, has_end, zone, completed = read_assignment(content, row, error, todo, require_marker, default_zone)
     if todo and row is None and due is None:
         raise error(422, '请给设备上的新待办填写日期后再同步')
-    workspace = task_operations.workspace(db, uid)
     tasks = workspace['value']
     if row is None:
         if completed:
@@ -823,13 +834,10 @@ def put_assignment(db, uid, row, filename, content, error, todo=False, require_m
         task.update(status='completed', completedAt=datetime.now(zone).date().isoformat())
     elif todo and row and row['notice_read']:
         task.update(status='not_started', completedAt='')
-    task_operations.write_tasks(db, uid, tasks, workspace['version'] + 1)
-    refresh_locked(db, uid)
     return True
 
 
-def trash_assignment(db, uid, row, error):
-    workspace = task_operations.workspace(db, uid)
+def trash_assignment(workspace, row, error):
     tasks = workspace['value']
     task = next((item for item in tasks if isinstance(item, dict) and item.get('id') == row['task_id']), None)
     if not visible_task(task):
@@ -839,5 +847,3 @@ def trash_assignment(db, uid, row, error):
     else:
         task['recycleBin'] = dict(deletedAt=datetime.now(timezone.utc).isoformat(), status=task.get('status', 'not_started'))
         task['status'] = 'cancelled'
-    task_operations.write_tasks(db, uid, tasks, workspace['version'] + 1)
-    refresh_locked(db, uid)

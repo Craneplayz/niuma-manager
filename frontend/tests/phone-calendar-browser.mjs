@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { chromium, expect } from "@playwright/test";
+import { openAccount, openNav, openTrash } from "./browser/shell.js";
 
 async function main() {
   const account = JSON.parse(await fs.readFile(process.env.NIUMA_PHONE_TEST_ACCOUNT, "utf8"));
@@ -31,7 +32,7 @@ async function main() {
     const env = await p.evaluate(() => fetch("/api/version").then(r=>r.json()));
     assert.equal(env.environment, "test");
     assert.match(account.email,/\.test$/);
-    if (!handoff) await by(p,"账号与数据").click();
+    if (!handoff) await openAccount(p);
     const form=p.locator('[data-account-form="login"]');
     await form.locator('[name="email"]').fill(account.email);
     await form.locator('[name="password"]').fill(account.password);
@@ -39,7 +40,7 @@ async function main() {
     await expect(form).toBeHidden();
   }
   async function panel() {
-    await by(page,"账号与数据").click();
+    await openNav(page,"settings");
     await by(page,"设置日历").click();
     await by(page,"安卓").click();
     await expect(by(page,"生成日历专用密码")).toBeEnabled();
@@ -72,10 +73,11 @@ async function main() {
   }
   try {
     await login(page);
-    await by(page,"账号与数据").click();
-    await by(page,"学习时间").click();
+    await openNav(page,"settings");
+    await by(page,"设置时间").click();
     await expect(page.locator("[data-study-availability]")).toBeVisible();
     await page.keyboard.press("Escape");
+    await openNav(page,"all");
     // Seed the isolated workspace without coupling CalDAV acceptance to model recognition.
     const workspace = await (await page.request.get(origin+"/api/workspace")).json();
     const seeded = await page.request.put(origin+"/api/data/tasks", {data:{
@@ -87,6 +89,10 @@ async function main() {
     await page.reload();
     await login(android,true);
     await shot(android,"phone-calendar-mobile");
+    await by(android,"关闭").click();
+    await openNav(android,"settings");
+    await by(android,"设置日历").click();
+    await expect(by(android,"生成日历专用密码")).toBeVisible();
     await by(android,"关闭").click();
     await panel();
     await expect(by(page,"安卓")).toBeFocused();
@@ -153,6 +159,7 @@ async function main() {
     await expect(page.locator(".phone-setup")).toContainText("上次写回未完成");
     await expect(page.locator(".phone-setup")).toContainText("移到站内回收站");
     await by(page,"关闭").click();
+    await openNav(page,"all");
     await page.locator('[data-task-open]').filter({hasText:title}).first().click();
     await page.locator('[data-action="drawer-edit"]').click();
     await save(page,"");
@@ -176,8 +183,9 @@ async function main() {
     // Returning to the task list should load the remote edit even with the settings open on return.
     await panel();
     await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
-    const fetched = page.waitForResponse(r=>r.url().includes("/api/phone-calendar/changes") && r.ok());
     await by(page,"关闭").click();
+    const fetched = page.waitForResponse(r=>r.url().includes("/api/workspace/task-updates") && r.ok());
+    await openNav(page,"all");
     await fetched;
     await expect(page.locator(".task-row").filter({hasText:title}).locator(".task-deadline")).toContainText("23");
     await page.locator('[data-task-open]').filter({hasText:title}).first().click();
@@ -196,13 +204,13 @@ async function main() {
     await fs.unlink(item);
     vdir("sync");
     await page.reload();
-    await page.locator('[data-action="open-trash"]').click();
+    await openTrash(page);
     const trashed=page.locator(".trash-row").filter({hasText:title});
     await expect(trashed).toBeVisible();
     const restored=page.waitForResponse(taskWrite);
     await by(trashed,"恢复").click();
     assert.equal((await restored).status(),200);
-    await page.keyboard.press("Escape");
+    await openNav(page,"all");
     vdir("sync");
     const restoredFile=await localEvent();
     assert.ok(restoredFile, "restored assignment is visible again in the synced device calendar");

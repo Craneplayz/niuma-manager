@@ -63,7 +63,7 @@ class ClassificationTests(unittest.TestCase):
             self.assertFalse(matches(c, result))
 
     def test_backend_persists_only_kept_candidates_and_retains_audit(self):
-        from server import text_contract
+        from server import submission_runtime, text_contract
         with patch.dict(sys.modules, {"text_contract": text_contract}):
             from server import recognition
         root = Path(__file__).resolve().parents[2]
@@ -72,10 +72,16 @@ class ClassificationTests(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row
         try:
+            # The HTTP app normally initializes the empty account workspace
+            # and submission controls before recognition can auto-add tasks.
+            db.execute("""CREATE TABLE workspace(user_id TEXT NOT NULL, name TEXT NOT NULL,
+                value TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(user_id,name))""")
             recognition.initialize(db)
+            submission_runtime.initialize(db)
             body = io.BytesIO(json.dumps(fixture["expected"]).encode())
             with patch.dict("os.environ", {"TEXT_HARNESS_URL": "http://synthetic.invalid/recognize"}), \
-                    patch.object(recognition, "urlopen", return_value=body):
+                    patch.object(recognition, "urlopen", return_value=body), \
+                    patch.dict(sys.modules, {"submission_runtime": submission_runtime}):
                 recognition.route(handler, db, "synthetic-user", "/api/recognition/batches", fixture["request"], ValueError)
             handler.reply.assert_called_once()
             status, batches = handler.reply.call_args.args
@@ -84,6 +90,14 @@ class ClassificationTests(unittest.TestCase):
             self.assertEqual([i["candidate"] for i in batches[0]["items"]], fixture["expected"]["tasks"])
             filtered = {r["input_id"] for r in fixture["expected"]["record_results"] if r["status"] == "no_tasks"}
             self.assertFalse(filtered.intersection(i["candidate"]["input_id"] for i in batches[0]["items"]))
+            stored = db.execute("SELECT value FROM workspace WHERE user_id=? AND name='tasks'",
+                                ("synthetic-user",)).fetchone()
+            items = batches[0]["items"]
+            self.assertEqual({i["state"] for i in items}, {"applied"})
+            self.assertCountEqual(
+                [(t["title"], t["recognitionHistory"][0]["candidateId"]) for t in json.loads(stored[0])],
+                [(i["candidate"]["title"], i["candidate"]["candidate_id"]) for i in items],
+            )
         finally:
             db.close()
 

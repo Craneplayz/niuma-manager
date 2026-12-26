@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { addTaskButton } from "./shell.js";
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -84,7 +85,7 @@ async function open(page, context) {
   await context.addCookies([{name:cookie,value:'synthetic-browser-session',domain:'127.0.0.1',path:'/'}]);
   await page.route('**/api/**', route => route.continue({url: api + new URL(route.request().url()).pathname}));
   await page.goto('/?page=tasks&view=list');
-  await page.locator('.add-task').click();
+  await addTaskButton(page).click();
 }
 async function start(page, label = '') {
   await page.locator('#quick-text').fill(label + '本次有两项安排。请在2026年9月30日前提交需求报告。');
@@ -116,6 +117,13 @@ test('task-page text import survives reload and retries into a single saved task
   await finish(request,job,'success');
   const task = page.locator('.task-row[data-task-id]').filter({hasText:'提交需求报告'});
   await expect(task).toHaveCount(1);
+  await page.locator('#toast-extra').click();
+  const target = page.locator('[data-history-highlight]');
+  await expect(target).toHaveAttribute('data-history-entry', job.request_id);
+  await expect(target).toBeInViewport();
+  await expect(target.locator('[data-import-history-category="added"]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(target).toContainText('提交需求报告');
+  await page.goBack();
   await page.reload();
   await expect(task).toHaveCount(1);
   await expect(page.locator('.task-row.is-pending-review')).toHaveCount(0);
@@ -126,7 +134,7 @@ test('four consecutive notices can finish independently after refresh', async ({
   await open(page,context);
   const jobs = [];
   for (const label of ['A','B','C','D']) {
-    if (jobs.length) await page.locator('.add-task').click();
+    if (jobs.length) await addTaskButton(page).click();
     jobs.push(await start(page,label));
     await expect(page.locator('#quick-task-form')).toHaveCount(0);
   }
@@ -190,28 +198,23 @@ test('archiving task-page imports keeps saved tasks and evidence across reload',
   const workspace = async () => (await (await request.get(api+'/api/workspace',{headers})).json()).tasks;
   const saved = (await workspace()).value.find(task => task.recognitionHistory?.some(event => event.requestId === job.request_id));
   expect(saved).toBeTruthy();
-  await page.goto('/?page=import&importSource=teaching');
+  await page.goto('/?page=import&importSource=history');
   const row = page.locator(`[data-import-history-batch-entry="${job.request_id}"]`);
-  await expect(row).toContainText('识别完成');
   await expect(page.locator('#import-text')).toHaveCount(0);
-  const history = page.locator('[data-source-sync-history]');
-  await history.evaluate(element => {
-    element.open = true;
-    window.dispatchEvent(new CustomEvent('niuma:review-store'));
-  });
+  const history = page.locator('[data-history-group="text"]');
+  if (!(await history.evaluate(element => element.open))) await history.locator(':scope > summary').click();
   await expect(history).toHaveJSProperty('open', true);
+  await expect(row).toContainText('识别完成');
   const archive = row.getByRole('button',{name:'归档本次导入'});
-  page.once('dialog',dialog => dialog.dismiss());
   await archive.click();
+  await page.locator('[data-confirm-answer="no"]').click();
   await expect(row).toBeVisible();
-  page.once('dialog',async dialog => {
-    expect(dialog.message()).toContain('待核对的结果将标记为已忽略');
-    await dialog.accept();
-  });
   await archive.click();
+  await expect(page.locator('.confirm-dialog')).toContainText('待核对的结果将标记为已忽略');
+  await page.locator('[data-confirm-answer="yes"]').click();
   await expect(row).toHaveCount(0);
   await page.reload();
-  await expect(page.locator('.teaching-source')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '导入记录', exact: true })).toBeVisible();
   await expect(row).toHaveCount(0);
   expect((await list()).some(item => item.request.request_id === job.request_id)).toBe(false);
   expect((await workspace()).value.find(task => task.id === saved.id)).toEqual(saved);

@@ -44,14 +44,15 @@ server.serve_forever()
   // Forward browser requests to a real isolated API, retaining its receipts/cookies.
   await page.route('**/api/**', async route => {
     const request = route.request(), url = new URL(request.url());
-    const response = await route.fetch({ url: backend + url.pathname + url.search });
-    await route.fulfill({ response });
+    await route.continue({ url: backend + url.pathname + url.search });
   });
   await page.goto('/?view=calendar&anchor=2026-09-07&date=2026-09-07');
   await expect(page.locator('.loading-state')).toHaveCount(0);
   await login(page, 'owner');
 });
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
+  // Stop the browser's workspace watcher before stopping its isolated API.
+  await page.close();
   if (child && child.exitCode === null) { const exited = once(child, 'exit'); child.kill('SIGTERM'); await exited; }
   if (folder) await fs.rm(folder, { recursive: true, force: true });
 });
@@ -88,8 +89,9 @@ test('real XLS upload, editable clocks, receipt, calendar, reload and deletion',
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('timetable-calendar.png'), fullPage: true });
   await page.getByRole('button', { name: '导入课表', exact: true }).click();
-  page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: '删除课表' }).click();
+  await page.locator('[data-confirm-answer="yes"]').click();
+  await expect(page.locator('[data-timetable-panel]')).toBeVisible();
   await expect(page.locator('.timetable-saved article')).toHaveCount(0);
   await page.getByRole('button', { name: '关闭课表' }).click();
   await expect(page.locator('.timetable-day')).toHaveCount(0);

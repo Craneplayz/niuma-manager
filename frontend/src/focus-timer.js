@@ -1,7 +1,7 @@
 import { updateDOM } from "./dom-update.js";
 import { createFocusTaskPicker } from "./focus-task-picker.js";
 import { icon } from "./icons.js";
-import { accountVersion, api, flushStore, session } from "./team-store.js";
+import { accountVersion, api, flushStore, readFocusWorkspace, session, storedFocus } from "./team-store.js";
 
 const initialFocus = { duration: 1500, remaining: 1500, running: false, endsAt: 0, taskId: "" };
 const durations = [1500, 3000];
@@ -33,7 +33,23 @@ const endRound = (value, remaining, now, taskId) => ({
 });
 const phaseLabels = { running: "专注中", paused: "已暂停", finished: "本轮专注结束" };
 
-export async function mountFocusTimer(panel, escape, completeTask) {
+// The latest round this tab has seen, newer than the workspace read once the panel has opened.
+let live = null;
+
+// What the floating launcher shows: a running or paused round's remaining time, or nothing.
+export function focusDock(userId, now = Date.now()) {
+  const workspace = storedFocus(userId);
+  const panel = live?.owner === userId && live.epoch === accountVersion() ? live.record : null;
+  const value = (panel && panel.version >= (workspace?.version ?? 0) ? panel : workspace)?.value;
+  if (!value?.duration) return null;
+  const remaining = remainingAt(value, now);
+  if (remaining <= 0) return null;
+  const running = Boolean(value.running);
+  if (!running && remaining >= value.duration && !(value.endsAt > 0)) return null;
+  return { running, remaining, endsAt: value.endsAt, text: clock(remaining) };
+}
+
+export async function mountFocusTimer(panel, escape, completeTask, onRound = () => {}) {
   const epoch = accountVersion(), owner = session.user.id;
   const dialog = panel.closest("dialog");
   const current = () => panel.isConnected && dialog.open && epoch === accountVersion();
@@ -71,7 +87,7 @@ export async function mountFocusTimer(panel, escape, completeTask) {
       await pendingWrites.get(owner)?.catch(() => {});
       if (!current()) return;
       const requestedAt = Date.now();
-      const workspace = await api("/api/workspace");
+      const workspace = await readFocusWorkspace();
       if (!current()) return;
       if (workspace.taskWriteOwner !== owner) throw new Error("账号已切换，请重新打开专注计时");
       focus = { value: workspace.focus?.value?.duration ? workspace.focus.value : initialFocus, version: workspace.focus?.version ?? 0 };
@@ -178,6 +194,10 @@ export async function mountFocusTimer(panel, escape, completeTask) {
       return;
     }
     const value = focus.value, remaining = remainingAt(value, Date.now());
+    if (live?.owner !== owner || live.epoch !== epoch || live.record !== focus) {
+      live = { owner, epoch, record: focus };
+      onRound();
+    }
     const state = phase(remaining);
     const duration = value.duration;
     const elapsed = roundElapsed(value);

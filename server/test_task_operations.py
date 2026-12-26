@@ -1,11 +1,13 @@
 """Real HTTP/SQLite checks for replay, CAS, account boundaries and atomic receipts."""
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from http.cookiejar import CookieJar
 from urllib.request import build_opener, HTTPCookieProcessor, Request
 from urllib.error import HTTPError
@@ -14,7 +16,7 @@ import app
 import task_operations
 
 
-class TaskOperationTests(unittest.TestCase):
+class AccountHttpFixture:
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         app.DB = Path(self.tmp.name) / 'tasks.sqlite3'
@@ -44,6 +46,113 @@ class TaskOperationTests(unittest.TestCase):
     def write(self, version=0, operation=None, tasks=None, user='alice'):
         return self.call('/data/tasks', dict(value=tasks if tasks is not None else [self.task], version=version,
                         operation=operation or self.operation), user, 'PUT')
+
+
+class TaskOperationTests(AccountHttpFixture, unittest.TestCase):
+    def test_shared_write_checks_owner_generation_and_version_and_rejects_invalid_changes(self):
+        guard = dict(owner='alice', generation=0, version=0)
+        for change, status in [({'owner':'bob'}, 409), ({'generation':1}, 409),
+                               ({'version':1}, 409), ({'version':False}, 400), ({}, 400)]:
+            with self.subTest(change=change), self.assertRaises(app.ApiError) as raised, app.connection() as db:
+                with task_operations.task_write(db, 'alice', app.ApiError, expected={**guard, **change}) as (saved, previous):
+                    saved['value'].append(dict(self.task, subtasks=None))
+            self.assertEqual(raised.exception.status, status)
+        with app.connection() as db:
+            with task_operations.task_write(db, 'alice', app.ApiError, expected=guard) as (saved, previous):
+                self.assertEqual(saved, dict(value=[], version=0))
+                saved['value'].append(self.task)
+            self.assertEqual(saved['version'], 1)
+        self.assertEqual(previous, [])
+        with app.connection() as db:
+            with task_operations.task_write(db, 'alice', app.ApiError, expected=dict(guard, version=1)) as (saved, previous):
+                self.assertEqual(saved['value'], [self.task])
+                self.assertEqual(previous, [self.task])
+            self.assertEqual(saved['version'], 1)
+
+    def test_workspace_and_updates_keep_json_types_and_account_scoped_sync_receipts(self):
+        values = [dict(self.task, title='引号 "、换行\n和表情 📚', extra=[True, False, 3.5, None, '{"x":1}'])]
+        self.assertEqual(self.write(tasks=values)[0], 200)
+        receipt = dict(state='succeeded', detail='检查完成')
+        with app.connection() as db:
+            db.execute('INSERT INTO source_sync_checks VALUES(?,?)', ('alice', json.dumps(receipt)))
+            db.execute('INSERT INTO source_sync_runs VALUES(?,?,?,?,?,?)',
+                       ('alice', 'run', 'request', 'fixture', 'queued', '{}'))
+            task_operations.write_tasks(db, 'bob', [dict(self.task, title='他人任务')], 1)
+        self.assertEqual(self.call('/workspace')[1], dict(taskWriteOwner='alice', taskWriteGeneration=0,
+            taskWriteDelta=True, taskUpdates=True, tasks=dict(value=values, version=1)))
+        path = '/workspace/task-updates?generation=0&version='
+        idle = dict(owner='alice', generation=0, version=1, active=True, last_check=receipt)
+        self.assertEqual(self.call(path+'1'), (200, idle))
+        self.assertEqual(self.call(path+'0'), (200, dict(idle, tasks=values)))
+        self.assertEqual(self.call(path+'1', user='bob')[1],
+                         dict(owner='bob', generation=0, version=1, active=False, last_check=None))
+
+    def test_full_workspace_pins_generation_and_rows_across_a_reset(self):
+        self.assertEqual(self.write()[0], 200)
+        with app.connection() as db:
+            db.execute('PRAGMA journal_mode=WAL')
+        read_generation = task_operations.generation
+
+        def reset_after_generation(db, uid):
+            epoch = read_generation(db, uid)
+            with app.connection() as writer:
+                task_operations.invalidate_pending(writer, uid)
+                task_operations.write_tasks(writer, uid, [], 1)
+            return epoch
+
+        with patch.object(task_operations, 'generation', reset_after_generation):
+            current = self.call('/workspace')[1]
+        self.assertEqual((current['taskWriteGeneration'], current['tasks']['value']), (0, [self.task]))
+        reset = self.call('/workspace/task-updates?version=1&generation=0')[1]
+        self.assertEqual((reset['generation'], reset['version'], reset['tasks']), (1, 1, []))
+        self.assertNotIn('tasks', self.call('/workspace/task-updates?version=1&generation=1')[1])
+
+    def test_reset_before_the_first_read_returns_only_the_new_generation(self):
+        self.assertEqual(self.write()[0], 200)
+        with app.connection() as db:
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+        generation = task_operations.generation
+
+        def reset_before_generation(reader, uid):
+            with app.connection() as writer:
+                writer.execute("DELETE FROM workspace WHERE user_id=?", (uid,))
+                task_operations.invalidate_pending(writer, uid)
+            return generation(reader, uid)
+
+        with patch.object(task_operations, 'generation', reset_before_generation):
+            status, snapshot = self.call('/workspace')
+        self.assertEqual(status, 200)
+        # The optimized path reads the generation before the rows. The reset
+        # here commits before either read; the preceding test covers the reverse.
+        self.assertNotIn('tasks', snapshot)
+        self.assertEqual(snapshot['taskWriteGeneration'], 1)
+        fresh = self.call('/workspace')[1]
+        self.assertNotIn('tasks', fresh)
+        self.assertEqual(fresh['taskWriteGeneration'], 1)
+
+    def test_conditional_task_read_is_account_and_generation_scoped(self):
+        self.assertTrue(self.call('/workspace')[1]['taskUpdates'])
+        self.assertEqual(self.write()[0], 200)
+        path = '/workspace/task-updates?version=1&generation=0'
+        current = self.call(path)[1]
+        self.assertEqual(current, dict(owner='alice', version=1, generation=0, active=False, last_check=None))
+        self.assertEqual(self.call('/workspace/task-updates?version=0&generation=0')[1]['tasks'], [self.task])
+        other = self.call(path, user='bob')[1]
+        self.assertEqual((other['owner'], other['tasks']), ('bob', []))
+        with app.connection() as db:
+            task_operations.invalidate_pending(db, 'alice')
+        reset = self.call(path)[1]
+        self.assertEqual((reset['generation'], reset['tasks']), (1, [self.task]))
+
+    def test_panel_reads_return_only_current_account_data_and_recheck_task_generation(self):
+        self.assertEqual(self.write()[0], 200)
+        path = '/workspace?panel=focus&version=1&generation=0'
+        self.assertEqual(self.call(path)[1], dict(taskWriteOwner='alice', tasksUnchanged=True))
+        self.assertEqual(self.call(path, user='bob')[1], dict(taskWriteOwner='bob', tasks=dict(version=0, value=[])))
+        self.assertEqual(self.call('/workspace?panel=availability')[1], dict(taskWriteOwner='alice'))
+        with app.connection() as db:
+            task_operations.invalidate_pending(db, 'alice')
+        self.assertEqual(self.call(path)[1]['tasks']['value'], [self.task])
 
     def test_lost_ack_replays_once_even_after_other_writes(self):
         self.assertEqual(self.write()[1], dict(version=1, operationId=self.operation['id']))
@@ -117,6 +226,41 @@ class TaskOperationTests(unittest.TestCase):
 
     def delta(self, operation, version, changes, user='alice'):
         return self.call('/tasks/delta', dict(version=version, operation=operation, changes=changes), user, 'PUT')
+
+    def test_one_delta_decodes_only_the_target_and_bulk_delta_preserves_order(self):
+        tasks = [dict(self.task, id=key, extra=[None, False, '中文📅', {'keep': 1.25}])
+                 for key in ('prefix', '编号.$[3]"', 'last')]
+        # Legacy snapshots escape non-ASCII IDs. A path must come from the matched array index.
+        with app.connection() as db:
+            db.execute('INSERT INTO workspace VALUES(?,?,?,?)', ('alice', 'tasks', json.dumps(tasks), 1))
+            task_operations.write_tasks(db, 'bob', tasks, 1)
+        original = self.call('/workspace', user='bob')[1]['tasks']
+        change = dict(tasks[1], title='新的标题', due=dict(date='2026-12-12', precision='date'))
+        op = dict(id='delta-middle-task', owner='alice', intent=dict(kind='deadline', id=change['id']))
+        with patch.object(task_operations, 'workspace', side_effect=AssertionError('decoded full array')):
+            self.assertEqual(self.delta(op, 1, [change])[0], 200)
+        self.assertEqual(self.call('/workspace', user='bob')[1]['tasks'], original)
+        tasks[1] = change
+        self.assertEqual(self.call('/workspace')[1]['tasks'], dict(version=2, value=tasks))
+        for index in (2, 0):
+            tasks[index] = dict(tasks[index], status='cancelled', recycleBin={'status': 'not_started'})
+        multi = dict(id='delta-several-tasks', owner='alice', intent=dict(kind='trash', ids=['last','prefix']))
+        self.assertEqual(self.delta(multi, 2, [tasks[2], tasks[0]])[0], 200)
+        self.assertEqual(self.call('/workspace')[1]['tasks'], dict(version=3, value=tasks))
+
+    def test_two_concurrent_deltas_have_one_winner_and_one_replayable_receipt(self):
+        self.assertEqual(self.write()[0], 200)
+        changes = [dict(self.task, status=status) for status in ('in_progress', 'completed')]
+        ops = [dict(id=f'concurrent-delta-{i}', owner='alice', intent=dict(kind='status', id='a',
+                    next=change['status'])) for i, change in enumerate(changes)]
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            statuses = list(workers.map(lambda i: self.delta(ops[i], 1, [changes[i]])[0], range(2)))
+        self.assertEqual(sorted(statuses), [200, 409])
+        winner = statuses.index(200)
+        expected = dict(value=[changes[winner]], version=2)
+        self.assertEqual(self.call('/workspace')[1]['tasks'], expected)
+        self.assertEqual(self.delta(ops[winner], 1, [changes[winner]])[1],
+                         dict(expected, operationId=ops[winner]['id'], replayed=True))
 
     def test_delta_preserves_other_rows_and_shares_legacy_receipts(self):
         original = [self.task, dict(self.task, id='other', serverMetadata={'keep': True})]

@@ -58,6 +58,54 @@ class AssetIndexUpgradeTests(unittest.TestCase):
 
 
 class TeachingAssetsIntegrationTests(unittest.TestCase):
+    def test_checked_capture_validates_all_records_once_and_defers_attachment_pruning(self):
+        request,_ = example(('explicit-complete',) * 3)
+        wanted = request['records'][0]['record']['input_id']
+        invalid = deepcopy(request)
+        invalid['records'][1]['record']['input_id'] = ''
+        from jsonschema import ValidationError
+        with self.assertRaises((ValueError, ValidationError)):
+            teaching.CheckedCaptures([invalid], input_ids={wanted})
+        with app.connection() as db, patch.object(teaching, 'check_request', wraps=teaching.check_request) as validate:
+            user = 'synthetic-course-user'
+            selected = teaching.CheckedCaptures([request], input_ids={wanted})
+            with patch.object(teaching_assets, 'prune', wraps=teaching_assets.prune) as prune:
+                first = teaching.register(db, self.uid, user, selected)
+                self.assertEqual(first['summary']['total'], 1)
+                self.assertEqual(validate.call_count, 1)
+                self.assertEqual(len(request['records']), 3)
+                teaching.register(db, self.uid, user, [request])
+                teaching.register(db, self.uid, user, [request])
+                prune.assert_not_called()
+                for entry in request['records']:
+                    entry['record']['text'] += ' 补交时间有变。'
+                teaching.register(db, self.uid, user, [request])
+                self.assertEqual(prune.call_count, 1)
+
+    def test_duplicate_query_keys_are_rejected_before_reuse_even_with_different_spellings(self):
+        with app.connection() as db:
+            request,_ = example()
+            def register(params):
+                request['records'][0]['source']['url'] = 'https://course.pku.edu.cn/content?' + params
+                result = teaching.register(db, self.uid, 'synthetic-course-user', [request])
+                return result['requests'][0]['request_id']
+            for name in ('content_id', '%63ontent_id'):
+                with self.assertRaisesRegex(ValueError, 'unsafe_source_url'):
+                    register('content_id=1&'+name+'=2')
+            self.assertEqual(register('content_id=1&course_id=2'), register('course_id=2&content_id=1'))
+
+    def test_rotated_download_url_reuses_verified_bytes_and_preserves_evidence_binding(self):
+        rid = self.sync()['requests'][0]['request_id']
+        self.run_record(rid)
+        with patch.object(teaching_assets, 'store', wraps=teaching_assets.store) as write:
+            self.assertEqual(self.sync(ref_id='file:rotated')['summary'], dict(total=1, skipped=1, pending=0))
+            write.assert_not_called()
+        with app.connection() as db:
+            refs = teaching_assets.load(db, self.uid, teaching.account('synthetic-course-user'), rid)
+            self.assertEqual([a['ref_id'] for a in refs], ['file:1'])
+        changed = self.sync(data=package(paragraph(TEXT+'更正')), ref_id='file:rotated')
+        self.assertEqual(changed['summary']['pending'], 1)
+
     def test_quota_recovery_recognizes_newly_retained_attachment_once(self):
         with patch.object(teaching_assets,'MAX_ACCOUNT',0):
             old=self.sync()['requests'][0]['request_id']
@@ -158,6 +206,8 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
                 status,out=self.call('/recognition/candidates/'+card['id']+'/resolve',dict(action='create',auto_apply=True,version=1))
                 self.assertEqual(status,200,out)
                 if name=='broken-docx':
+                    self.assertEqual(batch['omittedAttachments'][batch['request']['records'][0]['input_id']],
+                                     [dict(ref_id='file:1',kind='attachment',label='合成作业.docx',excluded=True)])
                     from server import operations
                     with operations.connection(app.DB) as db:
                         event=db.execute("SELECT result,code FROM events WHERE stage='attachment_read' ORDER BY id DESC LIMIT 1").fetchone()
@@ -271,20 +321,20 @@ class TeachingAssetsIntegrationTests(unittest.TestCase):
     tearDown=harness.TeachingIntegrationTests.tearDown
     call=harness.TeachingIntegrationTests.call
 
-    def sync(self, data=None, mime=DOCX_MIME, malformed=False, pdf_text=None, expected_status=200, body=None, source_suffix=''):
+    def sync(self, data=None, mime=DOCX_MIME, malformed=False, pdf_text=None, expected_status=200, body=None, source_suffix='', ref_id='file:1'):
         if not hasattr(self,'default_docx'): self.default_docx=package(paragraph(TEXT))
         data=data or self.default_docx  # Reuse identical ZIP bytes, including entry timestamps.
         request,_=example(); r=request['records'][0]['record']
         r['input_id']+=source_suffix
         r.update(text=body or '请完成附件中的作业，提交时间见附件。',references=[dict(
-            ref_id='file:1',kind='attachment',label='合成作业.docx',read_state='unread',text=None)])
+            ref_id=ref_id,kind='attachment',label='合成作业.docx',read_state='unread',text=None)])
         if pdf_text is not None:
             r['references'][0].update(read_state='complete',text=pdf_text)
         digest=hashlib.sha256(data).hexdigest()
         def crawl(*args,**kwargs):
             folder=Path(kwargs['env']['PKU_ATTACHMENT_DIR'])
             (folder/(digest+'.bin')).write_bytes(data)
-            (folder/'manifest.json').write_text(json.dumps([dict(input_id=r['input_id'],ref_id='file:1',
+            (folder/'manifest.json').write_text(json.dumps([dict(input_id=r['input_id'],ref_id=ref_id,
                 sha256='../../secret' if malformed else digest,mime_type=mime,size_bytes=len(data))]),encoding='utf-8')
             return SimpleNamespace(returncode=0,stdout=json.dumps(request))
         with patch.object(app.source_sync.subprocess,'run',side_effect=crawl):

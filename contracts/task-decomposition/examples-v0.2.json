@@ -1,0 +1,362 @@
+{
+  "clarification": {
+    "request": {
+      "taskId": "project",
+      "conversation": [],
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "contract_version": "0.2"
+    },
+    "response": {
+      "contract_version": "0.2",
+      "taskId": "project",
+      "status": "needs_clarification",
+      "assessment": {
+        "summary": "完成并展示剩余项目工作",
+        "complexity": "uncertain",
+        "confidence": 0.9,
+        "known_facts": [
+          {
+            "text": "需要实现任务页并展示",
+            "source": "task"
+          }
+        ],
+        "assumptions": [],
+        "missing_information": [
+          "当前进度"
+        ]
+      },
+      "questions": [
+        {
+          "id": "progress",
+          "prompt": "目前完成到哪一步？",
+          "why": "决定剩余步骤",
+          "answer_options": [
+            "尚未开始",
+            "已有初稿"
+          ]
+        }
+      ],
+      "plan": null,
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "replacedSteps": [],
+      "completedMatches": {}
+    }
+  },
+  "ready": {
+    "request": {
+      "taskId": "project",
+      "conversation": [
+        {
+          "role": "assistant",
+          "content": "目前完成到哪一步？"
+        },
+        {
+          "role": "user",
+          "content": "登录已完成，任务页尚未开始"
+        }
+      ],
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "contract_version": "0.2"
+    },
+    "response": {
+      "contract_version": "0.2",
+      "taskId": "project",
+      "status": "ready_to_plan",
+      "assessment": {
+        "summary": "完成并展示剩余项目工作",
+        "complexity": "multi_step",
+        "confidence": 0.9,
+        "known_facts": [
+          {
+            "text": "需要实现任务页并展示",
+            "source": "task"
+          }
+        ],
+        "assumptions": [],
+        "missing_information": []
+      },
+      "questions": [],
+      "plan": {
+        "goal": "完成并展示课程项目",
+        "strategy": "先实现，再准备演示",
+        "warnings": [],
+        "subtasks": [
+          {
+            "id": "implementation",
+            "title": "完成任务页",
+            "outcome": "完成任务页可检查",
+            "duration_minutes": 80,
+            "depends_on": [],
+            "scheduled_start": null,
+            "scheduled_end": null,
+            "source_basis": [
+              "task"
+            ],
+            "assumption": false
+          },
+          {
+            "id": "slides",
+            "title": "制作演示文稿",
+            "outcome": "制作演示文稿可检查",
+            "duration_minutes": 40,
+            "depends_on": [
+              "implementation"
+            ],
+            "scheduled_start": null,
+            "scheduled_end": null,
+            "source_basis": [
+              "task"
+            ],
+            "assumption": false
+          }
+        ]
+      },
+      "requestId": "synthetic-proposal",
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "replacedSteps": [],
+      "completedMatches": {}
+    }
+  },
+  "no_split": {
+    "request": {
+      "taskId": "atomic",
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "contract_version": "0.2"
+    },
+    "response": {
+      "contract_version": "0.2",
+      "taskId": "atomic",
+      "status": "no_split",
+      "assessment": {
+        "summary": "发送已完成的报告即可",
+        "complexity": "atomic",
+        "confidence": 0.9,
+        "known_facts": [
+          {
+            "text": "提交报告",
+            "source": "task"
+          }
+        ],
+        "assumptions": [],
+        "missing_information": []
+      },
+      "questions": [],
+      "plan": {
+        "goal": "提交报告",
+        "strategy": "直接提交",
+        "warnings": [],
+        "subtasks": [
+          {
+            "id": "submit",
+            "title": "提交报告",
+            "outcome": "平台确认接收",
+            "duration_minutes": 5,
+            "depends_on": [],
+            "scheduled_start": null,
+            "scheduled_end": null,
+            "source_basis": [
+              "task"
+            ],
+            "assumption": false
+          }
+        ]
+      },
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "replacedSteps": [],
+      "completedMatches": {}
+    }
+  },
+  "no_split_replan": {
+    "request": {
+      "taskId": "atomic",
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "contract_version": "0.2"
+    },
+    "response": {
+      "contract_version": "0.2",
+      "taskId": "atomic",
+      "status": "no_split",
+      "assessment": {
+        "summary": "发送已完成的报告即可",
+        "complexity": "atomic",
+        "confidence": 0.9,
+        "known_facts": [
+          {
+            "text": "提交报告",
+            "source": "task"
+          }
+        ],
+        "assumptions": [],
+        "missing_information": []
+      },
+      "questions": [],
+      "plan": {
+        "goal": "提交报告",
+        "strategy": "直接提交",
+        "warnings": [],
+        "subtasks": [
+          {
+            "id": "submit",
+            "title": "提交报告",
+            "outcome": "平台确认接收",
+            "duration_minutes": 5,
+            "depends_on": [],
+            "scheduled_start": null,
+            "scheduled_end": null,
+            "source_basis": [
+              "task"
+            ],
+            "assumption": false
+          }
+        ]
+      },
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "replacedSteps": [
+        {
+          "id": "old",
+          "title": "修改报告",
+          "status": "pending",
+          "estimatedMinutes": 60
+        }
+      ],
+      "completedMatches": {},
+      "requestId": "synthetic-replan"
+    }
+  },
+  "before": {
+    "id": "atomic",
+    "title": "提交报告",
+    "status": "not_started",
+    "due": null,
+    "subtasks": [
+      {
+        "id": "done",
+        "title": "整理资料",
+        "status": "completed",
+        "completedAt": "2026-10-10T10:00:00+08:00",
+        "estimatedMinutes": 30,
+        "outcome": "资料表",
+        "dependsOn": []
+      },
+      {
+        "id": "old",
+        "title": "修改报告",
+        "status": "pending",
+        "estimatedMinutes": 60
+      }
+    ],
+    "plans": []
+  },
+  "apply": {
+    "request": {
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 1,
+      "contract_version": "0.2",
+      "requestId": "synthetic-replan",
+      "taskId": "atomic",
+      "replaceStepIds": [
+        "old"
+      ]
+    },
+    "response": {
+      "value": [
+        {
+          "id": "atomic",
+          "title": "提交报告",
+          "status": "not_started",
+          "due": null,
+          "subtasks": [
+            {
+              "id": "done",
+              "title": "整理资料",
+              "status": "completed",
+              "completedAt": "2026-10-10T10:00:00+08:00",
+              "estimatedMinutes": 30,
+              "outcome": "资料表",
+              "dependsOn": []
+            },
+            {
+              "id": "new",
+              "title": "提交报告",
+              "status": "pending",
+              "outcome": "平台确认接收",
+              "estimatedMinutes": 5,
+              "dependsOn": [],
+              "sourceBasis": [
+                "task"
+              ],
+              "assumption": false
+            }
+          ],
+          "plans": [],
+          "estimatedMinutes": 5
+        }
+      ],
+      "version": 2
+    }
+  },
+  "stepStatus": {
+    "request": {
+      "owner": "synthetic-user",
+      "generation": 0,
+      "version": 2,
+      "taskId": "atomic",
+      "stepId": "new",
+      "status": "completed"
+    },
+    "response": {
+      "value": [
+        {
+          "id": "atomic",
+          "title": "提交报告",
+          "status": "not_started",
+          "due": null,
+          "subtasks": [
+            {
+              "id": "done",
+              "title": "整理资料",
+              "status": "completed",
+              "completedAt": "2026-10-10T10:00:00+08:00",
+              "estimatedMinutes": 30,
+              "outcome": "资料表",
+              "dependsOn": []
+            },
+            {
+              "id": "new",
+              "title": "提交报告",
+              "status": "completed",
+              "outcome": "平台确认接收",
+              "estimatedMinutes": 5,
+              "dependsOn": [],
+              "sourceBasis": [
+                "task"
+              ],
+              "assumption": false,
+              "completedAt": "2026-10-10T10:10:00+08:00"
+            }
+          ],
+          "plans": [],
+          "estimatedMinutes": 0
+        }
+      ],
+      "version": 3
+    }
+  }
+}

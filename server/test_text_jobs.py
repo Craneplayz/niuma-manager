@@ -239,7 +239,7 @@ class TextJobsTests(unittest.TestCase):
         config = dict(NIUMA_EXPERIMENT_ID='test-text-job', NIUMA_EXPERIMENT_SALT='test'*10,
                       NIUMA_EXPERIMENT_B_MODEL='google/gemini-3.1-flash-lite',
                       NIUMA_EXPERIMENT_B_ENDPOINT='https://api.modelink.ai/v1',
-                      NIUMA_EXPERIMENT_B_KEY='synthetic-b', NIUMA_EXPERIMENT_ACCOUNTS='A')
+                      NIUMA_EXPERIMENT_B_KEY='synthetic-b', NIUMA_EXPERIMENT_ACCOUNTS='A B')
         with patch.dict(os.environ,config), patch.object(recognition,'recognize',recognize):
             self.assertEqual(self.call(body=self.request)[0],200)
             self.assertTrue(self.started.wait(3))
@@ -247,10 +247,19 @@ class TextJobsTests(unittest.TestCase):
             self.release.set()
             text_jobs.wait_for_jobs(app.DB)
             self.assertEqual(self.job()['state'],'success')
-            self.assertEqual(len(self.call('/recognition/batches')[1][0]['items']),1)
+            item, = self.call('/recognition/batches')[1][0]['items']
+            self.assertIsNone(self.call('/usage/model-experiment/prompt',{})[1]['result'])
             result, = self.call('/usage/model-experiment')[1]['results']
             self.assertEqual((result['module'],result['ordinal']),('text',1))
-            self.assertEqual(self.call('/usage/model-experiment',{'id':result['id'],'score':4})[0],200)
+            path = '/usage/model-experiment?candidate=' + item['id']
+            self.assertEqual(self.call(path)[1]['result'], result)
+            self.assertEqual(self.call(path,uid='B'),(200,{'result':None}))
+            with patch.dict(os.environ, NIUMA_EXPERIMENT_ID='next-experiment'):
+                self.assertEqual(self.call(path)[1]['result'],result)
+                vote = {'id':result['id'],'score':4}
+                self.assertEqual(self.call('/usage/model-experiment',vote,uid='B')[0],404)
+                self.assertEqual(self.call('/usage/model-experiment',vote)[0],200)
+                self.assertEqual(self.call(path)[1]['result']['score'],4)
 
     def test_stop_rejects_late_results_and_stale_retry_is_idempotent(self):
         with patch.object(recognition,'recognize',self.recognize):
@@ -276,7 +285,9 @@ class TextJobsTests(unittest.TestCase):
         with patch.object(recognition,'recognize',lambda req,err,**kw:self.outcome(req)):
             self.action('retry'); text_jobs.wait_for_jobs(app.DB)
         self.assertEqual(self.job()['state'],'no_tasks')
-        self.assertEqual(self.call('/recognition/batches')[1][0]['result']['status'],'no_tasks')
+        batch=self.call('/recognition/batches')[1][0]
+        self.assertEqual((batch['importKind'],batch['result']['status']),('text','no_tasks'))
+        self.assertNotIn('importMail',batch)
         self.assertEqual(self.call('/recognition/retry',self.request)[0],409)
 
     def test_retry_configuration_failure_updates_job_but_preserves_old_batch(self):

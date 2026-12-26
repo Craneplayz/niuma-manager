@@ -6,6 +6,7 @@ import time
 
 from .adapters import AgentError, safe_schema_detail
 from . import diagnostics
+from .runner import finish_worker
 
 
 def _worker(sender, function, args):
@@ -62,11 +63,4 @@ def bounded(function, args, seconds, timeout_code='agent_timeout'):
         receiver.close()
         sender.close()
         if started:
-            if process.is_alive():
-                process.terminate()
-            process.join(1)
-            if process.is_alive():
-                process.kill()
-                process.join(1)
-            diagnostics.emit('worker_exit', boundary='media_worker', exit_code=process.exitcode)
-            process.close()
+            finish_worker(process, 'media_worker')

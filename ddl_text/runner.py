@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import os
 import time
+from multiprocessing.connection import wait
 
 from .adapters import AgentError, safe_schema_detail
 from .classification import CandidateTasks
@@ -52,6 +53,26 @@ def _worker(connection, adapter, record, settings, attempt):
             connection.close()
 
 
+def finish_worker(process, boundary):
+    """Bound cleanup without turning a completed response into a failure."""
+    # Starting another child in a parallel thread can reap ours before
+    # multiprocessing publishes its exit code. A ready sentinel already
+    # means exit: do not signal that PID, or close until the code is known.
+    def running():
+        return process.exitcode is None and not wait([process.sentinel], timeout=0)
+
+    if running():
+        process.terminate()
+    process.join(timeout=1)
+    if running():
+        process.kill()
+        process.join(timeout=1)
+    code = process.exitcode
+    if code is not None:
+        process.close()
+    diagnostics.emit('worker_exit', boundary=boundary, exit_code=code)
+
+
 def run_attempt(adapter, record, settings, attempt):
     # This trusted transport owns and reaps its Codex subprocess itself. Killing
     # an intermediate multiprocessing worker would orphan the billed request.
@@ -90,7 +111,8 @@ def run_attempt(adapter, record, settings, attempt):
         # Do not coerce a malformed adapter output (e.g. a dict) into a list.
         if not isinstance(response["tasks"], list) or not isinstance(response.get("warnings", []), list):
             raise AgentError("invalid_agent_output", True)
-        return CandidateTasks(response["tasks"], response.get("warnings", []))
+        tasks = CandidateTasks(response["tasks"], response.get("warnings", []))
+        return tasks
     except AgentError:
         raise
     except (EOFError, BrokenPipeError) as error:
@@ -104,12 +126,4 @@ def run_attempt(adapter, record, settings, attempt):
         receiver.close()
         sender.close()
         if started:
-            # A hung/crashed adapter cannot hold later records or CLI shutdown.
-            if process.is_alive():
-                process.terminate()
-            process.join(timeout=1)
-            if process.is_alive():
-                process.kill()
-                process.join(timeout=1)
-            diagnostics.emit('worker_exit', boundary='text_worker', exit_code=process.exitcode)
-            process.close()
+            finish_worker(process, 'text_worker')

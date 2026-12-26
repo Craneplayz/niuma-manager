@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { openNav } from "./shell.js";
 
 test.use({ timezoneId: "Asia/Shanghai" });
 
@@ -36,6 +37,10 @@ async function workspace(page) {
     else if (path === "/api/sources/sync-runs") value = { contract_version: "source-sync/0.1", runs: [] };
     else if (path === "/api/sources/sync-schedule") value = { contract_version: "source-sync/0.1", enabled: false, available: true, revision: 0, interval_minutes: 60, sources: ["teaching_web"] };
     else if (path === "/api/materials/imports") value = { jobs: [] };
+    else if (path === "/api/mail/accounts") value = { accounts: [], limit: 5 };
+    else if (path === "/api/sources/public/imports") value = { contract_version: "import-history/0.1", imports: [] };
+    else if (path === "/api/tasks/duplicates/summary") value = { items: [] };
+    else if (/^\/api\/tasks\/[^/]+\/duplicates$/.test(path)) value = { task_id: decodeURIComponent(path.split("/")[3]), items: [], sources: [], decisions: [] };
     else { unknown.push(path); return route.fulfill({ status: 404, json: { error: "Unknown synthetic API" } }); }
     await route.fulfill({ json: value });
   });
@@ -77,7 +82,7 @@ test("course identities retain colors through filtering, reload and additional c
 test("calendar course markers match the list and keep the month usable on small screens", async ({ page }, info) => {
   const state = await workspace(page);
   const identity = await tone(badge(page, "a0"));
-  await page.locator('[data-view="calendar"]').click();
+  await openNav(page, "calendar");
   const dayCell = page.locator(`[data-calendar-drop-date="${day}"]`);
   await expect(dayCell.locator(".calendar-day-course-dots > .course-dot")).toHaveCount(3);
   await expect(dayCell.locator(".calendar-date-button")).toHaveAttribute("aria-label", new RegExp(names[0]));
@@ -111,8 +116,7 @@ test("course badges match in details, pending review and import while long names
   await expect(drawer.locator(".drawer-properties .course-name")).toHaveCSS("white-space", "normal");
   await noOverflow(page);
   await page.keyboard.press("Escape");
-  if (await page.locator("#sidebar-show").isVisible()) await page.locator("#sidebar-show").click();
-  await page.getByRole("button", { name: "导入内容", exact: true }).click();
+  await openNav(page, "teaching");
   await expect(page.locator('.candidate-row')).toHaveCount(0);
   await noOverflow(page);
   expect(state.unknown).toEqual([]);

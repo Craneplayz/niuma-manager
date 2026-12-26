@@ -577,8 +577,9 @@ def route_request(handler, path, connection, origins, error):
                 require_marker = check_device_version(db, key, resource, handler.headers, error, origin + path)
             elif handler.headers.get('If-Match') is not None or handler.headers.get('If') is not None:
                 raise error(412, '此作业已移除，请重新同步')
-            written = pc.put_assignment(db, uid, resource.row if resource else None, filename, content,
-                                        error, book.todo, require_marker, book.zone)
+            with pc.device_write(db, uid, error) as workspace:
+                written = pc.put_assignment(db, uid, workspace, resource.row if resource else None,
+                                            filename, content, error, book.todo, require_marker, book.zone)
             status, data, mime = 204 if resource else 201, b'', None
         elif method == 'DELETE':
             if not key['sync_deletions'] or resource is not None and not isinstance(resource, Assignment):
@@ -591,7 +592,8 @@ def route_request(handler, path, connection, origins, error):
                 pc.raw(handler, 404)
                 return True
             check_device_version(db, key, resource, handler.headers, error, origin + path, deleting=True)
-            pc.trash_assignment(db, uid, resource.row, error)
+            with pc.device_write(db, uid, error) as workspace:
+                pc.trash_assignment(workspace, resource.row, error)
             written = True
             status, data, mime = 204, b'', None
         elif resource is None:
