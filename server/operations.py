@@ -103,7 +103,13 @@ def classify(error):
     if isinstance(error,(TimeoutError,)):return 'agent_timeout'
     if isinstance(error,sqlite3.OperationalError):return 'database_busy' if 'locked' in str(error).lower() else 'save_failed'
     status=getattr(error,'status',getattr(error,'code',None))
-    return {400:'http_400',401:'unauthorized',403:'forbidden',404:'not_found',409:'conflict',413:'too_large',429:'rate_limited',502:'upstream_error',503:'queue_unavailable'}.get(status,'internal_error')
+    return http_code(status)
+
+
+def http_code(status):
+    return {400:'http_400', 401:'unauthorized', 403:'forbidden', 404:'not_found', 405:'forbidden',
+            409:'conflict', 412:'conflict', 413:'too_large', 428:'conflict', 429:'rate_limited',
+            502:'upstream_error', 503:'queue_unavailable'}.get(status,'internal_error')
 
 
 def emit(stage,duration_ms=0,*,operation=None,result='ok',code='ok',quantity=1,at=None):
@@ -259,6 +265,10 @@ def observe_chat(client):
 def operation(path,method):
     path=path.split('?',1)[0]
     if path in ('/api/health','/api/version') or path.startswith('/api/admin/'):return None
+    if path.startswith(('/api/caldav/', '/api/phone-calendar/feed/')):
+        return 'calendar.protocol'
+    if path == '/api/phone-calendar' or path.startswith('/api/phone-calendar/'):
+        return 'calendar.settings'
     if path.startswith('/api/auth/'):
         suffix=path.rsplit('/',1)[-1]
         return 'auth.'+suffix.replace('-','_') if suffix in ('login','register','logout','me','email-code','verify-email','reset-password','password','profile') else 'auth.other'

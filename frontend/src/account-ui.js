@@ -8,8 +8,18 @@ import {
 import { describeUserError, userErrorMarkup } from "./user-errors.js";
 import { createPushPanel } from "./system-push.js";
 import { avatarContent, readAvatarFile, drawAvatar } from "./account-avatar.js";
+import { createPhoneCalendar } from "./phone-calendar.js";
 
 export function createAccountUI(host) {
+  const phone = createPhoneCalendar(host, { api, session, accountVersion });
+  function openCalendarHandoff() {
+    const url = new URL(location.href);
+    if (url.searchParams.get("phoneCalendar") !== "1") return;
+    if (!session.user) { show("login"); return; }
+    url.searchParams.delete("phoneCalendar");
+    history.replaceState(null, "", url);
+    void phone.open();
+  }
   const esc = host.escapeHtml;
   const push = createPushPanel(host);
   const formIsOpen = (form) => form?.isConnected !== false && form?.closest?.("dialog")?.open !== false;
@@ -43,6 +53,7 @@ export function createAccountUI(host) {
     selecting = false;
   }
   function reset() {
+    phone.reset();
     push.close();
     clearAvatarDraft();
     if (!registering) clearVerification();
@@ -213,6 +224,10 @@ export function createAccountUI(host) {
       return true;
     }
     if (busy) return true;
+    if (action.startsWith("phone-") && session.user) {
+      await phone.click(button);
+      return true;
+    }
     if (action === "system-push") {
       if (!session.user) { show("login"); return true; }
       mode = "system-push";
@@ -341,6 +356,7 @@ export function createAccountUI(host) {
         host.afterSignIn?.();
         host.render();
         host.toast("已登录");
+        if (globalThis.location) openCalendarHandoff();
         email = "";
       } else if (kind === "reset-password") {
         const result = await api("/api/auth/reset-password", { email: normalizedEmail(values.email), challengeId: values.challengeId, code: values.code, newPassword: values.newPassword });
@@ -490,6 +506,7 @@ export function createAccountUI(host) {
     return true;
   }
   function closed() {
+    phone.reset();
     push.close();
     if (mode === "avatar") {
       clearAvatarDraft();
@@ -498,5 +515,5 @@ export function createAccountUI(host) {
       busy = false;
     }
   }
-  return { click, submit, input, change, closed, profile, isBusy: () => Boolean(busy), isSigningOut: () => busy === "logout" };
+  return { click, submit, input, change, closed, openCalendarHandoff, profile, isBusy: () => Boolean(busy), isSigningOut: () => busy === "logout" };
 }
