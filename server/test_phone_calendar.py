@@ -903,6 +903,103 @@ class PhoneCalendarTests(unittest.TestCase):
         self.assertEqual(self.req(href,'DELETE',user=None,headers=auth)[0],204)
         self.assertNotIn('writeProblem',next(k for k in self.json(pc.BASE)['connections'] if k['id']==key['id']))
 
+    def test_repeated_hour_preserves_instant_and_allows_switching_occurrences(self):
+        _, auth = self.dav(timeZone='America/Los_Angeles')
+        for book, cls, prop in [('assignments', Event, 'DTSTART'), ('todos', Todo, 'DUE')]:
+            href = pc.principal_path('alice') + book + '/fold.ics'
+            headers = dict(auth)
+            # Both UTC times are 01:30 on the same local date.
+            for index, hour in enumerate((9, 8, 9)):
+                start = datetime(2027, 11, 7, hour, 30, tzinfo=timezone.utc)
+                cal = Calendar()
+                cal.add('version', '2.0')
+                item = cls()
+                item.add('uid', book + '-fold@example.test')
+                item.add('summary', '重复时刻')
+                item.add(prop, start)
+                if cls is Event:
+                    item.add('dtend', start + timedelta(hours=1))
+                cal.add_component(item)
+                self.assertEqual(self.req(href, 'PUT', cal.to_ical(), None, headers)[0], 204 if index else 201)
+                _, raw, meta = self.req(href, user=None, headers=auth)
+                self.assertNotEqual(headers.get('If-Match'), meta['ETag'])
+                headers['If-Match'] = meta['ETag']
+                current = Calendar.from_ical(raw).walk(item.name)[0]
+                self.assertEqual(current.decoded(prop), start)
+                if cls is Event:
+                    self.assertEqual(current.decoded('DTEND'), start + timedelta(hours=1))
+                saved = self.json('/api/workspace')['tasks']['value'][-1]
+                self.assertEqual(saved['due'], dict(date='2027-11-07', time='01:30', precision='datetime'))
+
+    def test_second_occurrence_is_bound_to_the_original_zone_date_and_minute(self):
+        _, auth = self.dav(timeZone='America/Los_Angeles')
+        href = pc.principal_path('alice') + 'assignments/point.ics'
+        raw = (b'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n'
+               b'UID:point@test\r\nSUMMARY:Point\r\nDTSTART:20271107T093000Z\r\n'
+               b'END:VEVENT\r\nEND:VCALENDAR\r\n')
+        self.assertEqual(self.req(href, 'PUT', raw, None, auth)[0], 201)
+        stored = self.json('/api/workspace')['tasks']
+        self.tasks = stored['value']
+        task = self.tasks[-1]
+        task['title'] = '改标题'
+        # A title edit keeps the second occurrence. None of the other edits should reuse it.
+        cases = [('America/Los_Angeles', '2027-11-07', '01:30', '20271107T093000Z'),
+                 ('America/Los_Angeles', '2027-11-07', '01:45', '20271107T084500Z'),
+                 ('America/Los_Angeles', '2028-11-05', '01:30', '20281105T083000Z'),
+                 ('America/New_York', '2027-11-07', '01:30', '20271107T053000Z')]
+        for version, (zone, day, clock, utc) in enumerate(cases, stored['version']):
+            task['timeZone'] = zone
+            task['due'].update(date=day, time=clock)
+            self.write_tasks(version)
+            _, body, _ = self.req(href, user=None, headers=auth)
+            point, = Calendar.from_ical(body).walk('VEVENT')
+            self.assertEqual(point['DTSTART'].to_ical(), utc.encode())
+            self.assertEqual(point.decoded('DTEND') - point.decoded('DTSTART'), timedelta(seconds=1))
+
+    def test_duration_uses_elapsed_hours_but_local_calendar_days_across_fallback(self):
+        _, auth = self.dav(timeZone='America/Los_Angeles')
+        cases = [
+            ('07T0930', 'PT15M', '07T0945'),  # second 01:30, stays in the same hour
+            ('07T0830', 'PT1H', '07T0930'),   # first 01:30 through the second 01:30
+            ('06T1900', 'P1D', '07T2000'),    # noon to noon is 25 hours
+            ('06T1900', 'PT24H', '07T1900'),
+            ('08T0930', 'PT1H', '08T1030'),   # ordinary day
+        ]
+        for index, (start, duration, end) in enumerate(cases):
+            with self.subTest(start=start, duration=duration):
+                href = pc.principal_path('alice') + f'assignments/duration-{index}.ics'
+                data = ('BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n'
+                        f'UID:duration-{index}@test\r\nSUMMARY:Class\r\n'
+                        f'DTSTART:202711{start}00Z\r\nDURATION:{duration}\r\n'
+                        'END:VEVENT\r\nEND:VCALENDAR\r\n').encode()
+                self.assertEqual(self.req(href, 'PUT', data, None, auth)[0], 201)
+                _, raw, _ = self.req(href, user=None, headers=auth)
+                event, = Calendar.from_ical(raw).walk('VEVENT')
+                self.assertEqual(event['DTSTART'].to_ical(), f'202711{start}00Z'.encode())
+                self.assertEqual(event['DTEND'].to_ical(), f'202711{end}00Z'.encode())
+
+    def test_activity_upgrade_separates_identical_wall_times_without_an_account_edit(self):
+        notice = dict(self.tasks[-1], timeZone='America/Los_Angeles',
+                      due=dict(date='2027-11-07', time='01:30', precision='datetime'),
+                      publicEvent={'start_time':'2027-11-07T09:30:00Z', 'end_time':'2027-11-07T10:30:00Z'})
+        self.tasks = [notice]
+        self.write_tasks(1)
+        path = self.issue('feed')['url'].removeprefix(self.origin)
+        # Simulate a previously cached activity whose second 01:30 lost its offset.
+        with patch.object(pc, 'projected_clock', lambda value: value.strftime('%H:%M')):
+            _, old, headers = self.req(path, user=None)
+        previous, = Calendar.from_ical(old).walk('VEVENT')
+        with app.connection() as db:
+            db.execute('ALTER TABLE phone_calendar_state DROP COLUMN projection_version')
+            pc.initialize(db)
+        status, raw, fresh = self.req(path, user=None, headers={'If-None-Match':headers['ETag']})
+        self.assertEqual(status, 200)
+        entries = {event.decoded('DTSTART').hour:event for event in Calendar.from_ical(raw).walk('VEVENT')}
+        self.assertEqual(set(entries), {8, 9})
+        self.assertEqual(entries[9]['UID'], previous['UID'])
+        self.assertEqual(entries[9].decoded('DTEND').hour, 10)
+        self.assertEqual(self.req(path, user=None, headers={'If-None-Match':fresh['ETag']})[0], 304)
+
     def test_new_utc_event_uses_the_connected_devices_wall_clock(self):
         _, auth = self.dav(timeZone='America/Los_Angeles')
         href = pc.principal_path('alice')+'assignments/breakfast.ics'

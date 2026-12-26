@@ -25,6 +25,7 @@ DAV = '/api/caldav'
 FEED = BASE + '/feed/'
 PAIR = BASE + '/pair'
 PAIR_WINDOW = 600
+PROJECTION_VERSION = 1
 NAME = '牛马作业'
 BEIJING = ZoneInfo('Asia/Shanghai')
 UNSCHEDULED = '未排期 · '
@@ -53,6 +54,9 @@ def initialize(db):
         # A NULL checkpoint reprojects each existing account on its next read. Its
         # old sync token stays valid and receives removals without a workspace edit.
         db.execute('ALTER TABLE phone_calendar_state ADD COLUMN workspace_version INTEGER')
+    if 'projection_version' not in state_columns:
+        # Re-read activities that still have an explicit offset, without invalidating sync tokens.
+        db.execute('ALTER TABLE phone_calendar_state ADD COLUMN projection_version INTEGER NOT NULL DEFAULT 0')
     columns = {column[1] for column in db.execute('PRAGMA table_info(phone_calendar_keys)')}
     if 'sync_deletions' not in columns:
         db.execute('ALTER TABLE phone_calendar_keys ADD COLUMN sync_deletions INTEGER NOT NULL DEFAULT 0')
@@ -386,6 +390,19 @@ def task_zone(db, uid, task, old):
     return BEIJING
 
 
+def projected_clock(start):
+    # Repeated local minutes need an offset on the second occurrence.
+    # This is internal to the calendar projection. Task times remain HH:MM.
+    if start.fold and start.utcoffset() < start.replace(fold=0).utcoffset():
+        return start.isoformat(timespec='minutes').split('T')[1]
+    return start.strftime('%H:%M')
+
+
+def projected_start(day, clock, zone):
+    local = datetime.fromisoformat(f'{day}T{clock}')
+    return local.astimezone(zone) if local.tzinfo else local.replace(tzinfo=zone)
+
+
 def interval_end(task, day, clock, zone=BEIJING):
     source = task.get('calendarTimeRange', task.get('sourceTimeRange'))
     if not isinstance(source, dict) or source.get('precision') != ('datetime' if clock else 'date'):
@@ -395,7 +412,7 @@ def interval_end(task, day, clock, zone=BEIJING):
             first, last = (datetime.fromisoformat(source[key]) for key in ('start','end'))
             if first.utcoffset() is None or last.utcoffset() is None or last <= first:
                 return None
-            current = datetime.fromisoformat(f'{day}T{clock}').replace(tzinfo=zone)
+            current = projected_start(day, clock, zone)
             duration = last.astimezone(timezone.utc) - first.astimezone(timezone.utc)
             return (current.astimezone(timezone.utc) + duration).astimezone(zone).isoformat()
         first, last = (date.fromisoformat(source[key]) for key in ('start','end'))
@@ -426,7 +443,7 @@ def public_interval(task, zone):
         start = start.astimezone(zone)
         end = datetime.fromisoformat(event['end_time']) if event.get('end_time') else None
         end = end.astimezone(zone) if end and end.utcoffset() is not None and end > start else None
-        return start.date().isoformat(), start.strftime('%H:%M'), end.isoformat() if end else None
+        return start.date().isoformat(), projected_clock(start), end.isoformat() if end else None
     except (KeyError, ValueError, TypeError, OverflowError):
         return None
 
@@ -437,6 +454,8 @@ def schedule(task, timing, zone):
         clock = '' if timing.get('precision') == 'date' else timing.get('time') or ''
         if clock and not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d', clock):
             return None
+        if clock and task.get('calendarFoldAt') == [zone.key, day, clock]:
+            clock = projected_clock(projected_start(day, clock, zone).replace(fold=1))
         return day, clock, interval_end(task, day, clock, zone), False
     except (TypeError, ValueError, KeyError):
         return None
@@ -457,12 +476,17 @@ def version(db, uid):
     return row[0] if row else 0
 
 
+def projection_current(state, workspace_version):
+    return (state and state['projection_version'] == PROJECTION_VERSION
+            and state['workspace_version'] == workspace_version)
+
+
 def project(db, uid):
     """Refresh once per changed workspace. A downgraded read transaction is never upgraded in place."""
     if not db.in_transaction:
         db.execute('BEGIN')
     state = db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
-    if state and state['workspace_version'] == version(db, uid):
+    if projection_current(state, version(db, uid)):
         return state
     # Callers that already hold a write lock use refresh_locked directly.
     db.rollback()
@@ -481,7 +505,7 @@ def refresh_locked(db, uid):
     workspace_version = version(db, uid)
     state = db.execute('''SELECT *, coalesce(workspace_version,version) AS previous_workspace_version
                           FROM phone_calendar_state WHERE user_id=?''', (uid,)).fetchone()
-    if state and state['workspace_version'] == workspace_version:
+    if projection_current(state, workspace_version):
         return state
     # Calendar changes can now advance independently of writes to the website.
     current = max(workspace_version, state['version'] + 1) if state else workspace_version
@@ -549,9 +573,10 @@ def refresh_locked(db, uid):
                       todo_revision=CASE WHEN in_todos=1 THEN ? ELSE todo_revision END,
                       revision=?,content_revision=?,modified=? WHERE user_id=? AND name=?''',
                    ((current,current,current,current,now,uid,row['name']) for row in active.values()))
-    db.execute('''INSERT INTO phone_calendar_state(user_id,version,epoch,workspace_version) VALUES(?,?,?,?)
-                  ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,workspace_version=excluded.workspace_version''',
-               (uid, current, secrets.token_hex(12), workspace_version))
+    db.execute('''INSERT INTO phone_calendar_state(user_id,version,epoch,workspace_version,projection_version) VALUES(?,?,?,?,?)
+                  ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,
+                    workspace_version=excluded.workspace_version,projection_version=excluded.projection_version''',
+               (uid, current, secrets.token_hex(12), workspace_version, PROJECTION_VERSION))
     return db.execute('SELECT * FROM phone_calendar_state WHERE user_id=?', (uid,)).fetchone()
 
 
@@ -567,13 +592,13 @@ def event(row, todo=False, dav=False):
         if not row['undated']:
             due = date.fromisoformat(row['day'])
             if row['clock']:
-                due = datetime.fromisoformat(row['day'] + 'T' + row['clock']).replace(tzinfo=time_zone(row['zone'])).astimezone(timezone.utc)
+                due = projected_start(row['day'], row['clock'], time_zone(row['zone'])).astimezone(timezone.utc)
             item.add('due', due)
         item.add('status', 'COMPLETED' if row['notice_read'] else 'NEEDS-ACTION')
         return item
     ends_at = row['ends_at']
     if row['clock']:
-        start = datetime.fromisoformat(row['day'] + 'T' + row['clock']).replace(tzinfo=time_zone(row['zone'])).astimezone(timezone.utc)
+        start = projected_start(row['day'], row['clock'], time_zone(row['zone'])).astimezone(timezone.utc)
         # The two timestamps display in the same minute. An explicit positive end
         # avoids clients extending a timed task to midnight when DTEND is absent.
         end = datetime.fromisoformat(ends_at).astimezone(timezone.utc) if ends_at else start + timedelta(seconds=1)
@@ -616,6 +641,16 @@ def etag(row, todo=False):
 
 class RequestCalendarParser(ComponentIcalParser):
     """Keep incoming VTIMEZONE definitions local to this HTTP request."""
+
+    def handle_property(self, name, params, vals, line):
+        super().handle_property(name, params, vals, line)
+        if name == 'DURATION' and self.component.name == 'VEVENT':
+            # icalendar normalizes both P1D and PT24H to the same timedelta.
+            # Only the former advances a local calendar day (RFC 5545 §3.3.6).
+            nominal = re.match(r'\+?P(\d+)([WD])', vals, re.I)
+            self.component.nominal_days = 0
+            if nominal:
+                self.component.nominal_days = int(nominal[1]) * (7 if nominal[2].upper() == 'W' else 1)
 
     def handle_end_component(self, name):
         component = self.component
@@ -664,7 +699,13 @@ def calendar_interval(cal, item, start, zone=BEIJING):
         duration = item.decoded('DURATION')
         if not isinstance(duration, timedelta) or not timed and duration.seconds:
             raise ValueError()
-        end = start + duration
+        if timed:
+            # Adding even a zero timedelta to a local datetime resets fold.
+            days = timedelta(days=item.nominal_days)
+            anchor = start + days if days else start
+            end = (anchor.astimezone(timezone.utc) + (duration - days)).astimezone(zone)
+        else:
+            end = start + duration
     else:
         end = item['DTEND'].dt
         if not isinstance(end, date) or isinstance(end, datetime) != timed:
@@ -729,12 +770,14 @@ def read_assignment(content, row, error, todo=False, require_marker=False, defau
             if hint and time_zone(hint).key == hint:
                 zone = time_zone(hint)
         due = span = None
+        clock = ''
         if prop is not None:
             start = prop.dt
             if isinstance(start, datetime):
                 start = deadline_datetime(cal, prop, zone).astimezone(zone)
                 if start.second or start.microsecond:
                     raise ValueError()
+                clock = projected_clock(start)
                 due = dict(date=start.date().isoformat(), precision='datetime', time=start.strftime('%H:%M'))
             elif isinstance(start, date):
                 due = dict(date=start.isoformat(), precision='date')
@@ -744,7 +787,7 @@ def read_assignment(content, row, error, todo=False, require_marker=False, defau
                 # Target calendars sometimes send their own default DTEND when a point event moves.
                 # A source item's duration always comes from its explicit time range.
                 check_point = row and not row['ical_uid'] and not row['ends_at'] and row['title'] == title and (
-                    row['day'], row['clock']) == (due['date'], due.get('time', ''))
+                    row['day'], row['clock']) == (due['date'], clock)
                 if not row or row['ical_uid'] or row['ends_at'] or check_point:
                     span = calendar_interval(cal, item, start, zone)
                 if check_point and span:
@@ -752,13 +795,13 @@ def read_assignment(content, row, error, todo=False, require_marker=False, defau
                 if row and row['undated'] and (due['date'], due.get('time')) == (row['day'], None):
                     due = None
         completed = todo and str(item.get('STATUS', '')).upper() == 'COMPLETED'
-        return str(event_uid), str(title), due, span, 'DTEND' in item or 'DURATION' in item, zone, completed
+        return str(event_uid), str(title), due, clock, span, 'DTEND' in item or 'DURATION' in item, zone, completed
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         raise error(409, '请使用有标题和日期的单次日程，时刻精确到分钟') from None
 
 
 def projected_range(day, clock, end, zone):
-    start = datetime.fromisoformat(day + 'T' + clock).replace(tzinfo=zone).isoformat() if clock else day
+    start = projected_start(day, clock, zone).isoformat() if clock else day
     value = dict(start=start, precision='datetime' if clock else 'date', timezone=zone.key)
     if end:
         value['end'] = end if clock else (date.fromisoformat(end) - timedelta(days=1)).isoformat()
@@ -778,7 +821,7 @@ def device_write(db, uid, error):
 
 
 def put_assignment(db, uid, workspace, row, filename, content, error, todo=False, require_marker=False, default_zone=BEIJING):
-    event_uid, title, due, span, has_end, zone, completed = read_assignment(content, row, error, todo, require_marker, default_zone)
+    event_uid, title, due, clock, span, has_end, zone, completed = read_assignment(content, row, error, todo, require_marker, default_zone)
     if todo and row is None and due is None:
         raise error(422, '请给设备上的新待办填写日期后再同步')
     tasks = workspace['value']
@@ -805,7 +848,7 @@ def put_assignment(db, uid, workspace, row, filename, content, error, todo=False
         task = next((task for task in tasks if task.get('id') == row['task_id']), None)
         if not visible_task(task):
             raise error(409, '作业已变化，请重新同步')
-        day, clock = (due['date'], due.get('time','')) if due else (row['day'], '')
+        day = due['date'] if due else row['day']
         previous = projected_range(row['day'], row['clock'], row['ends_at'], zone)
         moved_end = interval_end({'sourceTimeRange':previous}, day, clock, zone)
         requested_end = interval_end({'sourceTimeRange':span}, day, clock, zone)
@@ -828,6 +871,13 @@ def put_assignment(db, uid, workspace, row, filename, content, error, todo=False
                     task.pop('sourceTimeRange', None)
             else:
                 task['calendarTimeRange'] = span
+    if row is None or row['role'] != 'activity':
+        # Pin the occurrence to this exact wall time, so moving to another
+        # date in the web UI cannot transfer the fold to an unrelated day.
+        if due and clock and clock != due['time']:
+            task['calendarFoldAt'] = [zone.key, due['date'], due['time']]
+        else:
+            task.pop('calendarFoldAt', None)
     if todo and (row is None or due):
         task['calendarTodo'] = True
     if completed:
