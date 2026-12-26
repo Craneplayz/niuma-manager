@@ -70,6 +70,14 @@ def title(draft):
     return ' · '.join([head,*details])
 
 
+def teaching_display_title(decision, entry, single):
+    """Use the teacher's heading for an item published as a single platform record."""
+    label = entry['source']['label']
+    if single and entry.get('platform_item') and label:
+        return label
+    return decision['title']
+
+
 def calendar(draft,record):
     rule=draft.get('calendar_rule')
     if rule is None: return None
