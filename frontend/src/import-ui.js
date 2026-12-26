@@ -140,14 +140,16 @@ export function createImportUI(host) {
     },
   });
   let teachingStarts = 0;
+  const syncBlocked = () => busy || credentialsLoading || stopping || sourceSync.blocksStart();
   const syncOwnsBatch = batch => batch?.sourceSyncManaged === true || sourceSync.ownsRequest(batch?.request?.request_id);
   const schedule = createSyncScheduleUI({
     ...host, isDemo: demo, isConnected: () => Boolean(credentials?.configured),
-    isBusy: () => busy || stopping || sourceSync.isBusy(),
+    isBusy: syncBlocked,
     isRunning: () => sourceSync.isRunning(),
     getProgressLabel: () => sourceSync.progressLabel(),
     canStop: () => sourceSync.canStop(),
     isStopping: () => stopping,
+    onStarting: sourceSync.clearCompletionNotice,
     start: async () => {
       const started = await sourceSync.start();
       if (started) {
@@ -331,7 +333,7 @@ export function createImportUI(host) {
   }
   function teachingPanel() {
     const connected = credentials?.configured;
-    return `<section class="teaching-source"><div class="teaching-import"><div class="teaching-account"><h2>账号连接</h2><div class="teaching-connection"><span class="status-note">${credentialsLoading ? "正在读取连接…" : connected ? "已连接 " + esc(credentials.username) : "连接账号，获取课程作业与通知"}</span>${connected ? `<button class="btn quiet" type="button" data-import-action="credentials" ${credentialsBlocked() ? "disabled" : ""}>管理连接</button>` : ""}</div></div>${schedule.render()}</div>${credentialsError ? `<div class="teaching-connection-error">${errorMarkup(credentialsError, 'teaching_sync')}<button class="btn quiet" type="button" data-import-action="refresh-credentials">重试读取连接</button></div>` : ''}${sourceSync.renderProgress()}${connected && !demo() ? '<button type="button" class="btn quiet" data-import-action="submissions">作业与提交状态</button>' : ""}</section>`;
+    return `<section class="teaching-source"><div class="teaching-import"><div class="teaching-account"><h2>账号连接</h2><div class="teaching-connection"><span class="status-note">${credentialsLoading ? "正在读取连接…" : connected ? "已连接 " + esc(credentials.username) : "连接账号，获取课程作业与通知"}</span>${connected ? `<button class="btn quiet" type="button" data-import-action="credentials" ${credentialsBlocked() ? "disabled" : ""}>管理连接</button>` : ""}</div></div>${schedule.render()}</div>${credentialsError ? `<div class="teaching-connection-error">${errorMarkup(credentialsError, 'teaching_sync')}<button class="btn quiet" type="button" data-import-action="refresh-credentials">重试读取连接</button></div>` : ''}${sourceSync.renderProgress({ scheduleBusy: schedule.isBusy() })}${connected && !demo() ? '<button type="button" class="btn quiet" data-import-action="submissions">作业与提交状态</button>' : ""}</section>`;
   }
   function independentHistory() {
     const groups = new Map(), tasks = host.getState().tasks || [];
@@ -548,7 +550,7 @@ export function createImportUI(host) {
     const list = session.user && !demo() && (loaded || entries.length) && !historyError ? `<div class="import-history-sources">${renderSections(buildSections(entries, bound), { esc, open: historyOpen, shown: historyShown, recovery: recovery.markup, publicFailed })}</div>` : "";
     const empty = !list && !historyError && !loading
       ? '<div class="empty-panel" role="status"><p class="empty-title">还没有导入记录</p><p class="empty-copy">同步教学网、绑定邮箱、粘贴文本或上传文件、导入公开活动后，每次的结果都会按来源记录在这里。</p></div>' : "";
-    return `<section class="import-input">${sourceSync.renderProgress(true)}${list}${empty}</section>
+    return `<section class="import-input">${sourceSync.renderProgress({ history: true })}${list}${empty}</section>
       ${historyError ? errorMarkup(historyError) + '<button type="button" class="btn quiet" data-import-action="retry-history">重试读取导入历史</button>' : ""}`;
   }
   const TITLES = { teaching: "教学网", public: "公开活动", mail: "邮箱", history: "导入记录" };
@@ -613,7 +615,7 @@ export function createImportUI(host) {
       }
       return;
     }
-    if (busy || sourceSync.isBusy()) return;
+    if (syncBlocked()) return;
     if (!credentials?.configured) { openCredentials(); return; }
     await schedule.start();
   }

@@ -15,6 +15,7 @@ const teachingErrors = {
   teaching_timeout: ["timeout", "从教学网获取内容超时了。", "请稍后重新获取，已保存的任务会保留。"],
   teaching_export_failed: ["crawler_runtime", "教学网返回的内容暂时无法读取。", "请反馈此问题，也可以先粘贴通知正文导入。"],
   collection_failed: ["teaching_connection", "没有取到教学网内容。", "请检查教学网连接，稍后重新获取。"],
+  source_missing: ["collection_failed", "本次未取得这条教学网页面。", "重新获取页面后可以继续。"],
 };
 const legacyStages = { login: "teaching_login_failed", credentials: "teaching_credentials", browser: "crawler_dependency",
   navigation: "teaching_page_failed", export: "teaching_export_failed", collection: "collection_failed" };
@@ -96,7 +97,9 @@ export function describeUserError(error, action = "general") {
   };
   if (Object.hasOwn(emailMessages, code))
     return report(["email_not_configured", "email_send_failed"].includes(code) ? "service_connection" : "validation", emailMessages[code]);
-  if (["incomplete_source", "source_incomplete", "source_changed", "source_missing"].includes(code) || /通知内容.*不完整|来源待补全|incomplete_source|重试识别不会补齐/.test(text))
+  if (code === "source_changed")
+    return report(code, "教学网来源已变化。", "重新获取页面后可以继续。");
+  if (["incomplete_source", "source_incomplete"].includes(code) || /通知内容.*不完整|来源待补全|incomplete_source|重试识别不会补齐/.test(text))
     return report("incomplete_source", "通知内容不完整，请重新获取来源或粘贴完整通知内容。", "重新识别仅处理已获取的内容，不会补充缺失的网页或附件。");
   if (/^(邮箱或密码不正确|该邮箱已注册|两次输入.*不一致|新密码不能与当前密码相同)$/.test(text))
     return report("validation", text);

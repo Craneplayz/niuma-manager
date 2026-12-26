@@ -70,17 +70,51 @@ export function shiftDay(date, days) {
     .slice(0, 10);
 }
 
-const idOrder = new Intl.Collator(undefined, { numeric: true });
+const taskNames = new Intl.Collator("zh-CN-u-co-pinyin", { numeric: true, sensitivity: "base" });
+
+function sortText(value) {
+  return String(value ?? "").normalize("NFKC").trim();
+}
+
+// Convert Chinese numbers only inside an explicit lecture, chapter or assignment number.
+function titleSortKey(title) {
+  return sortText(title).replace(
+    /(第)([零〇一二两三四五六七八九十百千]+)(?=部分|单元|[讲章节课周次题])|(实验|作业|练习|习题)([零〇一二两三四五六七八九十百千]+)(?=$|[\s\p{P}])/gu,
+    (_, ordinal, number, kind, index) => {
+      const digits = "零一二三四五六七八九";
+      const units = { 十: 10, 百: 100, 千: 1000 };
+      let total = 0, part = "";
+      for (const char of (number || index).replaceAll("〇", "零").replaceAll("两", "二")) {
+        if (units[char]) {
+          total += Number(part || 1) * units[char];
+          part = "";
+        } else {
+          part += digits.indexOf(char);
+        }
+      }
+      return (ordinal || kind) + (total + Number(part));
+    },
+  );
+}
 
 export function sortTasks(tasks) {
   // Parse each deadline once per sort, including mutable tasks edited in the calendar.
   const rows = (Array.isArray(tasks) ? tasks : []).map(task => ({
     task, done: task.status === "done", due: dueOf(task), time: taskDueTime(task) || "99:99",
+    course: sortText(task.course), title: titleSortKey(task.title),
+    source: sortText(task.source) || "手动添加", id: String(task.id ?? ""),
   }));
   rows.sort((a, b) => {
     if (a.done !== b.done) return a.done ? 1 : -1;
     if (a.due !== b.due) return !a.due ? 1 : !b.due ? -1 : a.due.localeCompare(b.due);
-    return a.time.localeCompare(b.time) || idOrder.compare(String(a.task.id ?? ""), String(b.task.id ?? ""));
+    if (a.time !== b.time) return a.time.localeCompare(b.time);
+    if (Boolean(a.course) !== Boolean(b.course)) return a.course ? -1 : 1;
+    const order = taskNames.compare(a.course, b.course)
+      || taskNames.compare(a.title, b.title)
+      || taskNames.compare(a.source, b.source)
+      || taskNames.compare(a.id, b.id);
+    if (order || a.id === b.id) return order;
+    return a.id < b.id ? -1 : 1;
   });
   return rows.map(row => row.task);
 }
