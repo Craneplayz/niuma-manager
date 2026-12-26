@@ -1,6 +1,6 @@
 # 牛马管理器前端
 
-「设置 → 提醒与学习 → 手机日历」（手机在「我的」页）可选择安卓、iPhone / iPad 或 Mac。绑定时选择保留站内事项或同步删除到回收站，连接状态可查看设备上次读取、成功写回及失败原因。设备可编辑有日期的任务及各类通知，Mac 配有刷新和拷贝说明。清空任务日期后，网页清单保留它，设备下次同步时移除它。电脑生成订阅码后，手机可领取只读地址或下载 .ics。[桌面设置](docs/screenshots/2026-12-01-phone-calendar-desktop.png)、[手机设置](docs/screenshots/2026-12-01-phone-calendar-mobile.png)均来自隔离测试账号。
+「设置 → 提醒与学习 → 手机日历」（手机在「我的」页）可选择安卓、iPhone / iPad 或 Mac。绑定时选择保留站内事项或同步删除到回收站，连接状态可查看设备上次读取、成功写回及失败原因。设备可编辑有日期的任务及各类通知，Mac 配有刷新和拷贝说明。清空任务日期后，网页清单保留它，设备下次同步时移除它。电脑生成订阅码后，手机可领取只读地址或下载 .ics。[桌面设置](docs/screenshots/phone-calendar-desktop.png)、[手机设置](docs/screenshots/phone-calendar-mobile.png)均来自隔离测试账号。
 
 当前网页围绕两件事组织：导入通知，以及查询和处理任务。全部任务标题右侧的双段开关切换清单与日历，不再单设标签栏；导入与任务共用最大宽度 1450px 的页面容器，统一移除顶部浅色辅助标注及独立占位行。「添加任务」放在桌面侧栏顶部，手机上用底栏的「＋」。初次加载时先等账号和工作区读取结束，再启用添加按钮。清单、日历和导入正文共用页面左右边界。临近截止与已完成固定使用清单；账号入口固定在侧栏底部。当前界面规格见 [设计说明](docs/design.md)，模块边界见 [维护指南](docs/maintenance.md)。
 
@@ -225,8 +225,8 @@ frontend/
     ├── design.md             当前产品规格
     ├── maintenance.md        模块职责与验证要求
     ├── screenshots/
-    │   ├── 2026-12-01-phone-calendar-desktop.png 桌面安卓连接设置
-    │   ├── 2026-12-01-phone-calendar-mobile.png 安卓手机的连接方式和删除选项
+    │   ├── phone-calendar-desktop.png 桌面安卓连接设置
+    │   ├── phone-calendar-mobile.png 安卓手机的连接方式和删除选项
     │   ├── study-availability-mobile.png 手机学习时间设置
     │   ├── data-quality-trend.png 教学网阶段失败率、漂移门槛及样本不足示例
     │   ├── task-filters-desktop.png 桌面来源与日期范围筛选
