@@ -61,6 +61,8 @@ test("password recovery verifies a code, returns to login and requires the new p
   await dialog.getByLabel("邮箱验证码").fill("123456");
   await page.screenshot({ path: `../local-data/verification/password-recovery-${test.info().project.name}.png`, fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  // Cold start may read the workspace alongside the session check; resetting must not add another read.
+  const coldStartReads = calls.filter(call => call.path === "/api/workspace").length;
   await dialog.getByRole("button", { name: "重置密码", exact: true }).click();
   await expect(dialog.getByRole("heading", { name: "登录", exact: true })).toBeVisible();
   await expect(page.locator("#toast")).toContainText("密码已重置，请使用新密码登录");
@@ -68,7 +70,7 @@ test("password recovery verifies a code, returns to login and requires the new p
   await expect(dialog.getByLabel("密码", { exact: true })).toHaveValue("");
   expect(calls.find(call => call.path === "/api/auth/reset-password").body).toEqual({ email: "synthetic@example.test", challengeId: "challenge-1", code: "123456", newPassword: "Updated-2026!" });
   expect(calls.filter(call => call.path === "/api/auth/login")).toHaveLength(0);
-  expect(calls.filter(call => call.path === "/api/workspace")).toHaveLength(0);
+  expect(calls.filter(call => call.path === "/api/workspace")).toHaveLength(coldStartReads);
   await dialog.getByLabel("密码", { exact: true }).fill("Updated-2026!");
   await dialog.getByRole("button", { name: "登录", exact: true }).click();
   await expect(dialog).not.toBeVisible();

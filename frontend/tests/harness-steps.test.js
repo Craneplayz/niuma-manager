@@ -237,6 +237,46 @@ for (const id of ["null-step", "bad-dependency"]) {
   });
 }
 
+test("two linked steps update while the first response is pending and use consecutive server versions", async t => {
+  const server = createServer(makeWorkspace({ steps: 2 })), key = "POST /api/decomposition/steps/status";
+  const f = await loadApp(t, { server });
+  await f.click('[data-task-open="task-1"]');
+  server.on(key, ({ body, workspace }) => {
+    const { tasks } = workspace;
+    tasks.value[0].subtasks.find(step => step.id === body.stepId).status = body.status;
+    return { version: ++tasks.version, value: tasks.value };
+  });
+  const held = server.hold(key), first = '[data-step-toggle="s1"]', second = '[data-step-toggle="s2"]';
+  try {
+    assert.equal(f.get(second).disabled, true);
+    await f.change(first, true);
+    await held.received;
+    assert.equal(f.get(first).checked, true);
+    assert.equal(f.get(second).disabled, false);
+    await f.change(second, true);
+    assert.equal(f.get(second).checked, true);
+    assert.equal(f.get(first).disabled, true);
+    assert.equal(server.calls(key).length, 1);
+  } finally { held.release(); await f.store.flushStore(); }
+  assert.deepEqual(server.calls(key).map(call => call.body.version), [1, 2]);
+  assert.equal(server.calls("GET /api/workspace").length, 1);
+  assert.equal(f.get(second).checked, true);
+});
+
+test("a rejected step restores both the checkbox and the dependency lock with guidance", async t => {
+  const server = createServer(makeWorkspace({ steps: 2 })), key = "POST /api/decomposition/steps/status";
+  const f = await loadApp(t, { server });
+  await f.click('[data-task-open="task-1"]');
+  const gate = server.hold(key, Response.json({ error: "合成失败" }, { status: 503 }));
+  try {
+    await f.change('[data-step-toggle="s1"]', true);
+    assert.equal(f.get('[data-step-toggle="s2"]').disabled, false);
+  } finally { gate.release(); await f.store.flushStore(); await f.settle(); }
+  assert.equal(f.get('[data-step-toggle="s1"]').checked, false);
+  assert.equal(f.get('[data-step-toggle="s2"]').disabled, true);
+  assert.match(f.drawer.textContent, /步骤没有更新/);
+});
+
 test("cancelling a preview queued behind a pending save never starts the model", async t => {
   const f = await stepsApp(t);
   const status = "POST /api/decomposition/steps/status";

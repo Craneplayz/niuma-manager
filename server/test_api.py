@@ -1,3 +1,4 @@
+import gzip
 import copy
 import json
 import io
@@ -15,6 +16,25 @@ import app
 from auth_test_support import registration_payload
 
 class ApiTests(unittest.TestCase):
+    def test_workspace_gzip_roundtrip_and_opt_out(self):
+        client = self.client()
+        self.register(client, 'compressed@test.local')
+        tasks = [dict(id=str(i), title='课程作业与复习', status='not_started', plans=[], subtasks=[]) for i in range(20)]
+        self.assertEqual(self.call(client, '/data/tasks', 'PUT', dict(value=tasks, version=0))[0], 200)
+        for coding, expected in [('gzip', True), ('br, GZip;q=0.5', True), ('*;q=1, gzip;q=0', False), ('identity', False)]:
+            with client.open(Request(self.base + '/workspace', headers={'Accept-Encoding': coding})) as res:
+                data = res.read()
+                self.assertEqual(int(res.headers['Content-Length']), len(data))
+                self.assertIn('Accept-Encoding', res.headers['Vary'])
+                self.assertEqual(res.headers.get('Content-Encoding'), 'gzip' if expected else None)
+                raw = gzip.decompress(data) if expected else data
+                if expected:
+                    self.assertLess(len(data), len(raw))
+                self.assertEqual(json.loads(raw)['tasks']['value'], tasks)
+        with client.open(Request(self.base + '/health', headers={'Accept-Encoding': 'gzip'})) as res:
+            self.assertIsNone(res.headers.get('Content-Encoding'))
+
+
     def test_notice_type_round_trip_preserves_date_without_conversion(self):
         client=self.client();self.register(client,'notice-kind@test.local')
         task=dict(id='n',title='上课地点：理教408',content_type='notice',due=None,status='not_started',plans=[],subtasks=[])
@@ -208,10 +228,18 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
 
     def test_feedback_and_no_model(self):
         a=self.client();self.register(a,'feedback@test.local')
-        self.assertEqual(self.call(a,'/data/preferences','PUT',dict(value=dict(askCompletionMinutes=True),version=0))[0],200)
+        default = self.call(a, '/workspace?panel=preferences')[1]
+        owner = default['taskWriteOwner']
+        self.assertEqual(default,dict(taskWriteOwner=owner,preferences=dict(value=dict(askCompletionMinutes=False),version=0)))
+        change = dict(value=dict(askCompletionMinutes=True),version=0)
+        self.assertEqual(self.call(a,'/data/preferences','PUT',change)[0],400)
+        self.assertEqual(self.call(a,'/data/preferences','PUT',dict(change,owner='another'))[0],409)
+        self.assertEqual(self.call(a,'/workspace?panel=preferences')[1],default)
+        self.assertEqual(self.call(a,'/data/preferences','PUT',dict(change,owner=owner)),(200,dict(version=1)))
+        self.assertEqual(self.call(a,'/data/preferences','PUT',dict(change,owner=owner))[0],409)
         self.assertTrue(self.call(a,'/workspace')[1]['preferences']['value']['askCompletionMinutes'])
         for value in [{},dict(askCompletionMinutes='yes'),dict(askCompletionMinutes=True,extra=True)]:
-            self.assertEqual(self.call(a,'/data/preferences','PUT',dict(value=value,version=1))[0],400)
+            self.assertEqual(self.call(a,'/data/preferences','PUT',dict(value=value,version=1,owner=owner))[0],400)
         self.assertEqual(self.call(a,'/data/feedback','PUT',dict(value=[dict(taskId='foreign',actualMinutes=10)],version=0))[0],400)
         with patch.object(app.planning,'plan') as model:
             self.assertEqual(self.call(a,'/planning/proposals','POST',{})[0],400)
@@ -423,15 +451,20 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         def harness(request,timeout):
             captured.append(json.loads(request.data))
             return io.BytesIO(json.dumps(dict(estimates={'plan':60},blocks=[dict(taskId='plan',title='写报告',startAt=day+'T19:00:00+08:00',endAt=day+'T20:00:00+08:00')],warnings=[])).encode())
-        with patch.dict(app.os.environ,{'HARNESS_URL':'http://test-harness/planning'}),patch.object(app.planning,'urlopen',harness):
+        with patch.dict(app.os.environ,{'HARNESS_URL':'http://test-harness/planning'}), \
+                patch.object(app.planning,'urlopen',harness), \
+                patch.object(app.planning,'build_proposal',wraps=app.planning.build_proposal) as schedule:
             status,result=self.call(a,'/planning/proposals','POST',{})
         self.assertEqual(status,200)
         self.assertEqual([t['id'] for t in captured[0]['tasks']],['plan'])
-        self.assertEqual([p['id'] for p in captured[0]['existingPlans']],['done-started','done-past'])
-        self.assertEqual(captured[0]['completionHistory'][0]['task']['plans'],completed_plans)
-        self.assertNotIn('startDate',captured[0]['availability'])
+        local = schedule.call_args.args[0]
+        self.assertEqual([p['id'] for p in local['existingPlans']],['done-started','done-past'])
+        self.assertNotIn('existingPlans', captured[0])
+        self.assertEqual(captured[0]['completionHistory'],
+                         [dict(course=None,title='报告',stepCount=0,actualMinutes=80)])
+        self.assertNotIn('startDate',local['availability'])
+        self.assertNotIn('availability',captured[0])
         self.assertNotIn('estimatedMinutes',captured[0]['tasks'][0])
-        self.assertEqual(captured[0]['completionHistory'][0]['task']['title'],'报告')
         self.assertEqual(self.call(a,'/workspace')[1]['tasks']['value'][0]['plans'],[])
         self.assertEqual(self.call(a,'/workspace')[1]['tasks']['value'][2]['plans'],completed_plans)
         status,applied=self.call(a,'/planning/apply','POST',dict(requestId=result['requestId']))
@@ -508,7 +541,7 @@ for(const mode of ['month','week'])assert.doesNotMatch(day(calendar(reloaded,mod
         with patch.object(app.planning,'plan',return_value=dict(estimates={'a':60},blocks=[dict(taskId='a',title='新安排',startAt=day+'T20:00:00+08:00',endAt=day+'T21:00:00+08:00')],warnings=[])):
             status,proposal=self.call(client,'/planning/proposals','POST',dict(taskIds=['a'],replan=True))
         self.assertEqual(status,200)
-        with patch.object(app,'datetime',wraps=app.datetime) as clock:
+        with patch.object(app.planning_api,'datetime',wraps=app.datetime) as clock:
             clock.now.return_value=app.datetime.fromisoformat(day+'T19:30:00+08:00')
             self.assertEqual(self.call(client,'/planning/apply','POST',dict(requestId=proposal['requestId']))[0],409)
         self.assertEqual(self.call(client,'/workspace')[1]['tasks']['value'],[task])
@@ -726,30 +759,41 @@ class ProposalTests(unittest.TestCase):
         self.request=dict(requestedAt='2026-09-23T10:00:00+08:00',tasks=[dict(id='a',title='报告',due=dict(date='2026-09-24',precision='date'))],existingPlans=[],availability=dict(startTime='19:00',endTime='22:00',weekdays=[0,1,2,3,4,5,6]))
         self.result=dict(estimates={'a':60},blocks=[dict(taskId='a',title='写报告',startAt='2026-09-23T19:00:00+08:00',endAt='2026-09-23T20:00:00+08:00')],warnings=[])
     def test_valid_and_ddl_unchanged(self):
-        before=copy.deepcopy(self.request);app.validate_proposal(self.request,self.result);self.assertEqual(before,self.request)
+        before=copy.deepcopy(self.request);app.planning_api.validate_proposal(self.request,self.result,app.ApiError);self.assertEqual(before,self.request)
     def test_conflict_rejected(self):
         self.request['existingPlans']=[self.result['blocks'][0]]
-        with self.assertRaises(app.ApiError): app.validate_proposal(self.request,self.result)
+        with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
+    def test_proposal_checks_unsorted_intervals_and_touching_edges(self):
+        def block(start, end):
+            return dict(self.result['blocks'][0], startAt='2026-09-23T'+start+':00+08:00',
+                        endAt='2026-09-23T'+end+':00+08:00')
+        self.request['existingPlans'] = [block('19:10', '19:30'), block('19:00', '19:20')]
+        self.result['blocks'] = [block('20:00', '20:30'), block('19:30', '20:00')]
+        self.assertEqual(app.planning_api.validate_proposal(self.request, self.result, app.ApiError), [])
+        for start, end in [('19:29', '19:59'), ('19:31', '20:01')]:
+            self.result['blocks'][1] = block(start, end)
+            with self.assertRaisesRegex(app.ApiError, '时间冲突'):
+                app.planning_api.validate_proposal(self.request, self.result, app.ApiError)
     def test_unknown_task_rejected(self):
         self.result['blocks'][0]['taskId']='foreign'
-        with self.assertRaises(app.ApiError): app.validate_proposal(self.request,self.result)
+        with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
     def test_deadline_rejected(self):
         self.request['tasks'][0]['due']=dict(date='2026-09-23',time='19:30',precision='datetime')
-        with self.assertRaises(app.ApiError): app.validate_proposal(self.request,self.result)
+        with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
     def test_estimate_required(self):
         self.result['estimates']={}
-        with self.assertRaises(app.ApiError): app.validate_proposal(self.request,self.result)
+        with self.assertRaises(app.ApiError): app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
     def test_unscheduled_warning(self):
-        self.result['estimates']['a']=120;app.validate_proposal(self.request,self.result);self.assertTrue(self.result['warnings'])
+        self.result['estimates']['a']=120;app.planning_api.validate_proposal(self.request,self.result,app.ApiError);self.assertTrue(self.result['warnings'])
     def test_unscheduled_warning_does_not_repeat_specific_reason(self):
         self.result['estimates']['a']=120
         self.result['warnings']=['报告：P0，DDL 前尚缺 60 分钟']
-        app.validate_proposal(self.request,self.result)
+        app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
         self.assertEqual(self.result['warnings'],['报告：P0，DDL 前尚缺 60 分钟'])
     def test_undated_task_has_no_generic_unscheduled_warning(self):
         self.request['tasks'][0]['due']=None
         self.result['blocks']=[]
-        app.validate_proposal(self.request,self.result)
+        app.planning_api.validate_proposal(self.request,self.result,app.ApiError)
         self.assertEqual(self.result['warnings'],[])
 
 if __name__=='__main__': unittest.main()

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "version": {"type":"integer","minimum":0},
+    "id": {"type":"string","minLength":1},
+    "setting": {
+      "type":"object","additionalProperties":false,"required":["askCompletionMinutes"],
+      "properties":{"askCompletionMinutes":{"type":"boolean"}}
+    },
+    "preferences": {
+      "type":"object","additionalProperties":false,"required":["taskWriteOwner","preferences"],
+      "properties":{
+        "taskWriteOwner":{"$ref":"#/$defs/id"},
+        "preferences":{
+          "type":"object","additionalProperties":false,"required":["value","version"],
+          "properties":{"version":{"$ref":"#/$defs/version"},"value":{"$ref":"#/$defs/setting"}}
+        }
+      }
+    },
+    "savePreferences": {
+      "type":"object","additionalProperties":false,"required":["owner","version","value"],
+      "properties":{"owner":{"$ref":"#/$defs/id"},"version":{"$ref":"#/$defs/version"},"value":{"$ref":"#/$defs/setting"}}
+    },
+    "minutes": {
+      "type":"object","additionalProperties":false,
+      "required":["owner","generation","version","taskId","actualMinutes","feedbackVersion"],
+      "properties":{
+        "owner":{"$ref":"#/$defs/id"},"taskId":{"$ref":"#/$defs/id"},
+        "generation":{"$ref":"#/$defs/version"},"version":{"$ref":"#/$defs/version"},
+        "feedbackVersion":{"$ref":"#/$defs/version"},
+        "actualMinutes":{"type":["number","null"],"exclusiveMinimum":0,"maximum":100000}
+      }
+    },
+    "saveMinutes": {
+      "allOf":[{"$ref":"#/$defs/minutes"},{"properties":{"actualMinutes":{"type":"number"}}}]
+    }
+  }
+}

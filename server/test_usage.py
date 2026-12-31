@@ -221,6 +221,8 @@ class UsageTests(unittest.TestCase):
             with app.connection() as db:db.execute('UPDATE workspace SET value=?,version=version+1 WHERE user_id=? AND name="tasks"',(json.dumps([task]),self.uid))
             return dict(blocks=[],warnings=[],estimates={'a':15})
         with patch.object(app.planning,'plan',side_effect=model):
-            self.assertEqual(self.call('/planning/proposals',{})[0],200)
+            self.assertEqual(self.call('/planning/proposals',{})[0],409)
         with app.connection() as db:
             self.assertFalse(db.execute('SELECT 1 FROM usage_events WHERE event="task_completed"').fetchone())
+            self.assertFalse(db.execute('SELECT 1 FROM proposals WHERE user_id=?',(self.uid,)).fetchone())
+        self.assertEqual(self.call('/workspace')[1]['tasks'], dict(value=[task],version=2))

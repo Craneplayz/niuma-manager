@@ -163,7 +163,7 @@ function assertSaved(f, kind, update) {
 }
 
 for (const kind of ['ordinary', 'review']) {
-  test(`plain HTTP ${kind} writes wait for the server receipt without projecting or accessing storage`, async t => {
+  test(`plain HTTP ${kind} writes preview only status changes without accessing storage`, async t => {
     const f = await fixture(t), gate = f.holdNext();
     assert.equal(f.store.taskWritesAreOnlineOnly(), true);
     assert.equal(typeof crypto.getRandomValues, 'function');
@@ -173,9 +173,9 @@ for (const kind of ['ordinary', 'review']) {
     const update = write(f, kind); update.staged.then(() => { staged = true; }).catch(() => {});
     await gate.entered;
     assert.equal(f.applied, 1, 'the server has committed while its receipt is held');
-    assert.equal(staged, false); assert.equal(changed, 0);
+    assert.equal(staged, kind === 'ordinary'); assert.equal(changed, 0);
     assert.equal(f.store.readProjectedStore().tasks.length, 1);
-    assert.equal(f.store.readProjectedStore().tasks[0].status, 'todo');
+    assert.equal(f.store.readProjectedStore().tasks[0].status, kind === 'ordinary' ? 'done' : 'todo');
     if (kind === 'review') {
       f.store.acceptStoredCandidates([...f.candidates.values()]);
       assert.equal(f.store.readStoredCandidates([candidate('a')])[0].state, 'pending');
@@ -193,7 +193,7 @@ for (const kind of ['ordinary', 'review']) for (const drop of ['before', 'after'
   test(`plain HTTP ${kind} ${drop}-commit disconnection recovers by ${recovery} with its original identity`, async t => {
     const f = await fixture(t); f.dropNext(drop);
     const update = write(f, kind);
-    await assert.rejects(update, /无法连接服务/); await assert.rejects(update.staged, /无法连接服务/);
+    await assert.rejects(update, /无法连接服务/); if (kind === 'review') await assert.rejects(update.staged, /无法连接服务/);
     assert.equal(f.store.session.sync, 'error');
     assert.equal(f.store.readProjectedStore().tasks.length, 1); assert.equal(f.store.readProjectedStore().tasks[0].status, 'todo');
     if (kind === 'review') assert.equal(f.store.readStoredCandidates([candidate('a')])[0].state, 'pending');
@@ -217,7 +217,7 @@ test('plain HTTP reconnect retains the whole in-memory ordinary and review queue
   assert.equal(staged, false); assert.equal(f.requests.length, 1);
   assert.equal(f.store.readStoredCandidates([candidate('a')])[0].state, 'pending');
   gate.release(); await assert.rejects(completing); await assert.rejects(confirming);
-  await assert.rejects(completing.staged); await assert.rejects(confirming.staged);
+  await completing.staged; await assert.rejects(confirming.staged);
   const ordinaryId = f.requests[0].body.operation.id;
   await f.store.reconnectStore(); await f.store.flushStore();
   const pending = f.reconciliations[0].operations;
@@ -260,7 +260,7 @@ test('plain HTTP keeps a failed candidate identity reserved until the original s
 for (const kind of ['ordinary', 'review']) {
   test(`plain HTTP account reconnect never replays another account's failed ${kind} operation`, async t => {
     const f = await fixture(t); f.dropNext('before'); const update = write(f, kind);
-    await assert.rejects(update); await assert.rejects(update.staged);
+    await assert.rejects(update); if (kind === 'review') await assert.rejects(update.staged);
     await assert.rejects(f.store.authenticate('login', { email: 'other', password: 'synthetic' }), /无法连接服务/);
     assert.equal(f.authRequests.length, 0, 'an explicit account switch cannot abandon an unresolved write');
     const originalOwner = f.owner, epoch = f.store.accountVersion(); f.switchAccount();
@@ -287,7 +287,7 @@ test('plain HTTP authentication waits for an old account receipt and clears no b
 for (const kind of ['ordinary', 'review']) {
   test(`plain HTTP clearing account data prevents a failed ${kind} operation from being resurrected`, async t => {
     const f = await fixture(t); f.dropNext('before'); const update = write(f, kind);
-    await assert.rejects(update); await assert.rejects(update.staged); f.clear();
+    await assert.rejects(update); if (kind === 'review') await assert.rejects(update.staged); f.clear();
     const view = await f.store.reconnectStore();
     assert.equal(view.tasks.length, 0); assert.equal(f.store.session.conflict, true); assert.equal(f.store.session.sync, 'error');
     assert.equal(f.requests.length, 1); assert.equal(f.reconciliations[0].operations[0].intent.workspaceGeneration, 0);
@@ -304,7 +304,7 @@ for (const kind of ['ordinary', 'review']) {
 for (const kind of ['ordinary', 'review']) {
   test(`plain HTTP ${kind} conflicts require an explicit reread before another write`, async t => {
     const f = await fixture(t); f.failNext(409); const update = write(f, kind);
-    await assert.rejects(update, /合成数据冲突/); await assert.rejects(update.staged);
+    await assert.rejects(update, /合成数据冲突/); if (kind === 'review') await assert.rejects(update.staged);
     assert.equal(f.store.session.conflict, true); assert.equal(f.store.readProjectedStore().tasks[0].status, 'todo');
     await assert.rejects(f.store.retrySave(), /其他页面/); assert.equal(f.requests.length, 1);
     f.changeTask({ title: '其他页面保存的任务' });
@@ -354,4 +354,21 @@ test('a secure context with available WebCrypto and blocked IndexedDB still fail
   assert.equal(requests.length, 0); assert.ok(accesses.indexedDB > 0);
   assert.equal(accesses.localStorage, 0); assert.equal(accesses.sessionStorage, 0);
   assert.equal(store.readProjectedStore().tasks[0].title, '合成任务 existing');
+});
+
+test('a response for another account is refused and the store switches to whoever is signed in now', async t => {
+  const f = await fixture(t);
+  const inner = globalThis.fetch;
+  let signedIn = f.store.session.user.id;
+  globalThis.fetch = async (path, request) => path.startsWith('/api/review/weekly') ? reply({ owner: signedIn, totals: {} }) : inner(path, request);
+  const same = await f.store.api('/api/review/weekly?week=2026-12-07');
+  assert.equal(same.owner, f.store.session.user.id);
+  // Another tab signs in as someone else with the shared cookie.
+  await inner('/api/auth/login', { body: JSON.stringify({ email: 'other-tab-account' }) });
+  signedIn = 'other-tab-account';
+  const changed = new Promise(resolve => window.addEventListener('niuma:session-changed', resolve, { once: true }));
+  await assert.rejects(f.store.api('/api/review/weekly?week=2026-12-07'), error => error.code === 'account_changed');
+  await changed;
+  assert.equal(f.store.session.user, null);
+  assert.equal(await f.store.revalidateSession(), 'same');
 });

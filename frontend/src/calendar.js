@@ -1,5 +1,6 @@
 import { isNotice, sortTasks } from "./task-model.js";
 import { classMarkup } from "./timetable.js";
+import { studyChip, studyTasksByDay } from "./study-plan.js";
 import { courseIdentity, renderCourseBadge, renderCourseDot } from "./course-identity.js";
 import { buildCalendarActivity, calendarDayAppearance, activitySummary } from "./calendar-activity.js";
 
@@ -9,7 +10,7 @@ const DAY_MS = 86400000;
 const ACTIVITY_KINDS = [["overdue", "已逾期"], ["pending", "待完成"]];
 
 export function renderCalendarActivityLegend() {
-  return `<div class="calendar-activity-legend" aria-label="任务活动图例"><div class="calendar-activity-keys">${ACTIVITY_KINDS.map(([kind, label]) => `<span class="calendar-activity-key"><span class="calendar-activity-cell" data-activity="${kind}" data-level="3" aria-hidden="true"></span>${label}</span>`).join("")}</div><p title="一天同时有逾期和待完成时，按逾期取色；已完成和已读的内容只在右侧当天详情里显示">颜色越深，当天越多</p></div>`;
+  return `<div class="calendar-activity-legend" aria-label="任务活动图例"><div class="calendar-activity-keys">${ACTIVITY_KINDS.map(([kind, label]) => `<span class="calendar-activity-key"><span class="calendar-activity-cell" data-activity="${kind}" data-level="3" aria-hidden="true"></span>${label}</span>`).join("")}</div><p title="学习安排计入待完成，同一任务每天只算一次。有逾期任务时，按逾期数量标红。">颜色越深，任务越多</p></div>`;
 }
 
 function readDate(value) {
@@ -79,7 +80,10 @@ function fallbackEscape(value) {
 export function renderCalendar({
   tasks = [],
   classes = [],
+  studies = [],
+  studiesByDay = studyTasksByDay(studies),
   activityTasks = tasks,
+  activityByDay,
   anchorDate,
   mode = "month",
   selectedDate,
@@ -96,7 +100,7 @@ export function renderCalendar({
   const todayISO = readDate(today) ? today : "";
   const isWeek = mode === "week";
   const byDate = new Map();
-  const activity = buildCalendarActivity(activityTasks, { today: todayISO || isoDate(anchor), now });
+  const activity = activityByDay ?? buildCalendarActivity(activityTasks, { today: todayISO || isoDate(anchor), now, studiesByDay });
 
   for (const task of Array.isArray(tasks) ? tasks : []) {
     if (task.status === "done" || task.status === "completed" || !readDate(task.due)) continue;
@@ -119,8 +123,22 @@ export function renderCalendar({
     const iso = isoDate(date);
     const members = byDate.get(iso) || [];
     const lessons = classes.filter(event => event.date === iso);
-    const counts = { pending: 0, overdue: 0, ...activity.get(iso), done: 0 };
-    const activityText = activitySummary(counts);
+    const study = studiesByDay.get(iso);
+    // A task due on its study day already has a draggable deadline entry.
+    const studyTasks = [];
+    if (study) {
+      const dueIds = new Set(members.map(task => task.id));
+      for (const [taskId, slots] of study.tasks) {
+        if (!dueIds.has(taskId)) studyTasks.push(slots);
+      }
+    }
+    const entries = [...members, ...studyTasks.map(slots => slots[0])];
+    const total = entries.length + lessons.length;
+    const counts = { ...activity.get(iso), done: 0 };
+    const activityText = [
+      !study || counts.pending || counts.overdue ? activitySummary(counts) : "",
+      study ? `${study.count}段学习安排` : "",
+    ].filter(Boolean).join("，");
     const appearance = calendarDayAppearance(counts);
     const appearanceAttrs = appearance ? ` data-activity-kind="${appearance.kind}" data-activity-count="${appearance.count}" data-activity-level="${appearance.level}"` : "";
     const isToday = iso === todayISO;
@@ -135,38 +153,39 @@ export function renderCalendar({
       .filter(Boolean)
       .join(" ");
     const unit = members.some(isNotice) ? "条内容" : "项任务";
-    const dayCourses = [...new Map(members.map(task => [courseIdentity(task.course).key, task.course])).values()];
+    const dayCourses = [...new Map(entries.map(task => [courseIdentity(task.course).key, task.course])).values()];
     const courseNames = dayCourses.map(course => courseIdentity(course).label || "未分类");
-    const label = `${accessibleDate(date)}${isToday ? "，今天" : ""}，${members.length ? `${members.length} ${unit}` : "无截止内容"}，${activityText}${lessons.length ? `，${lessons.length}节课程` : ""}${courseNames.length ? `，课程：${courseNames.join("、")}` : ""}`;
+    const label = `${accessibleDate(date)}${isToday ? "，今天" : ""}，${entries.length ? `${entries.length} ${unit}` : "无截止内容"}，${activityText}${lessons.length ? `，${lessons.length}节课程` : ""}${courseNames.length ? `，课程：${courseNames.join("、")}` : ""}`;
     const courseDots = !isWeek && dayCourses.length
       ? `<span class="calendar-day-course-dots" aria-hidden="true">${dayCourses.slice(0, 3).map(renderCourseDot).join("")}</span>`
       : "";
     const weekday = isWeek
       ? `<span class="calendar-day-weekday">星期${WEEKDAYS[index]}</span>`
       : "";
-    const mobileCount = members.length + lessons.length
-      ? `<span class="calendar-day-mobile-count">${members.length + lessons.length} 项</span>`
+    const mobileCount = total
+      ? `<span class="calendar-day-mobile-count">${total} 项</span>`
       : '<span class="calendar-day-mobile-count calendar-day-mobile-empty" aria-hidden="true">·</span>';
-    const count =
-      isWeek && members.length
-        ? `<span class="calendar-day-count">${members.length} 项</span>`
-        : "";
+    const count = isWeek
+      ? total ? `<span class="calendar-day-count">${total} 项</span>` : ""
+      : `<span class="calendar-day-meta" aria-hidden="true">${courseDots}${mobileCount}</span>`;
     const visible = isWeek ? members : members.slice(0, 2);
     // Deadline summaries keep the first slot used by compact-cell visibility rules.
     const visibleLessons = isWeek ? lessons : lessons.slice(0, 2 - visible.length);
-    const hidden = members.length + lessons.length - visible.length - visibleLessons.length;
+    const visibleStudy = isWeek ? studyTasks : studyTasks.slice(0, 2 - visible.length - visibleLessons.length);
+    const hidden = total - visible.length - visibleLessons.length - visibleStudy.length;
     const overflow =
       !isWeek && hidden > 0
-        ? `<button type="button" class="calendar-more" data-calendar-day="${iso}" aria-label="查看 ${accessibleDate(date)}的全部 ${members.length + lessons.length} ${lessons.length ? '项内容' : unit}">+${hidden} 项</button>`
+        ? `<button type="button" class="calendar-more" data-calendar-day="${iso}" aria-label="查看 ${accessibleDate(date)}的全部 ${total} ${lessons.length || studyTasks.length ? '项内容' : unit}">+${hidden} 项</button>`
         : "";
     const taskPreviews = visible.map((task) => taskButton(task, date)).join('');
     const coursePreviews = visibleLessons.map(event => classMarkup(event, escapeHtml)).join('');
-    const previews = isWeek ? coursePreviews + taskPreviews : taskPreviews + coursePreviews;
+    const studyPreviews = visibleStudy.map(slots => studyChip(slots, escapeHtml)).join('');
+    const previews = isWeek ? coursePreviews + studyPreviews + taskPreviews : taskPreviews + coursePreviews + studyPreviews;
     const empty =
-      (isWeek && !members.length && !lessons.length
+      (isWeek && !total
         ? '<p class="calendar-day-empty">无截止内容</p>'
         : "");
-    return `<section class="${dayClasses}" data-calendar-drop-date="${iso}"${appearanceAttrs} role="listitem" aria-label="${escapeHtml(accessibleDate(date))}"><button type="button" class="calendar-date-button" data-calendar-day="${iso}" aria-label="${escapeHtml(label)}" title="${escapeHtml(activityText)}" aria-pressed="${isSelected}">${weekday}<span class="calendar-day-number"${isToday ? ' aria-current="date"' : ""}>${date.getUTCDate()}</span>${count}${!isWeek ? mobileCount : ""}${courseDots}</button><div class="calendar-day-tasks">${previews}${overflow}${empty}</div></section>`;
+    return `<section class="${dayClasses}" data-calendar-drop-date="${iso}"${appearanceAttrs} role="listitem" aria-label="${escapeHtml(accessibleDate(date))}"><button type="button" class="calendar-date-button" data-calendar-day="${iso}" aria-label="${escapeHtml(label)}" title="${escapeHtml(activityText)}" aria-pressed="${isSelected}">${weekday}<span class="calendar-day-number"${isToday ? ' aria-current="date"' : ""}>${date.getUTCDate()}</span>${count}</button><div class="calendar-day-tasks">${previews}${overflow}${empty}</div></section>`;
   }
 
   if (isWeek) {

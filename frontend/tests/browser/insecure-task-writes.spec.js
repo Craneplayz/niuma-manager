@@ -21,13 +21,15 @@ function deferred() {
   let resolve;
   return { promise: new Promise(done => { resolve = done; }), resolve: () => resolve() };
 }
-async function fixture(page, baseURL, { taskWriteDelta = false, failure = null } = {}) {
+async function fixture(page, baseURL, { taskWriteDelta = false, rapid = false, failure = null } = {}) {
   let version = 1, dropReply = false, held = null, pendingJob = null, applied = 0;
   const acceptJob = deferred();
   const createdTaskId = 'synthetic-created';
   let tasks = [{ id: 'existing', title: marker + '-existing', description: marker + '-notes',
     course: null, content_type: 'task', status: 'not_started', completedAt: '', due: null,
     source: '手动添加', plans: [], subtasks: [] }];
+  if (rapid) tasks = ['a', 'b', 'c', 'existing'].map(id => ({ ...clone(tasks[0]), id,
+    subtasks: id === 'existing' ? [{ id: 'one', title: '阅读', status: 'pending' }, { id: 'two', title: '练习', status: 'pending', dependsOn: ['one'] }] : [] }));
   const receipts = new Map(), mutations = [], reconciliations = [];
   await page.addInitScript(() => {
     window.__insecurePersistence = { journalOpWrites: 0, storageValues: [] };
@@ -73,7 +75,7 @@ async function fixture(page, baseURL, { taskWriteDelta = false, failure = null }
         expect(body.version).toBe(version);
         if (taskWriteDelta) {
           const changed = new Map(body.changes.map(task => [task.id, task]));
-          expect([...changed.keys()]).toEqual([createdTaskId]);
+          expect([...changed.keys()]).toEqual([rapid ? operation.intent.id : createdTaskId]);
           tasks = tasks.map(task => clone(changed.get(task.id) ?? task));
         } else tasks = clone(body.value);
         version++;
@@ -174,6 +176,7 @@ test('ordinary HTTP supports task CRUD and restoration without local plaintext o
     await expect(row(page, id)).toHaveCount(0);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
     await expect(row(page, id)).toBeVisible();
+    await expect.poll(() => f.applied).toBe(3);
     const slowDelete = f.holdNextReply();
     try {
       await row(page, id).locator('.task-open').click();
@@ -223,6 +226,68 @@ test('ordinary HTTP retries a lost reply with the original operation identity an
     expect(f.tasks[0].status).toBe('completed');
     await noLocalOperationContent(page);
   });
+
+test('three checks and undo update within 200 ms while delta takes 1.5 seconds', async ({ page, baseURL }) => {
+  const f = await fixture(page, baseURL, { taskWriteDelta: true, rapid: true });
+  let preferences = 0;
+  await page.route('**/api/workspace?panel=preferences', route => { preferences++; return route.fallback(); });
+  await page.route('**/api/tasks/delta', async route => {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    await route.fallback();
+  });
+  for (const id of ['a', 'b', 'c']) {
+    const elapsed = await row(page, id).locator('[data-task-complete]').evaluate(button => {
+      const row = button.closest('.task-row'), start = performance.now();
+      button.click();
+      return new Promise(resolve => {
+        function check() {
+          const ms = performance.now() - start;
+          if (!row.isConnected || ms > 200) resolve(ms);
+          else requestAnimationFrame(check);
+        }
+        check();
+      });
+    });
+    expect(elapsed).toBeLessThan(200);
+    await expect(row(page, id)).toHaveCount(0);
+  }
+  expect(f.mutations).toHaveLength(0);
+  await page.locator('#toast-undo').click();
+  await expect(row(page, 'c')).toBeVisible({ timeout: 200 });
+  await expect.poll(() => f.applied, { timeout: 10000 }).toBe(4);
+  expect(f.tasks.map(task => task.status)).toEqual(['completed', 'completed', 'not_started', 'not_started']);
+  expect(preferences).toBe(0);
+  await noLocalOperationContent(page);
+});
+
+test('failed delta rolls back and offers retry, and step previews respect dependencies', async ({ page, baseURL }) => {
+  await fixture(page, baseURL, { taskWriteDelta: true, rapid: true });
+  const gate = deferred();
+  await page.route('**/api/tasks/delta', async route => {
+    await gate.promise;
+    await route.fulfill({ status: 503, json: { error: '合成故障' } });
+  });
+  await page.route('**/api/decomposition/steps/status', async route => {
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await route.fulfill({ status: 503, json: { error: '合成故障' } });
+  });
+  await row(page, 'existing').locator('.task-open').click();
+  const first = page.locator('[data-step-toggle="one"]'), second = page.locator('[data-step-toggle="two"]');
+  await expect(second).toBeDisabled();
+  await first.click();
+  await expect(first).toBeChecked({ timeout: 200 });
+  await expect(second).toBeEnabled();
+  await expect(first).not.toBeChecked();
+  await expect(second).toBeDisabled();
+  await page.getByRole('button', { name: '关闭任务详情' }).click();
+  try {
+    await row(page, 'a').locator('[data-task-complete]').click();
+    await expect(row(page, 'a')).toHaveCount(0, { timeout: 200 });
+  } finally { gate.resolve(); }
+  await expect(row(page, 'a')).toBeVisible();
+  await expect(page.locator('.task-save-alert')).toContainText('修改未能确认');
+  await expect(page.locator('[data-action="retry-save"]')).toBeVisible();
+});
 
 test('online-only save advice coexists with a dismissible teaching failure', async ({ page, baseURL }) => {
   await fixture(page, baseURL, { failure: { run_id: 'failed-sync', state: 'failed', updated_at: '2026-12-10T10:00:00Z' } });

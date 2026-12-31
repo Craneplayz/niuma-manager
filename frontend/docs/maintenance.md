@@ -11,7 +11,7 @@
 | `task-views.js` | 清单任务行、截止分组、当日及无日期任务面板 |
 | `task-bulk-ui.js` | 可选身份、选择框、批量操作栏和日期表单，普通状态与通知阅读使用明确动作 |
 | `calendar.js` / `calendar.css` | 月历、周截止日程及任务组件样式 |
-| `calendar-activity.js` | 按截止日、明确时刻与完成日聚合，决定最高优先类别及其数量档位，并计算下一次变化时间 |
+| `calendar-activity.js` | 按日汇总截止任务、学习安排与完成记录，计算日期底色、深浅和下次变化时间 |
 | `calendar-drag.js` | 任务分配日期与改期的鼠标手势、日期落点预览和取消 |
 | `task-drawer.js` / `task-evidence.js` | 任务详情、编辑字段、原文与证据链接 |
 | `import-ui.js` | 教学网连接、导入历史和失败重试 |

@@ -409,7 +409,7 @@ class LiveEnvironmentIsolationTests(unittest.TestCase):
             values = dict(preferences={'askCompletionMinutes':name=='test'}, tasks=[dict(
                 id='same-task-id',title='Synthetic task '+name,status='not_started',plans=[],subtasks=[],due='2099-10-20T18:00:00+08:00')])
             for key, value in values.items():
-                self.assertEqual(self.request(name,'/api/data/'+key,{'value':value,'version':0},cookies[name],'PUT')[0],200)
+                self.assertEqual(self.request(name,'/api/data/'+key,{'value':value,'version':0,'owner':self.user_ids[name]},cookies[name],'PUT')[0],200)
             workspace = self.request(name,'/api/workspace',cookie=cookies[name])[2]
             for key, value in values.items(): self.assertEqual(workspace[key],dict(value=value,version=1))
             self.expected[name] = workspace

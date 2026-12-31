@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:niuma:task-planning:api:2.1",
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "version": {"type": "integer", "minimum": 0},
+    "time": {"type": "string", "format": "date-time"},
+    "optionalId": {"type": ["string", "null"]},
+    "warnings": {"type": "array", "items": {"type": "string"}},
+    "availability": {
+      "type": "object",
+      "required": ["startTime", "endTime", "weekdays"],
+      "properties": {
+        "startTime": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+        "endTime": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+        "weekdays": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "integer", "minimum": 0, "maximum": 6}}
+      },
+      "additionalProperties": false
+    },
+    "guard": {
+      "type": "object",
+      "properties": {
+        "owner": {"$ref": "#/$defs/id"},
+        "generation": {"$ref": "#/$defs/version"},
+        "version": {"$ref": "#/$defs/version"}
+      },
+      "dependentRequired": {"owner": ["generation", "version"], "generation": ["owner", "version"], "version": ["owner", "generation"]}
+    },
+    "proposalRequest": {
+      "$ref": "#/$defs/guard",
+      "properties": {
+        "taskIds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+        "replan": {"type": "boolean"},
+        "availability": {"$ref": "#/$defs/availability"},
+        "unavailable": {"type": "array", "maxItems": 366, "items": {
+          "type": "object", "properties": {"startAt": {"$ref": "#/$defs/time"}, "endAt": {"$ref": "#/$defs/time"}},
+          "required": ["startAt", "endAt"], "additionalProperties": false
+        }}
+      },
+      "unevaluatedProperties": false
+    },
+    "block": {
+      "type": "object",
+      "properties": {
+        "taskId": {"$ref": "#/$defs/id"},
+        "stepId": {"$ref": "#/$defs/optionalId"},
+        "title": {"type": "string"},
+        "startAt": {"$ref": "#/$defs/time"},
+        "endAt": {"$ref": "#/$defs/time"}
+      },
+      "required": ["taskId", "stepId", "title", "startAt", "endAt"]
+    },
+    "proposalResponse": {
+      "$ref": "#/$defs/guard",
+      "properties": {
+        "requestId": {"$ref": "#/$defs/id"},
+        "timetableVersion": {"$ref": "#/$defs/version"},
+        "availabilityVersion": {"$ref": "#/$defs/version"},
+        "estimates": {"type": "object", "additionalProperties": {"type": "number", "exclusiveMinimum": 0, "maximum": 100000}},
+        "blocks": {"type": "array", "items": {"$ref": "#/$defs/block", "unevaluatedProperties": false}},
+        "replannedTaskIds": {"type": "array", "items": {"$ref": "#/$defs/id"}, "uniqueItems": true},
+        "priorityOrder": {"type": "array", "items": {
+          "type": "object",
+          "required": ["taskId", "rank", "level", "availableMinutes", "estimatedMinutes", "slackMinutes", "reason"],
+          "properties": {
+            "taskId": {"$ref": "#/$defs/id"}, "rank": {"type": "integer", "minimum": 1},
+            "level": {"type": "integer", "minimum": 0, "maximum": 3},
+            "availableMinutes": {"type": "integer"}, "estimatedMinutes": {"type": "integer"},
+            "slackMinutes": {"type": "integer"}, "reason": {"type": "string"}
+          }, "additionalProperties": false
+        }},
+        "shortfalls": {"type": "array", "items": {
+          "type": "object", "required": ["taskId", "missingMinutes", "reason"],
+          "properties": {
+            "taskId": {"$ref": "#/$defs/id"},
+            "missingMinutes": {"type": ["integer", "null"], "minimum": 1},
+            "reason": {"enum": ["no_deadline", "insufficient_time", "no_estimate"]}
+          },
+          "if": {"properties": {"reason": {"const": "no_estimate"}}},
+          "then": {"properties": {"missingMinutes": {"type": "null"}}},
+          "else": {
+            "if": {"properties": {"reason": {"const": "insufficient_time"}}},
+            "then": {"properties": {"missingMinutes": {"type": "integer"}}}
+          },
+          "additionalProperties": false
+        }},
+        "warnings": {"$ref": "#/$defs/warnings"}
+      },
+      "required": ["owner", "generation", "version", "requestId", "timetableVersion", "availabilityVersion",
+                   "estimates", "blocks", "replannedTaskIds", "priorityOrder", "shortfalls", "warnings"],
+      "unevaluatedProperties": false
+    },
+    "applyRequest": {
+      "$ref": "#/$defs/guard", "properties": {"requestId": {"$ref": "#/$defs/id"}},
+      "required": ["requestId"], "unevaluatedProperties": false
+    },
+    "writeResponse": {
+      "type": "object", "required": ["value", "version"],
+      "properties": {"value": {"type": "array", "items": {"type": "object"}}, "version": {"$ref": "#/$defs/version"}},
+      "additionalProperties": false
+    },
+    "blocksQuery": {
+      "type": "object", "required": ["from", "to"], "additionalProperties": false,
+      "properties": {"from": {"type": "string", "format": "date"}, "to": {"type": "string", "format": "date"}}
+    },
+    "blocksResponse": {
+      "$ref": "#/$defs/guard", "required": ["owner", "generation", "version", "blocks", "warnings"],
+      "properties": {
+        "blocks": {"type": "array", "items": {
+          "$ref": "#/$defs/block",
+          "properties": {"id": {"$ref": "#/$defs/id"}, "proposalId": {"$ref": "#/$defs/optionalId"},
+                         "origin": {"$ref": "#/$defs/optionalId"}, "isLocked": {"type": "boolean"},
+                         "taskStatus": {"$ref": "#/$defs/optionalId"}},
+          "required": ["id", "proposalId", "origin", "isLocked", "taskStatus"],
+          "unevaluatedProperties": false
+        }},
+        "warnings": {"$ref": "#/$defs/warnings"}
+      }, "unevaluatedProperties": false
+    },
+    "lockRequest": {
+      "$ref": "#/$defs/guard",
+      "properties": {"taskId": {"$ref": "#/$defs/id"}, "blockId": {"$ref": "#/$defs/id"}, "isLocked": {"type": "boolean"}},
+      "required": ["owner", "generation", "version", "taskId", "blockId", "isLocked"], "unevaluatedProperties": false
+    },
+    "errorResponse": {
+      "type": "object", "properties": {"error": {"type": "string", "minLength": 1}}, "required": ["error"], "additionalProperties": false
+    }
+  }
+}

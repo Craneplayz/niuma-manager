@@ -237,6 +237,7 @@ body.is-calendar-dragging * {
   display: none;
 }
 
+.calendar-day-meta { display: contents; }
 .calendar-view .calendar-day-course-dots {
   display: none;
   align-items: center;
@@ -571,35 +572,18 @@ body.is-calendar-dragging * {
   text-decoration: line-through;
 }
 
-/* The beat between ticking a task and it leaving the list. */
-.task-row.is-completing .task-complete-mark {
-  background: var(--action-text);
-  border-color: var(--action-text);
-  color: white;
-  animation: complete-pop 320ms cubic-bezier(.3, 1.6, .5, 1);
-}
-.task-row.is-completing .task-complete-mark path {
-  stroke-dasharray: 22;
-  stroke-dashoffset: 22;
-  animation: complete-draw 220ms 60ms ease-out forwards;
-}
-.task-row.is-completing .task-title {
-  color: var(--muted);
-  text-decoration: line-through 1.5px;
-  text-decoration-color: transparent;
-  animation: complete-strike 240ms 80ms ease-out forwards;
-}
-.task-row.is-completing .task-meta,
-.task-row.is-completing .task-deadline { opacity: .55; transition: opacity 240ms 120ms; }
-@keyframes complete-pop { 0% { transform: scale(.8); } 60% { transform: scale(1.15); } 100% { transform: none; } }
-@keyframes complete-draw { to { stroke-dashoffset: 0; } }
-@keyframes complete-strike { to { text-decoration-color: currentColor; } }
 .task-row .task-complete-mark { transition: background-color 140ms, border-color 140ms; }
-@media (prefers-reduced-motion: reduce) {
-  .task-row.is-completing .task-complete-mark,
-  .task-row.is-completing .task-complete-mark path,
-  .task-row.is-completing .task-title { animation: none; stroke-dashoffset: 0; text-decoration-color: currentColor; }
+.completion-tick {
+  position: fixed;
+  pointer-events: none;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--action-text);
+  color: white;
 }
+.completion-tick .icon { width: 13px; height: 13px; }
 
 .task-empty {
   margin: 0;
@@ -816,6 +800,7 @@ body.is-calendar-dragging * {
 @container calendar-day (max-height: 116px) {
   .calendar-day-tasks .calendar-task:not(:first-child),
   .calendar-day-tasks .calendar-class:not(:first-child),
+  .calendar-day-tasks .calendar-study:not(:first-child),
   .calendar-day-tasks .calendar-more {
     display: none;
   }
@@ -868,6 +853,9 @@ body.is-calendar-dragging * {
   @container calendar-day (min-height: 105px) and (max-height: 116px) {
     .calendar-month .calendar-day-tasks .calendar-task:not(:first-child) {
       display: flex;
+    }
+    .calendar-month .calendar-day-tasks .calendar-study:not(:first-child) {
+      display: grid;
     }
     .calendar-month .calendar-day-tasks .calendar-class:not(:first-child),
     .calendar-month .calendar-day-tasks .calendar-more {
@@ -990,7 +978,7 @@ body.is-calendar-dragging * {
 .calendar-view .calendar-day[data-activity-kind] .calendar-task:not(:disabled):hover { background: #ffffff66; }
 .calendar-view .is-other-month[data-activity-kind] .calendar-day-number,
 .calendar-view .is-other-month[data-activity-kind] .calendar-day-tasks { opacity: 1; }
-.calendar-view.calendar-month .calendar-date-button { flex-direction: column; align-items: center; justify-content: center; min-height: 44px; gap: 3px; padding: 2px 0; }
+.calendar-view.calendar-month .calendar-date-button { flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 2px 0; }
 .day-panel-activity { margin: -3px 0 18px; color: var(--muted); font-size: 12px; line-height: 1.8; }
 .day-panel-due > h3, .day-panel-completed > h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 12px; color: var(--muted); font-weight: 500; line-height: 1.6; }
 .day-panel-due > h3 > span, .day-panel-completed > h3 > span { font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -998,11 +986,36 @@ body.is-calendar-dragging * {
 .day-panel-completed .task-empty, .day-panel-due .task-empty { padding: 8px 0; font-size: 12px; }
 @container calendar-day (max-height: 88px) {
   .calendar-month .calendar-day-tasks { display: none; }
-  .calendar-month .calendar-day-mobile-count { display: none; }
   .calendar-month .calendar-date-button { height: 100%; }
+  .calendar-month .calendar-day-mobile-count { line-height: 1.2; white-space: nowrap; }
+}
+@media (min-width: 701px) {
+  @container calendar-day (max-height: 88px) {
+    .calendar-month .calendar-day-mobile-count { display: none; }
+  }
+}
+/* Touch rows need a full 44px target. Keep one preview when three would spill. */
+@media (min-width: 701px) and (pointer: coarse) {
+  .calendar-month .calendar-study { min-height: 44px; }
+  @container calendar-day (max-height: 176px) {
+    .calendar-month .calendar-day-tasks > :not(:first-child) { display: none; }
+    .calendar-month .calendar-day-mobile-count:not(.calendar-day-mobile-empty) {
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .calendar-view.calendar-month .calendar-date-button {
+      flex-direction: row;
+      justify-content: space-between;
+    }
+  }
 }
 /* In a compact desktop cell one header and the first deadline still fit together. */
 @media (min-width: 701px) and (pointer: fine) {
+  @container calendar-day (height < 63px) {
+    .calendar-month .calendar-day-mobile-count:not(.calendar-day-mobile-empty) { display: block; }
+    .calendar-month .calendar-day-course-dots { display: none; }
+  }
   @container calendar-day (min-height: 63px) and (max-height: 88px) {
     .calendar-month .calendar-day-tasks { display: block; }
     .calendar-view.calendar-month .calendar-date-button {
@@ -1015,9 +1028,19 @@ body.is-calendar-dragging * {
   }
 }
 @media (max-width: 700px) {
-  .calendar-activity-legend { gap: 4px; margin: -2px 0 12px; }
-  .calendar-activity-keys { gap: 12px; }
+  .calendar-activity-legend { gap: 4px 10px; margin: -2px 0 12px; }
+  .calendar-activity-keys { gap: 9px; }
+  .calendar-activity-key { gap: 4px; }
   .calendar-view.calendar-month .calendar-day-number { width: 24px; height: 24px; font-size: 12px; }
+  .calendar-day-meta {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 100%;
+  }
+  .calendar-view .calendar-day-course-dots { gap: 2px; flex-shrink: 1; min-width: 0; overflow: hidden; }
+  .calendar-day-course-dots .course-dot { width: 4px; height: 4px; }
+  .calendar-view .calendar-day-mobile-count { font-size: 10px; white-space: nowrap; }
 }
 @media (max-width: 900px) {
   .calendar-view.calendar-week {
