@@ -33,6 +33,60 @@ class TrialTests(MailCase):
         self.assertEqual((code, result["state"]), (200, "ready"), result)
         return result
 
+    def test_raw_sender_bytes_do_not_hide_the_rest_of_the_trial(self):
+        now = time.time()
+        self.box.messages[99] = now, b"From: " + "校团委".encode() + b" <a@example.org>\r\n\r\n", "无事项"
+        self.box.messages[98] = now, b"From: Lab\xff <b@example.org>\r\n\r\n", "交实验报告"
+        self.box.put(97, now, "登记选课", sender="教学办 <c@example.org>")
+        trial = self.run_trial(self.bind())
+        self.assertEqual(trial["unextracted"][0]["sender_name"], "校团委")
+        self.assertCountEqual([i["mail"]["sender_name"] for i in trial["items"]], ["Lab\ufffd", "教学办"])
+        with app.connection() as db:
+            saved = [json.loads(row["header"])["sender_name"]
+                     for row in db.execute("SELECT header FROM mail_trial_messages")]
+            self.assertCountEqual(saved, ["校团委", "Lab\ufffd", "教学办"])
+
+    def test_damaged_saved_sender_does_not_hide_other_trial_items(self):
+        now = time.time()
+        self.box.put(99, now, "无事项")
+        self.box.put(98, now, "交报告", sender="教学办 <office@example.org>")
+        aid = self.bind()
+        original = self.run_trial(aid)
+        escaped = "实验室".encode().decode("ascii", "surrogateescape")
+        with app.connection() as db:
+            header = json.loads(db.execute("SELECT header FROM mail_trial_messages WHERE uid=99").fetchone()[0])
+        for value, expected in [(None, ""), (123, ""), ("\ud83d", "\ufffd"),
+                                (escaped + "\udfff📚", "实验室\ufffd📚")]:
+            with self.subTest(value=value):
+                with app.connection() as db:
+                    db.execute("UPDATE mail_trial_messages SET header=? WHERE uid=99",
+                               (json.dumps(dict(header, sender_name=value)),))
+                code, trial = self.api(f"/mail/accounts/{aid}/trial")
+                self.assertEqual(code, 200)
+                self.assertEqual(trial["unextracted"][0]["sender_name"], expected)
+                self.assertEqual(trial["items"], original["items"])
+
+    def test_saved_trial_sender_is_recovered_before_preview_rerun_and_confirmation(self):
+        self.box.put(99, time.time())
+        aid = self.bind()
+        self.run_trial(aid)
+        # Older snapshots kept the email parser's surrogate-escaped bytes in JSON.
+        with app.connection() as db:
+            header = json.loads(db.execute("SELECT header FROM mail_trial_messages").fetchone()[0])
+            header["sender_name"] = "实验室".encode().decode("ascii", "surrogateescape")
+            db.execute("UPDATE mail_trial_messages SET header=?", (json.dumps(header),))
+        url = f"/mail/accounts/{aid}/trial"
+        code, trial = self.api(url)
+        self.assertEqual(code, 200)
+        self.assertEqual(trial["items"][0]["mail"]["sender_name"], "实验室")
+        self.assertEqual(self.api(url + "/rerun", {})[0], 202)
+        second = self.run_trial(aid)
+        context = self.model.call_args.args[0]["records"][0]["context"][0]["text"]
+        self.assertIn("实验室", context)
+        choice = dict(run=second["run"], add_item_ids=[second["items"][0]["item_id"]], missed_mail_ids=[])
+        self.assertEqual(self.api(url + "/decision", choice)[0], 200)
+        self.assertEqual(self.api("/workspace")[1]["tasks"]["value"][0]["mailOrigin"]["senderName"], "实验室")
+
     def test_R102_confirm_missed_and_scheduled_tasks_expose_event_time_without_a_deadline_reminder(self):
         samples = [
             ("丝弦赏析将于2038年6月4日15:45—16:30在东厅举行。", "丝弦赏析", "talk",
