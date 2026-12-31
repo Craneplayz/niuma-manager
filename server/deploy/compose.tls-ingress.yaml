@@ -1,0 +1,8 @@
+# Host Nginx or an HTTPS-enforcing tunnel terminates TLS on this machine.
+# The web service shares api's network namespace. Keep :1331 for ordinary HTTP.
+services:
+  api:
+    ports:
+      - target: 1333
+        published: "${NIUMA_TLS_INGRESS_PORT:-14333}"
+        host_ip: 127.0.0.1

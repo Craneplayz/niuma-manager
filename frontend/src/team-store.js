@@ -192,6 +192,7 @@ function toCanonical(task, previous = {}) {
   const field = Object.hasOwn(previous, "eventAt") && !previous.due ? "eventAt" : "due";
   return {
     ...previous,
+    ...(!previous.id ? {timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone} : {}),
     id: task.id,
     title: task.title,
     description: task.notes || "",

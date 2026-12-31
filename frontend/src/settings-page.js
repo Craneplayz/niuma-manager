@@ -20,6 +20,7 @@ export function renderSettingsPage({ heading, escapeHtml: esc, icon, mascot, dem
   ].join("");
   const study = [
     row({ icon, name: "bell", title: "作业提醒", copy: "截止前通过系统通知提醒，关闭网页也能收到", action: 'data-account-action="system-push" aria-haspopup="dialog"', label: "设置提醒" }),
+    row({ icon, name: "calendar", title: "手机日历", copy: "在系统日历查看和编辑任务、通知", action: 'data-account-action="phone-open" aria-haspopup="dialog"', label: "设置日历" }),
     row({ icon, name: "clock", title: "学习时间", copy: "设置你通常可以学习的日子和时段，用于即将上线的学习安排", action: 'data-action="open-study-availability" aria-haspopup="dialog"', label: "设置时间" }),
     row({ icon, name: "grid", title: "课表", copy: "上传教务系统导出的 XLS，课程与考试显示在日历中", action: 'data-timetable-open aria-haspopup="dialog"', label: "导入课表" }),
   ].join("");

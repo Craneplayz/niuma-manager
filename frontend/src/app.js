@@ -192,7 +192,7 @@ const ui = {
   dateTo: "",
   kind: "",
   filterOpen: false,
-  noticesOpen: false,
+  noticesOpen: params.get("scope") === "notices",
   guideOpen: false,
   feedbackOpen: false,
   sidebarCollapsed: preferences.sidebarCollapsed === true,
@@ -516,6 +516,10 @@ dialog.addEventListener("close", () => {
     trashBulkMode = false;
     trashBulkSelection.clear();
     account.closed?.();
+    if (dialog.querySelector("[data-phone-calendar]")) {
+      dialog.replaceChildren();
+      watchVisibleTasks("revision");
+    }
     if (pendingTours.length) scheduleTour();
   }
 });
@@ -1713,6 +1717,30 @@ const actions = {
     } else closeDrawer();
   },
   "drawer-trash": trashTask,
+  "restore-calendar-activity": async () => {
+    const id = drawerId, epoch = accountVersion();
+    if (!canChangeTask(id) || !requireAccount()) return;
+    const task = editableTask(id);
+    if (!task?.calendarActivityHidden) return;
+    const owner = session.user.id;
+    busyTasks.add(id);
+    updateDrawer();
+    try {
+      await flushStore();
+      if (epoch !== accountVersion()) return;
+      await api("/api/phone-calendar/restore-activity?owner=" + encodeURIComponent(owner),
+        {taskId:id, expectedHidden:task.calendarActivityHidden});
+      const next = await refreshStore();
+      if (epoch === accountVersion()) {
+        state = next;
+        toast("活动时段已恢复到日历");
+      }
+    } catch (error) {
+      if (epoch === accountVersion()) toastError(error, "tasks_restore");
+    } finally {
+      finishTask(id, epoch, true);
+    }
+  },
   "filter-toggle": () => {
     ui.filterOpen = !ui.filterOpen;
     render();
@@ -2371,6 +2399,7 @@ async function initialize() {
     } finally {
       loading = false;
       render();
+      account.openCalendarHandoff();
       void openReminder();
       if (!loadError) announceMailAdditions();
       if (ui.page === "import") void imports.load();
